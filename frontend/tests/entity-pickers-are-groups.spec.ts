@@ -82,6 +82,7 @@ const CONFIG = configDoc({
             forecast: {
                 total_energy_entity_id: "sensor.solar_energy",
                 daily_energy_entity_ids: ["sensor.solar_day_0"],
+                weather_entity_id: "weather.home",
             },
         },
         battery: {
