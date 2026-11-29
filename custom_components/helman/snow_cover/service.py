@@ -193,6 +193,10 @@ class SnowCoverService:
         state = self._state
         state.cover = {key: 1.0 for key in state.shares}
         open_episode(state, now, "manual")
+        # Observe only slots that start at or after the press: production from
+        # before it was made without the snow and would undo the override.
+        slot = floor_to_slot(now)
+        state.updated_at = slot if slot == now else advance_slot(slot)
         await self._async_save()
 
     async def async_clear(self, now: datetime) -> None:

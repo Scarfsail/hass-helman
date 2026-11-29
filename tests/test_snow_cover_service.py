@@ -134,6 +134,27 @@ def test_the_total_string_is_observed_against_todays_actuals():
     assert service.state.cover[TOTAL] == pytest.approx(0.91, abs=0.01)
 
 
+def test_production_before_a_manual_press_does_not_undo_it():
+    start = _at("27T10:00")
+    raw = _points(start, [500.0] * 8)  # 2 kW
+    service = _service([])
+    _update(service, start, raw)
+
+    # Pressed at 10:20: 10:00-10:15 ran snow-free, 10:15-10:20 too.
+    asyncio.run(service.async_set(start + timedelta(minutes=20)))
+    _update(service, start + timedelta(minutes=20), raw, _points(start, [500.0]))
+    assert service.state.cover == {TOTAL: 1.0}
+    _update(service, start + timedelta(minutes=30), raw, _points(start, [500.0, 500.0]))
+    assert service.state.cover == {TOTAL: pytest.approx(1.0)}
+    assert service.state.episode.source == "manual"
+
+    # 10:30-10:45 is the first slot after the press, and it is observed.
+    _update(
+        service, start + timedelta(minutes=45), raw, _points(start, [500.0, 500.0, 45.0])
+    )
+    assert service.state.cover[TOTAL] == pytest.approx(0.91, abs=0.01)
+
+
 def test_todays_elapsed_slots_keep_the_cover_they_ran_under():
     start = _at("27T10:00")
     raw = _points(start, [500.0] * 8)

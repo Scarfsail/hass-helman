@@ -407,7 +407,8 @@ def advance(
         ):
             close_episode(state, now)
 
-    state.updated_at = now
+    # Never backwards: a manual override sets it ahead to the next slot start.
+    state.updated_at = now if state.updated_at is None else max(now, state.updated_at)
     prune_log(state, now, window_days)
 
 
