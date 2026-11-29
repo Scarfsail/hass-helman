@@ -585,6 +585,39 @@ class CoordinatorSolarForecastCacheTests(unittest.IsolatedAsyncioTestCase):
         coordinator.forecast._async_run_forecast_refresh.assert_awaited_once()
         self.assertIsNone(coordinator.forecast._forecast_refresh_task)
 
+    async def test_a_fresh_caller_rebuilds_after_the_refresh_in_flight(self) -> None:
+        """A snow button press must reach a rebuild that starts after it."""
+        coordinator_module = self._load_coordinator_module()
+        coordinator = _make_refresh_only_coordinator(coordinator_module)
+        started = asyncio.Event()
+        release = asyncio.Event()
+        reasons = []
+
+        async def _slow_refresh(*, reason: str, reference_time=None) -> None:
+            reasons.append(reason)
+            started.set()
+            await release.wait()
+
+        coordinator.forecast._async_run_forecast_refresh = AsyncMock(
+            side_effect=_slow_refresh
+        )
+
+        first = asyncio.create_task(
+            coordinator.forecast._async_refresh_forecast(reason="slot_refresh")
+        )
+        await started.wait()
+        second = asyncio.create_task(
+            coordinator.forecast._async_refresh_forecast(
+                reason="snow_cover_changed", fresh=True
+            )
+        )
+        await asyncio.sleep(0)
+        release.set()
+        await asyncio.gather(first, second)
+
+        self.assertEqual(reasons, ["slot_refresh", "snow_cover_changed"])
+        self.assertIsNone(coordinator.forecast._forecast_refresh_task)
+
     async def test_joining_caller_survives_a_failing_refresh(self) -> None:
         """The joiner does not adopt the in-flight run's failure."""
         coordinator_module = self._load_coordinator_module()
@@ -868,6 +901,54 @@ class CoordinatorSolarForecastCacheTests(unittest.IsolatedAsyncioTestCase):
             "adjusted",
         )
 
+
+    async def test_canonical_snapshot_carries_the_snow_cover_without_a_profile(
+        self,
+    ) -> None:
+        coordinator_module = self._load_coordinator_module()
+        models = importlib.import_module(
+            "custom_components.helman.solar_bias_correction.models"
+        )
+        service_mod = importlib.import_module(
+            "custom_components.helman.solar_bias_correction.service"
+        )
+        coordinator = make_coordinator()
+        coordinator._hass = FakeHass()
+        coordinator.forecast._hass = coordinator._hass
+        coordinator._active_config = {}
+        # No training yet: the raw variant, which the planner reads as is.
+        coordinator._solar_bias_service = service_mod.SolarBiasCorrectionService(
+            SimpleNamespace(bus=SimpleNamespace(async_fire=Mock())),
+            SimpleNamespace(),
+            models.read_bias_config({}),
+        )
+        raw_points = [
+            {"timestamp": f"2026-03-20T{hhmm}:00+01:00", "value": 100.0}
+            for hhmm in ("21:00", "21:15", "21:30")
+        ]
+        coordinator.forecast._snow_cover_provider = lambda: SimpleNamespace(
+            cover_by_slot={
+                datetime.fromisoformat(point["timestamp"]): 0.75 for point in raw_points
+            }
+        )
+
+        with patch.object(
+            coordinator_module,
+            "build_solar_forecast_response",
+            return_value={"status": "available", "points": raw_points},
+            create=True,
+        ):
+            snapshot = coordinator.forecast._build_canonical_solar_forecast(
+                {"status": "available", "points": raw_points},
+                reference_time=REFERENCE_TIME,
+            )
+
+        # REFERENCE_TIME is 21:16: the elapsed 21:00 slot keeps its value.
+        self.assertEqual(
+            [p["value"] for p in snapshot["correctedPoints"]], [100.0, 25.0, 25.0]
+        )
+        self.assertEqual(snapshot["rawPoints"], raw_points)
+        self.assertEqual(snapshot["biasCorrection"]["effectiveVariant"], "raw")
 
     async def test_canonical_snapshot_scales_todays_remaining_slots_by_the_live_day_ratio(
         self,

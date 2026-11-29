@@ -119,6 +119,9 @@
       },
       "share_energy_named": {
         "name": "{name} share energy"
+      },
+      "solar_snow_cover": {
+        "name": "Snow cover"
       }
     },
     "select": {
@@ -140,6 +143,14 @@
       },
       "ev_charging_named": {
         "name": "{name} EV charging"
+      }
+    },
+    "button": {
+      "solar_snow_set": {
+        "name": "Snow on panels"
+      },
+      "solar_snow_clear": {
+        "name": "Panels are clear"
       }
     }
   },

@@ -517,6 +517,14 @@ export function renderEnergyNodesTab(
                   helpKey: "editor.help.solar_forecast_total_energy_entity",
                 },
               )}
+              ${host._renderEntityGroup(
+                ["energy_nodes", "solar", "forecast", "weather_entity_id"],
+                "editor.fields.weather_entity",
+                {
+                  includeDomains: ["weather"],
+                  helpKey: "editor.help.solar_forecast_weather_entity",
+                },
+              )}
             </div>
 
             ${renderSortableList({

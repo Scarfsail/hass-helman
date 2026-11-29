@@ -222,6 +222,9 @@ class SolarBiasAdjustmentResult:
     adjusted_points: list[dict[str, Any]]
     explainability: SolarBiasExplainability | None
     today_gauge: TodayGauge | None = None
+    #: ``adjusted_points`` carry the snow cover (#796), so consumers plan on
+    #: them even without a profile.
+    snow_cover_applied: bool = False
 
 
 @dataclass

@@ -24,7 +24,7 @@ from .coordinator import HelmanCoordinator
 from .storage import HelmanStorage, config_revision
 from .websockets import async_register_websocket_commands
 
-PLATFORMS = ["sensor", "select", "switch"]
+PLATFORMS = ["sensor", "select", "switch", "button"]
 _LOGGER = logging.getLogger(__name__)
 
 

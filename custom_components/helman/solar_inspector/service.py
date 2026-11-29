@@ -898,8 +898,10 @@ class SolarInspector:
                 today_gauge = deepcopy(
                     (canonical_snapshot.get("biasCorrection") or {}).get("todayGauge")
                 )
+            # Published whenever the planner acts on it (the profile, or the
+            # snow cover without one), so the inspector draws what the plan uses.
             canonical_corrected = canonical_snapshot.get("correctedPoints") or []
-            if effective_variant == "adjusted" and canonical_corrected:
+            if canonical_corrected:
                 corrected_points += _points_from(
                     _filter_points_to_local_date(
                         canonical_corrected,

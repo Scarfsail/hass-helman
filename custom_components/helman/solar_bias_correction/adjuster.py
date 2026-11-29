@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from datetime import date, datetime
 from typing import Any
 
@@ -180,7 +180,8 @@ def today_gauge(
     uses, and are ``None`` with the trust while ``live`` is; the rest of today
     runs from the current slot, where
     :func:`apply_live_day_ratio` starts scaling. ``corrected_points`` are the
-    profile-only points, ``final_points`` the same after the live ratio.
+    points the live ratio measured against (profile-corrected, and snow-aware
+    while snow lies), ``final_points`` the forecast after the live ratio.
 
     Trust is a heuristic from today's own data: ``g`` is the part of today's
     miss the live correction has not taken up (``r / factor``), ``s`` how much
@@ -279,5 +280,31 @@ def apply_live_day_ratio(
             and as_local(ts).date() == today
         ):
             p["value"] = max(0.0, float(value) * live.factor)
+        scaled.append(p)
+    return scaled
+
+
+def apply_snow_cover(
+    points: list[dict[str, Any]],
+    cover_by_slot: Mapping[datetime, float],
+    now: datetime,
+) -> list[dict[str, Any]]:
+    """Scale the slots from the one holding ``now`` on by ``1 − cover``.
+
+    Same contract as :func:`adjust`: new dicts, non-negative values. A slot
+    without a cover, and every slot before the current one, keeps its value.
+    ``cover_by_slot`` is keyed by slot start, as the snow cover service
+    publishes it; aware datetimes compare by instant, whatever their zone.
+    """
+    current_slot = floor_to_slot(now)
+    scaled: list[dict[str, Any]] = []
+    for point in points:
+        p = dict(point)
+        ts = _parse_timestamp(p.get("timestamp"))
+        value = p.get("value")
+        if ts is not None and value is not None and ts >= current_slot:
+            cover = cover_by_slot.get(floor_to_slot(ts))
+            if cover:
+                p["value"] = max(0.0, float(value) * (1.0 - cover))
         scaled.append(p)
     return scaled

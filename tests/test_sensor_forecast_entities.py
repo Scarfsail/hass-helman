@@ -48,6 +48,7 @@ class ForecastSensorEntityTests(unittest.IsolatedAsyncioTestCase):
                 ),
                 config={"energy_nodes": nodes},
                 set_entity_factory=Mock(),
+                snow_cover=None,
             )
             entities = []
             await sensor_module.async_setup_entry(
@@ -63,6 +64,7 @@ class ForecastSensorEntityTests(unittest.IsolatedAsyncioTestCase):
             get_device_tree=AsyncMock(return_value={"sources": [], "consumers": []}),
             config={},
             set_entity_factory=Mock(),
+            snow_cover=None,
         )
         added_entities: list[object] = []
 

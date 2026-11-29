@@ -18,6 +18,7 @@ Check that you have these. Each item says what Helman uses it for, so you can te
 | **House power** (W) and a **cumulative house energy** sensor (kWh) | Device tree, house consumption forecast, reports | No device tree, no consumption forecast |
 | A **mode select** on the inverter (or a helper) | Executing the battery plan | Plans are shown but never applied |
 | A **solar forecast** with daily energy sensors | All planning | No plan |
+| A **weather** entity with an hourly forecast (optional) | Snow cover on the panels | Snow on the panels is not detected |
 | **Export price** entity with the day-ahead prices | Price-driven optimizers, money figures | Export is valued at zero |
 | **Import price windows** (your tariff, entered in Helman) | Cheap/expensive windows, money figures | No battery reserve planning |
 | **Recorder** history | Training, inspector, reports | No learning |

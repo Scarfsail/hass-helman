@@ -1066,6 +1066,65 @@ export function renderTrainingTab(
             { initialOpen: false },
           )}
 
+          ${host._getValue(["energy_nodes", "solar", "forecast", "weather_entity_id"])
+            ? host._renderSectionScope(
+                SECTION_SCOPE_IDS.data_and_learning.solar_bias_snow_cover,
+                html`
+                  <helman-info-callout
+                    .hass=${host.hass}
+                    .text=${host._t("editor.notes.training_solar_bias_snow_cover")}
+                  ></helman-info-callout>
+                  <div class="field-grid">
+                    ${renderBooleanField(
+                      host,
+                      ["data_and_learning", "solar_bias", "snow_cover", "enabled"],
+                      "editor.fields.bias_correction_snow_cover_enabled",
+                      configDefaultValue(host.configDefaults, [
+                        "data_and_learning",
+                        "solar_bias",
+                        "snow_cover",
+                        "enabled",
+                      ]) === true,
+                      "editor.help.bias_correction_snow_cover_enabled",
+                    )}
+                    ${renderOptionalNumberField(
+                      host,
+                      ["data_and_learning", "solar_bias", "snow_cover", "snow_temperature_c"],
+                      "editor.fields.bias_correction_snow_cover_snow_temperature_c",
+                      "editor.helpers.bias_correction_snow_cover_snow_temperature_c",
+                      "editor.help.bias_correction_snow_cover_snow_temperature_c",
+                      { min: -10, max: 5, suffix: "°C" },
+                    )}
+                    ${renderOptionalNumberField(
+                      host,
+                      ["data_and_learning", "solar_bias", "snow_cover", "full_cover_snowfall_mm"],
+                      "editor.fields.bias_correction_snow_cover_full_cover_snowfall_mm",
+                      "editor.helpers.bias_correction_snow_cover_full_cover_snowfall_mm",
+                      "editor.help.bias_correction_snow_cover_full_cover_snowfall_mm",
+                      { min: 0.1, max: 50, suffix: "mm" },
+                    )}
+                    ${renderOptionalNumberField(
+                      host,
+                      ["data_and_learning", "solar_bias", "snow_cover", "melt_per_degree_hour"],
+                      "editor.fields.bias_correction_snow_cover_melt_per_degree_hour",
+                      "editor.helpers.bias_correction_snow_cover_melt_per_degree_hour",
+                      "editor.help.bias_correction_snow_cover_melt_per_degree_hour",
+                      { min: 0, max: 1 },
+                    )}
+                    ${renderOptionalNumberField(
+                      host,
+                      ["data_and_learning", "solar_bias", "snow_cover", "clearing_per_sun_hour"],
+                      "editor.fields.bias_correction_snow_cover_clearing_per_sun_hour",
+                      "editor.helpers.bias_correction_snow_cover_clearing_per_sun_hour",
+                      "editor.help.bias_correction_snow_cover_clearing_per_sun_hour",
+                      { min: 0, max: 5 },
+                    )}
+                  </div>
+                `,
+                { initialOpen: false },
+              )
+            : nothing}
+
           ${host._renderSectionScope(
             SECTION_SCOPE_IDS.data_and_learning.solar_bias_slot_invalidation,
             html`

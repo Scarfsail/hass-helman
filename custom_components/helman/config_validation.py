@@ -459,7 +459,7 @@ def _validate_data_and_learning_config(
                                allowed={"min_history_days", "max_training_window_days", "min_valid_slot_days",
                                         "enabled", "total_energy_entity_id", "clamp_min", "clamp_max",
                                         "aggregation_method", "max_interpolated_consecutive_slots",
-                                        "slot_invalidation", "live_day_ratio"}, report=report)
+                                        "slot_invalidation", "live_day_ratio", "snow_cover"}, report=report)
             for key in (
                 "min_history_days",
                 "max_training_window_days",
@@ -680,6 +680,15 @@ def _validate_solar_config(
         "energy_nodes.solar.forecast.daily_energy_entity_ids",
         forecast_map.get("daily_energy_entity_ids"),
     )
+    # The snow cover's one input (#796): hourly precipitation, temperature and
+    # condition.
+    _validate_optional_entity_id(
+        report,
+        section,
+        "energy_nodes.solar.forecast.weather_entity_id",
+        forecast_map.get("weather_entity_id"),
+        allowed_domains=("weather",),
+    )
 
     # The correction settings moved into training.solar_bias in v19 (now
     # data_and_learning.solar_bias) (see
@@ -817,6 +826,28 @@ def _validate_solar_bias_correction(
                     report, section, f"{live_path}.{key}", live_map.get(key), **bounds
                 )
             # min_ratio <= 1 <= max_ratio, so the ranges already keep them ordered.
+
+    snow_cover = bias_map.get("snow_cover")
+    if snow_cover is not None:
+        snow_path = f"{base_path}.snow_cover"
+        snow_map = _require_mapping(snow_cover, snow_path, section, report)
+        if snow_map is not None:
+            _warn_unknown_keys(snow_map, path=snow_path, section=section,
+                               allowed={"enabled", "snow_temperature_c", "full_cover_snowfall_mm",
+                                        "melt_per_degree_hour", "clearing_per_sun_hour"},
+                               report=report)
+            _validate_optional_bool(
+                report, section, f"{snow_path}.enabled", snow_map.get("enabled")
+            )
+            for key, bounds in (
+                ("snow_temperature_c", {"ge": -10, "le": 5}),
+                ("full_cover_snowfall_mm", {"gt": 0, "le": 50}),
+                ("melt_per_degree_hour", {"ge": 0, "le": 1}),
+                ("clearing_per_sun_hour", {"ge": 0, "le": 5}),
+            ):
+                _validate_optional_number(
+                    report, section, f"{snow_path}.{key}", snow_map.get(key), **bounds
+                )
 
     clamp_min = bias_map.get("clamp_min")
     clamp_max = bias_map.get("clamp_max")

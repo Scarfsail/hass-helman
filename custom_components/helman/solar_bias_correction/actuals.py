@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from ..slot_grid import SLOT_MINUTES, SUB_SLOT_OFFSETS_MIN
+from ..slot_grid import SLOT_MINUTES, SUB_SLOT_OFFSETS_MIN, advance, floor_to_slot
 
 try:
     from homeassistant.components.recorder import get_instance
@@ -97,6 +97,8 @@ async def load_actuals_window(
     hass: HomeAssistant,
     cfg: BiasConfig,
     days: int,
+    *,
+    snow_spans: Sequence[tuple[datetime, datetime]] = (),
 ) -> SolarActualsWindow:
     """The training window's measured production, spliced across both tables.
 
@@ -111,6 +113,9 @@ async def load_actuals_window(
     Hour-grain days come back keyed ``HH:00`` with the whole hour's energy and
     are named in ``hourly_grain_dates``, because nothing downstream can tell the
     two grains apart from the numbers alone.
+
+    ``snow_spans`` are the snow episodes, logged and open (#796): every slot
+    inside one is invalidated beside the curtailed and glitched ones.
     """
     entity_id = read_entity_id(cfg.total_energy_entity_id)
     if entity_id is None or days <= 0:
@@ -169,6 +174,10 @@ async def load_actuals_window(
         curtailment_entities=curtailment_entities,
         hourly_grain_dates=hourly_grain_dates,
         tail=tail,
+    )
+    invalidated_slots_by_date = _union_invalidations(
+        invalidated_slots_by_date,
+        snow_invalidations(snow_spans, slot_actuals_by_date),
     )
     return SolarActualsWindow(
         slot_actuals_by_date=slot_actuals_by_date,
@@ -518,6 +527,28 @@ def _expand_hourly_invalidations(
             day_slots.update(f"{hour:02d}:{minute:02d}" for minute in SUB_SLOT_OFFSETS_MIN)
         expanded[day] = day_slots
     return expanded
+
+
+def snow_invalidations(
+    snow_spans: Sequence[tuple[datetime, datetime]],
+    dates: Iterable[str],
+) -> dict[str, set[str]]:
+    """Every fifteen-minute slot a snow episode overlaps, keyed by local date.
+
+    Only ``dates``, the training window's days, are kept. The slots are on
+    the fifteen-minute grid whatever a day's grain, like every invalidation
+    once :func:`_expand_hourly_invalidations` has run.
+    """
+    wanted = set(dates)
+    invalidated: dict[str, set[str]] = {}
+    for start, end in snow_spans:
+        slot = floor_to_slot(start)
+        while slot < end:
+            day = slot.date().isoformat()
+            if day in wanted:
+                invalidated.setdefault(day, set()).add(slot.strftime("%H:%M"))
+            slot = advance(slot)
+    return invalidated
 
 
 def _union_invalidations(

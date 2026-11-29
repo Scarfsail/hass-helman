@@ -42,6 +42,7 @@ from .const import (
     SIGNAL_FORECAST_PUBLISHED,
     SIGNAL_LIVE_TICK,
     SLOT_ALIGNED_REFRESH_REASON,
+    SNOW_COVER_SENSOR_ENTITY_ID,
     SOLAR_REMAINING_TODAY_ENERGY_ENTITY_ID,
     entry_signal,
     house_consumption_phase_entity_id,
@@ -211,6 +212,10 @@ async def async_setup_entry(
             HelmanGridExportPriceSensor(coordinator, entry),
         ]
     )
+    # Only while snow cover is active; a config save reloads the entry, and
+    # set_entity_factory drops the sensor's registry row while it is not.
+    if coordinator.snow_cover is not None:
+        async_add_entities([HelmanSolarSnowCoverSensor(coordinator, entry)])
 
 
 def _share_sensors(
@@ -625,6 +630,36 @@ class HelmanSolarForecastRemainingSensor(_HelmanPublishedSensor):
     @property
     def native_value(self) -> float | None:
         return self._coordinator.get_solar_forecast_today_remaining()
+
+
+class HelmanSolarSnowCoverSensor(_HelmanPublishedSensor):
+    """The share of the array's production snow takes away, % (#796).
+
+    The overall cover, ``Σ share × cover`` over the strings; the attributes
+    carry each string's cover, the open episode and the expected clear time.
+    Written on every forecast refresh, which a snow button press triggers.
+    """
+
+    _attr_should_poll = False
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_native_unit_of_measurement = "%"
+    _attr_icon = "mdi:snowflake"
+    _device_node = "solar"
+
+    def __init__(self, coordinator, entry: ConfigEntry) -> None:
+        super().__init__(entry)
+        self._coordinator = coordinator
+        self.entity_id = SNOW_COVER_SENSOR_ENTITY_ID
+        self._attr_unique_id = f"{entry.entry_id}_solar_snow_cover"
+        self._attr_translation_key = "solar_snow_cover"
+
+    @property
+    def native_value(self) -> float:
+        return self._coordinator.snow_cover.overall_percent
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return self._coordinator.snow_cover.attributes
 
 
 class HelmanHouseConsumptionForecastCurrentSensor(_HelmanPublishedSensor):
