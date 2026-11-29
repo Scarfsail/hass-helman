@@ -98,7 +98,7 @@ from ..solar_bias_correction.house_forecast_history import (
 )
 from ..slot_grid import SLOT, SLOT_MINUTES, get_local_current_slot_start
 from ..solar_bias_correction.response import build_bias_correction_payload
-from ..solar_bias_correction.service import SolarBiasCorrectionService
+from ..solar_bias_correction.service import SolarBiasCorrectionService, snow_ahead
 from ..snow_cover.service import SnowCoverService
 from ..storage import HelmanStorage
 from ..today_slot_readers import (
@@ -746,6 +746,9 @@ class ForecastService:
             )
             if bias_result is not None:
                 snapshot["biasCorrection"] = build_bias_correction_payload(bias_result)
+                if bias_result.snow_free_points is not None:
+                    # What snow takes away, for the card to draw beside it (#798).
+                    snapshot["snowFreePoints"] = bias_result.snow_free_points
                 if (
                     bias_result.effective_variant == "adjusted"
                     or bias_result.snow_cover_applied
@@ -815,6 +818,13 @@ class ForecastService:
         bias_correction = canonical_solar_forecast.get("biasCorrection")
         if isinstance(bias_correction, dict):
             solar_response["biasCorrection"] = deepcopy(bias_correction)
+            snow_cover = self._snow_cover_provider()
+            if snow_cover is not None:
+                # Read live, not off the snapshot: a degraded rebuild keeps the
+                # old snapshot, and a button press must still show (#798).
+                solar_response["biasCorrection"]["snowCover"] = snow_cover.payload
+                if not snow_ahead(snow_cover.cover_by_slot, request_now):
+                    solar_response.pop("snowFreePoints", None)
         solar_response["staleness"] = _build_forecast_staleness(
             canonical_solar_forecast.get("generatedAt"),
             reference_time=request_now,

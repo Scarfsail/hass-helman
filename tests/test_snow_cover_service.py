@@ -204,6 +204,21 @@ def test_set_opens_a_manual_episode_and_clear_logs_it():
     assert reloaded.state == service.state
 
 
+def test_the_payload_carries_the_sensor_figures_and_the_buttons():
+    service = _service([])
+    asyncio.run(service.async_set(_at("27T08:00")))
+
+    assert service.payload == {
+        "coverPct": 100.0,
+        "strings": {TOTAL: 100.0},
+        "source": "manual",
+        "episodeStart": _at("27T08:00").isoformat(),
+        "expectedClear": None,
+        "setButtonEntityId": "button.helman_solar_snow_set",
+        "clearButtonEntityId": "button.helman_solar_snow_clear",
+    }
+
+
 def test_a_failing_weather_call_predicts_from_the_cover_alone():
     service = _service([])
 

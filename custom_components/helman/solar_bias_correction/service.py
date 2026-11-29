@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
+from ..slot_grid import floor_to_slot
 from ..training.schedule import next_scheduled_training_at
 from .actuals import load_actuals_window
 from .adjuster import (
@@ -129,7 +130,7 @@ class SolarBiasCorrectionService:
                 self._hass,
                 cfg,
                 days=cfg.max_training_window_days,
-                snow_spans=self._snow_spans(now) if self._snow_spans else (),
+                snow_spans=self.snow_spans(now),
             )
             # The fit is pure arithmetic over a window that can run to ninety
             # days of slots, and holding the event loop for it stalls every
@@ -177,6 +178,10 @@ class SolarBiasCorrectionService:
         self._sync_last_emitted_status()
         return self.get_status_payload()
 
+    def snow_spans(self, now: datetime) -> Sequence[tuple[datetime, datetime]]:
+        """The snow episodes, logged and open up to ``now``, as (start, end)."""
+        return self._snow_spans(now) if self._snow_spans else ()
+
     def profile_corrected_points(
         self, raw_points: list[dict[str, Any]]
     ) -> list[dict[str, Any]]:
@@ -200,7 +205,8 @@ class SolarBiasCorrectionService:
         """The forecast consumers plan on: profile, then snow, then the live day ratio.
 
         Snow scales the current and later slots by ``1 − cover``, with or
-        without a profile, before the live day ratio (#796). The live ratio
+        without a profile, before the live day ratio (#796). While snow lies
+        ahead, ``snow_free_points`` is the same forecast without the snow cut. The live ratio
         and the gauge measure today against the snow-aware forecast, elapsed
         slots included at the cover they ran under, so a snow day is not cut
         twice; the returned elapsed slots keep their profile-only value.
@@ -211,6 +217,7 @@ class SolarBiasCorrectionService:
         adjusted_points = (
             apply_snow_cover(corrected_points, snow, now) if snow else corrected_points
         )
+        snow_free_points = corrected_points
         gauge = None
         if effective_variant == "adjusted" and self._profile is not None:
             measured_points = (
@@ -224,6 +231,7 @@ class SolarBiasCorrectionService:
             live = live_day_ratio(measured_points, actual_history, now, self._cfg)
             if live is not None and self._cfg.live_day_ratio_enabled:
                 adjusted_points = apply_live_day_ratio(adjusted_points, live, now)
+                snow_free_points = apply_live_day_ratio(snow_free_points, live, now)
             gauge = today_gauge(
                 raw_points,
                 measured_points,
@@ -253,6 +261,7 @@ class SolarBiasCorrectionService:
             explainability=explainability,
             today_gauge=gauge,
             snow_cover_applied=bool(snow),
+            snow_free_points=snow_free_points if snow_ahead(snow, now) else None,
         )
 
     def get_status_payload(self) -> dict[str, Any]:
@@ -592,3 +601,9 @@ def _optional_float(raw_value: Any) -> float | None:
 
 def _copy_points(raw_points: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [dict(point) for point in raw_points]
+
+
+def snow_ahead(cover_by_slot: Mapping[datetime, float], now: datetime) -> bool:
+    """Whether snow covers the slot holding ``now`` or a later one."""
+    current_slot = floor_to_slot(now)
+    return any(cover > 0 for slot, cover in cover_by_slot.items() if slot >= current_slot)

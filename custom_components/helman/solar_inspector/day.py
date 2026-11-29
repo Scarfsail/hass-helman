@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable, Iterator
-from dataclasses import dataclass
+from collections.abc import Collection, Iterable, Iterator
+from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
 from functools import partial
 from typing import Any
@@ -225,6 +225,7 @@ def _partition_actual_points(
     actual_points: list[SolarBiasInspectorPoint],
     *,
     invalidated_slots: set[str],
+    snow_slots: Collection[str] = (),
 ) -> tuple[list[SolarBiasInspectorPoint], list[SolarBiasInspectorPoint]]:
     """Split actuals into kept vs invalidated using the actuals' own 15-min slot key.
 
@@ -232,11 +233,16 @@ def _partition_actual_points(
     so the comparison is direct. Earlier code mapped each actual to the
     *containing* forecast-published slot, which silently coarsened to hourly
     when raw forecast was hourly and dropped 15-min invalidations on the floor.
+
+    An invalidated point in ``snow_slots``, a snow episode's slots, carries
+    the reason ``snow`` (#798).
     """
     actual: list[SolarBiasInspectorPoint] = []
     invalidated: list[SolarBiasInspectorPoint] = []
     for point in actual_points:
         if point.slot in invalidated_slots:
+            if point.slot in snow_slots:
+                point = replace(point, reason="snow")
             invalidated.append(point)
             continue
         actual.append(point)

@@ -187,7 +187,10 @@
         "grid_export": "Dodávka {kwh}",
         "grid_battery_empty": "baterie prázdná",
         "grid_battery_full": "baterie plná",
-        "grid_charge_limit": "limit nabíjení"
+        "grid_charge_limit": "limit nabíjení",
+        "solar_without_snow": "bez sněhu",
+        "solar_snow_loss": "❄ Sníh ubere asi {kwh} kWh během příštích {days} dní",
+        "solar_snow_loss_tomorrow": "❄ Sníh zítra ubere asi {kwh} kWh"
       },
       "solar_day_gauge": {
         "title": "Dnešní předpověď",
@@ -455,6 +458,20 @@
       },
       "strings": {
         "string": "String {n}"
+      },
+      "snow": {
+        "covered": "❄ zakryto {pct}",
+        "overall": "Celkem",
+        "chip": "❄ Sníh na panelech · {pct} · od {date}",
+        "source": {
+          "weather": "Sněžení v předpovědi počasí, za světla měřené podle výroby.",
+          "manual": "Nastaveno ručně, za světla měřené podle výroby.",
+          "bootstrap": "Nalezeno v historii počasí, za světla měřené podle výroby."
+        },
+        "expected_clear": "Očekávané odtání ≈ {when}.",
+        "no_clear": "V rámci předpovědi se odtání nečeká.",
+        "set": "❄ Sníh na panelech",
+        "clear": "Panely jsou čisté"
       }
     },
     "grid": {
@@ -1266,7 +1283,8 @@
       "money_strip_compact": "Peníze",
       "import_cost": "Náklady na nákup",
       "export_gain": "Výnos z prodeje",
-      "net_cost": "Čisté náklady"
+      "net_cost": "Čisté náklady",
+      "invalidated_snow": "vyřazeno z trénování: sníh na panelech"
     }
   },
   "forecast_health": {

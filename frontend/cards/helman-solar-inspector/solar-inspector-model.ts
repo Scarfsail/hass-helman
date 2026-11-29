@@ -1,4 +1,9 @@
-export type InspectorPoint = { slot: string; valueWh: number };
+export type InspectorPoint = {
+  slot: string;
+  valueWh: number;
+  /** Why an invalidated point was kept out of training, when the backend knows: a snow episode (#798). */
+  reason?: "snow";
+};
 export type ApplianceComponent = {
   /**
    * The device's energy stat, or null for a scheduled appliance with no meter

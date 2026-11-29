@@ -132,5 +132,29 @@ class PointForecastResponseTests(unittest.TestCase):
         ])
 
 
+    def test_solar_response_exposes_the_forecast_before_snow_to_the_horizon(self) -> None:
+        points = [
+            {"timestamp": f"2026-03-20T{hour:02d}:00:00+01:00", "value": 100.0}
+            for hour in range(24)
+        ] + [{"timestamp": "2026-03-21T00:00:00+01:00", "value": 100.0}]
+        response = point_forecast_response.build_solar_forecast_response(
+            {"status": "available", "points": points, "snowFreePoints": points},
+            forecast_days=1,
+        )
+
+        self.assertEqual(
+            response["snowFreePoints"],
+            point_forecast_response.slice_to_horizon(points, forecast_days=1),
+        )
+
+    def test_solar_response_without_snow_has_no_forecast_before_snow(self) -> None:
+        response = point_forecast_response.build_solar_forecast_response(
+            {"status": "available", "points": []},
+            forecast_days=1,
+        )
+
+        self.assertNotIn("snowFreePoints", response)
+
+
 if __name__ == "__main__":
     unittest.main()

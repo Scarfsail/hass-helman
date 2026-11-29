@@ -54,6 +54,8 @@ export interface EnergyNodeFields {
     todayEnergyEntityId: string | null;
     todayImportEntityId: string | null;
     todayExportEntityId: string | null;
+    /** Solar only: Helman's snow cover sensor. */
+    snowCoverEntityId: string | null;
 }
 
 /** Full device node DTO — includes all fields used by helman-card. */
@@ -372,6 +374,8 @@ export interface SolarForecastDTO {
     actualHistory: ForecastPointDTO[];
     points: ForecastPointDTO[]; // forecast points at the returned response granularity
     adjustedPoints?: ForecastPointDTO[];
+    /** The forecast after the bias correction but before snow and the live day ratio; only while snow lies ahead. */
+    snowFreePoints?: ForecastPointDTO[];
     /** What the bias correction is trained on and whether it applies; absent before it ever ran. */
     biasCorrection?: SolarBiasCorrectionDTO;
 }
@@ -388,6 +392,24 @@ export interface SolarBiasCorrectionDTO {
     };
     /** Every number today's solar day gauge draws; null when the correction does not apply. */
     todayGauge: TodayGaugeDTO | null;
+    /** The snow on the panels while snow cover is on; null or absent when it is off. */
+    snowCover?: SnowCoverDTO | null;
+}
+
+/** The snow on the panels, as `sensor.helman_solar_snow_cover` carries it. */
+export interface SnowCoverDTO {
+    /** The share of the array's production snow takes away, %. */
+    coverPct: number;
+    /** Each string's cover, %, by its number, or `total` for the whole array. */
+    strings: Record<string, number>;
+    /** Where the open episode came from; null without one. */
+    source: "weather" | "manual" | "bootstrap" | null;
+    episodeStart: string | null;
+    /** The first slot the panels are predicted clear; null when not within the forecast. */
+    expectedClear: string | null;
+    /** "Snow on panels" and "Panels are clear". */
+    setButtonEntityId: string;
+    clearButtonEntityId: string;
 }
 
 /**

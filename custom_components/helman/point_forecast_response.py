@@ -7,6 +7,7 @@ from .forecast_response import envelope, read_entries, slice_to_horizon
 _DROP_FIELDS = {
     "rawPoints",
     "correctedPoints",
+    "snowFreePoints",
     "points",
     "actualHistory",
     "resolution",
@@ -23,7 +24,8 @@ def build_solar_forecast_response(
     """Format the canonical solar snapshot for the public response.
 
     The response exposes the raw curve as ``points`` and the bias-adjusted
-    curve as ``adjustedPoints`` when one is active.
+    curve as ``adjustedPoints`` when one is active, and the same before snow
+    as ``snowFreePoints`` while snow lies ahead (#798).
     """
     response = envelope(snapshot, drop=_DROP_FIELDS)
 
@@ -47,6 +49,13 @@ def build_solar_forecast_response(
     if adjusted:
         response["adjustedPoints"] = slice_to_horizon(
             read_entries(adjusted),
+            forecast_days=forecast_days,
+        )
+
+    snow_free = snapshot.get("snowFreePoints")
+    if snow_free:
+        response["snowFreePoints"] = slice_to_horizon(
+            read_entries(snow_free),
             forecast_days=forecast_days,
         )
 

@@ -14,6 +14,7 @@ from .const import (
     CONSUMPTION_TOTAL_ENTITY_ID,
     GRID_DEFAULT_MAX_POWER_W,
     PRODUCTION_TOTAL_ENTITY_ID,
+    SNOW_COVER_SENSOR_ENTITY_ID,
     SOLAR_DEFAULT_MAX_POWER_W,
 )
 from .node_details.solar import _positive
@@ -71,6 +72,8 @@ def energy_node_fields(device: str, config: Mapping[str, Any]) -> dict[str, Any]
     fields: dict[str, Any] = {"max_power_w": _max_power_w(config, device)}
     if device == "solar":
         fields["today_energy_entity_id"] = entity("today_energy")
+        # Helman's own snow cover sensor, for the badge on the sun (#798).
+        fields["snow_cover_entity_id"] = SNOW_COVER_SENSOR_ENTITY_ID
         return fields
     fields["power"] = {"entityId": entity("power"), "sign": power_sign(config, device)}
     if device == "battery":
@@ -233,6 +236,7 @@ class TreeItemDTO:
     today_energy_entity_id: str | None = None
     today_import_entity_id: str | None = None
     today_export_entity_id: str | None = None
+    snow_cover_entity_id: str | None = None
 
     def to_dict(self) -> dict:
         return {
@@ -274,6 +278,7 @@ class TreeItemDTO:
             "todayEnergyEntityId": self.today_energy_entity_id,
             "todayImportEntityId": self.today_import_entity_id,
             "todayExportEntityId": self.today_export_entity_id,
+            "snowCoverEntityId": self.snow_cover_entity_id,
         }
 
 

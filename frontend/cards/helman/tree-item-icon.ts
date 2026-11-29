@@ -39,11 +39,29 @@ export class HelmanTreeItemIcon extends LitElement {
                 color: var(--disabled-text-color);
             }
             .node-icon {
+                position: relative;
                 flex-shrink: 0;
                 cursor: pointer;
                 display: flex;
                 align-items: center;
                 justify-content: center;
+            }
+            /* The snow cover on the sun, while snow takes part of the production. */
+            .snow-badge {
+                position: absolute;
+                left: 50%;
+                bottom: -4px;
+                transform: translateX(-50%);
+                padding: 0 4px;
+                border: 1px solid var(--info-color, var(--primary-color));
+                border-radius: 999px;
+                background: var(--card-background-color, var(--ha-card-background, #fff));
+                color: var(--primary-text-color);
+                font-size: 0.6rem;
+                font-weight: 600;
+                line-height: 1.4;
+                white-space: nowrap;
+                pointer-events: none;
             }
         `];
     }
@@ -136,6 +154,7 @@ export class HelmanTreeItemIcon extends LitElement {
                         .power=${power}
                         ?compact=${true}
                     ></simple-card-solar>
+                    ${this._renderSnowBadge()}
                 </div>
             `;
         }
@@ -204,6 +223,13 @@ export class HelmanTreeItemIcon extends LitElement {
         }
 
         return nothing;
+    }
+
+    /** "❄67%" on the sun while the snow cover is above 0. */
+    private _renderSnowBadge(): TemplateResult | typeof nothing {
+        const entityId = this.device.snowCoverEntityId;
+        const cover = entityId ? Math.round(Number(this.hass.states[entityId]?.state)) : 0;
+        return cover > 0 ? html`<span class="snow-badge" data-snow-badge>❄${cover}%</span>` : nothing;
     }
 
     private _renderDeviceIcon(): TemplateResult {

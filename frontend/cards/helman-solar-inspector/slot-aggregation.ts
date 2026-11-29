@@ -128,7 +128,7 @@ export function aggregateWhSeries(
   slotMinutesWidth: number,
 ): InspectorPoint[] {
   if (slotMinutesWidth <= SLOT_MINUTES) return points;
-  const buckets = new Map<number, { slot: string; valueWh: number }>();
+  const buckets = new Map<number, InspectorPoint>();
   for (const point of points) {
     const minutes = slotMinutes(point.slot);
     if (minutes === null || !Number.isFinite(point.valueWh)) continue;
@@ -136,13 +136,15 @@ export function aggregateWhSeries(
     const existing = buckets.get(start);
     if (existing) {
       existing.valueWh += point.valueWh;
+      // A bucket holding a snow slot is labelled snow.
+      existing.reason ??= point.reason;
     } else {
-      buckets.set(start, { slot: minutesToSlot(start), valueWh: point.valueWh });
+      buckets.set(start, { slot: minutesToSlot(start), valueWh: point.valueWh, reason: point.reason });
     }
   }
   return [...buckets.entries()]
     .sort((a, b) => a[0] - b[0])
-    .map(([, bucket]) => ({ slot: bucket.slot, valueWh: bucket.valueWh }));
+    .map(([, { slot, valueWh, reason }]) => (reason ? { slot, valueWh, reason } : { slot, valueWh }));
 }
 
 /**

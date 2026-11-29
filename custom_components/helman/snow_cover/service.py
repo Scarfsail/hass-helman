@@ -24,6 +24,7 @@ from homeassistant.util.unit_conversion import DistanceConverter, TemperatureCon
 
 from ..config_path import get as config_value
 from ..config_read import parse_timestamp, read_float
+from ..const import SNOW_COVER_CLEAR_BUTTON_ENTITY_ID, SNOW_COVER_SET_BUTTON_ENTITY_ID
 from ..node_details.day_stats import async_day_stats, in_watts
 from ..node_details.solar import STRINGS, _positive
 from ..power_reading import power_unit_factor
@@ -219,6 +220,23 @@ class SnowCoverService:
             "episode_start": None if episode is None else episode.start.isoformat(),
             "source": None if episode is None else episode.source,
             "expected_clear": None if state.clear_at is None else state.clear_at.isoformat(),
+        }
+
+    @property
+    def payload(self) -> dict[str, Any]:
+        """The ``snowCover`` block of the solar forecast's ``biasCorrection`` (#798).
+
+        The sensor's figures, and the two buttons the solar dialog presses.
+        """
+        attributes = self.attributes
+        return {
+            "coverPct": self.overall_percent,
+            "strings": attributes["strings"],
+            "source": attributes["source"],
+            "episodeStart": attributes["episode_start"],
+            "expectedClear": attributes["expected_clear"],
+            "setButtonEntityId": SNOW_COVER_SET_BUTTON_ENTITY_ID,
+            "clearButtonEntityId": SNOW_COVER_CLEAR_BUTTON_ENTITY_ID,
         }
 
     async def _async_save(self) -> None:

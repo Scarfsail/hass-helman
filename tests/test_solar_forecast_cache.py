@@ -853,6 +853,142 @@ class CoordinatorSolarForecastCacheTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("rawPoints", result["solar"])
         coordinator.forecast._async_refresh_forecast_and_request_automation.assert_not_awaited()
 
+    async def test_get_forecast_reads_the_snow_cover_live_off_a_kept_snapshot(self) -> None:
+        coordinator_module = self._load_coordinator_module()
+        coordinator = make_coordinator()
+        coordinator._hass = FakeHass()
+        coordinator.forecast._hass = coordinator._hass
+        coordinator._active_config = {}
+        coordinator.forecast._forecast_cache_revision = 0
+        coordinator.forecast._cached_forecast = {"status": "available"}
+        coordinator.forecast._cached_solar_forecast = {
+            "status": "available",
+            "generatedAt": REFERENCE_TIME.isoformat(),
+            "points": [
+                {"timestamp": "2026-05-03T10:00:00+02:00", "value": 1250.25}
+            ],
+            "rawPoints": [
+                {"timestamp": "2026-05-03T10:00:00+02:00", "value": 1250.25}
+            ],
+            "correctedPoints": [
+                {"timestamp": "2026-05-03T10:00:00+02:00", "value": 900.5}
+            ],
+            "snowFreePoints": [
+                {"timestamp": "2026-05-03T10:00:00+02:00", "value": 1250.25}
+            ],
+            "biasCorrection": {
+                "status": "applied",
+                "effectiveVariant": "adjusted",
+                "explainability": {},
+            },
+        }
+        # A degraded rebuild kept the snapshot from before "Panels are clear"
+        # was pressed; the live state has no snow left (#798).
+        coordinator.forecast._snow_cover_provider = lambda: SimpleNamespace(
+            cover_by_slot={}, payload={"coverPct": 0.0, "episodeStart": None}
+        )
+        coordinator.forecast._storage = SimpleNamespace(config={})
+        coordinator.forecast._slot_history = None
+        coordinator.forecast._ingest_grid_export_price = Mock(
+            return_value={"status": "available", "currentPrice": 2.5}
+        )
+        coordinator._active_config = {
+            "energy_nodes": {
+                "house": {
+                    "forecast": {"total_energy_entity_id": "sensor.house_total"}
+                }
+            }
+        }
+        coordinator._has_compatible_forecast_snapshot = Mock(return_value=True)
+        coordinator.forecast._async_refresh_forecast_and_request_automation = AsyncMock()
+        coordinator.forecast._async_current_pipeline = AsyncMock(
+            return_value=SimpleNamespace(
+                original_house_forecast=coordinator.forecast._cached_forecast,
+                adjusted_house_forecast={"status": "available"},
+                battery_forecast={"status": "available", "series": []},
+            )
+        )
+
+        builder_instance = SimpleNamespace(
+            build=Mock(
+                return_value={
+                    "export": {"status": "available", "currentPrice": 2.5},
+                    "import": {"status": "available", "currentPrice": 7.0},
+                }
+            ),
+            build_export_price_snapshot=Mock(
+                return_value={"status": "available", "currentPrice": 2.5}
+            ),
+        )
+
+        def fake_solar_response(snapshot, **kwargs):
+            response = deepcopy(snapshot)
+            corrected_points = kwargs.get("corrected_points")
+            if corrected_points:
+                response["adjustedPoints"] = deepcopy(corrected_points)
+            response.pop("rawPoints", None)
+            response.pop("correctedPoints", None)
+            return response
+
+        with (
+            patch.object(
+                coordinator_module,
+                "GridPriceForecastBuilder",
+                return_value=builder_instance,
+                create=True,
+            ),
+            patch.object(
+                coordinator_module,
+                "build_solar_forecast_response",
+                side_effect=fake_solar_response,
+                create=True,
+            ),
+            patch.object(
+                coordinator_module,
+                "build_house_forecast_response",
+                return_value={"kind": "house"},
+                create=True,
+            ),
+            patch.object(
+                coordinator_module,
+                "build_battery_forecast_response",
+                return_value={"kind": "battery"},
+                create=True,
+            ),
+            patch.object(
+                coordinator_module,
+                "build_grid_flow_forecast_snapshot",
+                return_value={"canonical": "grid"},
+                create=True,
+            ),
+            patch.object(
+                coordinator_module,
+                "build_grid_flow_forecast_response",
+                return_value={"kind": "grid-flow"},
+                create=True,
+            ),
+            patch.object(
+                coordinator_module,
+                "build_grid_price_forecast_response",
+                return_value={
+                    "exportPriceUnit": None,
+                    "currentExportPrice": None,
+                    "exportPricePoints": [],
+                    "importPriceUnit": None,
+                    "currentImportPrice": None,
+                    "importPricePoints": [],
+                },
+                create=True,
+            ),
+        ):
+            result = await coordinator.get_forecast(forecast_days=7)
+
+        self.assertEqual(
+            result["solar"]["biasCorrection"]["snowCover"],
+            {"coverPct": 0.0, "episodeStart": None},
+        )
+        self.assertNotIn("snowFreePoints", result["solar"])
+
     async def test_build_canonical_solar_forecast_keeps_raw_points_and_corrected_points_separate(self) -> None:
         coordinator_module = self._load_coordinator_module()
         coordinator = make_coordinator()
@@ -873,6 +1009,7 @@ class CoordinatorSolarForecastCacheTests(unittest.IsolatedAsyncioTestCase):
             adjusted_points=adjusted_points,
             explainability=None,
             today_gauge=None,
+            snow_free_points=None,
         )
         coordinator._solar_bias_service = SimpleNamespace(
             build_adjustment_result=Mock(return_value=bias_result)
@@ -929,7 +1066,8 @@ class CoordinatorSolarForecastCacheTests(unittest.IsolatedAsyncioTestCase):
         coordinator.forecast._snow_cover_provider = lambda: SimpleNamespace(
             cover_by_slot={
                 datetime.fromisoformat(point["timestamp"]): 0.75 for point in raw_points
-            }
+            },
+            payload={"coverPct": 75.0},
         )
 
         with patch.object(
@@ -949,6 +1087,8 @@ class CoordinatorSolarForecastCacheTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(snapshot["rawPoints"], raw_points)
         self.assertEqual(snapshot["biasCorrection"]["effectiveVariant"], "raw")
+        # What snow takes away, and the cover, for the card (#798).
+        self.assertEqual(snapshot["snowFreePoints"], raw_points)
 
     async def test_canonical_snapshot_scales_todays_remaining_slots_by_the_live_day_ratio(
         self,

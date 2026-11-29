@@ -85,6 +85,7 @@ export function treeNode(overrides: Partial<TreeItemDTO> = {}): TreeItemDTO {
         todayEnergyEntityId: null,
         todayImportEntityId: null,
         todayExportEntityId: null,
+        snowCoverEntityId: null,
         ...overrides,
     };
 }
@@ -108,7 +109,7 @@ export function treePayload(overrides: Partial<TreePayload> = {}): TreePayload {
  */
 export function energyFields(device: string, gridSign: 1 | -1 = -1): Partial<TreeItemDTO> {
     switch (device) {
-        case "solar": return { maxPowerW: 5000 };
+        case "solar": return { maxPowerW: 5000, snowCoverEntityId: "sensor.helman_solar_snow_cover" };
         case "grid": return { maxPowerW: 11500, power: { entityId: "sensor.grid", sign: gridSign } };
         case "battery": return { maxPowerW: 5000, power: { entityId: "sensor.battery", sign: 1 } };
         default: return {};

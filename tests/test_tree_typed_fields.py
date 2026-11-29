@@ -23,7 +23,7 @@ from custom_components.helman.tree_builder import HelmanTreeBuilder
 TYPED_KEYS = {
     "power", "maxPowerW", "socEntityId", "minSocEntityId", "maxSocEntityId",
     "remainingEnergyEntityId", "todayEnergyEntityId", "todayImportEntityId",
-    "todayExportEntityId",
+    "todayExportEntityId", "snowCoverEntityId",
 }
 
 
@@ -126,7 +126,12 @@ class TestTypedFields(unittest.TestCase):
     def test_each_node_carries_its_resolved_fields(self):
         nodes = _nodes(_build(FULL))
         empty = dict.fromkeys(TYPED_KEYS)
-        solar = {**empty, "maxPowerW": 9000.0, "todayEnergyEntityId": "sensor.solar_today"}
+        solar = {
+            **empty,
+            "maxPowerW": 9000.0,
+            "todayEnergyEntityId": "sensor.solar_today",
+            "snowCoverEntityId": "sensor.helman_solar_snow_cover",
+        }
         house = {**empty, "todayEnergyEntityId": "sensor.house_today"}
         battery = {
             **empty,

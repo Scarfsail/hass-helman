@@ -67,6 +67,7 @@ export class TreeItem {
     public todayEnergyEntityId: string | null = null;
     public todayImportEntityId: string | null = null;
     public todayExportEntityId: string | null = null;
+    public snowCoverEntityId: string | null = null;
     // What powerValue/powerHistory carry. The power card reads live sensors and
     // leaves this at watts; the solar inspector builds items from a past slot's
     // energy and sets "energy" so the box is labelled in Wh.

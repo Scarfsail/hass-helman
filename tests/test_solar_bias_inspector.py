@@ -947,6 +947,93 @@ def test_inspector_day_routes_invalidated_actual_points_out_of_actual_series():
     )
 
 
+def test_inspector_day_labels_invalidated_points_inside_a_snow_episode():
+    service = _make_service()
+    service._metadata = models.SolarBiasMetadata(
+        trained_at="2026-04-25T03:00:00+02:00",
+        training_config_fingerprint=compute_fingerprint(_make_cfg()),
+        usable_days=12,
+        dropped_days=[],
+        factor_min=None,
+        factor_max=None,
+        factor_median=None,
+        omitted_slot_count=0,
+        last_outcome="profile_trained",
+        invalidated_slots_by_date={"2026-04-24": ["08:00", "08:15"]},
+        invalidated_slot_count=2,
+        error_reason=None,
+    )
+    # Snow lay from 07:00 to 08:15: only 08:00 is a snow slot (#798).
+    service._bias_service._snow_spans = lambda now: [
+        (
+            datetime.fromisoformat("2026-04-24T07:00:00+02:00"),
+            datetime.fromisoformat("2026-04-24T08:15:00+02:00"),
+        )
+    ]
+
+    async def fake_actuals(*args, **kwargs):
+        return {"08:00": 40.0, "08:15": 50.0, "09:00": 60.0}
+
+    old_now = service_mod.dt_util.now
+    try:
+        _seed_solar_actuals(service, fake_actuals)
+        service_mod.dt_util.now = lambda: datetime.fromisoformat("2026-04-25T10:00:00+02:00")
+        payload = asyncio.run(service.async_get_inspector_day("2026-04-24"))
+    finally:
+        service_mod.dt_util.now = old_now
+
+    assert payload["series"]["invalidated"] == [
+        {"slot": "08:00", "valueWh": 40.0, "reason": "snow"},
+        {"slot": "08:15", "valueWh": 50.0},
+    ]
+
+
+def test_inspector_day_labels_the_whole_snow_hour_on_an_hour_grain_day():
+    statistics_day_mod = importlib.import_module(
+        "custom_components.helman.solar_bias_correction.statistics_day"
+    )
+    service = _make_service()
+    # Training widened the episode from 08:30 to the whole 08:00 hour.
+    service._metadata = models.SolarBiasMetadata(
+        trained_at="2026-04-25T03:00:00+02:00",
+        training_config_fingerprint=compute_fingerprint(_make_cfg()),
+        usable_days=12,
+        dropped_days=[],
+        factor_min=None,
+        factor_max=None,
+        factor_median=None,
+        omitted_slot_count=0,
+        last_outcome="profile_trained",
+        invalidated_slots_by_date={"2026-04-24": ["08:00", "08:15", "08:30", "08:45"]},
+        invalidated_slot_count=4,
+        error_reason=None,
+    )
+    service._bias_service._snow_spans = lambda now: [
+        (
+            datetime.fromisoformat("2026-04-24T08:30:00+02:00"),
+            datetime.fromisoformat("2026-04-24T09:00:00+02:00"),
+        )
+    ]
+    service._day_reads_statistics = lambda target_date, local_now: True
+
+    async def fake_statistics_day(*args, **kwargs):
+        return statistics_day_mod.StatisticsDay(
+            solar_actuals_by_slot={"08:00": 40.0, "09:00": 60.0}
+        )
+
+    service._load_statistics_day = fake_statistics_day
+    old_now = service_mod.dt_util.now
+    try:
+        service_mod.dt_util.now = lambda: datetime.fromisoformat("2026-04-25T10:00:00+02:00")
+        payload = asyncio.run(service.async_get_inspector_day("2026-04-24"))
+    finally:
+        service_mod.dt_util.now = old_now
+
+    assert payload["series"]["invalidated"] == [
+        {"slot": "08:00", "valueWh": 40.0, "reason": "snow"},
+    ]
+
+
 def test_inspector_day_keeps_before_first_forecast_slot_actual_in_actual_series():
     service = _make_service()
     service._profile = models.SolarBiasProfile(
