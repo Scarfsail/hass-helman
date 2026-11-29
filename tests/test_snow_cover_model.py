@@ -557,7 +557,19 @@ def test_production_collapse_flags_snow_days_only():
         "2026-11-21": {},
     }
 
-    assert collapse_days(forecast, actual) == [date(2026, 11, 27), date(2026, 11, 28)]
+    assert collapse_days(forecast, actual, {"2026-11-28"}) == [
+        date(2026, 11, 27),
+        date(2026, 11, 28),
+    ]
+
+
+def test_production_collapse_compares_only_the_slots_with_an_actual():
+    hours = (10, 11, 12)
+    forecast = {"2026-11-27": _slot_map({h: 1600.0 for h in hours})}
+    # One 100 Wh reading per hour against 400 Wh forecast for its slot: 25 %.
+    actual = {"2026-11-27": {f"{h:02d}:15": 100.0 for h in hours}}
+
+    assert collapse_days(forecast, actual) == []
 
 
 def test_consecutive_days_are_one_episode():

@@ -66,6 +66,7 @@ async def async_bootstrap(
     days = collapse_days(
         {sample.date: sample.slot_forecast_wh for sample in samples},
         actuals.slot_actuals_by_date,
+        actuals.hourly_grain_dates | {sample.date for sample in samples if sample.hourly_grain},
     )
     known = [*state.log, *([state.episode] if state.episode else [])]
     for episode in episodes_from_days(days):

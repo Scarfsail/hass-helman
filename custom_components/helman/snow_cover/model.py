@@ -21,7 +21,7 @@ Strings with differently oriented panels fall back to one virtual string,
 from __future__ import annotations
 
 import statistics
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -533,20 +533,25 @@ def latest_snowy_run_start(
 def collapse_days(
     forecast_wh_by_date: Mapping[str, Mapping[str, float]],
     actual_wh_by_date: Mapping[str, Mapping[str, float]],
+    hourly_days: Collection[str] = (),
 ) -> list[date]:
     """The days production collapsed: snow, by the bootstrap's strict rule.
 
-    Both maps are ``{date: {"HH:MM": Wh}}``, at fifteen-minute or hour grain,
-    and are folded to hours. A day counts when at least 3 hours had a raw
-    forecast of 1 kWh or more and produced under 12 % of it. An hour without
-    an actual is no evidence. No temperature is needed: weather temperatures
-    are not kept long enough.
+    Both maps are ``{date: {"HH:MM": Wh}}``, at fifteen-minute grain, or at
+    hour grain on ``hourly_days`` (either side keyed ``HH:00`` with the whole
+    hour), and are folded to hours. A day counts when at least 3 hours had a
+    raw forecast of 1 kWh or more and produced under 12 % of it. Off the hour
+    grain the forecast is summed over the slots that have an actual only, so a
+    missing reading is no evidence rather than zero production. No
+    temperature is needed: weather temperatures are not kept long enough.
     """
     flagged: list[date] = []
     for day, forecast in sorted(forecast_wh_by_date.items()):
         actual = actual_wh_by_date.get(day)
         if not actual:
             continue
+        if day not in hourly_days:
+            forecast = {key: wh for key, wh in forecast.items() if key in actual}
         forecast_hours = _fold_to_hours(forecast)
         actual_hours = _fold_to_hours(actual)
         collapsed = sum(
