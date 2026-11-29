@@ -322,6 +322,48 @@ def test_prediction_runs_snowfall_and_clearing_forward():
     assert clear_at is None
 
 
+def test_prediction_accumulates_light_snowfall_below_the_clear_line():
+    """0.2 mm/h for six freezing hours: 0.05 a slot, full cover by the fifth hour."""
+    state = _state({TOTAL: 0.0}, episode=False, shares={TOTAL: 1.0})
+    start = _at("29T22:00")
+    hours = [_hour(start + timedelta(hours=h), 0.2, -3.0, "snowy") for h in range(6)]
+
+    by_slot, _ = predict(
+        state,
+        hours=hours,
+        sun_by_slot={},
+        start=start,
+        end=start + timedelta(hours=7),
+        cfg=CFG,
+    )
+
+    assert start not in by_slot
+    assert by_slot[start + timedelta(minutes=30)] == pytest.approx(0.1)
+    assert by_slot[start + timedelta(hours=6)] == pytest.approx(1.0)
+
+
+def test_light_snowfall_overnight_accumulates_across_updates():
+    """Each 15-minute update adds 0.05, below the clear line, and keeps it."""
+    state = _state({"1": 0.0, "2": 0.0}, episode=False, updated_at=_at("29T22:00"))
+    now = _at("29T22:00")
+    for _ in range(6 * 4):
+        now += timedelta(minutes=15)
+        advance(
+            state,
+            now=now,
+            weather=_hour(now - timedelta(minutes=15), 0.2, -3.0, "snowy"),
+            sun=0.0,
+            readings=[],
+            cfg=CFG,
+            window_days=90,
+        )
+
+    assert state.episode is not None
+    assert state.episode.start == _at("29T22:00")
+    assert state.cover == {"1": pytest.approx(1.0), "2": pytest.approx(1.0)}
+    assert state.log == []
+
+
 def test_prediction_names_the_expected_clear_time_and_holds_the_last_temperature():
     state = _state({TOTAL: 0.325}, shares={TOTAL: 1.0})
     start = _at("29T12:00")

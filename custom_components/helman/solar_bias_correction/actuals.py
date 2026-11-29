@@ -174,10 +174,7 @@ async def load_actuals_window(
         curtailment_entities=curtailment_entities,
         hourly_grain_dates=hourly_grain_dates,
         tail=tail,
-    )
-    invalidated_slots_by_date = _union_invalidations(
-        invalidated_slots_by_date,
-        snow_invalidations(snow_spans, slot_actuals_by_date),
+        snow=snow_invalidations(snow_spans, slot_actuals_by_date),
     )
     return SolarActualsWindow(
         slot_actuals_by_date=slot_actuals_by_date,
@@ -377,6 +374,7 @@ async def _load_invalidated_slots_for_window(
     curtailment_entities: tuple[str, str] | None,
     hourly_grain_dates: set[str],
     tail: _StatisticsTail,
+    snow: dict[str, set[str]],
 ) -> dict[str, set[str]]:
     # Both layers test actuals against the same archived forecast the trainer
     # is fitted to, so the window is gathered once and shared.
@@ -385,6 +383,7 @@ async def _load_invalidated_slots_for_window(
         cfg,
         slot_actuals_by_date,
         curtailment_entities=curtailment_entities,
+        for_grain=bool(snow),
     )
 
     # A day is judged at hour grain when *either* side of the ratio is hourly.
@@ -436,7 +435,7 @@ async def _load_invalidated_slots_for_window(
         hourly_days=hourly_days,
     )
     return _expand_hourly_invalidations(
-        _union_invalidations(curtailment, data_glitch),
+        _union_invalidations(curtailment, data_glitch, snow),
         hourly_days,
     )
 
@@ -536,8 +535,9 @@ def snow_invalidations(
     """Every fifteen-minute slot a snow episode overlaps, keyed by local date.
 
     Only ``dates``, the training window's days, are kept. The slots are on
-    the fifteen-minute grid whatever a day's grain, like every invalidation
-    once :func:`_expand_hourly_invalidations` has run.
+    the fifteen-minute grid; an hour-grain day still goes through
+    :func:`_expand_hourly_invalidations` with the other layers, so an episode
+    starting inside an hour drops the whole hour its one ratio covers.
     """
     wanted = set(dates)
     invalidated: dict[str, set[str]] = {}
@@ -598,11 +598,14 @@ async def _load_recorded_forecast_window(
     slot_actuals_by_date: dict[str, dict[str, float]],
     *,
     curtailment_entities: tuple[str, str] | None,
+    for_grain: bool = False,
 ) -> ForecastSlotWindow:
     """Per-slot forecast for each day in the window, at the slot's own horizon.
 
     Read only when a rule actually needs it: curtailment's underdelivery test
-    and the data-glitch zero-with-neighbour rule. One recorder read spans the
+    and the data-glitch zero-with-neighbour rule -- or, with ``for_grain``, for
+    the days it is hourly on alone, which the snow layer is expanded to. One
+    recorder read spans the
     whole window rather than one per day.
 
     Spliced exactly as the trainer's own copy is, and for the same reason: the
@@ -621,6 +624,7 @@ async def _load_recorded_forecast_window(
     needed = (
         curtailment_entities is not None
         or cfg.slot_invalidation_data_glitch_min_neighbour_forecast_wh > 0
+        or for_grain
     )
     if not needed:
         return ForecastSlotWindow(slots_by_date={})

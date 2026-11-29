@@ -25,7 +25,7 @@ Snow on the panels cuts production far below any forecast, and a forecast ratio 
 
 - **Snowfall arms it.** The weather entity's hourly precipitation counts as snow when it reports *snowy* or *snowy-rainy*, or the temperature is at or below the snow temperature (+1 °C). 1 mm of water covers the panels fully.
 - **Production measures it.** While snow lies, each string's production is compared with its share of the corrected forecast in every slot expecting at least 300 W. A string that is clear is the reference for a covered one, because a cloud dims both strings alike and snow does not. Production never arms the snow cover on its own: clouds, dim days and summer clipping look the same.
-- **Temperature and sun clear it.** The cover melts with every degree above freezing and with sun, and the episode ends once every string has stayed below 10 % for two observed hours, or overnight once the model alone takes it there.
+- **Temperature and sun clear it.** The cover melts with every degree above freezing and with sun, and the episode ends once every string has stayed below 10 % for two observed hours, or overnight once the model alone takes it there. Nothing clears while snow is still falling, so light snow builds up to full cover.
 
 The corrected forecast of the current slot, the rest of today and the coming days is scaled by the predicted cover, including forecast snowfall. Snow is applied **before** the live day ratio: the live ratio then measures today against the snow-aware forecast and corrects only the weather error that is left, so a snow day is not cut twice. Snow cover works without a trained profile, and the raw forecast stays as the provider published it.
 

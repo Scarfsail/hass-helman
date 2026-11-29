@@ -215,6 +215,49 @@ class SolarBiasActualsTests(unittest.IsolatedAsyncioTestCase):
         load_state_samples.assert_not_awaited()
         compute_invalidated.assert_not_called()
 
+    async def test_a_snow_episode_inside_an_hour_grain_hour_drops_the_whole_hour(self) -> None:
+        """#796: the hour's one ratio covers its four slots, so all four go."""
+        hass = SimpleNamespace(
+            config=SimpleNamespace(time_zone="UTC"),
+        )
+        cfg = SimpleNamespace(
+            battery_soc_entity_id=None,
+            grid_power_entity_id=None,
+            grid_power_inverted=False,
+            solar_max_power_w=None,
+            total_energy_entity_id="sensor.solax_total_solar_energy",
+            slot_invalidation_max_battery_soc_percent=None,
+            slot_invalidation_curtailment_max_export_w=50.0,
+            slot_invalidation_curtailment_max_actual_forecast_ratio=0.8,
+            slot_invalidation_data_glitch_max_slot_wh=None,
+            slot_invalidation_data_glitch_min_neighbour_forecast_wh=0.0,
+            slot_invalidation_data_glitch_backfill_max_minutes=120,
+        )
+
+        slots = {f"{h:02d}:{m:02d}": 150.0 for h in (9, 10, 11) for m in (0, 15, 30, 45)}
+        with patch.object(
+            actuals,
+            "load_spliced_forecast_slots_for_window",
+            new=_FakeForecastWindow(dict(slots), hourly={"2026-04-16"}),
+        ), patch.object(actuals, "datetime", _FixedDateTime), patch.object(
+            actuals,
+            "_read_slot_actuals_for_dates",
+            new=_FakeRawDayReads(dict(slots)),
+        ):
+            window = await actuals.load_actuals_window(
+                hass,
+                cfg,
+                days=1,
+                snow_spans=[
+                    (datetime(2026, 4, 16, 10, 15, tzinfo=TZ), datetime(2026, 4, 16, 10, 45, tzinfo=TZ))
+                ],
+            )
+
+        self.assertEqual(
+            window.invalidated_slots_by_date,
+            {"2026-04-16": {"10:00", "10:15", "10:30", "10:45"}},
+        )
+
     async def test_raw_days_are_asked_for_in_one_read_rather_than_one_each(self) -> None:
         """Every raw-state day of the window goes into a single batched read (#241)."""
         hass = SimpleNamespace(

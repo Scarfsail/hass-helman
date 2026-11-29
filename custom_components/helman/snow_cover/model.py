@@ -392,15 +392,18 @@ def advance(
                 continue
             state.cover = observed
             observed_slots += 1
-            if all(value < CLEAR_COVER for value in state.cover.values()):
-                state.clear_hours += 1 / SLOTS_PER_HOUR
-            else:
+            if not all(value < CLEAR_COVER for value in state.cover.values()):
                 state.clear_hours = 0.0
+            elif snow == 0:
+                state.clear_hours += 1 / SLOTS_PER_HOUR
         all_clear = all(value < CLEAR_COVER for value in state.cover.values())
         # The model alone clears only overnight: by day an update that read
         # nothing (a refresh inside the slot, a dim slot) waits for the panels.
-        if state.clear_hours >= CLEAR_OBSERVED_HOURS or (
-            observed_slots == 0 and all_clear and sun == 0
+        # While snow falls nothing clears: light snow builds the cover up in
+        # steps each below the clear line.
+        if snow == 0 and (
+            state.clear_hours >= CLEAR_OBSERVED_HOURS
+            or (observed_slots == 0 and all_clear and sun == 0)
         ):
             close_episode(state, now)
 
@@ -434,7 +437,7 @@ def predict(
 
     Snowfall and clearing run forward over the hourly weather forecast, forecast
     snowfall included. Once the overall cover drops below 10 % the strings are
-    taken as clear, as the clear rule would. Returns the slots with cover and
+    taken as clear, as the clear rule would, unless snow is falling. Returns the slots with cover and
     the first clear slot while an episode is open (the expected clear time).
     """
     cover = dict(state.cover)
@@ -443,15 +446,17 @@ def predict(
     slot = floor_to_slot(start)
     hours_per_slot = SLOT.total_seconds() / 3600
     while slot < end:
+        weather = hour_at(hours, slot)
+        snow = snowfall_mm(weather, hours_per_slot, cfg)
         overall = overall_cover(cover, state.shares)
-        if overall < CLEAR_COVER:
+        if overall >= CLEAR_COVER:
+            by_slot[slot] = overall
+        elif snow == 0:
+            # While snow falls the strings are not cleared: light snow builds
+            # the cover up in steps each below the clear line.
             if clear_at is None and state.episode is not None:
                 clear_at = slot
             cover = {key: 0.0 for key in cover}
-        else:
-            by_slot[slot] = overall
-        weather = hour_at(hours, slot)
-        snow = snowfall_mm(weather, hours_per_slot, cfg)
         cover = {
             key: step_cover(
                 value,
