@@ -155,6 +155,19 @@ def test_production_before_a_manual_press_does_not_undo_it():
     assert service.state.cover[TOTAL] == pytest.approx(0.91, abs=0.01)
 
 
+def test_snowfall_from_before_a_clear_press_does_not_undo_it():
+    start = _at("26T06:00")
+    raw = _points(start, [0.0] * 48)
+    service = _service(_snowy_hours(start, 6))
+    _update(service, start, raw)
+
+    asyncio.run(service.async_clear(start + timedelta(minutes=10)))
+    _update(service, start + timedelta(minutes=10), raw)
+
+    assert service.state.cover == {TOTAL: 0.0}
+    assert service.state.episode is None
+
+
 def test_todays_elapsed_slots_keep_the_cover_they_ran_under():
     start = _at("27T10:00")
     raw = _points(start, [500.0] * 8)

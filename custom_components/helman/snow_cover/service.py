@@ -202,6 +202,8 @@ class SnowCoverService:
     async def async_clear(self, now: datetime) -> None:
         """Panels are clear: the automatic clear, which logs the episode."""
         close_episode(self._state, now)
+        # Only snowfall after the press may accumulate again.
+        self._state.updated_at = now
         await self._async_save()
 
     @property
