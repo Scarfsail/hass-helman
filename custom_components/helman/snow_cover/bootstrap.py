@@ -70,7 +70,11 @@ async def async_bootstrap(
     )
     known = [*state.log, *([state.episode] if state.episode else [])]
     for episode in episodes_from_days(days):
-        if not any(_overlaps(episode, other, now) for other in known):
+        for other in known:
+            if _overlaps(episode, other, now):
+                # Keep the part before the known episode; nothing left if it starts inside.
+                episode.end = other.start if episode.start < other.start else episode.start
+        if episode.end > episode.start:
             state.log.append(episode)
     state.log.sort(key=lambda episode: episode.start)
 

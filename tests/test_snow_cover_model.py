@@ -638,6 +638,43 @@ def test_bootstrap_opens_the_live_episode_and_logs_past_collapses(monkeypatch):
     ]
 
 
+def test_bootstrap_clips_a_past_episode_that_overlaps_the_live_one(monkeypatch):
+    async def read_states(hass, ids, start, end):
+        return {"weather.home": [type("S", (), {"last_changed": _at("26T06:42"), "state": "snowy"})()]}
+
+    DAYS = ("2026-11-24", "2026-11-25", "2026-11-26")
+    samples = [
+        models.TrainerSample(date=day, forecast_wh=0.0, slot_forecast_wh=_slot_map(_WINTER_FORECAST))
+        for day in DAYS
+    ]
+    collapsed = _slot_map({h: v * 0.09 for h, v in _WINTER_FORECAST.items()})
+
+    async def trainer_samples(hass, cfg, now):
+        return samples
+
+    async def actuals_window(hass, cfg, days):
+        return models.SolarActualsWindow(slot_actuals_by_date={day: collapsed for day in DAYS})
+
+    monkeypatch.setattr(bootstrap_mod, "read_states", read_states)
+    monkeypatch.setattr(bootstrap_mod, "load_trainer_samples", trainer_samples)
+    monkeypatch.setattr(bootstrap_mod, "load_actuals_window", actuals_window)
+    state = SnowCoverState(cover={"1": 0.0, "2": 0.0}, shares=dict(SHARES))
+    bias_cfg = models.BiasConfig(
+        enabled=True,
+        min_history_days=10,
+        training_time="03:00",
+        clamp_min=0.0,
+        clamp_max=3.0,
+        daily_energy_entity_ids=[],
+        total_energy_entity_id="sensor.solar_total",
+    )
+
+    asyncio.run(bootstrap_mod.async_bootstrap(None, state, CFG, bias_cfg, _at("29T09:00")))
+
+    assert state.episode == SnowEpisode(start=_at("26T06:42"), source="bootstrap")
+    assert state.log == [SnowEpisode(start=_at("24T00:00"), source="bootstrap", end=_at("26T06:42"))]
+
+
 # -- the 27-29 Nov replay (synthetic data) ---------------------------------
 
 _RATED_W = 10_000.0
