@@ -10,7 +10,7 @@ Helman publishes its live figures and forecasts as entities, so you can use them
 | `sensor.helman_house_consumption_power_l1` … `_l3` | House consumption per phase |
 | `sensor.helman_house_supply_power` | Total power supplied (solar, battery, grid) |
 | `sensor.helman_consumer_total_power` | Total power consumed (house, battery charging, export) |
-| `sensor.helman_solar_source_ratio`, `_battery_`, `_grid_` | Share of the supply from each source, % |
+| `sensor.helman_solar_source_ratio`, `_battery_`, `_grid_` | Share of the house's supply from each source, %; while the battery charges, solar is counted into the battery first |
 | `sensor.helman_battery_time_to_full`, `…_to_empty` | Minutes at the recent rate; attributes `target_time`, `target_soc` |
 | `sensor.helman_unmeasured_power_<device>` | A device's untracked consumption (its meter minus its children) |
 | `sensor.helman_share_power_<device>`, `sensor.helman_share_energy_<device>` | The estimated share of a device without its own meter |

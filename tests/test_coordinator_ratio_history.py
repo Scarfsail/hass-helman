@@ -28,8 +28,10 @@ from types import SimpleNamespace
 HOUSE = "sensor.house_power"
 SOLAR = "sensor.solar_power"
 GRID = "sensor.grid_power"
+BATTERY = "sensor.battery_power"
 SOLAR_RATIO = "sensor.helman_solar_source_ratio"
 GRID_RATIO = "sensor.helman_grid_source_ratio"
+BATTERY_RATIO = "sensor.helman_battery_source_ratio"
 
 # The device tree exactly as get_device_tree would return it: source nodes carry
 # their ratioSensorId, which is what _init_buffers derives the ratio buffers from.
@@ -39,6 +41,23 @@ TREE = {
          "valueType": "positive", "ratioSensorId": SOLAR_RATIO, "children": []},
         {"id": GRID, "powerSensorId": GRID, "sourceType": "grid",
          "valueType": "default", "ratioSensorId": GRID_RATIO, "children": []},
+    ],
+    "consumers": [
+        {"id": "house", "powerSensorId": HOUSE, "valueType": "default", "children": []},
+    ],
+}
+
+# The tree as the builder makes it with a battery, in Helman's convention:
+# positive grid is export, positive battery is charging, so both source nodes
+# read the negative side as supply.
+TREE_WITH_BATTERY = {
+    "sources": [
+        {"id": SOLAR, "powerSensorId": SOLAR, "sourceType": "solar",
+         "valueType": "default", "ratioSensorId": SOLAR_RATIO, "children": []},
+        {"id": BATTERY, "powerSensorId": BATTERY, "sourceType": "battery",
+         "valueType": "negative", "ratioSensorId": BATTERY_RATIO, "children": []},
+        {"id": GRID, "powerSensorId": GRID, "sourceType": "grid",
+         "valueType": "negative", "ratioSensorId": GRID_RATIO, "children": []},
     ],
     "consumers": [
         {"id": "house", "powerSensorId": HOUSE, "valueType": "default", "children": []},
@@ -104,6 +123,23 @@ class RatioHistoryTests(unittest.TestCase):
 
         self.assertEqual(sent[0][SOLAR_RATIO], 100.0)
         self.assertEqual(sent[0][GRID_RATIO], 0.0)
+
+    def _ratios_for(self, states: dict[str, str]) -> dict[str, float]:
+        c = _make_tracker(states)
+        c._init_buffers(TREE_WITH_BATTERY, TreeIndex.from_tree(TREE_WITH_BATTERY))
+        sent = capture_signal(c._hass, SIGNAL_LIVE_TICK)
+        c._tick(datetime(2026, 7, 11, 12, 0, 0))
+        return {eid: sent[0][eid] for eid in (SOLAR_RATIO, BATTERY_RATIO, GRID_RATIO)}
+
+    def test_solar_charging_the_battery_leaves_the_house_to_the_grid(self):
+        # Stop discharging with a little sun: solar 146 W charges the battery,
+        # the grid imports the house's 657 W.
+        ratios = self._ratios_for({HOUSE: "657", SOLAR: "146", BATTERY: "146", GRID: "-657"})
+        self.assertEqual(ratios, {SOLAR_RATIO: 0.0, BATTERY_RATIO: 0.0, GRID_RATIO: 100.0})
+
+    def test_self_consumption_is_all_solar(self):
+        ratios = self._ratios_for({HOUSE: "1000", SOLAR: "1000", BATTERY: "0", GRID: "0"})
+        self.assertEqual(ratios, {SOLAR_RATIO: 100.0, BATTERY_RATIO: 0.0, GRID_RATIO: 0.0})
 
     def test_ratio_sensors_are_marked_virtual(self):
         c = _make_tracker({HOUSE: "1000", SOLAR: "1000", GRID: "0"})

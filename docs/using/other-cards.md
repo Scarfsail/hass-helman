@@ -6,6 +6,8 @@
 
 ![Simple card](../assets/images/simple-card.png){ .shot .shot--narrow }
 
+While the battery charges, solar charges the battery first, then covers the house, and the grid supplies the rest, which is what a hybrid inverter does: its panels charge the battery before anything reaches the house.
+
 ## Device card
 
 `custom:helman-device-card` is a tile for one device or one energy node, with fields you choose, for example connection, mode, power and today's energy for an EV charger. It can hide fields while the device is idle. Tapping it opens the [node detail](node-details.md).
