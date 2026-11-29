@@ -484,7 +484,8 @@ def baseline_shares(
     making at least 400 W together. The same hours give a median per hour of
     the day; any of them more than 0.05 from the all-day share means the
     strings face different ways, and the model runs on the total. Fewer than
-    two strings, or no usable hour, run on the total too.
+    two strings, or no usable hour, run on the total too. A string that
+    reports no power is dropped first, so one left runs on the total.
     """
     keys = sorted(hourly_w)
     if len(keys) < 2:
@@ -510,6 +511,9 @@ def baseline_shares(
         for key, values in per_key.items():
             if abs(statistics.median(values) - shares[key]) > ORIENTATION_TOLERANCE:
                 return {TOTAL: 1.0}
+    shares = {key: share for key, share in shares.items() if share > 0.0}
+    if len(shares) < 2:
+        return {TOTAL: 1.0}
     total_share = sum(shares.values())
     return {key: share / total_share for key, share in shares.items()}
 

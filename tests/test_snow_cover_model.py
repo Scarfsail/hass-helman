@@ -448,6 +448,22 @@ def test_a_constant_share_stays_per_string():
     assert sum(shares.values()) == pytest.approx(1.0)
 
 
+def test_a_string_that_reports_zero_power_is_dropped():
+    hours = _hours()
+
+    assert baseline_shares(
+        {"1": {hour: 800.0 for hour in hours}, "2": {hour: 0.0 for hour in hours}}, []
+    ) == {TOTAL: 1.0}
+    assert baseline_shares(
+        {
+            "1": {hour: 400.0 for hour in hours},
+            "2": {hour: 600.0 for hour in hours},
+            "3": {hour: 0.0 for hour in hours},
+        },
+        [],
+    ) == pytest.approx({"1": 0.4, "2": 0.6})
+
+
 def test_a_morning_afternoon_shifted_share_falls_back_to_the_total():
     hours = _hours()
 
