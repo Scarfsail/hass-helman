@@ -21,6 +21,7 @@ from .battery_state import (
 )
 from .config_path import get as config_value
 from .config_read import read_mapping
+from .energy_split import split_supply
 from .const import (
     BATTERY_TIME_TO_EMPTY_ENTITY_ID,
     BATTERY_TIME_TO_FULL_ENTITY_ID,
@@ -52,6 +53,17 @@ _UNMEASURED_SMOOTHING_WINDOW_S = 15.0
 # The most ticks one share-energy step may span, so a stalled loop adds no
 # catch-up energy.
 _ENERGY_MAX_STEP_TICKS = 3
+
+
+def _supply_watts(raw: float, value_type: str) -> float:
+    """A source sensor's raw reading, signed so that positive supplies.
+
+    A ``negative`` source node supplies on the sensor's negative side (the
+    grid importing, the battery discharging), so its reading is flipped; the
+    others supply on the positive side. Unlike :func:`watts_for_value_type`
+    this keeps the other sign, which is the battery charging or the export.
+    """
+    return -raw if value_type == "negative" else raw
 
 
 class LivePowerTracker:
@@ -92,6 +104,7 @@ class LivePowerTracker:
         self._power_sensor_ids: list[str] = []
         self._source_sensor_ids: list[str] = []
         self._source_value_types: dict[str, str] = {}
+        self._source_types: dict[str, str] = {}
         # In-memory rolling buffers (oldest first)
         self._power_history: dict[str, deque[float]] = {}
         # Map: source_power_sensor_id → ratio_sensor_entity_id (derived from the tree in
@@ -155,6 +168,7 @@ class LivePowerTracker:
         self._power_sensor_ids = list(index.power_sensor_ids)
         self._source_sensor_ids = list(index.source_sensor_ids)
         self._source_value_types = dict(index.source_value_types)
+        self._source_types = dict(index.source_types)
         self._virtual_sensor_ids = set(index.virtual_sensor_ids)
         self._virtual_sensor_ids.add(CONSUMPTION_TOTAL_ENTITY_ID)
         self._virtual_sensor_ids.add(PRODUCTION_TOTAL_ENTITY_ID)
@@ -299,21 +313,35 @@ class LivePowerTracker:
             self._power_history[PRODUCTION_TOTAL_ENTITY_ID].append(production)
         values[PRODUCTION_TOTAL_ENTITY_ID] = production
 
-        # Step 3: Compute global source ratios, record their history, and send ratio values.
+        # Step 3: Compute the house's supply mix, record its history, and send ratio values.
         # Driven by the tree-derived ratio entity IDs so ratio history is recorded from the
         # first tick, even before the sensor platform has added the ratio sensor entities.
         if self._source_ratio_entity_ids:
-            normalized = {
-                src: max(0.0, watts_for_value_type(
-                    self._power_history[src][-1] if self._power_history.get(src) else 0.0,
-                    self._source_value_types.get(src, "default"),
-                ))
-                for src in self._source_sensor_ids
-                if src in self._power_history
+            # Each source's power, positive while it supplies, summed by type.
+            supply = {"solar": 0.0, "battery": 0.0, "grid": 0.0}
+            for src in self._source_sensor_ids:
+                source_type = self._source_types.get(src)
+                if source_type in supply and self._power_history.get(src):
+                    supply[source_type] += _supply_watts(
+                        self._power_history[src][-1],
+                        self._source_value_types.get(src, "default"),
+                    )
+            split = split_supply(
+                grid_import=max(0.0, supply["grid"]),
+                grid_export=max(0.0, -supply["grid"]),
+                solar=max(0.0, supply["solar"]),
+                battery_charge=max(0.0, -supply["battery"]),
+                battery_discharge=max(0.0, supply["battery"]),
+            )
+            to_house = {
+                "solar": split.solar_to_house,
+                "battery": split.battery_to_house,
+                "grid": split.grid_to_house,
             }
-            total_source = sum(normalized.values())
+            total_to_house = sum(to_house.values())
             for src_eid, ratio_entity_id in self._source_ratio_entity_ids.items():
-                ratio_pct = (normalized.get(src_eid, 0.0) / total_source * 100.0) if total_source > 0 else 0.0
+                house_watts = to_house.get(self._source_types.get(src_eid), 0.0)
+                ratio_pct = house_watts / total_to_house * 100.0 if total_to_house > 0 else 0.0
                 if ratio_entity_id in self._power_history:
                     self._power_history[ratio_entity_id].append(ratio_pct)
                 values[ratio_entity_id] = ratio_pct

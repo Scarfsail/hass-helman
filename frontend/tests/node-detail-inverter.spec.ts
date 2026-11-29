@@ -293,14 +293,14 @@ test("inverter Overview: the power headline with its load, the gauges into and o
 });
 
 test("inverter gauges: into it from solar, the battery and the grid's charge; out of it to the house, the battery and the grid", async ({ page }) => {
-    // Solar covers the house and charges the battery with the rest; the grid charges what solar does not cover.
+    // Solar charges the battery first and covers the house with the rest; the grid carries what solar does not cover.
     await mount(page, { solar: "2000", house: "1500", battery: "1000", grid: "500" });
     await page.locator(".inverter-cell").click();
     expect(await pills(page, "into")).toEqual([
-        ["mdi:white-balance-sunny", "2.0 kW 80 %"], ["mdi:battery", "0 W"], ["mdi:transmission-tower", "500 W 20 %"],
+        ["mdi:white-balance-sunny", "2.0 kW 100 %"], ["mdi:battery", "0 W"], ["mdi:transmission-tower", "0 W"],
     ]);
     expect(await pills(page, "out")).toEqual([
-        ["mdi:home", "1.5 kW 60 %"], ["mdi:battery", "1.0 kW 40 %"], ["mdi:transmission-tower", "0 W"],
+        ["mdi:home", "1.0 kW 50 %"], ["mdi:battery", "1.0 kW 50 %"], ["mdi:transmission-tower", "0 W"],
     ]);
 });
 

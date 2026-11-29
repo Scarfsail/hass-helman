@@ -101,6 +101,7 @@ class TreeIndex:
     source_sensor_ids: tuple[str, ...]
     source_ratio_entity_ids: Mapping[str, str]
     source_value_types: Mapping[str, str]
+    source_types: Mapping[str, str]
     virtual_sensor_ids: frozenset[str]
     unmeasured_entity_id_map: Mapping[str, str]
 
@@ -150,6 +151,10 @@ class TreeIndex:
             source_value_types=MappingProxyType({
                 node["powerSensorId"]: node.get("valueType", "default")
                 for node in sources if node.get("powerSensorId")
+            }),
+            source_types=MappingProxyType({
+                node["powerSensorId"]: node["sourceType"]
+                for node in sources if node.get("powerSensorId") and node.get("sourceType")
             }),
             virtual_sensor_ids=frozenset(virtual),
             unmeasured_entity_id_map=MappingProxyType(unmeasured),

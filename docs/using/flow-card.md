@@ -12,7 +12,7 @@
 - **Top row: sources.** Solar, battery and grid as they *supply* power. A source that is not supplying is dimmed. The battery tile shows the SoC it may discharge to and, while discharging, the time left. The solar tile shows today's production (⚡) and the forecast still to come today (✨).
 - **Middle bar: distribution.** The total power flowing, with the inverter's current mode in the middle (*Normal* in the picture).
 - **Second row: consumers.** House, battery and grid as they *take* power: the house consuming, the battery charging (with its target and time to full), the grid receiving export. The percentages split the total between them.
-- **The house tree.** Every device in the house, largest first. A row with ▸ has children, so tap it to open them. Each row's background bars are its power over the last few minutes, coloured by the source that fed the house at the time.
+- **The house tree.** Every device in the house, largest first. A row with ▸ has children, so tap it to open them. Each row's background bars are its power over the last few minutes, coloured by the house's supply mix at the time: the share of the house that solar, the battery and the grid fed. While the battery charges, solar counts into the battery first.
 - **👻 Untracked consumption.** The part of a meter's reading its children do not explain. In the house, it is everything not on a sub-meter.
 - **Badges.** A calendar icon marks a device Helman schedules. Group badges (🔋, ⏻😴…) show which [groups](../devices/groupings.md) a device belongs to.
 

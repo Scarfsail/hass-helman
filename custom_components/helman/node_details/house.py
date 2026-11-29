@@ -72,8 +72,9 @@ _PHASE_POWER_SENSORS = {
     "phase_power_total": ("house_consumption_power", HOUSE_CONSUMPTION_ENTITY_ID),
 }
 
-#: Helman's live source-ratio sensors: each source's share of the power
-#: supplied now, the mix the card colours its consumers with.
+#: Helman's live source-ratio sensors: each source's share of the house's supply
+#: (while the battery charges, solar is counted into the battery first), the
+#: mix the card colours its consumers with.
 _RATIO_SENSORS = {
     f"{source}_ratio": (f"{source}_source_ratio", f"sensor.helman_{source}_source_ratio")
     for source in ("solar", "battery", "grid")

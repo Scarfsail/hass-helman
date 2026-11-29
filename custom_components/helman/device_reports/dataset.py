@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone, tzinfo
 from typing import Any
 
+from ..energy_split import split_supply
 from ..span_history_model import RATE_RECORDED, RATE_TARIFF, SpanHistory, period_hours
 
 HOUSE_NODE_ID = "house"
@@ -478,15 +479,16 @@ def _hourly_mix(
             mix[hour] = _UNATTRIBUTED_HOUR
             continue
 
-        solar_to_grid = min(S, E)
-        battery_to_grid = min(D, E - solar_to_grid)
-        solar_to_battery = min(S - solar_to_grid, C)
-        grid_to_battery = min(I, C - solar_to_battery)
-        grid_to_house = I - grid_to_battery
-        battery_to_house = D - battery_to_grid
+        split = split_supply(
+            grid_import=I, grid_export=E, solar=S, battery_charge=C, battery_discharge=D
+        )
+        solar_to_grid = split.solar_to_grid
+        solar_to_battery = split.solar_to_battery
+        grid_to_battery = split.grid_to_battery
+        grid_to_house = split.grid_to_house
+        battery_to_house = split.battery_to_house
         solar_to_house = min(
-            max(H - grid_to_house - battery_to_house, 0.0),
-            S - solar_to_grid - solar_to_battery,
+            max(H - grid_to_house - battery_to_house, 0.0), split.solar_to_house
         )
 
         supplied = grid_to_house + battery_to_house + solar_to_house

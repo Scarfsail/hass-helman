@@ -65,10 +65,11 @@ export function gridMix(flows: LiveFlows | null | undefined, gridPower: number |
  * How the live power splits between the nodes, as the card draws it.
  *
  * Solar export is inferred from the balance, so it does not depend on the
- * grid sensor's sign convention. Solar covers the house first and charges the
- * battery with what is left; a discharging battery covers the rest of the
- * house and exports any excess; the grid supplies what the house still lacks
- * and the battery charge solar did not cover. A flow at or below
+ * grid sensor's sign convention. Solar charges the battery first, as a hybrid
+ * inverter's panels do before anything reaches the house side, and covers the
+ * house with what is left; a discharging battery covers the rest of the house
+ * and exports any excess; the grid supplies what the house still lacks and the
+ * battery charge solar did not cover. A flow at or below
  * {@link IDLE_W} counts as none, as the card draws it; without `threshold`
  * every flow is kept, so a detail's gauge adds up to its node's power. The
  * grid power is the card's either way.
@@ -82,9 +83,11 @@ export function liveFlows(inputs: LiveFlowInputs, { threshold = true }: { thresh
 
     const solarSurplus = Math.max(0, solarPower - housePower - Math.max(0, batteryPower));
     const solarToGrid = solarSurplus > idle ? solarSurplus : 0;
-    const solarToHouse = solarActive ? Math.max(0, Math.min(solarPower - solarToGrid, housePower)) : 0;
     const solarToBattery = solarActive && charging
-        ? Math.min(Math.max(0, solarPower - solarToHouse - solarToGrid), Math.max(0, batteryPower))
+        ? Math.min(Math.max(0, solarPower - solarToGrid), batteryPower)
+        : 0;
+    const solarToHouse = solarActive
+        ? Math.max(0, Math.min(solarPower - solarToGrid - solarToBattery, housePower))
         : 0;
 
     const houseAfterSolar = Math.max(0, housePower - solarToHouse);

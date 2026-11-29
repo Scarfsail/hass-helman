@@ -13,8 +13,8 @@ import { flowRatio, flowSurges, flowThickness } from "../cards/shared/flow-style
  *
  * The simple card draws it and every node detail's Now flow reads it, so it
  * is one pure function both take. The first half pins the function to the
- * arithmetic the card has always drawn: one idle threshold, solar to the house
- * before the battery, a discharging battery to the house before the grid, and
+ * arithmetic the card draws: one idle threshold, solar to the battery before
+ * the house, a discharging battery to the house before the grid, and
  * export inferred from the balance when the grid meter reads ≈ 0. The second
  * half mounts the card and pins what it draws from it, so lifting the split
  * out changed nothing on screen.
@@ -33,7 +33,7 @@ test("power units follow magnitude across the signed kW threshold", () => {
 });
 
 test.describe("the live split", () => {
-    test("solar covers the house first, then the battery, and exports the rest", () => {
+    test("solar charges the battery first, then covers the house, and exports the rest", () => {
         expect(flows(6500, 900, 3200, -2400)).toEqual({
             solarToHouse: 900,
             solarToBattery: 3200,
@@ -46,16 +46,24 @@ test.describe("the live split", () => {
         });
     });
 
-    test("solar short of the house leaves nothing for the battery, which the grid charges", () => {
+    test("solar charges the battery first and the grid covers the house", () => {
         expect(flows(600, 1000, 2000, 2400)).toEqual({
-            solarToHouse: 600,
-            solarToBattery: 0,
+            solarToHouse: 0,
+            solarToBattery: 600,
             solarToGrid: 0,
             batteryToHouse: 0,
             batteryToGrid: 0,
-            gridToHouse: 400,
-            gridToBattery: 2000,
+            gridToHouse: 1000,
+            gridToBattery: 1400,
             gridPower: 2400,
+        });
+        // Stop discharging with a little sun: the panels charge the battery,
+        // so the inverter gives the house nothing and the grid carries it.
+        expect(flows(146, 657, 146, 657)).toMatchObject({
+            solarToBattery: 146,
+            solarToHouse: 0,
+            gridToHouse: 657,
+            gridToBattery: 0,
         });
     });
 
@@ -212,15 +220,18 @@ test.describe("the card draws the split as before", () => {
         expect(gridPower).toBe(-1500);
     });
 
-    test("the grid charges the battery while solar is short of the house", async ({ page }) => {
+    test("solar short of the charge goes into the battery and the grid covers the house", async ({ page }) => {
         await mountCard(page, { solar: 600, house: 1000, battery: 2000, grid: 2400 });
         const drawn = await lines(page);
-        // Solar → house, grid → battery down the right, grid → house across.
-        expect(drawn.map((line) => line.stroke)).toEqual([SOLAR, GRID, GRID]);
-        expect(drawn[1]).toMatchObject({ x1: "50%", y1: "0%", y2: "100%" });
-        expect(drawn[1].width).toBeCloseTo(stroke(2000));
-        expect(drawn[2]).toMatchObject({ x1: "138", y1: "48", x2: "62", y2: "120" });
-        expect(drawn[2].width).toBeCloseTo(stroke(400));
+        // Grid → battery down the right, solar → battery and grid → house across.
+        const lineFor = (stroke: string, x1: string) => drawn.find((line) => line.stroke === stroke && line.x1 === x1)!;
+        expect(drawn).toHaveLength(3);
+        expect(lineFor(GRID, "50%")).toMatchObject({ y1: "0%", y2: "100%" });
+        expect(lineFor(GRID, "50%").width).toBeCloseTo(stroke(1400));
+        expect(lineFor(GRID, "138")).toMatchObject({ y1: "48", x2: "62", y2: "120" });
+        expect(lineFor(GRID, "138").width).toBeCloseTo(stroke(1000));
+        expect(lineFor(SOLAR, "62")).toMatchObject({ y1: "48", x2: "138", y2: "120" });
+        expect(lineFor(SOLAR, "62").width).toBeCloseTo(stroke(600));
     });
 
     test("solar over the idle threshold draws no path to a house taking none of it", async ({ page }) => {
