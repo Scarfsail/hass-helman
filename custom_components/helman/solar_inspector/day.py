@@ -69,7 +69,6 @@ class DaySolar:
     has_profile: bool
     #: Every elapsed slot had all three correction layers recorded.
     layers_stored: bool = True
-    today_gauge: dict[str, Any] | None = None
 
 
 @dataclass

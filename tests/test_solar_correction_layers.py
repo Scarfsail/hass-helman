@@ -213,11 +213,16 @@ class ForecastServiceCorrectionLayersTests(unittest.IsolatedAsyncioTestCase):
         load = AsyncMock(side_effect=[RuntimeError("recorder down"), archived])
 
         with patch.object(forecast_service_mod, "load_archived_forecast_layers", load):
-            with self.assertLogs(forecast_service_mod._LOGGER, "ERROR"):
+            with self.assertLogs(forecast_service_mod._LOGGER, "WARNING") as logs:
                 await service._async_seed_today_correction_layers(NOW)
             await service._async_seed_today_correction_layers(NOW)
 
         self.assertEqual(load.await_count, 2)
+        # One line per retry, no traceback: the dashboard polls while it lasts.
+        (record,) = logs.records
+        self.assertEqual(record.levelname, "WARNING")
+        self.assertIsNone(record.exc_info)
+        self.assertIn("recorder down", record.getMessage())
         self.assertEqual(
             service._today_correction_layers.totals({}, NOW),
             _layers(10.0, 10.0, 10.0, 10.0),

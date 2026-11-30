@@ -363,6 +363,12 @@ class TestDayBuckets(unittest.IsolatedAsyncioTestCase):
                         "grid": 0.0,
                         "unattributed": 2000.0,
                     },
+                    # No forecast recorded: every correction layer is unknown.
+                    "rawWh": None,
+                    "profiledWh": None,
+                    "snowAwareWh": None,
+                    "finalWh": None,
+                    "layersPartial": False,
                 },
                 {
                     "date": "2026-04-24",
@@ -382,6 +388,11 @@ class TestDayBuckets(unittest.IsolatedAsyncioTestCase):
                     # the house by and the panel is simply absent.
                     "houseBreakdown": None,
                     "houseSourceMix": None,
+                    "rawWh": None,
+                    "profiledWh": None,
+                    "snowAwareWh": None,
+                    "finalWh": None,
+                    "layersPartial": False,
                 },
             ],
         )
@@ -405,6 +416,10 @@ class TestDayBuckets(unittest.IsolatedAsyncioTestCase):
                 BATTERY_SOC,
                 IMPORT_PRICE,
                 HELMAN_EXPORT_PRICE,
+                "sensor.helman_solar_forecast_current",
+                "sensor.helman_solar_forecast_current_profiled",
+                "sensor.helman_solar_forecast_current_snow_aware",
+                "sensor.helman_solar_forecast_current_corrected",
             },
         )
         # One hour of padding before local midnight, so the window's first hour
@@ -1014,6 +1029,80 @@ class TestHouseForecast(unittest.IsolatedAsyncioTestCase):
         # Still one read: the forecast joined the entity list.
         self.assertEqual(len(_calls("hour")), 1)
         self.assertIn(HOUSE_FORECAST_ENTITY, _calls("hour")[0]["statistic_ids"])
+
+
+class TestSolarForecastLayers(unittest.IsolatedAsyncioTestCase):
+    """Each correction layer's forecast per bucket, for the corrections tile (#806).
+
+    Read from the four current-slot sensors' hourly means in the same one
+    statistics read: a mean is one slot's Wh, in kWh, so an hour is four of it.
+    """
+
+    async def test_each_layer_sums_its_hours_and_an_unrecorded_one_is_none(self):
+        layers = {
+            "sensor.helman_solar_forecast_current": (0.5, 0.25),
+            "sensor.helman_solar_forecast_current_profiled": (0.4, 0.2),
+            "sensor.helman_solar_forecast_current_snow_aware": (0.2, 0.1),
+            "sensor.helman_solar_forecast_current_corrected": (0.15, 0.075),
+        }
+        rows = {
+            entity_id: [
+                _row(_hour("2026-04-23T08:00:00+02:00"), mean=first),
+                _row(_hour("2026-04-23T09:00:00+02:00"), mean=second),
+            ]
+            for entity_id, (first, second) in layers.items()
+        }
+        # The next day predates the profiled and snow-aware sensors.
+        for entity_id in (
+            "sensor.helman_solar_forecast_current",
+            "sensor.helman_solar_forecast_current_corrected",
+        ):
+            rows[entity_id].append(_row(_hour("2026-04-24T08:00:00+02:00"), mean=0.5))
+        _set_rows(rows)
+        service = _make_service()
+
+        payload = await service.async_get_span_aggregates("2026-04-23", "2026-04-24")
+
+        first, second = payload["days"]
+        self.assertEqual(
+            [first[key] for key in ("rawWh", "profiledWh", "snowAwareWh", "finalWh")],
+            [3000.0, 2400.0, 1200.0, 900.0],
+        )
+        self.assertEqual(
+            [second[key] for key in ("rawWh", "profiledWh", "snowAwareWh", "finalWh")],
+            [2000.0, None, None, 2000.0],
+        )
+        self.assertEqual([first["layersPartial"], second["layersPartial"]], [False, False])
+        # Still one read: the layer sensors joined the entity list.
+        self.assertEqual(len(_calls("hour")), 1)
+        self.assertLessEqual(set(layers), _calls("hour")[0]["statistic_ids"])
+
+    async def test_a_bucket_sums_every_layer_over_the_hours_all_of_them_recorded(self):
+        # The month the layers shipped: raw and final from the 1st, profiled and
+        # snow-aware only from the 23rd.
+        old = [_row(_hour("2026-04-01T08:00:00+02:00"), mean=0.5)]
+        new = _hour("2026-04-23T08:00:00+02:00")
+        _set_rows(
+            {
+                "sensor.helman_solar_forecast_current": [*old, _row(new, mean=0.5)],
+                "sensor.helman_solar_forecast_current_profiled": [_row(new, mean=0.4)],
+                "sensor.helman_solar_forecast_current_snow_aware": [_row(new, mean=0.4)],
+                "sensor.helman_solar_forecast_current_corrected": [*old, _row(new, mean=0.3)],
+            }
+        )
+        service = _make_service()
+
+        payload = await service.async_get_span_aggregates(
+            "2026-04-01", "2026-04-23", bucket="month"
+        )
+
+        (month,) = payload["days"]
+        # The 1st is left out of every layer, not only of the two it lacks.
+        self.assertEqual(
+            [month[key] for key in ("rawWh", "profiledWh", "snowAwareWh", "finalWh")],
+            [2000.0, 1600.0, 1600.0, 1200.0],
+        )
+        self.assertTrue(month["layersPartial"])
 
 
 class TestMonthBuckets(unittest.IsolatedAsyncioTestCase):

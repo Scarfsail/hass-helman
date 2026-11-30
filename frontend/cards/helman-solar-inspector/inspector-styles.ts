@@ -183,33 +183,37 @@ export const panelStyles = css`
     gap: 6px;
   }
 
-  .metrics-section.totals-section {
-    container: totals / inline-size;
-  }
-
   .metric-grid {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(118px, 1fr));
+    grid-auto-flow: dense;
     gap: 6px;
     min-width: 0;
   }
 
-  /* Today's solar day gauge: full width below the tiles while the grid has
-     fewer than seven columns, then three columns by two rows on the right,
-     the regular tiles filling the four columns to its left in their order. */
-  .metric-card.today-gauge {
-    grid-column: 1 / -1;
+  /* The forecast corrections: two columns wide and two rows tall, its compact
+     cells two by two beside the ordinary tiles, which fill in around it; the
+     whole row on a phone. Pressed, it is outlined in the primary colour: its
+     lines are on the chart. */
+  .metric-card.corrections {
+    grid-column: span 2;
+    grid-row: span 2;
+    background: none;
+    color: inherit;
   }
 
-  @container totals (min-width: 862px) {
-    .metric-grid.with-gauge {
-      grid-template-columns: repeat(7, minmax(0, 1fr));
-      grid-auto-flow: dense;
-    }
+  .metric-card.corrections .metric-label {
+    min-height: 0;
+  }
 
-    .metric-card.today-gauge {
-      grid-column: -4 / -1;
-      grid-row: 1 / span 2;
+  .metric-card.corrections.active {
+    border-color: var(--primary-color, #2563eb);
+    box-shadow: inset 0 0 0 1px var(--primary-color, #2563eb);
+  }
+
+  @media (max-width: 519px) {
+    .metric-card.corrections {
+      grid-column: 1 / -1;
     }
   }
 

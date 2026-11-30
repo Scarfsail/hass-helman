@@ -42,7 +42,7 @@ async function mountInspector(page: Page, granularity: number): Promise<void> {
             range: { minDate: "2024-03-01", maxDate: date, canGoPrevious: true, canGoNext: false,
                 isToday: false, isFuture: false,
             },
-            series: { raw: [], corrected: [], actual, invalidated: [], factors: [], impact: [],
+            series: { raw: [], profiled: [], snowAware: [], corrected: [], actual, invalidated: [], factors: [], impact: [],
                 houseForecast: [], houseActual: [],
                 batterySocForecast: [], batterySocActual: [],
                 gridForecast: [], gridActual: [], batteryForecast: [], batteryActual: [],

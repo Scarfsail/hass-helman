@@ -4,7 +4,7 @@ import { customElement, property } from "lit/decorators.js";
 import type { HomeAssistant } from "../../types/ha";
 import { getLocalizeFunction } from "../localize/localize";
 import { helmanColorVars } from "../color-vars";
-import { toAveragePower, type ChartEntry } from "./chart-power";
+import { toAveragePower } from "./chart-power";
 import { renderSlotGridlines, type SlotGridTick } from "../shared/slot-gridlines";
 import { hourAnchorOffset, selectLabelledColumns, stripValueLabel } from "../shared/strip-value-labels";
 import { accumulateBands, bandRuns, stackSlots, type StackBand, type StackSet } from "./chart-stack";
@@ -24,10 +24,11 @@ import { renderNowMarkerOnDay } from "./now-marker.js";
 import { labelClearsSeam, minutesOfDayOrNull, renderSlotBand, svgXFromEvent, windowGridTicks } from "./strip-geometry";
 import {
   EMPTY_DAY_COVERAGE,
-  MINUTES_PER_DAY,
+  correctionLines,
   isSeriesEnabled,
   isSeriesVisible,
   socForecastBars,
+  type CorrectionLine,
   type ChartLayout,
   type ChartStacks,
   type DayCoverage,
@@ -46,9 +47,6 @@ import {
   type Translate,
 } from "./inspector-format";
 import { chartFrameStyles } from "./inspector-styles";
-
-/** Stroke opacity for forecast the actuals have already superseded. */
-const MUTED_FORECAST_OPACITY = 0.35;
 
 type StrokeStyle = { width: number; opacity: number };
 
@@ -84,55 +82,6 @@ const STACK_HATCH_COLORS = [
 /** Patterns are referenced by url(#id), so each colour needs a stable id. */
 function hatchId(color: string): string {
   return `stack-hatch-${color.replace("#", "")}`;
-}
-
-/**
- * Close an interval series with a vertex at the end of its last slot.
- *
- * Each entry is the average power over the slot *starting* at it, so the final
- * slot has only one vertex and no segment gets drawn across it. Battery SoC
- * needs no such closing: it is an instantaneous reading, not an interval.
- */
-function closeIntervalSeries(points: ChartEntry[], slotMinutes: number): ChartEntry[] {
-  if (!points.length) return points;
-  const last = points[points.length - 1];
-  const slotEnd = last.minutes + slotMinutes;
-  if (slotEnd > MINUTES_PER_DAY) return points;
-  return [...points, { ...last, minutes: slotEnd }];
-}
-
-/** Minutes past midnight of the last actual sample, or null when there are none. */
-function lastActualMinutes<T>(
-  actual: readonly T[],
-  minutesOf: (point: T) => number | null,
-): number | null {
-  for (let index = actual.length - 1; index >= 0; index--) {
-    const minutes = minutesOf(actual[index]);
-    if (minutes !== null) return minutes;
-  }
-  return null;
-}
-
-/**
- * Split a forecast into the part the actuals already cover and the part still
- * ahead of them. The boundary point belongs to both so the two paths join with
- * no visible seam.
- */
-function splitForecastAtActuals<T>(
-  forecast: readonly T[],
-  cutoff: number | null,
-  minutesOf: (point: T) => number | null,
-): { covered: T[]; ahead: T[] } {
-  if (cutoff === null) return { covered: [], ahead: [...forecast] };
-  let split = 0;
-  while (split < forecast.length) {
-    const minutes = minutesOf(forecast[split]);
-    if (minutes === null || minutes > cutoff) break;
-    split++;
-  }
-  if (split === 0) return { covered: [], ahead: [...forecast] };
-  if (split >= forecast.length) return { covered: [...forecast], ahead: [] };
-  return { covered: forecast.slice(0, split), ahead: forecast.slice(split - 1) };
 }
 
 /**
@@ -259,7 +208,8 @@ export class HelmanSolarDayChart extends LitElement {
   /** Where the day is short of readings, for the partial-bucket marks. */
   @property({ attribute: false }) public coverage: DayCoverage = EMPTY_DAY_COVERAGE;
   @property({ type: Boolean }) public dimIncompleteSlots = true;
-  @property({ type: Boolean }) public impactVisible = false;
+  /** Whether the forecast corrections are shown: the line before each correction, and the impact strip. */
+  @property({ type: Boolean }) public correctionsShown = false;
   /** The trained model's per-slot fit, which marks the impact strip's untrained slots. */
   @property({ attribute: false }) public trainingExplainability: TrainingExplainability | null = null;
   /**
@@ -296,7 +246,7 @@ export class HelmanSolarDayChart extends LitElement {
         <span class="compact-strip-label">${this._t("bias_correction.inspector.energy_strip_compact")}</span>
         ${this._renderChart(view, stacks, layout)}
       </div>
-      ${this.impactVisible
+      ${this.correctionsShown
         ? html`<div class="impact-strip-wrap">${this._renderImpactStrip(view, layout)}</div>`
         : ""}
       ${this.socBars.length ? this._renderSocSection(view, layout) : ""}
@@ -656,6 +606,7 @@ export class HelmanSolarDayChart extends LitElement {
              the opposite of what a short column should look like. -->
         ${this.overlay ? "" : this._renderPartialBuckets(layout, layout.margin.top, layout.plotHeight)}
         ${this._renderNowMarker(layout, layout.margin.top, layout.plotHeight)}
+        ${this._renderCorrectionLegend(payload, layout)}
       </svg>
     `;
   }
@@ -794,39 +745,18 @@ export class HelmanSolarDayChart extends LitElement {
   }
 
   /**
-   * The solar diagnostics that sit outside the stacks: the uncorrected forecast,
-   * and the slots whose measurement was thrown away. Corrected forecast and
-   * actual production are the bottom band of their respective stack.
+   * The solar diagnostics that sit outside the stacks: the forecast before each
+   * correction while the corrections are shown, and the slots whose measurement
+   * was thrown away. Corrected forecast and actual production are the bottom
+   * band of their respective stack.
    */
   private _renderSolarLayer(payload: InspectorPayload, layout: ChartLayout) {
     const { xForMinutes, yForW } = layout;
-    const visible = <T extends ChartEntry>(series: SeriesKey, points: T[]): T[] =>
-      this._isSeriesVisible(series) ? points : [];
-    const rawPoints = visible("raw", toAveragePower(payload.series.raw));
-    const actualPoints = visible("actual", toAveragePower(payload.series.actual, { bucketMinutes: this.slotMinutes }));
-    const invalidatedPoints = visible("actual", toAveragePower(payload.series.invalidated, { bucketMinutes: this.slotMinutes }));
-
-    const linePath = (points: ChartEntry[]) =>
-      points
-        .map((entry, index) => {
-          const command = index === 0 ? "M" : "L";
-          return `${command}${xForMinutes(entry.minutes).toFixed(1)},${yForW(entry.powerW).toFixed(1)}`;
-        })
-        .join(" ");
-
-    // Invalidated slots are measurements too, so they extend how far the
-    // actuals reach and therefore how much of the forecast reads as history.
-    const measured = closeIntervalSeries(
-      [...actualPoints, ...invalidatedPoints].sort((a, b) => a.minutes - b.minutes),
-      this.slotMinutes,
-    );
-
+    const invalidatedPoints = this._isSeriesVisible("actual")
+      ? toAveragePower(payload.series.invalidated, { bucketMinutes: this.slotMinutes })
+      : [];
     return svg`
-      ${rawPoints.length > 1
-        ? this._renderForecastSplit(rawPoints, measured, (entry) => entry.minutes, linePath, CHART_COLORS.raw)
-        : rawPoints.length === 1
-          ? svg`<circle cx=${xForMinutes(rawPoints[0].minutes)} cy=${yForW(rawPoints[0].powerW)} r="3.5" fill=${CHART_COLORS.raw}></circle>`
-          : ""}
+      ${this._correctionLines(payload).map((line) => this._renderCorrectionLine(line, layout))}
       ${invalidatedPoints.map((entry) => svg`
         <circle cx=${xForMinutes(entry.minutes)} cy=${yForW(entry.powerW)} r="3.5" style="fill: var(--helman-neutral-light);" opacity="0.55">
           <title>${this._t(entry.point.reason === "snow"
@@ -1118,32 +1048,43 @@ export class HelmanSolarDayChart extends LitElement {
     });
   }
 
-  /**
-   * A dashed forecast line, dimmed where the actuals have overtaken it. Both
-   * segments keep the colour and dash pattern of the series they belong to.
-   */
-  private _renderForecastLine(d: string, color: string, muted: boolean, stroke: StrokeStyle) {
-    const opacity = muted ? MUTED_FORECAST_OPACITY * stroke.opacity : stroke.opacity;
-    return svg`
-      <path d=${d} fill="none" stroke=${color} stroke-width=${stroke.width} stroke-dasharray="4 3"
-            stroke-opacity=${opacity}></path>
-    `;
+  /** The correction lines drawn on this chart: none while the corrections are hidden. */
+  private _correctionLines(payload: InspectorPayload): CorrectionLine[] {
+    return this.correctionsShown ? correctionLines(payload) : [];
   }
 
-  private _renderForecastSplit<T>(
-    forecast: readonly T[],
-    actual: readonly T[],
-    minutesOf: (point: T) => number | null,
-    path: (points: T[]) => string,
-    color: string,
-    stroke: StrokeStyle = POWER_STROKE,
-  ) {
-    const cutoff = lastActualMinutes(actual, minutesOf);
-    const { covered, ahead } = splitForecastAtActuals(forecast, cutoff, minutesOf);
-    return svg`
-      ${covered.length > 1 ? this._renderForecastLine(path(covered), color, true, stroke) : ""}
-      ${ahead.length > 1 ? this._renderForecastLine(path(ahead), color, false, stroke) : ""}
-    `;
+  /**
+   * One forecast before a correction, as a dashed step line: each slot's power
+   * is an average over the slot, as the bands draw it. A slot that does not
+   * follow the one before it lifts the pen rather than ramping across the gap.
+   */
+  private _renderCorrectionLine(line: CorrectionLine, layout: ChartLayout) {
+    const { xForMinutes, yForW } = layout;
+    const entries = toAveragePower(line.points, { bucketMinutes: this.slotMinutes });
+    const path = entries
+      .map((entry, index) => {
+        const contiguous = index > 0 && entries[index - 1].minutes + this.slotMinutes === entry.minutes;
+        const y = yForW(entry.powerW).toFixed(1);
+        return `${contiguous ? "L" : "M"}${xForMinutes(entry.minutes).toFixed(1)},${y} L${xForMinutes(entry.minutes + this.slotMinutes).toFixed(1)},${y}`;
+      })
+      .join(" ");
+    return path ? svg`<path d=${path} fill="none" stroke=${line.color} stroke-width=${POWER_STROKE.width}
+      stroke-dasharray="4 3" data-correction-line=${line.key}></path>` : "";
+  }
+
+  /** What the correction lines are, top right above the plot, while any is drawn. */
+  private _renderCorrectionLegend(payload: InspectorPayload, layout: ChartLayout) {
+    if (this.overlay) return "";
+    const lines = this._correctionLines(payload);
+    if (!lines.length) return "";
+    const labels: Record<CorrectionLine["key"], string> = {
+      raw: this._t("bias_correction.inspector.raw_forecast"),
+      profiled: this._t("node_detail.shared.correction_layers.after_slots"),
+      snowAware: this._t("node_detail.shared.correction_layers.after_snow"),
+    };
+    return svg`<text class="correction-legend" x=${layout.width - layout.margin.right} y="12" text-anchor="end"
+        font-size="11" fill="var(--secondary-text-color)">${lines.map((line, index) => svg`<tspan
+        fill=${line.color} dx=${index === 0 ? 0 : 10}>- - </tspan><tspan>${labels[line.key]}</tspan>`)}</text>`;
   }
 
   private _renderImpactStrip(payload: InspectorPayload, layout: ChartLayout) {

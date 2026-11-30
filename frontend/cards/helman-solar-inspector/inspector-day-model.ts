@@ -1,5 +1,4 @@
 import { slotMinutes } from "../shared/time/slot-time";
-import type { TodayGaugeDTO } from "../helman-api";
 import { toAveragePower, type ChartEntry } from "./chart-power";
 import { symmetricPowerAxis } from "./chart-axis";
 import {
@@ -52,7 +51,6 @@ import {
 export const MINUTES_PER_DAY = 1440;
 
 export type SeriesKey =
-  | "raw"
   | "corrected"
   | "actual"
   | "houseForecast"
@@ -65,8 +63,8 @@ export type SeriesKey =
   | "batteryActual";
 
 /**
- * The series that stack. The SoC series and the raw forecast are drawn
- * elsewhere and stack nothing, so they are not in here.
+ * The series that stack. The SoC series are drawn elsewhere and stack
+ * nothing, so they are not in here.
  */
 type StackedSeriesKey = Extract<
   SeriesKey,
@@ -115,7 +113,14 @@ export type InspectorPayload = {
     isFuture: boolean;
   };
   series: {
+    /**
+     * The solar forecast before each correction (#805): raw, after the slot
+     * profile, after snow. `corrected` is the final one, after the live day
+     * ratio. Elapsed slots are what was recorded then.
+     */
     raw: InspectorPoint[];
+    profiled: InspectorPoint[];
+    snowAware: InspectorPoint[];
     corrected: InspectorPoint[];
     actual: InspectorPoint[];
     invalidated: InspectorPoint[];
@@ -149,6 +154,10 @@ export type InspectorPayload = {
   };
   totals: {
     rawWh: number | null;
+    profiledWh: number | null;
+    snowAwareWh: number | null;
+    /** The same as `correctedWh`, named as the last correction layer. */
+    finalWh: number | null;
     correctedWh: number | null;
     actualWh: number | null;
     houseForecastWh: number | null;
@@ -168,8 +177,11 @@ export type InspectorPayload = {
   batterySocBounds: SocBoundsPoint[];
   /** The currency-per-energy unit both price rails are quoted in. */
   priceUnit: string | null;
-  /** Today's solar day gauge from the forecast snapshot; null on any other day. */
-  todayGauge?: TodayGaugeDTO | null;
+  /**
+   * Whether every elapsed slot had its correction layers recorded. False for a
+   * day before they were, whose layer series are a recomputation.
+   */
+  layersStored: boolean;
 };
 
 /**
@@ -357,6 +369,8 @@ export function buildDayView(payload: InspectorPayload, slot: number): DayView {
     series: {
       ...s,
       raw: aggregateWhSeries(s.raw, slot),
+      profiled: aggregateWhSeries(s.profiled, slot),
+      snowAware: aggregateWhSeries(s.snowAware, slot),
       corrected: aggregateWhSeries(s.corrected, slot),
       actual: measured(s.actual),
       invalidated: measured(s.invalidated),
@@ -416,7 +430,6 @@ export function dayCoverage(
   // stretch.
   const granularity = payloadGranularity(payload);
   const whSeries: CoverageSeries[] = [
-    { key: "raw", points: s.raw },
     { key: "corrected", points: s.corrected },
     { key: "actual", points: s.actual },
     { key: "houseForecast", points: s.houseForecast },
@@ -541,9 +554,35 @@ export function buildStacks(
  */
 export type DayWindow = { startMinutes: number; endMinutes: number };
 
+/** One of the forecast-before-a-correction lines the day chart draws. */
+export type CorrectionLine = {
+  key: "raw" | "profiled" | "snowAware";
+  points: InspectorPoint[];
+  color: string;
+};
+
+/**
+ * The forecast before each correction, as the day chart draws it while the
+ * corrections are shown: raw, after the slot profile, after snow. The line
+ * after the live day ratio is the corrected band itself. After snow is left out
+ * when it never leaves the after-slots line, which is every day without snow.
+ */
+export function correctionLines(view: InspectorPayload): CorrectionLine[] {
+  const s = view.series;
+  const lines: CorrectionLine[] = [
+    { key: "raw", points: s.raw, color: CHART_COLORS.raw },
+    { key: "profiled", points: s.profiled, color: CHART_COLORS.slots },
+  ];
+  const profiled = new Map(s.profiled.map((point) => [point.slot, point.valueWh]));
+  if (s.snowAware.some((point) => Math.abs(point.valueWh - (profiled.get(point.slot) ?? 0)) >= 0.5)) {
+    lines.push({ key: "snowAware", points: s.snowAware, color: CHART_COLORS.snow });
+  }
+  return lines;
+}
+
 /**
  * The hour-aligned span of the day that carries solar production — the first
- * hour any of the raw, corrected or actual solar series reaches the daylight
+ * hour any of the corrected or actual solar series, or a shown correction line, reaches the daylight
  * threshold to the hour past the last. Cropping to this window fills the plot
  * with the daylight curve instead of squeezing it between empty night hours on
  * either side. With no solar above the threshold anywhere (a fully clouded
@@ -555,6 +594,7 @@ function solarWindow(
   thresholdW: number,
   hidden: ReadonlySet<SeriesKey>,
   enabled: readonly SeriesKey[] | undefined,
+  corrections: boolean,
 ): { start: number; end: number } | null {
   const threshold = Number.isFinite(thresholdW) ? thresholdW : 100;
   let first = Number.POSITIVE_INFINITY;
@@ -562,13 +602,17 @@ function solarWindow(
   // No fixed bucket: infer each series' own sample spacing so the threshold is
   // read against true average watts, whether the series is 15-minute or hourly.
   // Only the solar series actually drawn may crop the day -- drawn, not merely
-  // allowed: `raw` is hidden by default, so a card that allowed it and nothing
-  // else solar would otherwise crop to solar hours while showing none of them,
-  // hiding the hours its visible series live in. The `!isFinite` fallback below
-  // already means "show the whole day", which is what no visible solar wants.
-  for (const key of ["raw", "corrected", "actual"] as const) {
-    if (!isSeriesVisible(hidden, enabled, key)) continue;
-    for (const entry of toAveragePower(payload.series[key])) {
+  // allowed: the correction lines are off by default, so they crop only while
+  // shown, and a card that hides the solar series would otherwise crop to
+  // solar hours while showing none of them, hiding the hours its visible series
+  // live in. The `!isFinite` fallback below already means "show the whole
+  // day", which is what no visible solar wants.
+  const drawn = (["corrected", "actual"] as const)
+    .filter((key) => isSeriesVisible(hidden, enabled, key))
+    .map((key) => payload.series[key]);
+  if (corrections) drawn.push(...correctionLines(payload).map((line) => line.points));
+  for (const points of drawn) {
+    for (const entry of toAveragePower(points)) {
       if (entry.powerW < threshold) continue;
       if (entry.minutes < first) first = entry.minutes;
       if (entry.minutes > last) last = entry.minutes;
@@ -603,9 +647,10 @@ export function defaultDayWindow(
   thresholdW: number,
   hidden: ReadonlySet<SeriesKey>,
   enabled: readonly SeriesKey[] | undefined,
+  corrections: boolean,
   nowMinutes: number | null = null,
 ): DayWindow {
-  const solar = daylightOnly ? solarWindow(payload, thresholdW, hidden, enabled) : null;
+  const solar = daylightOnly ? solarWindow(payload, thresholdW, hidden, enabled, corrections) : null;
   if (solar === null) {
     return { startMinutes: 0, endMinutes: MINUTES_PER_DAY };
   }
@@ -628,6 +673,7 @@ export function chartPeakW(
   slot: number,
   hidden: ReadonlySet<SeriesKey>,
   enabled: readonly SeriesKey[] | undefined,
+  corrections: boolean,
 ): number {
   const powerFor = (series: SeriesKey, entries: ChartEntry[]) =>
     isSeriesVisible(hidden, enabled, series) ? entries.map((e) => e.powerW) : [];
@@ -635,7 +681,10 @@ export function chartPeakW(
   // The stacks decide the axis: a band's outer edge is the sum beneath it, so
   // the tallest slot total is what has to fit, not the tallest single series.
   const allPower = [
-    ...powerFor("raw", toAveragePower(view.series.raw)),
+    ...(corrections
+      ? correctionLines(view).flatMap((line) =>
+        toAveragePower(line.points, { bucketMinutes: slot }).map((e) => e.powerW))
+      : []),
     ...powerFor("actual", invalidatedPoints),
     ...stackTotals(stacks.forecast),
     ...stackTotals(stacks.actual),
@@ -660,6 +709,7 @@ export function chartLayout(
   thresholdW: number,
   hidden: ReadonlySet<SeriesKey>,
   enabled: readonly SeriesKey[] | undefined,
+  corrections: boolean,
   window: DayWindow | null = null,
   peakW: number | null = null,
 ): ChartLayout {
@@ -668,11 +718,11 @@ export function chartLayout(
   const plotWidth = width - margin.left - margin.right;
   const plotHeight = height - margin.top - margin.bottom;
 
-  const { maxKw, yTicks } = symmetricPowerAxis(peakW ?? chartPeakW(view, stacks, slot, hidden, enabled));
+  const { maxKw, yTicks } = symmetricPowerAxis(peakW ?? chartPeakW(view, stacks, slot, hidden, enabled, corrections));
   const minKw = -maxKw;
   const spanW = (maxKw - minKw) * 1000;
   const { startMinutes: dayStartMinutes, endMinutes: dayEndMinutes } = window
-    ?? defaultDayWindow(view, daylightOnly, thresholdW, hidden, enabled);
+    ?? defaultDayWindow(view, daylightOnly, thresholdW, hidden, enabled, corrections);
   const daySpan = dayEndMinutes - dayStartMinutes;
   const slotWidth = (plotWidth * slot) / daySpan;
   const xForMinutes = (minutes: number) =>

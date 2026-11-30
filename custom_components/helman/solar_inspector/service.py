@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Sequence
-from copy import deepcopy
 from datetime import date, datetime, time, timedelta
 from typing import TYPE_CHECKING, Any, Protocol
 from zoneinfo import ZoneInfo
@@ -49,6 +48,7 @@ from ..solar_bias_correction.forecast_history import (
     forecast_points_from_slot_map,
     load_archived_forecast_layers,
 )
+from ..solar_bias_correction.forecast_slot_history import SOLAR_FORECAST_LAYER_ENTITIES
 from ..solar_bias_correction.house_forecast_history import (
     HOUSE_FORECAST_CURRENT_ENTITY,
     load_house_forecast_points_for_day,
@@ -427,7 +427,12 @@ class SolarInspector:
         history = await read_span_history(
             self._hass,
             meter_ids=meters,
-            extra_ids=[soc_entity, *consumer_entities, house_forecast_entity],
+            extra_ids=[
+                soc_entity,
+                *consumer_entities,
+                house_forecast_entity,
+                *SOLAR_FORECAST_LAYER_ENTITIES.values(),
+            ],
             local_start=local_start,
             local_end=local_end,
             tail_start=tail_start,
@@ -860,7 +865,6 @@ class SolarInspector:
         # The profile in force now, which the impact strip explains.
         current_profile_points: list[dict[str, Any]] = []
         layers_stored = True
-        today_gauge = None
         if need_past:
             # On a statistics day the elapsed half comes from the same one hourly
             # read as every other measured series -- ``solar_forecast_layers_by_slot``,
@@ -918,10 +922,6 @@ class SolarInspector:
             # Published whenever the planner acts on it (the profile, or the
             # snow cover without one), so the inspector draws what the plan uses.
             corrected_points += _future("final")
-            if target_date == local_now.date():
-                today_gauge = deepcopy(
-                    (canonical_snapshot.get("biasCorrection") or {}).get("todayGauge")
-                )
 
         has_profile = self._has_usable_profile()
 
@@ -963,7 +963,6 @@ class SolarInspector:
             invalidated_points=invalidated_points,
             factors=factors,
             has_profile=has_profile,
-            today_gauge=today_gauge,
         )
 
     def _day_forecast_past_coros(
@@ -1360,7 +1359,6 @@ class SolarInspector:
             ),
             price_unit=price_rails.price_unit,
             data_granularity_minutes=HOUR_MINUTES if meters.reads_statistics else SLOT_MINUTES,
-            today_gauge=solar.today_gauge,
             layers_stored=solar.layers_stored,
         )
         return inspector_day_to_payload(day)

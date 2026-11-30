@@ -438,7 +438,7 @@ test.describe("dragging the inspector's day view", () => {
     test("with the impact row on and empty, the neighbour's SoC row stays level", async ({ page }) => {
         await mountInspector(page, { daylightOnly: false });
         await page.evaluate(() => {
-            (document.querySelector("helman-solar-inspector") as any)._impactStripVisible = true;
+            (document.querySelector("helman-solar-inspector") as any)._correctionsShown = true;
         });
         await mouseDrag(page, -1 / 3);
         await expect.poll(() => readView(page)).toMatchObject({ overlayDate: TOMORROW });

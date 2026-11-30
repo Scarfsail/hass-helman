@@ -18,7 +18,6 @@ export type Translate = (key: string, values?: Record<string, string | number>) 
  * use, so a series named anywhere else on the card is named the same way.
  */
 const SERIES_LABEL_KEYS: Record<SeriesKey, string> = {
-  raw: "raw_forecast",
   corrected: "corrected_forecast",
   actual: "actual_production",
   houseForecast: "house_forecast",

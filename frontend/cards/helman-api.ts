@@ -390,8 +390,6 @@ export interface SolarBiasCorrectionDTO {
         usableDays: number;
         droppedDays: number;
     };
-    /** Every number today's solar day gauge draws; null when the correction does not apply. */
-    todayGauge: TodayGaugeDTO | null;
     /** The snow on the panels while snow cover is on; null or absent when it is off. */
     snowCover?: SnowCoverDTO | null;
     /** Today's solar forecast after each correction layer: recorded elapsed slots plus the rest of today. */
@@ -420,25 +418,6 @@ export interface SnowCoverDTO {
     /** "Snow on panels" and "Panels are clear". */
     setButtonEntityId: string;
     clearButtonEntityId: string;
-}
-
-/**
- * Today's solar day gauge, in Wh. `at` is the current slot, where the rest of
- * today starts. The so-far sums and the trust are null until the first
- * measured slot with corrected energy.
- */
-export interface TodayGaugeDTO {
-    at: string;
-    rawSoFarWh: number | null;
-    correctedSoFarWh: number | null;
-    actualSoFarWh: number | null;
-    rawRestWh: number;
-    finalRestWh: number;
-    /** A heuristic from today's own data, 0–1, not a measured probability. */
-    trust: number | null;
-    likelyLowWh: number | null;
-    likelyHighWh: number | null;
-    direction: "lower" | "higher" | null;
 }
 
 export function getEffectiveSolarForecastPoints(

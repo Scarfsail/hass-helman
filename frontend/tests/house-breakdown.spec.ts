@@ -177,7 +177,7 @@ async function mountInspector(
                 isToday: true,
                 isFuture: false,
             },
-            series: { raw: [],
+            series: { raw: [], profiled: [], snowAware: [],
                 corrected,
                 actual: [],
                 invalidated: [],

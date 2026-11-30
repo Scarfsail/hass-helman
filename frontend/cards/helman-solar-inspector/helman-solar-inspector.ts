@@ -157,8 +157,6 @@ function defaultSlotMinutesForViewport(): number {
   return isNarrowViewport() ? 60 : 30;
 }
 
-const DEFAULT_HIDDEN_SERIES: readonly SeriesKey[] = ["raw"];
-
 /**
  * One array for every "no measured days" answer.
  *
@@ -279,10 +277,11 @@ function followWindow(
   thresholdW: number,
   hidden: ReadonlySet<SeriesKey>,
   enabled: readonly SeriesKey[] | undefined,
+  corrections: boolean,
   nowMinutes: number,
   range: NavigationRange | null,
 ): DayWindow {
-  const own = defaultDayWindow(payload, daylightOnly, thresholdW, hidden, enabled, nowMinutes);
+  const own = defaultDayWindow(payload, daylightOnly, thresholdW, hidden, enabled, corrections, nowMinutes);
   return overhangSide(own) === 0 ? own : clampWindow(own, payload.date, range);
 }
 
@@ -299,14 +298,16 @@ export class HelmanSolarInspector extends LitElement {
    */
   @property({ attribute: false }) slotMinutesDefault?: number;
   /**
-   * Whether the bias-correction diagnostics start visible: the uncorrected
-   * ("raw") forecast overlay, the correction-impact strip below the chart, and
-   * with them the fitted per-slot factor (the actual-over-forecast bias ratio)
-   * and the training-contribution table in the slot detail. The chart legend and
-   * the strip's own switch still hide them again at runtime, so this only seeds
-   * the opening state.
+   * Whether the forecast corrections start shown: the dashed line before each
+   * correction on the chart, the correction-impact strip below it, and with them
+   * the fitted per-slot factor (the actual-over-forecast bias ratio) and the
+   * training-contribution table in the slot detail. The corrections tile and the
+   * strip's own switch still hide them again at runtime, so this only seeds the
+   * opening state.
    */
   @property({ attribute: false }) biasRatioDefault = false;
+  /** Whether the forecast-corrections tile is dropped entirely. */
+  @property({ attribute: false }) hideCorrections = false;
   /**
    * Whether a column short of readings is drawn dimmed. Unlike the properties
    * above this is not an opening state the card can move away from — there is
@@ -478,7 +479,8 @@ export class HelmanSolarInspector extends LitElement {
   /** The `trainedAt` `_trainingExplainability` belongs to, or is being read for. */
   private _explainabilityTrainedAt: string | null = null;
   @state() private _trainingTableCollapsed = true;
-  @state() private _impactStripVisible = false;
+  /** Whether the forecast corrections are shown; see `biasRatioDefault`. */
+  @state() private _correctionsShown = false;
   @state() private _daylightOnly = true;
   @state() private _slotMinutes = 30;
   /**
@@ -534,7 +536,7 @@ export class HelmanSolarInspector extends LitElement {
    */
   @state() private _hoveredBucketKey: string | null = null;
   @state() private _chartWidth = 720;
-  @state() private _hiddenSeries: ReadonlySet<SeriesKey> = new Set(DEFAULT_HIDDEN_SERIES);
+  @state() private _hiddenSeries: ReadonlySet<SeriesKey> = new Set();
   @state() private _hoveredMinutes: number | null = null;
   /**
    * The floating popup that follows the cursor over a chart or strip, and the
@@ -1076,7 +1078,7 @@ export class HelmanSolarInspector extends LitElement {
     // view, as `chartLayout` measures every other day's own window.
     return this._followWindowOf(
       this._viewOf(payload, this._slotMinutes), this._daylightOnly, this.daylightThresholdW, this._hiddenSeries, this.chartSeries,
-      Math.floor(nowMinutes / 60) * 60, this._dayRange,
+      this._correctionsShown, Math.floor(nowMinutes / 60) * 60, this._dayRange,
     );
   }
 
@@ -1215,21 +1217,11 @@ export class HelmanSolarInspector extends LitElement {
       }
       this._slotMinutesInitialized = true;
     }
-    // Seed the raw-forecast diagnostic's visibility from config. Like the
-    // daylight default, this only fires when the config value changes, so the
-    // legend toggle — which edits `_hiddenSeries` directly — and the impact
-    // strip's own switch keep the last word at runtime.
+    // Seed the forecast corrections from config. Like the daylight default,
+    // this only fires when the config value changes, so the corrections tile
+    // and the impact strip's own switch keep the last word at runtime.
     if (changed.has("biasRatioDefault")) {
-      const next = new Set(this._hiddenSeries);
-      if (this.biasRatioDefault) {
-        next.delete("raw");
-      } else {
-        next.add("raw");
-      }
-      this._hiddenSeries = next;
-      // The impact strip is part of the same diagnostic set, so it opens with
-      // the raw overlay rather than needing its checkbox flipped separately.
-      this._impactStripVisible = this.biasRatioDefault;
+      this._correctionsShown = this.biasRatioDefault;
     }
     if (changed.has("hass") && this.hass) {
       if (!this._selectedDate) {
@@ -1629,7 +1621,7 @@ export class HelmanSolarInspector extends LitElement {
               .hoverMinutes=${this._hoveredMinutes}
               .coverage=${this._coverage}
               .dimIncompleteSlots=${this.dimIncompleteSlots}
-              .impactVisible=${this._impactStripVisible}
+              .correctionsShown=${this._correctionsShown}
               .trainingExplainability=${this._shownExplainability}
               .houseFocus=${this.houseFocus}
               .date=${this._selectedDate}
@@ -1649,6 +1641,7 @@ export class HelmanSolarInspector extends LitElement {
               slots: this._selectedSlotsIn(view),
               focusSlot: this._selectedSlot,
               slotMinutes: this._slotMinutes,
+              nowMinutes: nowMinutesOnDay(view.date, this._haTimeZone() ?? "UTC", this._nowMs),
               coverage: this._coverage,
               native: payload.series,
               houseFocus: this.houseFocus,
@@ -1658,11 +1651,9 @@ export class HelmanSolarInspector extends LitElement {
               trainingExplainability: this._shownExplainability,
               contribution: {
                 collapsed: this._trainingTableCollapsed,
-                impactStripVisible: this._impactStripVisible,
                 selectedDate: this._selectedDate,
                 selectedTrainingDate: this._selectedTrainingDate,
                 toggleCollapsed: () => { this._trainingTableCollapsed = !this._trainingTableCollapsed; },
-                toggleImpactStrip: () => { this._impactStripVisible = !this._impactStripVisible; },
                 selectTrainingDate: (date) => this._selectTrainingDate(date),
               },
             })}
@@ -1697,7 +1688,7 @@ export class HelmanSolarInspector extends LitElement {
         .slotMinutes=${neighbour.slotMinutes}
         .hiddenSeries=${this._hiddenSeries}
         .chartSeries=${this.chartSeries}
-        .impactVisible=${this._impactStripVisible}
+        .correctionsShown=${this._correctionsShown}
         .impactRowDrawn=${view.series.impact.length > 0}
         .trainingExplainability=${neighbour.view.availability.hasProfile ? this._trainingExplainability : null}
         .houseFocus=${this.houseFocus}
@@ -2445,6 +2436,7 @@ export class HelmanSolarInspector extends LitElement {
     // Visibility reads the allowlist as well as the legend, so every step
     // handed `hidden` is handed this too.
     const enabled = this.chartSeries;
+    const corrections = this._correctionsShown;
 
     const view = this._viewOf(payload, slot);
     this._view = view;
@@ -2490,12 +2482,12 @@ export class HelmanSolarInspector extends LitElement {
       const peakW = neighbourView === null || neighbourStacks === null
         ? null
         : Math.max(
-          this._peakOf(view, stacks, slot, hidden, enabled),
-          this._neighbourPeakOf(neighbourView, neighbourStacks, neighbourSlot, hidden, enabled),
+          this._peakOf(view, stacks, slot, hidden, enabled, corrections),
+          this._neighbourPeakOf(neighbourView, neighbourStacks, neighbourSlot, hidden, enabled, corrections),
         );
       this._layout = this._layoutOf(
         view, stacks, slot, this._chartWidth, this._daylightOnly, this.daylightThresholdW, hidden, enabled,
-        window, peakW,
+        corrections, window, peakW,
       );
       // One object per layout: the three strips compare it by identity, and a
       // fresh literal per render would re-render all three on every hover.
@@ -2505,7 +2497,7 @@ export class HelmanSolarInspector extends LitElement {
         // exactly where the selected day's 24:00 does, with no x scale of its own.
         const neighbourLayout = this._neighbourLayoutOf(
           neighbourView, neighbourStacks, neighbourSlot, this._chartWidth, this._daylightOnly, this.daylightThresholdW,
-          hidden, enabled, this._shiftedWindowOf(window, -side), peakW,
+          hidden, enabled, corrections, this._shiftedWindowOf(window, -side), peakW,
         );
         this._neighbour = {
           slotMinutes: neighbourSlot,
@@ -2546,6 +2538,9 @@ export class HelmanSolarInspector extends LitElement {
       isSeriesVisible: (series) => this._isSeriesVisible(series),
       toggleSeries: (series) => this._toggleSeries(series),
       toggleSeriesGroup: (series, visible) => this._toggleSeriesGroup(series, visible),
+      correctionsShown: this._correctionsShown,
+      toggleCorrections: () => { this._correctionsShown = !this._correctionsShown; },
+      hideCorrections: this.hideCorrections,
     };
   }
 
@@ -3205,7 +3200,7 @@ export class HelmanSolarInspector extends LitElement {
     if (payload !== undefined) {
       const shifted = shiftWindow(window, -offset);
       const own = defaultDayWindow(
-        payload, this._daylightOnly, this.daylightThresholdW, this._hiddenSeries, this.chartSeries,
+        payload, this._daylightOnly, this.daylightThresholdW, this._hiddenSeries, this.chartSeries, this._correctionsShown,
       );
       // A load of the day being left is moot now, and must not stay keyed as
       // in flight: coming back to that day would then never ask for it. Its

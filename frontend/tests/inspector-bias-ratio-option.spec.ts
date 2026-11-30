@@ -5,15 +5,13 @@ import { loadBundle } from "./support/card-page";
 /**
  * `show_bias_ratio` on `helman-solar-inspector-card`.
  *
- * The bias-correction diagnostics — the uncorrected ("raw") forecast overlay and
- * the correction impact / per-slot factor / contribution table that ride with it
- * — are hidden when the card opens and revealed at runtime by the chart legend.
- * Since the legend tile that toggles them is itself only drawn once they are
- * shown, a card configured to open with them hidden has no way back to them.
+ * The bias-correction diagnostics — the forecast before each correction as
+ * dashed lines, and the correction impact / per-slot factor / contribution
+ * table that ride with them — are hidden when the card opens and revealed at
+ * runtime by a click on the forecast-corrections tile.
  *
- * The option gives the config that way in: `show_bias_ratio: true` seeds the
- * card so the raw diagnostic starts visible. It defaults to false, so the
- * opening state is unchanged for every card that does not set it.
+ * `show_bias_ratio: true` seeds the card so they start shown. It defaults to
+ * false, so the opening state is unchanged for every card that does not set it.
  */
 
 const PILL_DAYS = 4;
@@ -48,25 +46,23 @@ async function mountCard(page: Page, config: Record<string, unknown>): Promise<v
     }).__inspectorRoot()?.querySelector(".metric-card"));
 }
 
-/** Whether the inspector currently counts the raw-forecast series as visible. */
-function rawVisible(page: Page): Promise<boolean> {
+/** Whether the inspector has the forecast corrections shown. */
+function correctionsShown(page: Page): Promise<boolean> {
     return page.evaluate(() => {
         const root = (window as unknown as {
             __inspectorRoot: () => ShadowRoot | null | undefined;
         }).__inspectorRoot();
-        const el = root?.host as unknown as { _isSeriesVisible: (s: string) => boolean };
-        return el._isSeriesVisible("raw");
+        return (root?.host as unknown as { _correctionsShown: boolean })._correctionsShown;
     });
 }
 
-/** Whether the daily-totals panel is showing the "Raw forecast" tile. */
-function rawTileShown(page: Page): Promise<boolean> {
+/** Whether the day chart draws the raw forecast's dashed line. */
+function rawLineDrawn(page: Page): Promise<boolean> {
     return page.evaluate(() => {
         const root = (window as unknown as {
             __inspectorRoot: () => ShadowRoot | null | undefined;
         }).__inspectorRoot();
-        const labels = [...(root?.querySelectorAll(".metric-label") ?? [])];
-        return labels.some((n) => n.textContent?.trim() === "Raw forecast");
+        return !!root?.querySelector("helman-solar-day-chart")?.shadowRoot?.querySelector("[data-correction-line=raw]");
     });
 }
 
@@ -80,18 +76,17 @@ function impactStripShown(page: Page): Promise<boolean> {
     });
 }
 
-test("the raw diagnostic stays hidden when the option is unset", async ({ page }) => {
+test("the corrections stay hidden when the option is unset", async ({ page }) => {
     await mountCard(page, {});
 
-    expect(await rawVisible(page)).toBe(false);
-    expect(await rawTileShown(page)).toBe(false);
+    expect(await correctionsShown(page)).toBe(false);
     expect(await impactStripShown(page)).toBe(false);
 });
 
-test("show_bias_ratio: true opens the card with the raw diagnostic visible", async ({ page }) => {
+test("show_bias_ratio: true opens the card with the corrections shown", async ({ page }) => {
     await mountCard(page, { show_bias_ratio: true });
 
-    expect(await rawVisible(page)).toBe(true);
-    expect(await rawTileShown(page)).toBe(true);
+    expect(await correctionsShown(page)).toBe(true);
+    expect(await rawLineDrawn(page)).toBe(true);
     expect(await impactStripShown(page)).toBe(true);
 });

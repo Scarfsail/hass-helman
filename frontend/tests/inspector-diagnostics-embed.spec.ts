@@ -462,7 +462,7 @@ test("the house Diagnostics mounts its own card from the same artifact", async (
     // The solar embed is untouched by the house one's options.
     expect(configs.solar.house_focus).toBe(false);
     expect(configs.solar.hide_aggregate_views).toBe(false);
-    expect(configs.solar.chart_series).toEqual(["actual", "corrected", "raw"]);
+    expect(configs.solar.chart_series).toEqual(["actual", "corrected"]);
     expect(configs.house.house_focus).toBe(true);
     expect(configs.house.hide_aggregate_views).toBe(true);
     expect(configs.house.chart_series).toEqual(["houseForecast", "houseActual"]);

@@ -133,17 +133,6 @@ def test_live_day_ratio_scales_the_rest_of_today_when_adjusted_and_enabled():
 
     assert result.effective_variant == "adjusted"
     assert [p["value"] for p in result.adjusted_points] == [10.0, 10.0, 5.0, 5.0]
-    gauge = result.today_gauge
-    assert gauge.at == NOW
-    assert (gauge.raw_so_far, gauge.corrected_so_far, gauge.actual_so_far) == (
-        20.0,
-        20.0,
-        10.0,
-    )
-    # The rest of today is the live-scaled one; the correction caught up fully.
-    assert (gauge.raw_rest, gauge.final_rest) == (20.0, 10.0)
-    assert gauge.trust == pytest.approx(1.0)
-    assert gauge.direction is None
 
 
 # Snow cover (#796): half the array covered on all four slots.
@@ -160,7 +149,6 @@ def test_snow_applies_before_the_live_day_ratio_so_a_snow_day_is_not_cut_twice()
     # The elapsed half made 5 of a snow-aware 5: the live ratio is 1, and the
     # rest of today carries the snow alone.
     assert [p["value"] for p in result.adjusted_points] == [10.0, 10.0, 5.0, 5.0]
-    assert result.today_gauge.corrected_so_far == pytest.approx(10.0)
     assert result.snow_cover_applied is True
 
 
@@ -279,21 +267,14 @@ def test_disabled_live_day_ratio_leaves_the_profile_only_forecast():
         _LIVE_RAW, NOW, []
     ).adjusted_points
     assert [p["value"] for p in result.adjusted_points] == [10.0] * 4
-    # Still measured for the gauge: the whole miss is left uncorrected.
-    gauge = result.today_gauge
-    assert gauge.final_rest == 20.0
-    assert gauge.trust == pytest.approx(0.5)
-    assert gauge.direction == "lower"
-    assert (gauge.likely_low, gauge.likely_high) == pytest.approx((10.0, 10.0))
 
 
-def test_no_gauge_on_the_raw_variant():
+def test_the_raw_variant_leaves_the_forecast_raw():
     service = _make_applied_service(_make_cfg(), last_outcome="insufficient_history")
 
     result = service.build_adjustment_result(_LIVE_RAW, NOW, _LIVE_ACTUAL)
 
     assert result.effective_variant == "raw"
-    assert result.today_gauge is None
     assert result.adjusted_points == _LIVE_RAW
 
 

@@ -20,7 +20,6 @@ from .adjuster import (
     apply_live_day_ratio,
     apply_snow_cover,
     live_day_ratio,
-    today_gauge,
 )
 from .forecast_history import load_trainer_samples
 from .models import (
@@ -208,7 +207,7 @@ class SolarBiasCorrectionService:
         without a profile, before the live day ratio (#796). The result keeps
         the forecast after each step, so every layer can be recorded (#805). While snow lies
         ahead, ``snow_free_points`` is the same forecast without the snow cut. The live ratio
-        and the gauge measure today against the snow-aware forecast, elapsed
+        measures today against the snow-aware forecast, elapsed
         slots included at the cover they ran under, so a snow day is not cut
         twice; the returned elapsed slots keep their profile-only value.
         """
@@ -220,8 +219,11 @@ class SolarBiasCorrectionService:
         )
         snow_aware_points = adjusted_points
         snow_free_points = corrected_points
-        gauge = None
-        if effective_variant == "adjusted" and self._profile is not None:
+        if (
+            effective_variant == "adjusted"
+            and self._profile is not None
+            and self._cfg.live_day_ratio_enabled
+        ):
             measured_points = (
                 apply_snow_cover(
                     corrected_points, snow, dt_util.start_of_local_day(now)
@@ -229,20 +231,10 @@ class SolarBiasCorrectionService:
                 if snow
                 else corrected_points
             )
-            # Measured even when it is not applied: the gauge's trust reads it.
             live = live_day_ratio(measured_points, actual_history, now, self._cfg)
-            if live is not None and self._cfg.live_day_ratio_enabled:
+            if live is not None:
                 adjusted_points = apply_live_day_ratio(adjusted_points, live, now)
                 snow_free_points = apply_live_day_ratio(snow_free_points, live, now)
-            gauge = today_gauge(
-                raw_points,
-                measured_points,
-                adjusted_points,
-                actual_history,
-                live,
-                now,
-                self._cfg,
-            )
 
         explainability = SolarBiasExplainability(
             fallback_reason=fallback_reason,
@@ -261,7 +253,6 @@ class SolarBiasCorrectionService:
             effective_variant=effective_variant,
             adjusted_points=adjusted_points,
             explainability=explainability,
-            today_gauge=gauge,
             snow_cover_applied=bool(snow),
             snow_free_points=snow_free_points if snow_ahead(snow, now) else None,
             profile_points=corrected_points,

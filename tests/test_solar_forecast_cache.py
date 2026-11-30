@@ -1013,7 +1013,6 @@ class CoordinatorSolarForecastCacheTests(unittest.IsolatedAsyncioTestCase):
             effective_variant="adjusted",
             adjusted_points=adjusted_points,
             explainability=None,
-            today_gauge=None,
             snow_free_points=None,
             profile_points=raw_points,
             snow_aware_points=adjusted_points,
@@ -1127,7 +1126,8 @@ class CoordinatorSolarForecastCacheTests(unittest.IsolatedAsyncioTestCase):
         coordinator._solar_bias_service = service
 
         # REFERENCE_TIME is 21:16: four evening slots, the first two elapsed
-        # at half their forecast -- half the day's energy, so fully trusted.
+        # at half their forecast -- half the day's energy, so the live ratio
+        # applies in full.
         raw_points = [
             {"timestamp": f"2026-03-20T{hhmm}:00+01:00", "value": 100.0}
             for hhmm in ("20:45", "21:00", "21:15", "21:30")
@@ -1157,39 +1157,6 @@ class CoordinatorSolarForecastCacheTests(unittest.IsolatedAsyncioTestCase):
             [100.0, 100.0, 50.0, 50.0, 100.0],
         )
         self.assertEqual(snapshot["rawPoints"], raw_points)
-        gauge = snapshot["biasCorrection"]["todayGauge"]
-        self.assertEqual(gauge["at"], "2026-03-20T21:15:00+01:00")
-        self.assertEqual(
-            (gauge["correctedSoFarWh"], gauge["actualSoFarWh"], gauge["finalRestWh"]),
-            (200.0, 100.0, 100.0),
-        )
-        self.assertAlmostEqual(gauge["trust"], 1.0)
-
-    async def test_a_snapshot_from_an_earlier_day_reports_no_today_gauge(
-        self,
-    ) -> None:
-        coordinator = make_coordinator()
-        gauge = {"at": "2026-03-20T23:45:00+01:00", "finalRestWh": 0.0, "trust": 0.9}
-        snapshot = {
-            "status": "available",
-            "generatedAt": "2026-03-20T23:45:00+01:00",
-            "points": [],
-            "biasCorrection": {"status": "applied", "todayGauge": gauge},
-        }
-        coordinator.forecast._cached_solar_forecast = snapshot
-
-        same_day = await coordinator.forecast.canonical_solar_forecast(
-            reference_time=datetime.fromisoformat("2026-03-20T23:55:00+01:00")
-        )
-        next_day = await coordinator.forecast.canonical_solar_forecast(
-            reference_time=datetime.fromisoformat("2026-03-21T00:10:00+01:00")
-        )
-
-        self.assertEqual(same_day["biasCorrection"]["todayGauge"], gauge)
-        self.assertIsNone(next_day["biasCorrection"]["todayGauge"])
-        self.assertEqual(next_day["biasCorrection"]["status"], "applied")
-        # The cache itself keeps the gauge; only the read withholds it.
-        self.assertEqual(snapshot["biasCorrection"]["todayGauge"], gauge)
 
 
 class DegradedSolarRebuildTests(unittest.IsolatedAsyncioTestCase):

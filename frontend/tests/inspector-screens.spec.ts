@@ -23,7 +23,7 @@ async function mountDay(page: Page): Promise<void> {
         const date = new Date().toISOString().slice(0, 10);
         const nowMinutes = 12 * 60;
         const series: Partial<InspectorPayload["series"]> = {
-            raw: [], corrected: [], actual: [], invalidated: [], factors: [], impact: [],
+            raw: [], profiled: [], snowAware: [], corrected: [], actual: [], invalidated: [], factors: [], impact: [],
             houseForecast: [], houseActual: [], houseActualBreakdown: [], houseForecastBreakdown: [],
             batterySocForecast: [], batterySocActual: [], gridForecast: [], gridActual: [],
             batteryForecast: [], batteryActual: [], importPrice: [], exportPrice: [],

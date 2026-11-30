@@ -3,6 +3,7 @@ import {
     buildDayView,
     buildStacks,
     chartLayout,
+    correctionLines,
     dayCoverage,
     dayHasSeries,
     defaultDayWindow,
@@ -174,9 +175,11 @@ test.describe("chartLayout", () => {
         daylightOnly: boolean,
         threshold: number,
         hidden: ReadonlySet<SeriesKey> = NONE_HIDDEN,
+        corrections = false,
+        day = payload,
     ) => {
-        const view = buildDayView(payload, 15);
-        return chartLayout(view, buildStacks(view, 15, hidden, ALL_ENABLED), 15, width, daylightOnly, threshold, hidden, ALL_ENABLED);
+        const view = buildDayView(day, 15);
+        return chartLayout(view, buildStacks(view, 15, hidden, ALL_ENABLED), 15, width, daylightOnly, threshold, hidden, ALL_ENABLED, corrections);
     };
 
     test("the whole day maps onto the plot and the axis fits the tallest stack", () => {
@@ -204,6 +207,37 @@ test.describe("chartLayout", () => {
         expect([layout.dayStartMinutes, layout.dayEndMinutes]).toEqual([0, 1440]);
         expect(layout.maxKw).toBe(1);
     });
+
+    test("the correction lines size the axis and crop the day only while shown", () => {
+        // Raw at 5 kW an hour before the corrected forecast starts.
+        const snowDay = inspectorDay({
+            series: {
+                raw: [wh("09:00", 1250), wh("10:00", 1250)],
+                profiled: [wh("09:00", 1000), wh("10:00", 1000)],
+                snowAware: [wh("09:00", 0), wh("10:00", 750)],
+                corrected: [wh("10:00", 750)],
+            },
+        });
+        const hidden = layoutOf(720, true, 100, NONE_HIDDEN, false, snowDay);
+        expect(hidden.maxKw).toBe(3);
+        expect([hidden.dayStartMinutes, hidden.dayEndMinutes]).toEqual([600, 660]);
+        const shown = layoutOf(720, true, 100, NONE_HIDDEN, true, snowDay);
+        expect(shown.maxKw).toBeGreaterThanOrEqual(5);
+        expect([shown.dayStartMinutes, shown.dayEndMinutes]).toEqual([540, 660]);
+    });
+});
+
+test.describe("correctionLines", () => {
+    test("draws raw and after slots, and after snow only where snow changed something", () => {
+        const noSnow = inspectorDay({
+            series: { raw: [wh("10:00", 100)], profiled: [wh("10:00", 80)], snowAware: [wh("10:00", 80)] },
+        });
+        expect(correctionLines(noSnow).map((line) => line.key)).toEqual(["raw", "profiled"]);
+        const snow = inspectorDay({
+            series: { raw: [wh("10:00", 100)], profiled: [wh("10:00", 80)], snowAware: [wh("10:00", 40)] },
+        });
+        expect(correctionLines(snow).map((line) => line.key)).toEqual(["raw", "profiled", "snowAware"]);
+    });
 });
 
 test.describe("defaultDayWindow", () => {
@@ -213,7 +247,7 @@ test.describe("defaultDayWindow", () => {
     });
     const windowAt = (nowMinutes: number | null, daylightOnly = true, payload = sunny) => {
         const { startMinutes, endMinutes } = defaultDayWindow(
-            payload, daylightOnly, 100, NONE_HIDDEN, ALL_ENABLED, nowMinutes,
+            payload, daylightOnly, 100, NONE_HIDDEN, ALL_ENABLED, false, nowMinutes,
         );
         return [startMinutes, endMinutes];
     };

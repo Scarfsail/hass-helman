@@ -1,4 +1,6 @@
 import { html, type TemplateResult } from "lit";
+import "../../shared/correction-layers";
+import type { CorrectionLayerTotals } from "../../shared/correction-layers";
 import type { HomeAssistant } from "../../../types/ha";
 import { GRID_EXPORT_COLOR, GRID_IMPORT_COLOR, NEUTRAL_COLOR } from "../../color-utils";
 import { CHART_COLORS } from "../chart-colors";
@@ -37,6 +39,14 @@ export interface PanelContext {
   toggleSeries(series: SeriesKey): void;
   /** Hide or show a merged tile's series together, driven off its shown state. */
   toggleSeriesGroup(series: SeriesKey[], visible: boolean): void;
+  /**
+   * Whether the forecast corrections are shown: the dashed line before each
+   * correction on the chart, the impact strip and the slot diagnostics.
+   */
+  correctionsShown: boolean;
+  toggleCorrections(): void;
+  /** The card's `hide_corrections`: no forecast-corrections tile anywhere. */
+  hideCorrections: boolean;
 }
 
 type MergedPart = { value: string; present: boolean; title: string; incomplete: string | null };
@@ -318,6 +328,40 @@ export function renderHouseForecastErrorMetric(
     undefined,
     incomplete,
   );
+}
+
+/**
+ * The forecast-corrections tile: Raw › Slots › Snow › Live over the day, a
+ * selection or a span, two columns wide and two rows tall, in compact cells.
+ *
+ * `toggle` makes it the switch for the correction lines: clicking it shows or
+ * hides them, and its border says which, as a pressed legend tile does. The
+ * span views pass false, since their chart has no slot lines to switch.
+ * `incomplete` marks a sum some columns are left out of.
+ */
+export function renderCorrectionsTile(
+  ctx: PanelContext,
+  layers: CorrectionLayerTotals,
+  options: { stored: boolean; toggle: boolean; incomplete?: string | null },
+) {
+  if (ctx.hideCorrections) return "";
+  const label = html`<div class="metric-label">${ctx.t("node_detail.shared.correction_layers.title")}${options.incomplete
+    ? html`<sup class="incomplete-mark" title=${options.incomplete}>*</sup>`
+    : ""}</div>`;
+  const cells = html`<helman-correction-layers compact .layers=${layers} .stored=${options.stored} .localize=${ctx.t}></helman-correction-layers>`;
+  if (!options.toggle) {
+    return html`<div class="metric-card corrections" data-corrections>${label}${cells}</div>`;
+  }
+  const shown = ctx.correctionsShown;
+  return html`
+    <button
+      class="metric-card legend-toggle corrections ${shown ? "active" : ""}"
+      data-corrections
+      type="button"
+      aria-pressed=${shown ? "true" : "false"}
+      @click=${() => ctx.toggleCorrections()}
+    >${label}${cells}</button>
+  `;
 }
 
 export function renderMetric(

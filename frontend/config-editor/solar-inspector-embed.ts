@@ -42,7 +42,7 @@ export const SOLAR_INSPECTOR_EMBED_CONFIG: HelmanSolarInspectorCardConfig = {
   hide_schedule_strip: true,
   hide_price_strip: true,
   hide_money_strip: true,
-  chart_series: ["actual", "corrected", "raw"],
+  chart_series: ["actual", "corrected"],
 };
 
 /**
@@ -56,6 +56,8 @@ export const HOUSE_INSPECTOR_EMBED_CONFIG: HelmanSolarInspectorCardConfig = {
   hide_schedule_strip: true,
   hide_price_strip: true,
   hide_money_strip: true,
+  // The solar forecast's corrections have nothing to say about the house.
+  hide_corrections: true,
   // The learned profile is judged a day at a time; the month and year views
   // ignore chart_series and would bring every other series back.
   hide_aggregate_views: true,

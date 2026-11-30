@@ -24,13 +24,20 @@ export interface HelmanSolarInspectorCardConfig extends LovelaceCardConfig {
     slot_minutes?: 15 | 30 | 60;
     /**
      * When true, the bias-correction diagnostics are visible from the moment the
-     * card opens: the uncorrected ("raw") forecast overlay on the chart, the
-     * correction-impact strip below it, and in the selected-slot detail the
-     * fitted per-slot factor (the actual-over-forecast bias ratio) and the
-     * training-contribution table. The chart legend and the strip's own switch
-     * can still hide them again at runtime. Default: false.
+     * card opens: the forecast before each correction as dashed lines on the
+     * chart, the correction-impact strip below it, and in the selected-slot
+     * detail the fitted per-slot factor (the actual-over-forecast bias ratio)
+     * and the training-contribution table. A click on the forecast-corrections
+     * tile or the strip's own switch still hides them again at runtime.
+     * Default: false.
      */
     show_bias_ratio?: boolean;
+    /**
+     * When true, the forecast-corrections tile is not rendered, in the daily
+     * totals, the selected-slot detail or the span totals. It is shown
+     * otherwise, whatever `chart_series` lists. Default: false.
+     */
+    hide_corrections?: boolean;
     /**
      * When true, a chart column whose data is incomplete — a slot the sensor
      * behind one of its series published nothing for — is drawn dimmed, so a

@@ -30,7 +30,7 @@ async function mountInspector(page: Page): Promise<void> {
             effectiveVariant: null,
             trainedAt: null,
             range: { minDate: date, maxDate: date, canGoPrevious: false, canGoNext: false, isToday: false, isFuture: true },
-            series: { raw: [], corrected, actual: [], invalidated: [], factors: [], impact,
+            series: { raw: [], profiled: [], snowAware: [], corrected, actual: [], invalidated: [], factors: [], impact,
                 houseForecast: [], houseActual: [], batterySocForecast, batterySocActual: [],
                 gridForecast: [], gridActual: [], batteryForecast: [], batteryActual: [],
                 importPrice, exportPrice, moneyActual: [], moneyForecast,

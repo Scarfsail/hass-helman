@@ -16,7 +16,7 @@ Tap any icon on the flow card, or any device in the inspector or a report, and i
 
 | Node | Headline | Worth knowing |
 | --- | --- | --- |
-| **Solar** | Production now | Forecast section: the production chart, the [solar day gauge](#solar-day-gauge) for today, the day's total, peak and end of production, and the next days. While snow lies on the panels, the [snow cover](#snow-on-the-panels) |
+| **Solar** | Production now | Forecast section: the production chart, today's [forecast corrections](#forecast-corrections), the day's total, peak and end of production, and the next days. While snow lies on the panels, the [snow cover](#snow-on-the-panels) |
 | **Battery** | State of charge | Time to full or empty *at the recent rate*. The plan-based estimate is in Forecast. The battery is controlled through the inverter: its control tile is the inverter's, with the inverter's mode picker and a link to the inverter |
 | **Grid** | Import or export now | Per-phase bars when phase sensors exist; prices and planned import/export in Forecast |
 | **House** | Consumption now | The largest subdevices as bars; the forecast with planned appliance runs drawn on it |
@@ -29,22 +29,20 @@ Tap any icon on the flow card, or any device in the inspector or a report, and i
 ![Inverter](../assets/images/detail-inverter.png){ .shot }
 </div>
 
-## Solar day gauge
+## Forecast corrections
 
-While the solar forecast correction applies (at least 10 usable training days), the solar detail's Forecast section shows a **Today's forecast** gauge between the production chart and the summary rows. The [inspector](inspector.md) shows the same gauge, with the same numbers, in today's daily totals. It answers three questions: how far today's corrected forecast has been from reality so far, how much Helman changed the rest of today, and how far to trust what is left.
+Helman corrects your provider's solar forecast in three layers, each scaling the one before it: the learned **slot profile**, **snow** on the panels and the **live day ratio** (see [Solar forecast](../concepts/forecasts.md#solar-your-providers-forecast-corrected-for-your-roof)). The solar detail's Forecast section shows what each layer did to today's forecast, between the production chart and the summary rows. The [inspector](inspector.md) shows the same cells for any day, slot selection or period. Use them to see which layer moves your forecast, and by how much, when you tune the [correction settings](../learning/index.md#solar-forecast-correction).
 
-- **Grey lane, on top:** the raw forecast from your provider, darker before now and lighter after. Its two values are the raw forecast so far and the raw rest of today.
-- **Bar, before now:** what the panels produced so far, in yellow. An orange underline marks a shortfall against the corrected forecast so far, a green fill an overshoot. Below it, *2.0 of 4.9 forecast so far −59 %* reads: 2.0 kWh produced against the 4.9 kWh Helman's corrected forecast expected for the same slots, not the day's total.
-- **Bar, after now:** Helman's forecast for the rest of today, hatched, with its value at the end. The box is the likely range, orange when the rest is likely lower, green when likely higher. Below it, *4.6–5.6 −33 %* is that range and how far its middle is from Helman's rest.
-- **Steps:** the step at now links the raw forecast so far to the corrected one. The yellow step at the end links the raw rest of today to Helman's rest, so you see how much the correction moved it.
-- **Chip:** *Remaining 4.6–5.6 kWh · trust 66 %* and a direction icon: the likely rest of today, the trust, and which way the rest is likely to go against Helman's forecast. An orange ↓ means likely lower, a green ↑ likely higher, the same tones as the range box. A blue ? means no clear direction (within 5 % either way): the rest could land anywhere in the range. Hover or tap the icon for a sentence on what it means for the rest of today, with the range values.
+Read the cells left to right, **Raw › Slots › Snow › Live**:
 
-Before now and after now each take at least a quarter of the width and are to scale within their own part, so the rest of today stays readable late in the day and the day so far early in the morning. Hover or tap the gauge for the slot it was computed for and the values on both steps. Every percentage is against the corrected forecast, never the raw one. Before the first measured slot of the day (night, dawn) only the rest of today shows, and the chip reads *trust after first slot*, with no direction icon.
+- **Raw** is the forecast from your provider before any correction, in kWh.
+- **Slots**, **Snow** and **Live** each give, in large type, the % that layer changed the layer before it, with the change in energy beneath it. *Snow −44 %, −7.6 kWh* means snow took 44 % off the forecast after the slot profile.
+- **▼ and a bar left of centre** mean the layer cut the forecast, **▲ and a bar right of centre** that it raised it. The bar's length is the size of the change, full at 50 %, and the cell's shade deepens with it.
+- **<1 %** is a change too small for a whole %, still with its energy beneath it, and **▲ –** a raise from a layer that was 0, which has no %.
+- **±0 · no effect** is a layer whose change rounds to nothing in the energy shown, for example Snow on a day without snow, or Live before the first measured slot of the day.
+- **– · not stored** marks a day from before Helman recorded every layer: only the raw forecast and the final one were kept then. On the day you upgrade, the slots still ahead of the clock show their layers.
 
-**Trust** is a heuristic from today's data only, not a probability learned from past days. It is 100 % only when Helman's live correction has fully caught up with how the day is going and the day has been steady. It drops for two reasons:
-
-- **The gap Helman has not corrected yet.** The [live day ratio](../concepts/forecasts.md#solar-your-providers-forecast-corrected-for-your-roof) is trusted only partly in the morning and is bounded to 0.3–2, so part of today's miss may still be in the forecast. When that gap is over 5 %, the chip's direction icon shows which way the rest is likely to go: ↓ lower or ↑ higher.
-- **Swings.** How much each elapsed hour's production ratio wandered around the day's, weighted by that hour's expected energy. A steady day scores near zero; a day of sun and cloud scores high and widens the likely range.
+Each % is against the layer before it, not against raw, so the layers multiply: raw × (1 − 4 %) × (1 − 44 %) × (1 − 12 %) is the forecast Helman plans with, the one in the Solar production tile. For today, elapsed slots count as their layers were recorded, and the rest of today as forecast now.
 
 ## Snow on the panels
 
