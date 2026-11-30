@@ -202,6 +202,8 @@ async def async_setup_entry(
             HelmanSolarForecastRemainingSensor(coordinator, entry),
             HelmanHouseConsumptionForecastCurrentSensor(coordinator, entry),
             HelmanSolarForecastCurrentSensor(coordinator, entry),
+            HelmanSolarForecastCurrentProfiledSensor(coordinator, entry),
+            HelmanSolarForecastCurrentSnowAwareSensor(coordinator, entry),
             HelmanSolarForecastCurrentCorrectedSensor(coordinator, entry),
             HelmanBatterySocForecastCurrentSensor(coordinator, entry),
             HelmanBatteryNetForecastCurrentSensor(coordinator, entry),
@@ -788,22 +790,49 @@ class HelmanSolarForecastCurrentSensor(_HelmanSolarForecastCurrentSensorBase):
         super().__init__(coordinator, entry, "current")
 
     def _read(self) -> float | None:
-        return self._coordinator.get_solar_forecast_current_wh(corrected=False)
+        return self._coordinator.get_solar_forecast_current_wh("raw")
+
+
+class HelmanSolarForecastCurrentProfiledSensor(_HelmanSolarForecastCurrentSensorBase):
+    """The same slot after the learned slot profile, before snow (#805).
+
+    Recorded so a past day shows the profile in force then, not today's. Read
+    back for display only, never an input to anything Helman computes.
+    """
+
+    def __init__(self, coordinator, entry: ConfigEntry) -> None:
+        super().__init__(coordinator, entry, "current_profiled")
+
+    def _read(self) -> float | None:
+        return self._coordinator.get_solar_forecast_current_wh("profiled")
+
+
+class HelmanSolarForecastCurrentSnowAwareSensor(_HelmanSolarForecastCurrentSensorBase):
+    """The same slot after the profile and the snow cover, before the live day ratio (#805).
+
+    Recorded for display only, like the profiled one.
+    """
+
+    def __init__(self, coordinator, entry: ConfigEntry) -> None:
+        super().__init__(coordinator, entry, "current_snow_aware")
+
+    def _read(self) -> float | None:
+        return self._coordinator.get_solar_forecast_current_wh("snow_aware")
 
 
 class HelmanSolarForecastCurrentCorrectedSensor(_HelmanSolarForecastCurrentSensorBase):
-    """The same slot after the bias profile is applied.
+    """The same slot after every correction: profile, snow and the live day ratio.
 
-    Exists so raw and corrected can be drawn against each other, and against
-    actual production, in a plain Home Assistant history card. Deliberately not
-    an input to anything Helman computes.
+    The final forecast the planner acts on. Its history is read back for display
+    -- the inspector's past-day forecast band is what this recorded (#805) -- and
+    is still deliberately never an input to anything Helman computes.
     """
 
     def __init__(self, coordinator, entry: ConfigEntry) -> None:
         super().__init__(coordinator, entry, "current_corrected")
 
     def _read(self) -> float | None:
-        return self._coordinator.get_solar_forecast_current_wh(corrected=True)
+        return self._coordinator.get_solar_forecast_current_wh("final")
 
 
 class _HelmanBatteryForecastCurrentSensorBase(_HelmanPublishedSensor):

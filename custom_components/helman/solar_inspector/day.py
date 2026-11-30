@@ -34,6 +34,7 @@ from ..solar_bias_correction.models import (
     SolarBiasPricePoint,
     SolarBiasProfile,
 )
+from ..solar_bias_correction.correction_layers import fill_unrecorded_layers
 from ..solar_bias_correction.statistics_day import StatisticsDay
 
 _LOGGER = logging.getLogger(__name__)
@@ -53,11 +54,21 @@ class DayMeters:
 @dataclass
 class DaySolar:
     raw_points: list[dict[str, Any]]
+    #: The forecast after the slot profile, then after snow, then after the
+    #: live day ratio (``corrected_points``, the final forecast), as recorded
+    #: for elapsed slots and as the snapshot has them for the rest (#805).
+    profiled_points: list[dict[str, Any]]
+    snow_aware_points: list[dict[str, Any]]
     corrected_points: list[dict[str, Any]]
+    #: Raw times the profile in force now, for every slot: what the impact
+    #: strip explains.
+    current_profile_points: list[dict[str, Any]]
     actual_points: list[SolarBiasInspectorPoint]
     invalidated_points: list[SolarBiasInspectorPoint]
     factors: list[SolarBiasFactorPoint]
     has_profile: bool
+    #: Every elapsed slot had all three correction layers recorded.
+    layers_stored: bool = True
     today_gauge: dict[str, Any] | None = None
 
 
@@ -258,6 +269,39 @@ def _factor_points_for_profile(
         SolarBiasFactorPoint(slot=slot, factor=float(factor))
         for slot, factor in sorted(profile.factors.items())
     ]
+
+
+def _recorded_layer_points(
+    current_profile_points: list[dict[str, Any]],
+    archived_layers: dict[str, list[dict[str, Any]]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], bool]:
+    """Each elapsed slot's profiled, snow-aware and final forecast, as recorded.
+
+    ``current_profile_points`` are the elapsed slots, the recorded raw forecast
+    times the profile in force now. A layer nothing was recorded for in a slot
+    falls back to the layer before it, the first one to that recomputation, so
+    an unrecorded step reads as no change. The flag says whether every slot had
+    all three layers recorded.
+    """
+    recorded = {
+        layer: {point["timestamp"]: point["value"] for point in archived_layers.get(layer, [])}
+        for layer in ("profiled", "snow_aware", "final")
+    }
+    profiled: list[dict[str, Any]] = []
+    snow_aware: list[dict[str, Any]] = []
+    final: list[dict[str, Any]] = []
+    all_stored = True
+    for point in current_profile_points:
+        timestamp = point["timestamp"]
+        filled = fill_unrecorded_layers(
+            point["value"],
+            {layer: slots[timestamp] for layer, slots in recorded.items() if timestamp in slots},
+        )
+        all_stored = all_stored and all(timestamp in slots for slots in recorded.values())
+        profiled.append({"timestamp": timestamp, "value": filled["profiled"]})
+        snow_aware.append({"timestamp": timestamp, "value": filled["snow_aware"]})
+        final.append({"timestamp": timestamp, "value": filled["final"]})
+    return profiled, snow_aware, final, all_stored
 
 
 def _impact_points_for_day(
@@ -1262,13 +1306,15 @@ def _compose_inspector_series(
 ) -> SolarBiasInspectorSeries:
     return SolarBiasInspectorSeries(
         raw=_inspector_points(solar.raw_points),
+        profiled=_inspector_points(solar.profiled_points),
+        snow_aware=_inspector_points(solar.snow_aware_points),
         corrected=_inspector_points(solar.corrected_points),
         actual=drawn_actual_points,
         invalidated=drawn_invalidated_points,
         factors=solar.factors,
         impact=_impact_points_for_day(
             solar.raw_points,
-            solar.corrected_points,
+            solar.current_profile_points,
         ),
         house_forecast=_inspector_points_from_raw(series.house_forecast_points),
         house_actual=_inspector_points_from_raw(drawn_house_actual_points),
@@ -1301,6 +1347,17 @@ def _compose_inspector_totals(
     return SolarBiasInspectorTotals(
         raw_wh=_sum_point_values(solar.raw_points) if solar.raw_points else None,
         corrected_wh=(
+            _sum_point_values(solar.corrected_points) if solar.corrected_points else None
+        ),
+        profiled_wh=(
+            _sum_point_values(solar.profiled_points) if solar.profiled_points else None
+        ),
+        snow_aware_wh=(
+            _sum_point_values(solar.snow_aware_points)
+            if solar.snow_aware_points
+            else None
+        ),
+        final_wh=(
             _sum_point_values(solar.corrected_points) if solar.corrected_points else None
         ),
         actual_wh=sum(actuals_by_slot.values()) if actuals_by_slot else None,

@@ -75,6 +75,12 @@
       "solar_forecast_current": {
         "name": "Solar forecast current slot"
       },
+      "solar_forecast_current_profiled": {
+        "name": "Solar forecast current slot (slot profile)"
+      },
+      "solar_forecast_current_snow_aware": {
+        "name": "Solar forecast current slot (snow-aware)"
+      },
       "solar_forecast_current_corrected": {
         "name": "Solar forecast current slot (corrected)"
       },

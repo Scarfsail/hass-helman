@@ -8,18 +8,21 @@ from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
 from .forecast_slot_history import (
-    load_forecast_slots_for_day,
+    load_forecast_layer_slots_for_day,
     load_spliced_forecast_slots_for_window,
 )
 from .models import BiasConfig, TrainerSample
 
 
-async def load_archived_forecast_points(
+async def load_archived_forecast_layers(
     hass: HomeAssistant,
     target_date: date,
     timezone: ZoneInfo,
-) -> list[dict[str, Any]]:
-    """The recorded forecast curve for a day, at each slot's own horizon.
+) -> dict[str, list[dict[str, Any]]]:
+    """The recorded forecast curves for a day, per layer, at each slot's own horizon.
+
+    Keyed by correction layer (``raw``, ``profiled``, ``snow_aware``,
+    ``final``), all from one recorder read (#805).
 
     Today and every earlier day come from here: this is what the fit was
     computed from, and drawing the source entity's present-day revision instead
@@ -30,8 +33,11 @@ async def load_archived_forecast_points(
     caller decides how much of it to take. The days ahead are not served from
     here -- the canonical snapshot already carries them.
     """
-    slots = await load_forecast_slots_for_day(hass, target_date)
-    return _points_from_slot_map(slots, target_date, timezone)
+    slots_by_layer = await load_forecast_layer_slots_for_day(hass, target_date)
+    return {
+        layer: _points_from_slot_map(slots, target_date, timezone)
+        for layer, slots in slots_by_layer.items()
+    }
 
 
 def forecast_points_from_slot_map(
@@ -39,10 +45,10 @@ def forecast_points_from_slot_map(
     target_date: date,
     local_tz: ZoneInfo,
 ) -> list[dict[str, Any]]:
-    """A slot map in the shape :func:`load_archived_forecast_points` returns.
+    """A slot map in the shape :func:`load_archived_forecast_layers` returns per layer.
 
     The inspector's statistics-day branch already holds the recorded curve as a
-    slot map -- ``StatisticsDay.solar_forecast_by_slot``, folded from the hourly
+    slot map -- ``StatisticsDay.solar_forecast_layers_by_slot``, folded from the hourly
     statistics tail -- and feeds it into the same current-slot splice the
     raw-states day uses, which works in timestamped points. This is that one
     shape change, kept out of the call site so both days reach the splice

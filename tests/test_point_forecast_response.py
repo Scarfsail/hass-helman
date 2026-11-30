@@ -155,6 +155,21 @@ class PointForecastResponseTests(unittest.TestCase):
 
         self.assertNotIn("snowFreePoints", response)
 
+    def test_solar_response_keeps_the_correction_layer_series_internal(self) -> None:
+        points = [{"timestamp": "2026-03-20T10:00:00+01:00", "value": 100.0}]
+        response = point_forecast_response.build_solar_forecast_response(
+            {
+                "status": "available",
+                "points": points,
+                "profilePoints": points,
+                "snowAwarePoints": points,
+            },
+            forecast_days=1,
+        )
+
+        self.assertNotIn("profilePoints", response)
+        self.assertNotIn("snowAwarePoints", response)
+
 
 if __name__ == "__main__":
     unittest.main()

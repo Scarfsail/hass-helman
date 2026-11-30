@@ -76,6 +76,16 @@ except Exception:  # pragma: no cover - Home Assistant API compatibility
 #: ``HelmanSolarForecastCurrentSensor``.
 SOLAR_FORECAST_CURRENT_ENTITY = "sensor.helman_solar_forecast_current"
 
+#: Every correction layer's current-slot entity, by layer (#805). The raw one is
+#: the trainer's archive; the other three are recorded for display only, and the
+#: inspector reads them back for past days through the same slot rules.
+SOLAR_FORECAST_LAYER_ENTITIES: dict[str, str] = {
+    "raw": SOLAR_FORECAST_CURRENT_ENTITY,
+    "profiled": "sensor.helman_solar_forecast_current_profiled",
+    "snow_aware": "sensor.helman_solar_forecast_current_snow_aware",
+    "final": "sensor.helman_solar_forecast_current_corrected",
+}
+
 #: What the statistics tail's ``mean`` is multiplied by to reach one slot's Wh.
 #:
 #: The rows come back from ``statistics_during_period`` converted to the unit
@@ -99,30 +109,46 @@ async def load_forecast_slots_for_window(
     A day the sensor was not publishing on simply does not appear, which the
     trainer already treats as "no sample for this day".
     """
+    slots_by_entity = await _load_slots_by_entity(
+        hass, [SOLAR_FORECAST_CURRENT_ENTITY], first_date=first_date, last_date=last_date
+    )
+    return slots_by_entity[SOLAR_FORECAST_CURRENT_ENTITY]
+
+
+async def _load_slots_by_entity(
+    hass: HomeAssistant,
+    entity_ids: list[str],
+    *,
+    first_date: date,
+    last_date: date,
+) -> dict[str, dict[str, dict[str, float]]]:
+    """``{entity_id: {"YYYY-MM-DD": {"HH:MM": wh}}}``, from one recorder read."""
     if last_date < first_date:
-        return {}
+        return {entity_id: {} for entity_id in entity_ids}
 
     local_tz = ZoneInfo(str(hass.config.time_zone))
     window_start = datetime.combine(first_date, time.min, tzinfo=local_tz)
     window_end = datetime.combine(last_date, time.min, tzinfo=local_tz) + timedelta(days=1)
 
-    timeline = await _load_timeline(hass, window_start, window_end)
-    if not timeline:
-        return {}
-
-    # One call over the whole window rather than one per day: the helper's
-    # cursor carries the standing value across midnight by itself, which is the
-    # only thing that made this loop awkward to share in the first place.
-    resolved = resolve_forecast_slot_values(
-        timeline, _slot_starts_for_window(first_date, last_date, local_tz=local_tz),
-        slot_minutes=SLOT_MINUTES,
-    )
-
-    days: dict[str, dict[str, float]] = {}
-    for slot_start, value_wh in resolved.items():
-        slots = days.setdefault(slot_start.date().isoformat(), {})
-        slots[f"{slot_start.hour:02d}:{slot_start.minute:02d}"] = value_wh
-    return days
+    timelines = await _load_timelines(hass, entity_ids, window_start, window_end)
+    slot_starts = _slot_starts_for_window(first_date, last_date, local_tz=local_tz)
+    slots_by_entity: dict[str, dict[str, dict[str, float]]] = {}
+    for entity_id in entity_ids:
+        days: dict[str, dict[str, float]] = {}
+        slots_by_entity[entity_id] = days
+        timeline = timelines.get(entity_id)
+        if not timeline:
+            continue
+        # One call over the whole window rather than one per day: the helper's
+        # cursor carries the standing value across midnight by itself, which is
+        # the only thing that made this loop awkward to share in the first place.
+        resolved = resolve_forecast_slot_values(
+            timeline, slot_starts, slot_minutes=SLOT_MINUTES
+        )
+        for slot_start, value_wh in resolved.items():
+            slots = days.setdefault(slot_start.date().isoformat(), {})
+            slots[f"{slot_start.hour:02d}:{slot_start.minute:02d}"] = value_wh
+    return slots_by_entity
 
 
 def _slot_starts_for_window(
@@ -190,7 +216,7 @@ async def load_spliced_forecast_slots_for_window(
     **The hour-to-slot conversion lives in one place.**
     :func:`forecast_slots_from_hourly_statistics` turns the tail's rows into the
     slot map, and both this window splice and the inspector's statistics day
-    (``StatisticsDay.solar_forecast_by_slot``) go through it -- one
+    (``StatisticsDay.solar_forecast_layers_by_slot``) go through it -- one
     implementation of the ``mean x 4`` recovery, the :data:`_KWH_TO_WH` unit
     factor, and the four-equal-quarters weighting, because getting any of them
     wrong is a silent constant on every tail day. ``hourly_grain_dates`` names
@@ -254,7 +280,7 @@ def forecast_slots_from_hourly_statistics(
 
     This is the one-day-or-many conversion the training window splice
     (:func:`load_spliced_forecast_slots_for_window`) and the inspector's
-    statistics day (``StatisticsDay.solar_forecast_by_slot``, one day sliced out
+    statistics day (``StatisticsDay.solar_forecast_layers_by_slot``, one day sliced out
     of the result) both read through, so the arithmetic exists once.
 
     **The ``mean`` is one slot's Wh.** The sensor's state is the current slot's
@@ -295,23 +321,34 @@ def forecast_slots_from_hourly_statistics(
     return days
 
 
-async def load_forecast_slots_for_day(
+async def load_forecast_layer_slots_for_day(
     hass: HomeAssistant,
     target_date: date,
-) -> dict[str, float]:
-    """The ``HH:MM -> Wh`` map for one day, empty when nothing was recorded."""
-    days = await load_forecast_slots_for_window(
-        hass, first_date=target_date, last_date=target_date
+) -> dict[str, dict[str, float]]:
+    """``{layer: {"HH:MM": wh}}`` for one day, every layer in one recorder read.
+
+    Keyed as :data:`SOLAR_FORECAST_LAYER_ENTITIES`; a layer nothing was
+    recorded for that day maps to an empty slot map.
+    """
+    slots_by_entity = await _load_slots_by_entity(
+        hass,
+        list(SOLAR_FORECAST_LAYER_ENTITIES.values()),
+        first_date=target_date,
+        last_date=target_date,
     )
-    return days.get(target_date.isoformat(), {})
+    return {
+        layer: slots_by_entity[entity_id].get(target_date.isoformat(), {})
+        for layer, entity_id in SOLAR_FORECAST_LAYER_ENTITIES.items()
+    }
 
 
-async def _load_timeline(
+async def _load_timelines(
     hass: HomeAssistant,
+    entity_ids: list[str],
     window_start: datetime,
     window_end: datetime,
-) -> list[tuple[datetime, float | None]]:
-    """(instant, Wh or None) pairs across the window, oldest first.
+) -> dict[str, list[tuple[datetime, float | None]]]:
+    """Per entity, (instant, Wh or None) pairs across the window, oldest first.
 
     ``None`` is an ``unavailable`` or otherwise non-numeric row, kept rather
     than dropped so it can end a hold-forward instead of silently extending
@@ -323,11 +360,15 @@ async def _load_timeline(
     """
     states_by_entity = await read_states(
         hass,
-        [SOLAR_FORECAST_CURRENT_ENTITY],
+        entity_ids,
         window_start,
         window_end,
         include_start_state=True,
         no_attributes=True,
     )
-    states = states_by_entity.get(SOLAR_FORECAST_CURRENT_ENTITY) or []
-    return numeric_timeline(states, keep_non_numeric=True)
+    return {
+        entity_id: numeric_timeline(
+            states_by_entity.get(entity_id) or [], keep_non_numeric=True
+        )
+        for entity_id in entity_ids
+    }

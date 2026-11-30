@@ -105,6 +105,7 @@ from .scheduling.schedule import (
 )
 from .scheduling.schedule_executor import ScheduleExecutor
 from .scheduling.schedule_service import ScheduleService
+from .solar_bias_correction.correction_layers import CorrectionLayer
 from .solar_bias_correction.models import read_bias_config
 from .solar_bias_correction.service import SolarBiasCorrectionService
 from .solar_bias_correction.service import health_for as solar_bias_health_for
@@ -1324,8 +1325,8 @@ class HelmanCoordinator:
     def get_solar_forecast_day_total(self, day_offset: int) -> float | None:
         return self.forecast.get_solar_forecast_day_total(day_offset)
 
-    def get_solar_forecast_current_wh(self, *, corrected: bool) -> float | None:
-        return self.forecast.get_solar_forecast_current_wh(corrected=corrected)
+    def get_solar_forecast_current_wh(self, layer: CorrectionLayer) -> float | None:
+        return self.forecast.get_solar_forecast_current_wh(layer)
 
     def get_battery_forecast_current(self) -> dict[str, float] | None:
         return self.forecast.get_battery_forecast_current()

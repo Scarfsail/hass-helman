@@ -112,6 +112,9 @@ IMPORT_PRICE = "sensor.helman_grid_import_price"
 HELMAN_EXPORT_PRICE = "sensor.helman_grid_export_price"
 EXPORT_PRICE = "sensor.spot_sell_price"
 SOLAR_FORECAST = "sensor.helman_solar_forecast_current"
+SOLAR_FORECAST_PROFILED = "sensor.helman_solar_forecast_current_profiled"
+SOLAR_FORECAST_SNOW_AWARE = "sensor.helman_solar_forecast_current_snow_aware"
+SOLAR_FORECAST_CORRECTED = "sensor.helman_solar_forecast_current_corrected"
 HOUSE_FORECAST = "sensor.helman_house_consumption_forecast_current"
 BATTERY_SOC_FORECAST = "sensor.helman_battery_soc_forecast_current"
 BATTERY_NET_FORECAST = "sensor.helman_battery_net_forecast_current"
@@ -550,6 +553,9 @@ class TestMeasuredSeries(unittest.IsolatedAsyncioTestCase):
             {
                 SOLAR_METER,
                 SOLAR_FORECAST,
+                SOLAR_FORECAST_PROFILED,
+                SOLAR_FORECAST_SNOW_AWARE,
+                SOLAR_FORECAST_CORRECTED,
                 HOUSE_METER,
                 GRID_IMPORT_METER,
                 GRID_EXPORT_METER,
@@ -607,6 +613,30 @@ class TestSolarForecastFromStatistics(unittest.IsolatedAsyncioTestCase):
         # The hour's forecast energy is its four slots summed, not a quarter of
         # the mean and not four times it.
         self.assertEqual(payload["totals"]["rawWh"], 4 * 500.0 + 4 * 800.0)
+
+    async def test_recorded_layers_come_back_from_the_same_read(self):
+        # Each correction layer's sensor has statistics of its own, folded the
+        # same way as raw; the corrected band is the recorded final forecast.
+        hour = _hour(f"{PURGED_DAY}T08:00:00+02:00")
+        _set_rows(
+            {
+                SOLAR_FORECAST: [_row(hour, mean=0.5)],
+                SOLAR_FORECAST_PROFILED: [_row(hour, mean=0.6)],
+                SOLAR_FORECAST_SNOW_AWARE: [_row(hour, mean=0.3)],
+                SOLAR_FORECAST_CORRECTED: [_row(hour, mean=0.4)],
+            }
+        )
+
+        payload = await _purged_day()
+
+        def values(key):
+            return [p["valueWh"] for p in payload["series"][key]]
+
+        self.assertEqual(values("profiled"), [600.0] * 4)
+        self.assertEqual(values("snowAware"), [300.0] * 4)
+        self.assertEqual(values("corrected"), [400.0] * 4)
+        self.assertTrue(payload["layersStored"])
+        self.assertEqual(payload["totals"]["finalWh"], 1600.0)
 
     async def test_the_back_fill_wrote_nothing_leaves_an_actuals_only_day(self):
         # No forecast rows for the day: not an error, not an empty day -- just a

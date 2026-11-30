@@ -8,6 +8,8 @@ _DROP_FIELDS = {
     "rawPoints",
     "correctedPoints",
     "snowFreePoints",
+    "profilePoints",
+    "snowAwarePoints",
     "points",
     "actualHistory",
     "resolution",

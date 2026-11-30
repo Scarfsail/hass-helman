@@ -394,6 +394,16 @@ export interface SolarBiasCorrectionDTO {
     todayGauge: TodayGaugeDTO | null;
     /** The snow on the panels while snow cover is on; null or absent when it is off. */
     snowCover?: SnowCoverDTO | null;
+    /** Today's solar forecast after each correction layer: recorded elapsed slots plus the rest of today. */
+    correctionLayers?: CorrectionLayersDTO;
+}
+
+/** A forecast total after each correction layer, in Wh: raw, slot profile, snow, then the live day ratio (final). */
+export interface CorrectionLayersDTO {
+    rawWh: number;
+    profiledWh: number;
+    snowAwareWh: number;
+    finalWh: number;
 }
 
 /** The snow on the panels, as `sensor.helman_solar_snow_cover` carries it. */

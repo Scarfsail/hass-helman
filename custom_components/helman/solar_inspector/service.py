@@ -44,9 +44,10 @@ from ..solar_bias_correction.battery_forecast_history import (
     GRID_NET_FORECAST_CURRENT_ENTITY,
     load_battery_forecast_points_for_day,
 )
+from ..solar_bias_correction.correction_layers import layer_points
 from ..solar_bias_correction.forecast_history import (
     forecast_points_from_slot_map,
-    load_archived_forecast_points,
+    load_archived_forecast_layers,
 )
 from ..solar_bias_correction.house_forecast_history import (
     HOUSE_FORECAST_CURRENT_ENTITY,
@@ -116,6 +117,7 @@ from .day import (
     _points_before,
     _points_from,
     _price_points,
+    _recorded_layer_points,
     _round_kwh,
     _round_wh,
     _slot_energy_points,
@@ -850,70 +852,76 @@ class SolarInspector:
         # issued after it -- and redraw the same bar differently once the day
         # became yesterday. Slots the clock has not reached have no history to
         # prefer, so they come from the snapshot the rest of the system is
-        # acting on.
+        # acting on. Every correction layer is spliced the same way (#805).
         raw_points: list[dict[str, Any]] = []
+        profiled_points: list[dict[str, Any]] = []
+        snow_aware_points: list[dict[str, Any]] = []
         corrected_points: list[dict[str, Any]] = []
+        # The profile in force now, which the impact strip explains.
+        current_profile_points: list[dict[str, Any]] = []
+        layers_stored = True
         today_gauge = None
         if need_past:
             # On a statistics day the elapsed half comes from the same one hourly
-            # read as every other measured series -- ``solar_forecast_by_slot``,
+            # read as every other measured series -- ``solar_forecast_layers_by_slot``,
             # already folded to this day and at hour grain -- rather than from
-            # ``load_archived_forecast_points``, whose raw states are exactly what
+            # ``load_archived_forecast_layers``, whose raw states are exactly what
             # is gone. The same ``reads_statistics`` fork the house forecast, SoC
             # and price rails take below, and the point shape is identical either
             # way so the current-slot splice cannot tell them apart.
             if reads_statistics:
-                archived_source = forecast_points_from_slot_map(
-                    statistics_day.solar_forecast_by_slot, target_date, timezone
-                )
+                archived_layers = {
+                    layer: forecast_points_from_slot_map(slots, target_date, timezone)
+                    for layer, slots in statistics_day.solar_forecast_layers_by_slot.items()
+                }
             else:
-                archived_source = await self._guarded_points(
-                    load_archived_forecast_points(self._hass, target_date, timezone),
+                # A failed read degrades to an empty list: no layer at all.
+                archived_layers = await self._guarded_points(
+                    load_archived_forecast_layers(self._hass, target_date, timezone),
                     "solar forecast history",
-                )
-            archived_points = _points_before(archived_source, cutoff=next_slot)
+                ) or {}
+            archived_points = _points_before(
+                archived_layers.get("raw", []), cutoff=next_slot
+            )
             raw_points += archived_points
-            # Corrected the same way a past day is corrected -- by applying the
-            # profile in force now, not the one that happened to be in force
-            # when the slot ran. The snapshot's own correctedPoints cover the
-            # future half only.
+            # The profile in force now applied to the recorded raw forecast: what
+            # the impact strip explains, and the fallback for a slot no layer was
+            # recorded for. The snapshot's own series cover the future half only.
             if effective_variant == "adjusted" and self._profile is not None:
-                corrected_points += adjust(archived_points, self._profile)
+                current_profile_points += adjust(archived_points, self._profile)
             else:
-                corrected_points += _copy_points(archived_points)
+                current_profile_points += _copy_points(archived_points)
+            recorded_profiled, recorded_snow_aware, recorded_final, layers_stored = (
+                _recorded_layer_points(current_profile_points, archived_layers)
+            )
+            profiled_points += recorded_profiled
+            snow_aware_points += recorded_snow_aware
+            corrected_points += recorded_final
         if need_future:
             canonical_snapshot = await self._canonical_solar_forecast(local_now)
             if not isinstance(canonical_snapshot, dict):
                 canonical_snapshot = {}
-            future_raw = _points_from(
-                _filter_points_to_local_date(
-                    canonical_snapshot.get("rawPoints")
-                    or canonical_snapshot.get("points")
-                    or [],
-                    target_date,
-                    timezone,
-                ),
-                start=next_slot,
-            )
-            raw_points += future_raw
+
+            def _future(layer):
+                return _points_from(
+                    _filter_points_to_local_date(
+                        layer_points(canonical_snapshot, layer), target_date, timezone
+                    ),
+                    start=next_slot,
+                )
+
+            raw_points += _future("raw")
+            future_profiled = _future("profiled")
+            profiled_points += future_profiled
+            current_profile_points += future_profiled
+            snow_aware_points += _future("snow_aware")
+            # Published whenever the planner acts on it (the profile, or the
+            # snow cover without one), so the inspector draws what the plan uses.
+            corrected_points += _future("final")
             if target_date == local_now.date():
                 today_gauge = deepcopy(
                     (canonical_snapshot.get("biasCorrection") or {}).get("todayGauge")
                 )
-            # Published whenever the planner acts on it (the profile, or the
-            # snow cover without one), so the inspector draws what the plan uses.
-            canonical_corrected = canonical_snapshot.get("correctedPoints") or []
-            if canonical_corrected:
-                corrected_points += _points_from(
-                    _filter_points_to_local_date(
-                        canonical_corrected,
-                        target_date,
-                        timezone,
-                    ),
-                    start=next_slot,
-                )
-            else:
-                corrected_points += _copy_points(future_raw)
 
         has_profile = self._has_usable_profile()
 
@@ -946,7 +954,11 @@ class SolarInspector:
 
         return DaySolar(
             raw_points=raw_points,
+            profiled_points=profiled_points,
+            snow_aware_points=snow_aware_points,
             corrected_points=corrected_points,
+            current_profile_points=current_profile_points,
+            layers_stored=layers_stored,
             actual_points=actual_points,
             invalidated_points=invalidated_points,
             factors=factors,
@@ -1349,6 +1361,7 @@ class SolarInspector:
             price_unit=price_rails.price_unit,
             data_granularity_minutes=HOUR_MINUTES if meters.reads_statistics else SLOT_MINUTES,
             today_gauge=solar.today_gauge,
+            layers_stored=solar.layers_stored,
         )
         return inspector_day_to_payload(day)
 

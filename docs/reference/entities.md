@@ -21,7 +21,10 @@ Helman publishes its live figures and forecasts as entities, so you can use them
 | --- | --- |
 | `sensor.helman_solar_forecast_today`, `_tomorrow`, `_d2` … `_d7` | Corrected solar forecast per day |
 | `sensor.helman_solar_forecast_today_remaining` | Corrected solar still to come today |
-| `sensor.helman_solar_forecast_current`, `…_current_corrected` | This slot's solar forecast, raw and corrected |
+| `sensor.helman_solar_forecast_current` | This slot's raw solar forecast, as the provider gave it. Solar training learns from its history |
+| `sensor.helman_solar_forecast_current_profiled` | This slot's forecast after the learned slot profile (raw × the slot's factor) |
+| `sensor.helman_solar_forecast_current_snow_aware` | The same after the [snow cover](../concepts/forecasts.md#snow-on-the-panels) too |
+| `sensor.helman_solar_forecast_current_corrected` | The final forecast Helman plans on: the same after the live day ratio too |
 | `sensor.helman_house_consumption_forecast_current` | This slot's house consumption forecast |
 | `sensor.helman_battery_soc_forecast_current`, `sensor.helman_battery_net_forecast_current` | This slot's battery forecast |
 | `sensor.helman_grid_net_forecast_current`, `…_import_…`, `…_export_…` | This slot's grid forecast |

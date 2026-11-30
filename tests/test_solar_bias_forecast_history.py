@@ -91,41 +91,33 @@ def _patch_window(recorded):
     )
 
 
-class LoadArchivedForecastPointsTests(unittest.IsolatedAsyncioTestCase):
-    async def test_a_day_comes_back_as_chronological_points(self):
+class LoadArchivedForecastLayersTests(unittest.IsolatedAsyncioTestCase):
+    async def test_each_layer_comes_back_as_chronological_points(self):
         from datetime import date as date_cls
 
         async def _day(hass, target_date):
             assert str(target_date) == "2026-08-20"
-            return {"07:15": 20.0, "07:00": 10.0}
+            return {
+                "raw": {"07:15": 20.0, "07:00": 10.0},
+                "final": {"07:00": 12.0},
+                "profiled": {},
+            }
 
         with patch.object(
-            forecast_history, "load_forecast_slots_for_day", new=_day
+            forecast_history, "load_forecast_layer_slots_for_day", new=_day
         ):
-            points = await forecast_history.load_archived_forecast_points(
+            layers = await forecast_history.load_archived_forecast_layers(
                 object(), date_cls(2026, 8, 20), TZ
             )
 
-        assert points == [
-            {"timestamp": "2026-08-20T07:00:00+00:00", "value": 10.0},
-            {"timestamp": "2026-08-20T07:15:00+00:00", "value": 20.0},
-        ]
-
-    async def test_a_day_with_nothing_recorded_is_empty(self):
-        from datetime import date as date_cls
-
-        async def _day(hass, target_date):
-            return {}
-
-        with patch.object(
-            forecast_history, "load_forecast_slots_for_day", new=_day
-        ):
-            assert (
-                await forecast_history.load_archived_forecast_points(
-                    object(), date_cls(2026, 8, 20), TZ
-                )
-                == []
-            )
+        assert layers == {
+            "raw": [
+                {"timestamp": "2026-08-20T07:00:00+00:00", "value": 10.0},
+                {"timestamp": "2026-08-20T07:15:00+00:00", "value": 20.0},
+            ],
+            "final": [{"timestamp": "2026-08-20T07:00:00+00:00", "value": 12.0}],
+            "profiled": [],
+        }
 
 
 class LoadTrainerSamplesTests(unittest.IsolatedAsyncioTestCase):
