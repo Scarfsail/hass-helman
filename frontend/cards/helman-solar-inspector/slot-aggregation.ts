@@ -492,17 +492,19 @@ export function aggregateBreakdownOverSlots(
  * width one selected slot is four real samples. Bars are meant to show the shape
  * of consumption *within* the selection, so they read off the native grid the
  * backend serves rather than the width the chart happens to use — selecting one
- * hour gives four bars, not one.
+ * hour gives four bars, not one. On a day served at a coarser grain, pass it
+ * as `stepMinutes` to get the samples that day actually has.
  */
 export function expandSlotsToNative(
   slots: readonly string[],
   slotMinutes: number,
+  stepMinutes: number = SLOT_MINUTES,
 ): string[] {
   const native: string[] = [];
   for (const slot of slots) {
     const start = slotToMinutes(slot);
     if (start === null) continue;
-    for (let m = start; m < start + Math.max(SLOT_MINUTES, slotMinutes); m += SLOT_MINUTES) {
+    for (let m = start; m < start + Math.max(stepMinutes, slotMinutes); m += stepMinutes) {
       native.push(minutesToSlot(m));
     }
   }

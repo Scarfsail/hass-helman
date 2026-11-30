@@ -106,9 +106,10 @@ export function renderSelectedSlotDetails(
   // as the day totals are: with some left out the figures are marked, with
   // none recorded the change cells say so. Only an elapsed slot can lack them;
   // a slot ahead of the clock comes from the live forecast. Read off the native
-  // series, since a wider bucket can be only partly recorded.
+  // series at the payload's own grain, since a wider bucket can be only partly
+  // recorded and an hourly day has no quarter-hours to count.
   const unrecorded = new Set(payload.unrecordedLayerSlots);
-  const nativeSlots = expandSlotsToNative(slots, slotMinutes);
+  const nativeSlots = expandSlotsToNative(slots, slotMinutes, coverage.granularityMinutes);
   const recordedSlots = nativeSlots.filter((slot) => !unrecorded.has(slot));
   const layersRecorded = recordedSlots.length > 0;
   const layerSlots = layersRecorded ? recordedSlots : nativeSlots;

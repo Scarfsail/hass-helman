@@ -26,6 +26,8 @@ type Day = {
     date?: string;
     /** A slot the corrected forecast has no value for. */
     gap?: string;
+    /** The payload's grain, minutes: 60 for a statistics-backed day; 15 by default. */
+    granularity?: number;
 };
 
 /** A snow day: the slot profile −4 %, snow −44 %, the live day ratio −12 %. */
@@ -61,7 +63,7 @@ async function mountDay(page: Page, day: Day): Promise<void> {
     await loadBundle(page, "helman-solar-inspector");
     await page.evaluate((day) => {
         const slots: string[] = [];
-        for (let m = 8 * 60; m < 16 * 60; m += 15) {
+        for (let m = 8 * 60; m < 16 * 60; m += day.granularity ?? 15) {
             slots.push(`${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`);
         }
         const series = (wh: number) => slots.map((slot) => ({ slot, valueWh: wh }));
@@ -89,6 +91,7 @@ async function mountDay(page: Page, day: Day): Promise<void> {
             availability: { hasProfile: true },
             layersStored: day.layersStored ?? true,
             unrecordedLayerSlots: day.unrecordedLayerSlots ?? [],
+            ...(day.granularity ? { dataGranularityMinutes: day.granularity } : {}),
         });
         document.body.innerHTML = "";
         const el = document.createElement("helman-solar-inspector") as any;
@@ -247,6 +250,22 @@ test("a selection sums the slots it had layers recorded for, as the day totals d
     // Only with none of its slots recorded is it not stored.
     await select(page, "09:45");
     await expect(cell(tile, "snow").locator(".sub")).toHaveText("not stored");
+    await expect(mark).toHaveCount(0);
+});
+
+test("on an hourly day an unrecorded hour is not stored, not a partial sum", async ({ page }) => {
+    // A statistics-backed past day: hourly samples, hourly unrecorded slots.
+    await mountDay(page, { ...SNOW_DAY, granularity: 60, layersStored: false, unrecordedLayerSlots: ["08:00", "09:00"] });
+    const tile = selectedTile(page);
+    const mark = tile.locator(".metric-label .incomplete-mark");
+
+    await select(page, "08:00");
+    await expect(cell(tile, "raw").locator(".figure")).toHaveText(/^400\s*Wh$/);
+    for (const layer of ["slots", "snow", "live"]) await expect(cell(tile, layer).locator(".sub")).toHaveText("not stored");
+    await expect(mark).toHaveCount(0);
+    // A recorded hour reads its own figures, unmarked.
+    await select(page, "10:00");
+    await expect(cell(tile, "snow").locator(".figure")).toHaveText(/^▼\s*−50\s*%$/);
     await expect(mark).toHaveCount(0);
 });
 
