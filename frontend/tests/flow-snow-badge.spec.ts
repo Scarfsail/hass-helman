@@ -26,6 +26,20 @@ test("the solar node carries the snow cover on its sun during snow", async ({ pa
     await expect(badge(page)).toHaveText("❄67%");
 });
 
+test("a push that changes only the snow sensor updates the badge", async ({ page }) => {
+    await mount(page, "0.0");
+    const push = (cover: string) => page.evaluate((cover) => {
+        const hass = window.__NodeDetailHass;
+        const pushed = { ...hass, states: { ...hass.states, "sensor.helman_solar_snow_cover": window.__nodeDetailState(cover, "%") } };
+        window.__NodeDetailHass = pushed;
+        (document.querySelector("helman-card") as any).hass = pushed;
+    }, cover);
+    await push("40.0");
+    await expect(badge(page)).toHaveText("❄40%");
+    await push("0.0");
+    await expect(badge(page)).toHaveCount(0);
+});
+
 test("the solar node has no snow badge at 0 % cover", async ({ page }) => {
     await mount(page, "0.0");
     await expect(badge(page)).toHaveCount(0);
