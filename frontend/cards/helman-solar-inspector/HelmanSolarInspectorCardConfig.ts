@@ -33,7 +33,7 @@ export interface HelmanSolarInspectorCardConfig extends LovelaceCardConfig {
      */
     show_bias_ratio?: boolean;
     /**
-     * When true, the forecast-corrections tile is not rendered, in the daily
+     * When true, the forecast corrections are not rendered, in the daily
      * totals, the selected-slot detail or the span totals. It is shown
      * otherwise, whatever `chart_series` lists. Default: false.
      */
@@ -82,7 +82,7 @@ export interface HelmanSolarInspectorCardConfig extends LovelaceCardConfig {
     house_focus?: boolean;
     /**
      * The day-chart series the card may draw. When unset every series is drawn.
-     * A series left out is not drawn, has no legend tile and no metric tile, and
+     * A series left out is not drawn, has no legend tile and no metric row, and
      * no runtime control brings it back — so a card listing only the solar
      * series reads as a solar chart rather than as a dashboard card with four
      * rows switched off.

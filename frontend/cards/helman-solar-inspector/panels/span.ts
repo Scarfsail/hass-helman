@@ -9,7 +9,7 @@ import { sumMoney, type MoneyPoint, type MoneyTotals } from "../money-model";
 import { aggregateBreakdownOverSlots } from "../slot-aggregation.js";
 import type { HouseBreakdownPoint } from "../solar-inspector-model.js";
 import { renderBreakdownPanel, type BreakdownGroups } from "./breakdown";
-import { renderCorrectionsTile, renderMetric, type PanelContext } from "./metrics";
+import { renderCorrectionsStrip, renderLedger, renderMetric, type LedgerRow, type PanelContext } from "./metrics";
 
 /**
  * The aggregate views' two panels: the selected buckets, and the whole span.
@@ -39,7 +39,7 @@ export function renderSelectedBucket(
   return html`
     <div class="metrics-section selection-section">
       <strong>${options.heading}</strong>
-      <div class="metric-grid">${renderSpanMetrics(ctx, selected, options.currency, { socRange: true })}</div>
+      ${renderSpanMetrics(ctx, selected, options.currency, { socRange: true })}
     </div>
     ${renderBucketHouseBreakdown(ctx, groups, selected, options.bucket)}
   `;
@@ -50,9 +50,7 @@ export function renderSpanTotals(ctx: PanelContext, rows: readonly SpanAggregate
   return html`
     <div class="metrics-section">
       <strong>${ctx.t("bias_correction.inspector.span_totals")}</strong>
-      <div class="metric-grid">
-        ${renderSpanMetrics(ctx, rows, currency, { socRange: false, corrections: renderSpanCorrections(ctx, rows) })}
-      </div>
+      ${renderSpanMetrics(ctx, rows, currency, { socRange: false, corrections: renderSpanCorrections(ctx, rows) })}
     </div>
   `;
 }
@@ -64,7 +62,7 @@ export function renderSpanTotals(ctx: PanelContext, rows: readonly SpanAggregate
  * Summed over the buckets that recorded all four layers, each over the hours it
  * recorded all four for, so every cell compares the same hours. A bucket with a
  * raw forecast and no layers -- one from before they were recorded -- is left
- * out, and the tile counts it with the buckets that left some hours out. With
+ * out, and the strip counts it with the buckets that left some hours out. With
  * none recorded at all, the change cells read "not stored".
  */
 function renderSpanCorrections(ctx: PanelContext, rows: readonly SpanAggregateRow[]) {
@@ -73,7 +71,7 @@ function renderSpanCorrections(ctx: PanelContext, rows: readonly SpanAggregateRo
     row.profiledWh !== null && row.snowAwareWh !== null && row.finalWh !== null);
   const sum = (read: (row: SpanAggregateRow) => number | null) => sumBuckets(recorded, read);
   const missing = forecast.length - recorded.length + recorded.filter((row) => row.layersPartial).length;
-  return renderCorrectionsTile(ctx, {
+  return renderCorrectionsStrip(ctx, {
     // With no bucket recorded the raw forecast still stands on its own.
     rawWh: sumBuckets(recorded.length ? recorded : forecast, (row) => row.rawWh),
     profiledWh: sum((row) => row.profiledWh),
@@ -89,43 +87,53 @@ function renderSpanCorrections(ctx: PanelContext, rows: readonly SpanAggregateRo
 }
 
 /**
- * The span pair's meters, in the chart's own order and colours. `socRange`
- * adds the battery's range after its two flows; a bucket the battery reported
- * no bounds for drops the row rather than claiming one. `corrections` is the
- * tile that follows the solar meter, as in the daily totals.
+ * The span pair's meters as the day view's ledger, every figure measured, so
+ * in the actual column alone. `socRange` adds the battery's range after its
+ * two flows; a bucket the battery reported no bounds for drops the row rather
+ * than claiming one, as a meter no bucket measured drops its own.
+ * `corrections` is the strip under the solar meter, as in the daily totals.
  */
 function renderSpanMetrics(
   ctx: PanelContext,
   rows: readonly SpanAggregateRow[],
   currency: string,
-  options: { socRange: boolean; corrections?: ReturnType<typeof renderCorrectionsTile> },
+  options: { socRange: boolean; corrections?: LedgerRow },
 ) {
   const t = ctx.t;
-  const sum = (read: (row: SpanAggregateRow) => number | null) => formatWh(t, sumBuckets(rows, read));
+  const energy = (total: number | null) => (total === null ? null : formatWh(t, total));
+  const sum = (read: (row: SpanAggregateRow) => number | null) => energy(sumBuckets(rows, read));
   const kwhSum = (read: (row: SpanAggregateRow) => number | null) => {
     const total = sumBuckets(rows, read);
-    return formatWh(t, total === null ? null : total * 1000);
+    return energy(total === null ? null : total * 1000);
   };
+  const metric = (labelKey: string, value: string | null, color: string) =>
+    renderMetric(t(`bias_correction.inspector.${labelKey}`), value, color, { actual: true });
+  const cash = (value: number | null | undefined) =>
+    value === null || value === undefined || !Number.isFinite(value) ? null : formatSpanMoney(value, currency);
   // Summed through `sumMoney` over every bucket handed in, so the span's money
   // and a single bucket's follow one rule -- the same one the day view's
   // selection follows.
   const money = spanMoney(rows, rows.map((row) => row.date));
   const socRange = options.socRange ? formatSocRange(rows) : null;
-  return html`
-    ${renderMetric(ctx, t("bias_correction.inspector.merged.solar"), sum((row) => row.solarWh), CHART_COLORS.corrected)}
-    ${options.corrections ?? ""}
-    ${renderMetric(ctx, t("bias_correction.inspector.merged.house"), sum((row) => row.houseWh), CHART_COLORS.house)}
-    ${renderMetric(ctx, t("bias_correction.inspector.grid_import"), kwhSum((row) => row.gridImportKwh), CHART_COLORS.gridImport)}
-    ${renderMetric(ctx, t("bias_correction.inspector.grid_export"), kwhSum((row) => row.gridExportKwh), CHART_COLORS.gridExport)}
-    ${renderMetric(ctx, t("bias_correction.inspector.battery_charge"), sum((row) => row.batteryChargeWh), CHART_COLORS.battery)}
-    ${renderMetric(ctx, t("bias_correction.inspector.battery_discharge"), sum((row) => row.batteryDischargeWh), CHART_COLORS.battery)}
-    ${socRange === null
-      ? ""
-      : renderMetric(ctx, t("bias_correction.inspector.soc_range"), socRange, CHART_COLORS.battery)}
-    ${renderMetric(ctx, t("bias_correction.inspector.import_cost"), formatSpanMoney(money?.cost ?? null, currency), CHART_COLORS.gridImport)}
-    ${renderMetric(ctx, t("bias_correction.inspector.export_gain"), formatSpanMoney(money?.gain ?? null, currency), CHART_COLORS.gridExport)}
-    ${renderMetric(ctx, t("bias_correction.inspector.net_cost"), formatSpanMoney(money?.net ?? null, currency), NEUTRAL_COLOR)}
-  `;
+  return renderLedger(ctx, {
+    solar: [
+      metric("ledger.production", sum((row) => row.solarWh), CHART_COLORS.corrected),
+      options.corrections ?? "",
+    ],
+    grid: [
+      metric("grid_import", kwhSum((row) => row.gridImportKwh), CHART_COLORS.gridImport),
+      metric("grid_export", kwhSum((row) => row.gridExportKwh), CHART_COLORS.gridExport),
+      metric("import_cost", cash(money?.cost), CHART_COLORS.gridImport),
+      metric("export_gain", cash(money?.gain), CHART_COLORS.gridExport),
+      metric("net_cost", cash(money?.net), NEUTRAL_COLOR),
+    ],
+    home: [
+      metric("merged.house", sum((row) => row.houseWh), CHART_COLORS.house),
+      metric("battery_charge", sum((row) => row.batteryChargeWh), CHART_COLORS.battery),
+      metric("battery_discharge", sum((row) => row.batteryDischargeWh), CHART_COLORS.battery),
+      metric("soc_range", socRange, CHART_COLORS.battery),
+    ],
+  }, { forecast: false });
 }
 
 /**

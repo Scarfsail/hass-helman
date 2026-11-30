@@ -181,64 +181,131 @@ export const panelStyles = css`
   .metrics-section {
     display: grid;
     gap: 6px;
+    /* The ledger lays its groups out by the panel's own width. */
+    container-type: inline-size;
   }
 
-  .metric-grid {
+  /* The ledger: Solar, Grid and Home side by side, each a quiet panel with
+     the actual and the forecast in two columns of one fixed width, so the
+     figures line up down a column in every group. Stacked on a narrow card. */
+  .ledger {
+    --cw: 92px;
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(118px, 1fr));
-    grid-auto-flow: dense;
-    gap: 6px;
-    min-width: 0;
+    grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) minmax(0, 1fr);
+    gap: 10px;
   }
 
-  /* The forecast corrections: two columns wide and two rows tall, its compact
-     cells two by two beside the ordinary tiles, which fill in around it; the
-     whole row on a phone. Pressed, it is outlined in the primary colour: its
-     lines are on the chart. */
-  .metric-card.corrections {
-    grid-column: span 2;
-    grid-row: span 2;
-    background: none;
-    color: inherit;
-  }
-
-  .metric-card.corrections .metric-label {
-    min-height: 0;
-  }
-
-  .metric-card.corrections.active {
-    border-color: var(--primary-color, #2563eb);
-    box-shadow: inset 0 0 0 1px var(--primary-color, #2563eb);
-  }
-
-  @media (max-width: 519px) {
-    .metric-card.corrections {
-      grid-column: 1 / -1;
+  @container (max-width: 899px) {
+    .ledger {
+      grid-template-columns: minmax(0, 1fr);
     }
   }
 
-  .metric-card {
-    border: 1px solid var(--divider-color);
-    border-radius: 6px;
-    padding: 6px 7px;
+  @container (max-width: 479px) {
+    .ledger {
+      --cw: 80px;
+    }
+
+    .ledger .metric-chip,
+    .ledger .metric-value.wide {
+      font-size: 0.84rem;
+    }
+
+    .ledger .metric-card .metric-label {
+      font-size: 0.78rem;
+    }
+  }
+
+  .ledger-group {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
     min-width: 0;
+    padding: 8px;
+    border: 1px solid var(--divider-color);
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--primary-text-color) 3%, transparent);
+  }
+
+  .ledger-head,
+  .metric-card {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .actual-only .ledger-head,
+  .actual-only .metric-card {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .ledger-name {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--primary-text-color);
+  }
+
+  .ledger-swatch {
+    flex: none;
+    width: 8px;
+    height: 8px;
+    border-radius: 2px;
+  }
+
+  .ledger-column,
+  .ledger-empty {
+    box-sizing: border-box;
+    width: var(--cw);
+  }
+
+  /* No column titles over a group none of whose rows fills the columns,
+     such as a selection's grid group with only its prices. */
+  .ledger-group:not(:has(.metric-chip, .ledger-empty)) .ledger-column {
+    display: none;
+  }
+
+  .ledger-column {
+    padding-right: 7px;
+    text-align: right;
+    font-size: 0.69rem;
+    color: var(--secondary-text-color);
+    text-transform: lowercase;
+  }
+
+  /* One metric's row: a rail in its colour and its label, then its chips. */
+  .metric-card {
+    min-width: 0;
+    margin: 0;
+    padding: 5px 0;
+    border: 0;
+    border-top: 1px solid color-mix(in srgb, var(--divider-color) 70%, transparent);
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+  }
+
+  .ledger-head + .metric-card {
+    border-top-color: transparent;
   }
 
   .metric-card.legend-toggle {
-    font: inherit;
-    text-align: left;
     cursor: pointer;
-    display: block;
     width: 100%;
   }
 
-  .metric-card.legend-toggle:focus-visible {
+  .metric-card.legend-toggle:focus-visible,
+  .corrections:focus-visible {
     outline: 2px solid var(--primary-color, #2563eb);
     outline-offset: 1px;
   }
 
   .metric-card.hidden-series {
-    background: none !important;
     opacity: 0.5;
   }
 
@@ -246,39 +313,92 @@ export const panelStyles = css`
     text-decoration: line-through;
   }
 
-  .metric-card.hidden-series {
-    border-left-color: var(--divider-color) !important;
+  .metric-card.hidden-series .metric-label::before {
+    background: var(--divider-color);
   }
 
   .metric-card.hidden-series .metric-chip {
     background: none !important;
   }
 
-  .metric-chips {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4px;
-  }
-
-  .metric-chip {
-    display: inline-block;
-    padding: 1px 6px;
-    border-radius: 4px;
-  }
-
   .metric-label {
-    color: var(--secondary-text-color);
-    font-size: 0.72rem;
-    line-height: 1.15;
-    min-height: 1.7em;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+    font-size: 0.82rem;
+    line-height: 1.2;
+    color: color-mix(in srgb, var(--primary-text-color) 82%, transparent);
+    overflow-wrap: anywhere;
+  }
+
+  .metric-label::before {
+    content: "";
+    flex: none;
+    width: 3px;
+    height: 16px;
+    border-radius: 2px;
+    background: var(--rail, transparent);
   }
 
   .metric-value {
     color: var(--primary-text-color);
     font-weight: 700;
-    font-size: 0.92rem;
-    line-height: 1.2;
-    overflow-wrap: anywhere;
+    font-size: 0.9rem;
+    line-height: 1.35;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* A fixed width, so a chip's width says nothing; a figure too long for it
+     widens its own chip rather than being cut. */
+  .metric-chip {
+    box-sizing: border-box;
+    min-width: var(--cw);
+    padding: 1px 7px;
+    border-radius: 4px;
+    text-align: right;
+  }
+
+  /* A figure that is neither actual nor forecast, across both columns. */
+  .metric-value.wide {
+    grid-column: 2 / -1;
+    padding-right: 7px;
+    text-align: right;
+  }
+
+  /* The forecast corrections under the solar rows. Pressed, it is outlined in
+     the primary colour: its lines are on the chart. */
+  .corrections {
+    display: grid;
+    gap: 5px;
+    min-width: 0;
+    margin: 4px -5px 0;
+    padding: 4px;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+  }
+
+  button.corrections {
+    cursor: pointer;
+  }
+
+  .corrections.active {
+    border-color: var(--primary-color, #2563eb);
+  }
+
+  .corrections .metric-label {
+    display: block;
+    font-size: 0.72rem;
+    color: var(--secondary-text-color);
+  }
+
+  .corrections .metric-label::before {
+    content: none;
   }
 
   /* The day-total counterpart of the chart's partial-bucket scrim: a sum

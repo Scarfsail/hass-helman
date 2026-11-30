@@ -204,6 +204,7 @@
         "after_slots": "Po slotech",
         "after_snow": "Po sněhu",
         "partial": "neúplné: {count} z {total} sloupců ({percent} %) nemá uložené vrstvy za některé nebo všechny hodiny, ty nejsou započteny",
+        "partial_day": "neúplné: některé sloty dne nemají uložené vrstvy, ty nejsou započteny",
         "help_raw": "Předpověď před jakoukoli korekcí",
         "help_slots": "Naučený profil slotů: každý slot surové předpovědi krát jeho faktor",
         "help_snow": "Sníh na panelech: předpověď krát (1 − pokrytí sněhem), od probíhajícího slotu dál",
@@ -1282,7 +1283,14 @@
       "import_cost": "Náklady na nákup",
       "export_gain": "Výnos z prodeje",
       "net_cost": "Čisté náklady",
-      "invalidated_snow": "vyřazeno z trénování: sníh na panelech"
+      "invalidated_snow": "vyřazeno z trénování: sníh na panelech",
+      "ledger": {
+        "solar": "Solár",
+        "grid": "Síť",
+        "home": "Dům",
+        "production": "Výroba",
+        "energy": "Energie"
+      }
     }
   },
   "forecast_health": {

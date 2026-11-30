@@ -243,9 +243,9 @@
   "totals": {
     "rawWh": 300.0,
     "correctedWh": 287.5,
-    "profiledWh": 287.5,
-    "snowAwareWh": 287.5,
-    "finalWh": 287.5,
+    "profiledWh": null,
+    "snowAwareWh": null,
+    "finalWh": null,
     "actualWh": 90.0,
     "houseForecastWh": null,
     "houseActualWh": null,
@@ -261,5 +261,15 @@
   },
   "priceUnit": null,
   "layersStored": false,
+  "unrecordedLayerSlots": [
+    "08:00",
+    "08:15",
+    "08:30",
+    "08:45",
+    "09:00",
+    "09:15",
+    "09:30",
+    "09:45"
+  ],
   "batterySocBounds": []
 }

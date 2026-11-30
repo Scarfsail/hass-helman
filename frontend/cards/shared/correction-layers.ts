@@ -36,19 +36,17 @@ const signed = (magnitude: string, negative: boolean): string => (negative ? "�
  * the energy shown reads "±0 · no effect" and stays unshaded; a day whose layers were not recorded
  * reads "– · not stored".
  *
- * Shared by the solar inspector's tiles and the solar dialog, so the same day
- * reads the same everywhere. Under 400 px of its own width the cells wrap two
- * by two, wherever it sits.
+ * Shared by the solar inspector's ledger and the solar dialog, so the same day
+ * reads the same everywhere. The four cells stay in one row at any width; the
+ * figures shrink with the element's own width instead.
  */
 @customElement("helman-correction-layers")
 export class HelmanCorrectionLayers extends LitElement {
     static styles = css`
         :host { display: block; min-width: 0; container-type: inline-size; }
-        .cells { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto minmax(0, 1fr) auto minmax(0, 1fr);
-            align-items: stretch; gap: 4px; }
-        .chevron { align-self: center; color: var(--secondary-text-color); font-size: 0.85rem; }
-        .cell { min-width: 0; padding: 5px 7px; border-radius: 6px; border: 1px solid var(--divider-color);
-            background: color-mix(in srgb, var(--tone) var(--depth, 0%), transparent); display: grid; gap: 1px; }
+        .cells { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); align-items: stretch; gap: 5px; }
+        .cell { min-width: 0; padding: 7px 8px 8px; border-radius: 6px; border: 1px solid var(--divider-color);
+            background: color-mix(in srgb, var(--tone) var(--depth, 0%), transparent); display: flex; flex-direction: column; gap: 2px; }
         .cell[data-direction="down"], .cell[data-direction="up"] { border-color: color-mix(in srgb, var(--tone) 45%, var(--divider-color)); }
         .name { display: flex; align-items: center; gap: 5px; font-size: 0.72rem; color: var(--secondary-text-color); white-space: nowrap; }
         .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--tone); flex: none; }
@@ -57,32 +55,29 @@ export class HelmanCorrectionLayers extends LitElement {
         .unit { font-size: 0.72rem; color: var(--secondary-text-color); }
         .arrow { color: var(--ink); font-size: 0.8rem; margin-right: 1px; }
         .sub { min-height: 1.2em; font-size: 0.72rem; color: var(--secondary-text-color); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-        .bar { position: relative; height: 4px; margin-top: 4px; border-radius: 2px;
+        .bar { position: relative; height: 4px; margin-top: auto; border-radius: 2px;
             background: color-mix(in srgb, var(--secondary-text-color) 22%, transparent); }
         .bar::after { content: ""; position: absolute; left: 50%; top: -2px; bottom: -2px; width: 1px; background: var(--secondary-text-color); }
         .fill { position: absolute; top: 0; bottom: 0; background: var(--ink); }
         .fill.down { right: 50%; border-radius: 2px 0 0 2px; }
         .fill.up { left: 50%; border-radius: 0 2px 2px 0; }
-        /* Compact, for a tile two rows tall among one-row tiles: the signed energy
-           beside the %, a smaller figure and a thinner bar. */
-        :host([compact]) .cell { padding: 2px 5px; gap: 0 4px; grid-template-columns: auto minmax(0, 1fr); align-items: baseline; }
-        :host([compact]) .name, :host([compact]) .bar { grid-column: 1 / -1; }
-        :host([compact]) .name { font-size: 0.68rem; }
-        :host([compact]) .num { font-size: 1rem; }
-        :host([compact]) .sub { min-height: 0; font-size: 0.68rem; }
-        :host([compact]) .bar { height: 3px; margin-top: 1px; }
-        /* Two by two wherever four cells in a row get too narrow for their figures. */
-        @container (max-width: 399px) {
-            .cells { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-            .chevron { display: none; }
+        /* Smaller figures as the four cells get narrow: the inspector's solar
+           group, then a phone. */
+        @container (max-width: 439px) {
+            .num { font-size: 1.05rem; }
+        }
+        @container (max-width: 359px) {
+            .cells { gap: 4px; }
+            .cell { padding: 5px 5px 6px; }
+            .num { font-size: 0.95rem; }
+            .unit { font-size: 0.64rem; }
+            .name, .sub { font-size: 0.66rem; }
         }
     `;
 
     @property({ attribute: false }) public layers!: CorrectionLayerTotals;
     /** False for a day whose layers were not recorded: the change cells say so instead of a number. */
     @property({ type: Boolean }) public stored = true;
-    /** Compact cells, for the inspector's tiles; the dialog keeps the full size. */
-    @property({ type: Boolean, reflect: true }) public compact = false;
     @property({ attribute: false }) public localize!: LocalizeFunction;
 
     private _t(key: string): string {
@@ -100,7 +95,7 @@ export class HelmanCorrectionLayers extends LitElement {
                     : html`<span class="num">–</span>`}</div>
                 <div class="sub">${this._t("forecast")}</div>
             </div>
-            ${CHANGES.map((change) => html`<span class="chevron" aria-hidden="true">›</span>${this._renderChange(change)}`)}
+            ${CHANGES.map((change) => this._renderChange(change))}
         </div>`;
     }
 

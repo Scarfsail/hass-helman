@@ -67,8 +67,14 @@ class DaySolar:
     invalidated_points: list[SolarBiasInspectorPoint]
     factors: list[SolarBiasFactorPoint]
     has_profile: bool
-    #: Every elapsed slot had all three correction layers recorded.
-    layers_stored: bool = True
+    #: The elapsed slots (timestamps) some correction layer was not recorded
+    #: for, whose layers are recomputed in the series above.
+    unrecorded_layer_slots: frozenset[str] = frozenset()
+
+    @property
+    def layers_stored(self) -> bool:
+        """Every elapsed slot had all three correction layers recorded."""
+        return not self.unrecorded_layer_slots
 
 
 @dataclass
@@ -273,14 +279,16 @@ def _factor_points_for_profile(
 def _recorded_layer_points(
     current_profile_points: list[dict[str, Any]],
     archived_layers: dict[str, list[dict[str, Any]]],
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], bool]:
+) -> tuple[
+    list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], frozenset[str]
+]:
     """Each elapsed slot's profiled, snow-aware and final forecast, as recorded.
 
     ``current_profile_points`` are the elapsed slots, the recorded raw forecast
     times the profile in force now. A layer nothing was recorded for in a slot
     falls back to the layer before it, the first one to that recomputation, so
-    an unrecorded step reads as no change. The flag says whether every slot had
-    all three layers recorded.
+    an unrecorded step reads as no change. The set names the slots that missed
+    any of the three layers.
     """
     recorded = {
         layer: {point["timestamp"]: point["value"] for point in archived_layers.get(layer, [])}
@@ -289,18 +297,19 @@ def _recorded_layer_points(
     profiled: list[dict[str, Any]] = []
     snow_aware: list[dict[str, Any]] = []
     final: list[dict[str, Any]] = []
-    all_stored = True
+    unrecorded: set[str] = set()
     for point in current_profile_points:
         timestamp = point["timestamp"]
         filled = fill_unrecorded_layers(
             point["value"],
             {layer: slots[timestamp] for layer, slots in recorded.items() if timestamp in slots},
         )
-        all_stored = all_stored and all(timestamp in slots for slots in recorded.values())
+        if not all(timestamp in slots for slots in recorded.values()):
+            unrecorded.add(timestamp)
         profiled.append({"timestamp": timestamp, "value": filled["profiled"]})
         snow_aware.append({"timestamp": timestamp, "value": filled["snow_aware"]})
         final.append({"timestamp": timestamp, "value": filled["final"]})
-    return profiled, snow_aware, final, all_stored
+    return profiled, snow_aware, final, frozenset(unrecorded)
 
 
 def _impact_points_for_day(
@@ -1336,6 +1345,36 @@ def _compose_inspector_series(
     )
 
 
+def _layer_totals(solar: DaySolar) -> dict[str, float | None]:
+    """The day's sum after each correction layer, over the slots they were recorded for.
+
+    An elapsed slot some layer was not recorded for is left out of all four
+    sums, so every layer compares the same slots and none is a recomputation
+    with today's profile; the slots ahead come from the snapshot. With no slot
+    left, the layers are None and the raw forecast stands on its own.
+    """
+    skip = solar.unrecorded_layer_slots
+
+    def total(points: list[dict[str, Any]]) -> float | None:
+        kept = [point for point in points if point["timestamp"] not in skip]
+        return _sum_point_values(kept) if kept else None
+
+    final = total(solar.corrected_points)
+    if final is None:
+        return {
+            "raw": _sum_point_values(solar.raw_points) if solar.raw_points else None,
+            "profiled": None,
+            "snow_aware": None,
+            "final": None,
+        }
+    return {
+        "raw": total(solar.raw_points),
+        "profiled": total(solar.profiled_points),
+        "snow_aware": total(solar.snow_aware_points),
+        "final": final,
+    }
+
+
 def _compose_inspector_totals(
     solar: DaySolar,
     series: DayForecastAndActualSeries,
@@ -1343,22 +1382,15 @@ def _compose_inspector_totals(
     actuals_by_slot: dict[str, float],
     grid_actual_points: list[dict],
 ) -> SolarBiasInspectorTotals:
+    layers = _layer_totals(solar)
     return SolarBiasInspectorTotals(
-        raw_wh=_sum_point_values(solar.raw_points) if solar.raw_points else None,
+        raw_wh=layers["raw"],
         corrected_wh=(
             _sum_point_values(solar.corrected_points) if solar.corrected_points else None
         ),
-        profiled_wh=(
-            _sum_point_values(solar.profiled_points) if solar.profiled_points else None
-        ),
-        snow_aware_wh=(
-            _sum_point_values(solar.snow_aware_points)
-            if solar.snow_aware_points
-            else None
-        ),
-        final_wh=(
-            _sum_point_values(solar.corrected_points) if solar.corrected_points else None
-        ),
+        profiled_wh=layers["profiled"],
+        snow_aware_wh=layers["snow_aware"],
+        final_wh=layers["final"],
         actual_wh=sum(actuals_by_slot.values()) if actuals_by_slot else None,
         house_forecast_wh=(
             sum(p["wh"] for p in series.house_forecast_points)

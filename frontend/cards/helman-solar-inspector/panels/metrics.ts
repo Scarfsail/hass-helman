@@ -20,11 +20,11 @@ import { expandSlotsToNative } from "../slot-aggregation.js";
 import { formatHouseForecastErrorPct, houseForecastError } from "../solar-inspector-model.js";
 
 /**
- * The tiles every metrics panel is built from.
+ * The rows every metrics panel is built from, and the ledger they sit in.
  *
  * The panels are render helpers rather than elements: they draw into the
  * inspector's own shadow root and are styled by its stylesheet
- * (`../inspector-styles.ts`), so a selector that finds a tile finds it in any
+ * (`../inspector-styles.ts`), so a selector that finds a row finds it in any
  * panel. What each needs from the card comes in as a `PanelContext`.
  */
 
@@ -37,7 +37,7 @@ export interface PanelContext {
   /** Whether the series is drawn: allowed, and not hidden by the legend. */
   isSeriesVisible(series: SeriesKey): boolean;
   toggleSeries(series: SeriesKey): void;
-  /** Hide or show a merged tile's series together, driven off its shown state. */
+  /** Hide or show a merged row's series together, driven off its shown state. */
   toggleSeriesGroup(series: SeriesKey[], visible: boolean): void;
   /**
    * Whether the forecast corrections are shown: the dashed line before each
@@ -45,14 +45,70 @@ export interface PanelContext {
    */
   correctionsShown: boolean;
   toggleCorrections(): void;
-  /** The card's `hide_corrections`: no forecast-corrections tile anywhere. */
+  /** The card's `hide_corrections`: no forecast corrections anywhere. */
   hideCorrections: boolean;
+}
+
+/** A row, or "" where its metric is absent and the row is not drawn. */
+export type LedgerRow = TemplateResult | "";
+
+export type LedgerGroupKey = "solar" | "grid" | "home";
+
+/** Each group's swatch, the colour of the quantity it is named after. */
+const LEDGER_GROUP_COLORS: Record<LedgerGroupKey, string> = {
+  solar: CHART_COLORS.corrected,
+  grid: CHART_COLORS.grid,
+  home: CHART_COLORS.house,
+};
+
+/**
+ * The metrics as a ledger: Solar, Grid and Home side by side, each a short
+ * table with the actual and the forecast in two equal-width columns, so a
+ * chip's width means nothing and the figures line up down a column. The
+ * column titles share the group's heading row, and are hidden over a group
+ * none of whose rows fills the columns. A group with no rows is left out; on
+ * a narrow card the groups stack.
+ *
+ * `forecast: false` drops the forecast column, for the span views, whose
+ * figures are all measured.
+ */
+export function renderLedger(
+  ctx: PanelContext,
+  groups: Record<LedgerGroupKey, LedgerRow[]>,
+  options: { forecast: boolean } = { forecast: true },
+) {
+  const shown = (Object.keys(groups) as LedgerGroupKey[])
+    .map((key) => ({ key, rows: groups[key].filter((row) => row !== "") }))
+    .filter((group) => group.rows.length > 0);
+  return html`
+    <div class="ledger ${options.forecast ? "" : "actual-only"}">
+      ${shown.map(({ key, rows }) => html`
+        <div class="ledger-group" data-group=${key}>
+          <div class="ledger-head">
+            <span class="ledger-name"><span class="ledger-swatch" style=${`background: ${LEDGER_GROUP_COLORS[key]}`}></span>${ctx.t(`bias_correction.inspector.ledger.${key}`)}</span>
+            <span class="ledger-column">${ctx.t("bias_correction.inspector.column_actual")}</span>
+            ${options.forecast ? html`<span class="ledger-column">${ctx.t("bias_correction.inspector.column_forecast")}</span>` : ""}
+          </div>
+          ${rows}
+        </div>
+      `)}
+    </div>
+  `;
 }
 
 type MergedPart = { value: string; present: boolean; title: string; incomplete: string | null };
 
 /**
- * One family's forecast/actual pair as a single legend tile.
+ * A family's row label in the ledger, where the group already names what it
+ * is about: Solar › Production, Grid › Energy. The rest keep their own.
+ */
+const LEDGER_LABELS: Partial<Record<FamilyKey, string>> = {
+  solar: "ledger.production",
+  grid: "ledger.energy",
+};
+
+/**
+ * One family's forecast/actual pair as a single ledger row.
  *
  * `incomplete` names what the series behind a value is short by, or null when
  * it is whole -- the day totals pass one, a selection does not.
@@ -63,7 +119,7 @@ export function renderFamilyRow(
   forecast: number | null,
   actual: number | null,
   incomplete: (series: SeriesKey) => string | null = () => null,
-) {
+): LedgerRow {
   const family = FAMILIES[key];
   const part = (value: number | null, series: SeriesKey): MergedPart => {
     const signed = family.sign < 0 ? negateWh(value) : value;
@@ -76,7 +132,7 @@ export function renderFamilyRow(
   };
   return renderMergedMetric(
     ctx,
-    ctx.t(`bias_correction.inspector.${family.label}`),
+    ctx.t(`bias_correction.inspector.${LEDGER_LABELS[key] ?? family.label}`),
     family.color,
     part(forecast, family.forecast),
     part(actual, family.actual),
@@ -86,14 +142,13 @@ export function renderFamilyRow(
 }
 
 /**
- * One value inside a merged card, tagged with whether it is present so the
- * caller can drop the empty half. `title` names the underlying series for the
- * hover tooltip the merged label no longer spells out. `incomplete` is the
- * day-total counterpart of the chart's partial-bucket marks: the sentence
- * naming what the series behind this value is short by, or null when it is
- * whole. The sum is real either way, so the chip keeps it and says how much of
- * the day stands behind it rather than presenting it as the day's finished
- * figure.
+ * One value inside a row, tagged with whether it is present so the caller can
+ * leave its cell empty. `title` names the underlying series for the hover
+ * tooltip the row label does not spell out. `incomplete` is the day-total
+ * counterpart of the chart's partial-bucket marks: the sentence naming what
+ * the series behind this value is short by, or null when it is whole. The sum
+ * is real either way, so the chip keeps it and says how much of the day stands
+ * behind it rather than presenting it as the day's finished figure.
  */
 function mergedPart(value: number | null, formatted: string, title: string, incomplete: string | null): MergedPart {
   return {
@@ -104,66 +159,42 @@ function mergedPart(value: number | null, formatted: string, title: string, inco
   };
 }
 
-/**
- * The tinted fill that marks a value as forecast (hatched) or actual (flat).
- * Returns the bare CSS value so it can back either a whole card or a single
- * value chip inside a merged card.
- */
-function seriesFill(color: string, forecast: boolean): string {
+/** The tinted fill that marks a value chip as forecast (hatched) or actual (flat). */
+function chipFill(color: string, forecast: boolean): string {
   return forecast
-    ? `repeating-linear-gradient(-45deg, color-mix(in srgb, ${color} 18%, transparent) 0px, color-mix(in srgb, ${color} 18%, transparent) 3px, transparent 3px, transparent 8px)`
-    : `color-mix(in srgb, ${color} 15%, transparent)`;
+    ? `repeating-linear-gradient(-45deg, color-mix(in srgb, ${color} 42%, transparent) 0px, color-mix(in srgb, ${color} 42%, transparent) 3px, transparent 3px, transparent 7px)`
+    : `color-mix(in srgb, ${color} 34%, transparent)`;
 }
 
 /**
- * The actual/forecast chips a metric card carries.
- *
- * Shared by the merged metric and the money tile, which differ only in their
- * wrapper — one is a legend toggle, the other is not — and would otherwise
- * drift apart in the fill rules that make a chip stand out against the card's
- * own colour wash: the forecast keeps the hatch, the actual a flat tint one
- * step darker again.
+ * A value chip: the actual flat, the forecast hatched, each in its own column.
+ * An absent value keeps its column as an empty cell, so the chips of the next
+ * row still line up under it.
  */
-function metricChips(
+function valueCell(
   color: string,
-  actual: { value: string; present: boolean; title: string; incomplete?: string | null },
-  forecast: { value: string; present: boolean; title: string; incomplete?: string | null },
-  /**
-   * Which half the "neither reported" placeholder speaks for. The forecast by
-   * default, as it always did; the actual when the config left the forecast
-   * out, so the placeholder cannot name a series that is never drawn.
-   */
-  placeholder: "forecast" | "actual" = "forecast",
-): TemplateResult[] {
-  const chipFill = (isForecast: boolean): string =>
-    isForecast
-      ? `repeating-linear-gradient(-45deg, color-mix(in srgb, ${color} 42%, transparent) 0px, color-mix(in srgb, ${color} 42%, transparent) 3px, transparent 3px, transparent 7px)`
-      : `color-mix(in srgb, ${color} 34%, transparent)`;
-  const chip = (
-    part: { value: string; title: string; incomplete?: string | null },
-    isForecast: boolean,
-  ): TemplateResult => html`
+  part: { value: string; present: boolean; title: string; incomplete?: string | null },
+  isForecast: boolean,
+): TemplateResult {
+  if (!part.present) return html`<span class="ledger-empty"></span>`;
+  return html`
     <span
       class="metric-value metric-chip"
-      style=${`background: ${chipFill(isForecast)};`}
+      style=${`background: ${chipFill(color, isForecast)};`}
       title=${part.incomplete ? `${part.title} — ${part.incomplete}` : part.title}
     >${part.value}${part.incomplete ? html`<sup class="incomplete-mark">*</sup>` : ""}</span>
   `;
-  const chips: TemplateResult[] = [];
-  if (actual.present) chips.push(chip(actual, false));
-  if (forecast.present) chips.push(chip(forecast, true));
-  // Neither side reported: keep a single placeholder so the card still reads.
-  if (chips.length === 0) {
-    chips.push(placeholder === "forecast" ? chip(forecast, true) : chip(actual, false));
-  }
-  return chips;
+}
+
+/** A row's label, after a rail in the metric's colour. */
+function rowLabel(label: string, color: string | undefined): TemplateResult {
+  return html`<span class="metric-label" style=${color ? `--rail: ${color}` : ""}>${label}</span>`;
 }
 
 /**
- * A forecast/actual pair drawn as a single card: the forecast value carries
- * the hatched fill and the actual value the flat fill, so the two read as one
- * quantity seen twice. When only one side has data the card shows just that
- * one. The whole card toggles both series at once.
+ * A forecast/actual pair drawn as one row: the actual in the flat chip, the
+ * forecast in the hatched one, so the two read as one quantity seen twice.
+ * The row toggles both series at once. A pair with neither value is not drawn.
  */
 function renderMergedMetric(
   ctx: PanelContext,
@@ -173,31 +204,18 @@ function renderMergedMetric(
   actual: MergedPart,
   forecastSeries: SeriesKey,
   actualSeries: SeriesKey,
-) {
-  // A series the config left out has no tile at all: a dimmed legend button
-  // that cannot be un-dimmed would read as toggled off rather than absent.
-  if (!ctx.isSeriesEnabled(forecastSeries) && !ctx.isSeriesEnabled(actualSeries)) {
-    return "";
-  }
-  // Half a pair can be dropped on its own, and then its chip would report a
-  // number for a band that is never drawn.
-  const forecastEnabled = ctx.isSeriesEnabled(forecastSeries);
-  const actualEnabled = ctx.isSeriesEnabled(actualSeries);
-  const chips = metricChips(
-    color,
-    actualEnabled ? actual : { ...actual, present: false },
-    forecastEnabled ? forecast : { ...forecast, present: false },
-    forecastEnabled ? "forecast" : "actual",
-  );
+): LedgerRow {
+  // Half a pair can be dropped from the config on its own, and then its chip
+  // would report a number for a band that is never drawn; with both dropped
+  // the row would be a legend toggle that cannot be un-dimmed.
+  const forecastShown = ctx.isSeriesEnabled(forecastSeries) && forecast.present;
+  const actualShown = ctx.isSeriesEnabled(actualSeries) && actual.present;
+  if (!forecastShown && !actualShown) return "";
   const toggled = [forecastSeries, actualSeries].filter((key) => ctx.isSeriesEnabled(key));
   const visible = ctx.isSeriesVisible(forecastSeries) || ctx.isSeriesVisible(actualSeries);
-  // Faint full-card wash plus a solid left rail, both in the series colour, so
-  // the box is identifiable at a glance without drowning the chips.
-  const cardStyle = `background: color-mix(in srgb, ${color} 12%, transparent); border-left: 3px solid ${color};`;
   return html`
     <button
       class="metric-card legend-toggle merged ${visible ? "" : "hidden-series"}"
-      style=${cardStyle}
       type="button"
       aria-pressed=${visible ? "true" : "false"}
       title=${ctx.t(
@@ -207,56 +225,58 @@ function renderMergedMetric(
       )}
       @click=${() => ctx.toggleSeriesGroup(toggled, visible)}
     >
-      <div class="metric-label">${label}</div>
-      <div class="metric-chips">${chips}</div>
+      ${rowLabel(label, color)}
+      ${valueCell(color, { ...actual, present: actualShown }, false)}
+      ${valueCell(color, { ...forecast, present: forecastShown }, true)}
     </button>
   `;
 }
 
 /**
- * A money tile: the merged metric's shape without its legend toggle, since
+ * A money row: the merged metric's shape without its legend toggle, since
  * money is derived from the series rather than being one, and there is
- * nothing on the chart for a click to hide.
+ * nothing on the chart for a click to hide. A row neither vintage priced is
+ * not drawn.
  */
 function renderMoneyMetric(
   label: string,
   color: string,
   actual: { value: string; present: boolean; title: string },
   forecast: { value: string; present: boolean; title: string },
-) {
-  const chips = metricChips(color, actual, forecast);
-  const cardStyle = `background: color-mix(in srgb, ${color} 12%, transparent); border-left: 3px solid ${color};`;
+): LedgerRow {
+  if (!actual.present && !forecast.present) return "";
   return html`
-    <div class="metric-card merged" style=${cardStyle}>
-      <div class="metric-label">${label}</div>
-      <div class="metric-chips">${chips}</div>
+    <div class="metric-card merged">
+      ${rowLabel(label, color)}
+      ${valueCell(color, actual, false)}
+      ${valueCell(color, forecast, true)}
     </div>
   `;
 }
 
 /**
- * The three money tiles, over the whole day or a selection.
+ * The three money rows, over the whole day or a selection.
  *
  * The day reads the payload's own totals, which count the slot in progress
  * exactly as every energy total does. A selection sums the drawn series
  * instead, so it excludes that slot exactly as the energy figures beside it
- * in the selection panel do. Two rules, but each tile follows the same one as
+ * in the selection panel do. Two rules, but each row follows the same one as
  * the energy it sits next to — which is the whole point.
  *
  * An unpriced direction shows nothing rather than a zero: a day past the
  * recorder's reach has real exported kWh at an unknown rate, and "earned 0"
- * would be a claim the data does not support. Per *direction* and per tile,
+ * would be a claim the data does not support. Per *direction* and per row,
  * not per vintage -- a day whose import rail is filled from the configured
  * windows and whose export rail predates the sell-price entity prices one
- * side and not the other, and the gain tile is the one that has to admit it.
- * The net tile then admits it too: with a direction unknown there is no
+ * side and not the other, and the gain row is the one that has to admit it.
+ * The net row then admits it too: with a direction unknown there is no
  * honest balance, only the priced side wearing the other's name.
  */
 export function renderMoneyMetrics(
   ctx: PanelContext,
   payload: InspectorPayload,
   selection: { slots: string[]; slotMinutes: number } | null,
-): TemplateResult {
+): LedgerRow[] {
   const currency = currencyFromPriceUnit(payload.priceUnit);
   // The selection is on the inspector's current slot width; money is on the
   // rails' own 15-minute grid. A 60-minute selection therefore has to claim
@@ -265,7 +285,7 @@ export function renderMoneyMetrics(
   // Presence is asked of the *selection*, not the day. Reading it day-wide
   // would print "0.00" against an hour tonight simply because this morning
   // had actuals -- claiming a future hour has already cost nothing, which is
-  // the one thing every other tile in this panel is careful not to do. It
+  // the one thing every other row in this panel is careful not to do. It
   // needs no flag of its own: an amount is null exactly where it is unknown,
   // and a selection nothing priced sums to three nulls.
   const summed = (
@@ -289,18 +309,18 @@ export function renderMoneyMetrics(
       title,
     };
   };
-  const tile = (labelKey: string, color: string, key: keyof MoneyTotals) =>
+  const row = (labelKey: string, color: string, key: keyof MoneyTotals) =>
     renderMoneyMetric(
       ctx.t(`bias_correction.inspector.${labelKey}`),
       color,
       part(actual, key, ctx.t("bias_correction.inspector.column_actual")),
       part(forecast, key, ctx.t("bias_correction.inspector.column_forecast")),
     );
-  return html`
-    ${tile("import_cost", GRID_IMPORT_COLOR, "cost")}
-    ${tile("export_gain", GRID_EXPORT_COLOR, "gain")}
-    ${tile("net_cost", NEUTRAL_COLOR, "net")}
-  `;
+  return [
+    row("import_cost", GRID_IMPORT_COLOR, "cost"),
+    row("export_gain", GRID_EXPORT_COLOR, "gain"),
+    row("net_cost", NEUTRAL_COLOR, "net"),
+  ];
 }
 
 /**
@@ -314,48 +334,45 @@ export function renderHouseForecastErrorMetric(
   forecastWh: number | null,
   actualWh: number | null,
   incomplete: string | null = null,
-) {
+): LedgerRow {
   // Read off both series, so the allowlist has to let both through.
   if (!ctx.isSeriesEnabled("houseForecast") || !ctx.isSeriesEnabled("houseActual")) return "";
   const error = houseForecastError(forecastWh, actualWh);
   if (error === null) return "";
   return renderMetric(
-    ctx,
     ctx.t("bias_correction.inspector.house_forecast_error"),
     `${formatSignedWh(ctx.t, error.errorWh)} (${formatHouseForecastErrorPct(error)})`,
     CHART_COLORS.house,
-    false,
-    undefined,
-    incomplete,
+    { incomplete },
   );
 }
 
 /**
- * The forecast-corrections tile: Raw › Slots › Snow › Live over the day, a
- * selection or a span, two columns wide and two rows tall, in compact cells.
+ * The forecast corrections strip under the solar rows: Raw › Slots › Snow ›
+ * Live over the day, a selection or a span.
  *
  * `toggle` makes it the switch for the correction lines: clicking it shows or
- * hides them, and its border says which, as a pressed legend tile does. The
- * span views pass false, since their chart has no slot lines to switch.
- * `incomplete` marks a sum some columns are left out of.
+ * hides them, and its outline says which. The span views pass false, since
+ * their chart has no slot lines to switch. `incomplete` marks a sum some slots
+ * or columns are left out of.
  */
-export function renderCorrectionsTile(
+export function renderCorrectionsStrip(
   ctx: PanelContext,
   layers: CorrectionLayerTotals,
   options: { stored: boolean; toggle: boolean; incomplete?: string | null },
-) {
+): LedgerRow {
   if (ctx.hideCorrections) return "";
-  const label = html`<div class="metric-label">${ctx.t("node_detail.shared.correction_layers.title")}${options.incomplete
+  const label = html`<span class="metric-label">${ctx.t("node_detail.shared.correction_layers.title")}${options.incomplete
     ? html`<sup class="incomplete-mark" title=${options.incomplete}>*</sup>`
-    : ""}</div>`;
-  const cells = html`<helman-correction-layers compact .layers=${layers} .stored=${options.stored} .localize=${ctx.t}></helman-correction-layers>`;
+    : ""}</span>`;
+  const cells = html`<helman-correction-layers .layers=${layers} .stored=${options.stored} .localize=${ctx.t}></helman-correction-layers>`;
   if (!options.toggle) {
-    return html`<div class="metric-card corrections" data-corrections>${label}${cells}</div>`;
+    return html`<div class="corrections" data-corrections>${label}${cells}</div>`;
   }
   const shown = ctx.correctionsShown;
   return html`
     <button
-      class="metric-card legend-toggle corrections ${shown ? "active" : ""}"
+      class="corrections ${shown ? "active" : ""}"
       data-corrections
       type="button"
       aria-pressed=${shown ? "true" : "false"}
@@ -364,50 +381,27 @@ export function renderCorrectionsTile(
   `;
 }
 
+/**
+ * A row with one value rather than a forecast/actual pair. `actual` puts it in
+ * the actual column as a flat chip, for the span views' measured figures; by
+ * default it spans both columns as plain text, for a figure that is neither,
+ * such as a factor or a price. A null value is an absent metric: no row.
+ */
 export function renderMetric(
-  ctx: PanelContext,
   label: string,
-  value: string,
+  value: string | null,
   color?: string,
-  dashed?: boolean,
-  series?: SeriesKey,
-  // Raw is the one metric on this card that has no actual side to pair with,
-  // so it carries the day total's incomplete mark through its own parameter
-  // rather than a chip.
-  incomplete: string | null = null,
-) {
-  if (series && !ctx.isSeriesEnabled(series)) return "";
-  let background = "";
-  if (color) {
-    background = `background: ${seriesFill(color, dashed === true)};`;
-  }
-  const valueContent = incomplete
-    ? html`<span title=${incomplete}>${value}<sup class="incomplete-mark">*</sup></span>`
-    : value;
-  if (!series) {
-    return html`
-      <div class="metric-card" style=${background}>
-        <div class="metric-label">${label}</div>
-        <div class="metric-value">${valueContent}</div>
-      </div>
-    `;
-  }
-  const visible = ctx.isSeriesVisible(series);
+  options: { actual?: boolean; incomplete?: string | null } = {},
+): LedgerRow {
+  if (value === null) return "";
+  const incomplete = options.incomplete ?? null;
+  const cell = options.actual && color
+    ? valueCell(color, { value, present: true, title: label, incomplete }, false)
+    : html`<span class="metric-value wide" title=${incomplete ?? ""}>${value}${incomplete ? html`<sup class="incomplete-mark">*</sup>` : ""}</span>`;
   return html`
-    <button
-      class="metric-card legend-toggle ${visible ? "" : "hidden-series"}"
-      style=${background}
-      type="button"
-      aria-pressed=${visible ? "true" : "false"}
-      title=${ctx.t(
-        visible
-          ? "bias_correction.inspector.legend_hide_series"
-          : "bias_correction.inspector.legend_show_series",
-      )}
-      @click=${() => ctx.toggleSeries(series)}
-    >
-      <div class="metric-label">${label}</div>
-      <div class="metric-value">${valueContent}</div>
-    </button>
+    <div class="metric-card">
+      ${rowLabel(label, color)}
+      ${cell}
+    </div>
   `;
 }

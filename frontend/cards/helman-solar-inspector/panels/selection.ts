@@ -12,6 +12,7 @@ import {
 import {
   aggregateBreakdownOverSlots,
   aggregateImpactOverSlots,
+  expandSlotsToNative,
   socBarAtSelectionEnd,
   sumWhOverSlots,
 } from "../slot-aggregation.js";
@@ -24,9 +25,10 @@ import {
 import { renderHouseBreakdown, type BreakdownGroups } from "./breakdown";
 import { renderContributionTable, type ContributionState } from "./contribution";
 import {
-  renderCorrectionsTile,
+  renderCorrectionsStrip,
   renderFamilyRow,
   renderHouseForecastErrorMetric,
+  renderLedger,
   renderMetric,
   renderMoneyMetrics,
   type PanelContext,
@@ -46,8 +48,6 @@ export function renderSelectedSlotDetails(
     slots: string[];
     focusSlot: string | null;
     slotMinutes: number;
-    /** The clock's minute on this day, or null when the clock is on another day. */
-    nowMinutes: number | null;
     coverage: DayCoverage;
     /** The payload as served, for the composition panels' native bars. */
     native: InspectorPayload["series"];
@@ -102,12 +102,17 @@ export function renderSelectedSlotDetails(
       missingInSelection.set(key, (missingInSelection.get(key) ?? 0) + count);
     }
   }
-  // Only an elapsed slot's layers were recorded, so only one can lack them: a
-  // slot ahead of the clock comes from the live forecast. With the clock on
-  // another day, every slot of a day before it has elapsed and none after it.
-  const elapsed = (slot: string) => options.nowMinutes === null
-    ? !payload.range.isFuture
-    : (slotToMinutes(slot) ?? 0) <= options.nowMinutes;
+  // The layers are summed over the selection's slots they were recorded for,
+  // as the day totals are: with some left out the figures are marked, with
+  // none recorded the change cells say so. Only an elapsed slot can lack them;
+  // a slot ahead of the clock comes from the live forecast. Read off the native
+  // series at the payload's own grain, since a wider bucket can be only partly
+  // recorded and an hourly day has no quarter-hours to count.
+  const unrecorded = new Set(payload.unrecordedLayerSlots);
+  const nativeSlots = expandSlotsToNative(slots, slotMinutes, coverage.granularityMinutes);
+  const recordedSlots = nativeSlots.filter((slot) => !unrecorded.has(slot));
+  const layersRecorded = recordedSlots.length > 0;
+  const layerSlots = layersRecorded ? recordedSlots : nativeSlots;
   const impactColor = (impact?.impactWh ?? null) === null
     ? undefined
     : (impact!.impactWh! >= 0 ? CHART_COLORS.impactPositive : CHART_COLORS.impactNegative);
@@ -138,56 +143,66 @@ export function renderSelectedSlotDetails(
           t, missingInSelection, slots.length, slotMinutes, coverage.granularityMinutes,
         )}</div>`
         : ""}
-      <div class="metric-grid">
-        ${renderFamilyRow(ctx, "solar", correctedWh ?? impact?.correctedWh ?? null, actualWh)}
-        ${renderCorrectionsTile(ctx, {
-          rawWh: sumWhOverSlots(payload.series.raw, slots),
-          profiledWh: sumWhOverSlots(payload.series.profiled, slots),
-          snowAwareWh: sumWhOverSlots(payload.series.snowAware, slots),
-          finalWh: correctedWh,
-        }, { stored: payload.layersStored || !slots.some(elapsed), toggle: true })}
-        ${renderFamilyRow(ctx, "house", houseFcWh, houseAcWh)}
-        ${options.houseFocus
-          && everySlotHasActual(payload.series.houseActual, slots)
-          && !missingInSelection.has("houseActual")
-          && !missingInSelection.has("houseForecast")
-          ? renderHouseForecastErrorMetric(ctx, houseFcWh, houseAcWh)
-          : ""}
-        ${showDiagnostics
-          ? renderMetric(ctx, t("bias_correction.inspector.correction_impact"), formatSignedWh(t, impact?.impactWh ?? null), impactColor)
-          : ""}
-        ${showDiagnostics
-          ? renderMetric(ctx, t("bias_correction.inspector.factor"), formatFactor(impact?.factor ?? trainingSlot?.factor ?? null), impactColor)
-          : ""}
-        ${renderFamilyRow(ctx, "batterySoc", batterySocFc?.pct ?? null, batterySocAc?.pct ?? null)}
-        ${renderFamilyRow(
-          ctx,
-          "grid",
-          sumWhOverSlots(payload.series.gridForecast, slots),
-          sumWhOverSlots(payload.series.gridActual, slots),
-        )}
-        ${renderFamilyRow(
-          ctx,
-          "battery",
-          sumWhOverSlots(payload.series.batteryForecast, slots),
-          sumWhOverSlots(payload.series.batteryActual, slots),
-        )}
-        ${!options.hidePriceStrip && payload.importPriceColumns.length
-          ? renderMetric(
-              ctx,
-              t("bias_correction.inspector.merged.import_price"),
-              formatPrice(t, priceAtSelectionStart(payload.importPriceColumns, slots), payload.priceUnit),
-            )
-          : ""}
-        ${!options.hidePriceStrip && payload.exportPriceColumns.length
-          ? renderMetric(
-              ctx,
-              t("bias_correction.inspector.merged.export_price"),
-              formatPrice(t, priceAtSelectionStart(payload.exportPriceColumns, slots), payload.priceUnit),
-            )
-          : ""}
-        ${options.hideMoneyStrip ? "" : renderMoneyMetrics(ctx, payload, { slots, slotMinutes })}
-      </div>
+      ${renderLedger(ctx, {
+        solar: [
+          renderFamilyRow(ctx, "solar", correctedWh ?? impact?.correctedWh ?? null, actualWh),
+          showDiagnostics
+            ? renderMetric(t("bias_correction.inspector.correction_impact"), formatSignedWh(t, impact?.impactWh ?? null), impactColor)
+            : "",
+          showDiagnostics
+            ? renderMetric(t("bias_correction.inspector.factor"), formatFactor(impact?.factor ?? trainingSlot?.factor ?? null), impactColor)
+            : "",
+          renderCorrectionsStrip(ctx, {
+            rawWh: sumWhOverSlots(options.native.raw, layerSlots),
+            profiledWh: sumWhOverSlots(options.native.profiled, layerSlots),
+            snowAwareWh: sumWhOverSlots(options.native.snowAware, layerSlots),
+            finalWh: sumWhOverSlots(options.native.corrected, layerSlots),
+          }, {
+            stored: layersRecorded,
+            toggle: true,
+            incomplete: layersRecorded && recordedSlots.length < nativeSlots.length
+              ? t("node_detail.shared.correction_layers.partial_day")
+              : null,
+          }),
+        ],
+        grid: [
+          renderFamilyRow(
+            ctx,
+            "grid",
+            sumWhOverSlots(payload.series.gridForecast, slots),
+            sumWhOverSlots(payload.series.gridActual, slots),
+          ),
+          !options.hidePriceStrip && payload.importPriceColumns.length
+            ? renderMetric(
+                t("bias_correction.inspector.merged.import_price"),
+                formatPrice(t, priceAtSelectionStart(payload.importPriceColumns, slots), payload.priceUnit),
+              )
+            : "",
+          !options.hidePriceStrip && payload.exportPriceColumns.length
+            ? renderMetric(
+                t("bias_correction.inspector.merged.export_price"),
+                formatPrice(t, priceAtSelectionStart(payload.exportPriceColumns, slots), payload.priceUnit),
+              )
+            : "",
+          ...(options.hideMoneyStrip ? [] : renderMoneyMetrics(ctx, payload, { slots, slotMinutes })),
+        ],
+        home: [
+          renderFamilyRow(ctx, "house", houseFcWh, houseAcWh),
+          options.houseFocus
+            && everySlotHasActual(payload.series.houseActual, slots)
+            && !missingInSelection.has("houseActual")
+            && !missingInSelection.has("houseForecast")
+            ? renderHouseForecastErrorMetric(ctx, houseFcWh, houseAcWh)
+            : "",
+          renderFamilyRow(
+            ctx,
+            "battery",
+            sumWhOverSlots(payload.series.batteryForecast, slots),
+            sumWhOverSlots(payload.series.batteryActual, slots),
+          ),
+          renderFamilyRow(ctx, "batterySoc", batterySocFc?.pct ?? null, batterySocAc?.pct ?? null),
+        ],
+      })}
     </div>
     ${ctx.isSeriesEnabled("houseActual")
       ? renderHouseBreakdown(ctx, options.groups, houseBreakdown, slots, "actual", options.native, slotMinutes)

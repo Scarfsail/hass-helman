@@ -135,7 +135,14 @@
       "import_cost": "Import cost",
       "export_gain": "Export gain",
       "net_cost": "Net cost",
-      "invalidated_snow": "excluded from training: snow on the panels"
+      "invalidated_snow": "excluded from training: snow on the panels",
+      "ledger": {
+        "solar": "Solar",
+        "grid": "Grid",
+        "home": "Home",
+        "production": "Production",
+        "energy": "Energy"
+      }
     }
   },
   "node_detail": {
@@ -316,6 +323,7 @@
         "after_slots": "After slots",
         "after_snow": "After snow",
         "partial": "incomplete: {count} of {total} columns ({percent}%) have no stored layers for some or all hours, which are left out",
+        "partial_day": "incomplete: some of the day's slots have no stored layers and are left out",
         "help_raw": "The forecast before any correction",
         "help_slots": "The learned slot profile: each slot of the raw forecast times its factor",
         "help_snow": "Snow on the panels: the forecast times (1 − snow cover), from the slot in progress on",

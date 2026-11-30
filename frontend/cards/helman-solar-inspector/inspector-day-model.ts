@@ -182,6 +182,8 @@ export type InspectorPayload = {
    * day before they were, whose layer series are a recomputation.
    */
   layersStored: boolean;
+  /** The elapsed slots ("HH:MM") some correction layer was not recorded for. */
+  unrecordedLayerSlots: string[];
 };
 
 /**
