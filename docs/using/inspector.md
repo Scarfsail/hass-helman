@@ -8,6 +8,7 @@
 
 - **Day pills.** One pill per day. Each shows the day's solar (kWh) and the battery's lowest and highest SoC. Pick one to see that day. The calendar opens any date.
 - **Energy chart.** Above zero: solar. Below zero: where energy went, meaning the house, battery charging and export. Solid areas are measured, dashed lines are what was forecast for them, and hatched areas are the forecast for slots still ahead. The blue line is *now*.
+- **Grey dots.** Measured production of a past day that was kept out of training. Hover a dot for why: *snow on the panels* marks a slot inside a [snow episode](../learning/index.md#snow-cover).
 - **Battery.** The state of charge per slot: green charging, red discharging, grey idle.
 - **Prices.** Import (dark) and export (light) price per slot.
 - **Money.** What each slot cost or earned.

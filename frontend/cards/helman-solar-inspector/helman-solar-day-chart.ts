@@ -800,7 +800,7 @@ export class HelmanSolarDayChart extends LitElement {
    */
   private _renderSolarLayer(payload: InspectorPayload, layout: ChartLayout) {
     const { xForMinutes, yForW } = layout;
-    const visible = (series: SeriesKey, points: ChartEntry[]) =>
+    const visible = <T extends ChartEntry>(series: SeriesKey, points: T[]): T[] =>
       this._isSeriesVisible(series) ? points : [];
     const rawPoints = visible("raw", toAveragePower(payload.series.raw));
     const actualPoints = visible("actual", toAveragePower(payload.series.actual, { bucketMinutes: this.slotMinutes }));
@@ -829,7 +829,9 @@ export class HelmanSolarDayChart extends LitElement {
           : ""}
       ${invalidatedPoints.map((entry) => svg`
         <circle cx=${xForMinutes(entry.minutes)} cy=${yForW(entry.powerW)} r="3.5" style="fill: var(--helman-neutral-light);" opacity="0.55">
-          <title>${this._t("bias_correction.inspector.invalidated_production")}</title>
+          <title>${this._t(entry.point.reason === "snow"
+            ? "bias_correction.inspector.invalidated_snow"
+            : "bias_correction.inspector.invalidated_production")}</title>
         </circle>
       `)}
     `;

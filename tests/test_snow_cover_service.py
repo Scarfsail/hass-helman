@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 from _fakes import DummyStore, FakeState, FakeStates
+from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 
 from custom_components.helman.snow_cover import service as service_mod
@@ -37,8 +38,16 @@ class _Services:
         return {data["entity_id"]: {"forecast": self.forecast}}
 
 
+class _Hass(SimpleNamespace):
+    __hash__ = object.__hash__  # the registry lookup caches on the hass
+
+
 def _service(forecast, *, max_power=10000):
-    hass = SimpleNamespace(
+    hass = _Hass(
+        data={er.DATA_REGISTRY: SimpleNamespace(async_get_entity_id=lambda *args: None)},
+        config_entries=SimpleNamespace(
+            async_entries=lambda domain: [SimpleNamespace(entry_id="entry1")]
+        ),
         services=_Services(forecast),
         states=FakeStates(
             {"weather.home": FakeState("snowy", attributes={"temperature_unit": "°C"})}
@@ -202,6 +211,35 @@ def test_set_opens_a_manual_episode_and_clear_logs_it():
     reloaded._store = service._store
     asyncio.run(reloaded.async_setup())
     assert reloaded.state == service.state
+
+
+def test_the_payload_carries_the_sensor_figures_and_the_buttons():
+    service = _service([])
+    asyncio.run(service.async_set(_at("27T08:00")))
+
+    assert service.payload == {
+        "coverPct": 100.0,
+        "strings": {TOTAL: 100.0},
+        "source": "manual",
+        "episodeStart": _at("27T08:00").isoformat(),
+        "expectedClear": None,
+        "setButtonEntityId": "button.helman_solar_snow_set",
+        "clearButtonEntityId": "button.helman_solar_snow_clear",
+    }
+
+
+def test_a_renamed_button_resolves_to_its_registry_id():
+    service = _service([])
+    renamed = {
+        "entry1_solar_snow_set": "button.snow_on",
+        "entry1_solar_snow_clear": "button.snow_off",
+    }
+    service._hass.data[er.DATA_REGISTRY].async_get_entity_id = (
+        lambda domain, platform, unique_id: renamed.get(unique_id)
+    )
+
+    assert service.payload["setButtonEntityId"] == "button.snow_on"
+    assert service.payload["clearButtonEntityId"] == "button.snow_off"
 
 
 def test_a_failing_weather_call_predicts_from_the_cover_alone():

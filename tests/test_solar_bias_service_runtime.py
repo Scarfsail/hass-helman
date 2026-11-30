@@ -184,6 +184,39 @@ def test_snow_leaves_elapsed_slots_and_the_raw_points_unchanged():
     assert raw == _LIVE_RAW
 
 
+def test_snow_ahead_keeps_the_forecast_before_snow_beside_it():
+    service = _make_applied_service(_make_cfg())
+
+    result = service.build_adjustment_result(_LIVE_RAW, NOW, _LIVE_ACTUAL, _SNOW)
+
+    # The forecast without the snow cut (#798); the live ratio is 1 here.
+    assert [p["value"] for p in result.snow_free_points] == [10.0] * 4
+
+
+def test_the_forecast_without_snow_keeps_the_live_day_ratio():
+    service = _make_applied_service(_make_cfg())
+    snow_ahead_only = {slot: cover for slot, cover in _SNOW.items() if slot >= NOW}
+
+    result = service.build_adjustment_result(
+        _LIVE_RAW, NOW, _LIVE_ACTUAL, snow_ahead_only
+    )
+
+    # The clear morning ran at half its forecast: the live ratio 0.5 scales
+    # both lines, so the gap between them is the snow's alone.
+    assert [p["value"] for p in result.adjusted_points] == [10.0, 10.0, 2.5, 2.5]
+    assert [p["value"] for p in result.snow_free_points] == [10.0, 10.0, 5.0, 5.0]
+
+
+def test_snow_only_on_elapsed_slots_has_no_forecast_before_snow():
+    service = _make_applied_service(_make_cfg())
+    elapsed_only = {slot: cover for slot, cover in _SNOW.items() if slot < NOW}
+
+    result = service.build_adjustment_result(_LIVE_RAW, NOW, _LIVE_ACTUAL, elapsed_only)
+
+    assert result.snow_cover_applied is True
+    assert result.snow_free_points is None
+
+
 def test_no_snow_cover_is_the_forecast_as_before():
     service = _make_applied_service(_make_cfg())
 

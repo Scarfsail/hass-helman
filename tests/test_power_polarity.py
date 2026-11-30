@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import asyncio
 import unittest
+from types import SimpleNamespace
 
+from homeassistant.helpers import entity_registry as er
 
 from custom_components.helman.config_validation import validate_config_document  # noqa: E402
 from custom_components.helman.power_polarity import (  # noqa: E402
@@ -44,6 +46,8 @@ def _config(**polarities: str | None) -> dict:
 
 
 class _Hass:
+    config_entries = SimpleNamespace(async_entries=lambda domain: [])
+
     class states:
         @staticmethod
         def get(entity_id):

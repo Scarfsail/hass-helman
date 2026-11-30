@@ -134,7 +134,8 @@
       "money_strip_compact": "Money",
       "import_cost": "Import cost",
       "export_gain": "Export gain",
-      "net_cost": "Net cost"
+      "net_cost": "Net cost",
+      "invalidated_snow": "excluded from training: snow on the panels"
     }
   },
   "node_detail": {
@@ -298,7 +299,10 @@
         "grid_export": "Export {kwh}",
         "grid_battery_empty": "battery empty",
         "grid_battery_full": "battery full",
-        "grid_charge_limit": "charge limit"
+        "grid_charge_limit": "charge limit",
+        "solar_without_snow": "without snow",
+        "solar_snow_loss": "❄ Snow takes about {kwh} kWh over the next {days} days",
+        "solar_snow_loss_tomorrow": "❄ Snow takes about {kwh} kWh tomorrow"
       },
       "solar_day_gauge": {
         "title": "Today's forecast",
@@ -718,6 +722,20 @@
       },
       "strings": {
         "string": "String {n}"
+      },
+      "snow": {
+        "covered": "❄ {pct} covered",
+        "overall": "Overall",
+        "chip": "❄ Snow on panels · {pct} · since {date}",
+        "source": {
+          "weather": "Snowfall in the weather forecast, measured by production in daylight.",
+          "manual": "Set by hand, measured by production in daylight.",
+          "bootstrap": "Found in the weather history, measured by production in daylight."
+        },
+        "expected_clear": "Expected clear ≈ {when}.",
+        "no_clear": "Not expected to clear within the forecast.",
+        "set": "❄ Snow on panels",
+        "clear": "Panels are clear"
       }
     },
     "house": {

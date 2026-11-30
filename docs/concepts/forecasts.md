@@ -31,7 +31,7 @@ The corrected forecast of the current slot, the rest of today and the coming day
 
 Strings are taken from the inverter's [hardware profile](../devices/hardware-profiles.md). Per string works only for strings facing the same way: each string's share per hour of the day must stay within 0.05 of its all-day share over the last 14 snow-free days. Otherwise, and without string data, the whole array is compared with the whole forecast.
 
-`sensor.helman_solar_snow_cover` shows the cover, and two buttons set or clear it by hand: see [Entities](../reference/entities.md#snow-cover). Settings: [Data and learning → Snow cover](../learning/index.md#snow-cover).
+`sensor.helman_solar_snow_cover` shows the cover, and two buttons set or clear it by hand: see [Entities](../reference/entities.md#snow-cover). The [solar detail](../using/node-details.md#snow-on-the-panels) shows the cover per string, presses the same buttons and shows what snow takes off the forecast, and the [flow card](../using/flow-card.md) marks the sun while snow lies. Settings: [Data and learning → Snow cover](../learning/index.md#snow-cover).
 
 ## House: what the household uses, hour by hour
 

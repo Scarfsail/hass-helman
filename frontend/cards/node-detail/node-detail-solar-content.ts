@@ -1,11 +1,12 @@
 import { formatKwh, formatPower } from "../shared/format";
 import { SLOT_MS } from "../shared/time/slot-time";
 import { css, html, nothing } from "lit";
-import { customElement, property } from "lit/decorators.js";
+import { customElement, property, state } from "lit/decorators.js";
 import { fillTemplate } from "../localize/localize";
 import {
     getEffectiveSolarForecastPoints,
     type DayStatsDTO,
+    type SnowCoverDTO,
     type SolarDestinationsSectionPayload,
     type SolarDetailPayload,
     type SolarPowerSectionPayload,
@@ -23,7 +24,7 @@ import { IDLE_W, NodeDetailContentBase } from "./node-detail-base";
 import { readEnergyKWh } from "./node-detail-readings";
 import { powerUnitFactor } from "../shared/power-reading";
 import { dayKey } from "./node-detail-schedule";
-import { nodeDetailQuestionStyles, nodeDetailSharedStyles } from "./node-detail-shared-styles";
+import { nodeDetailPictureStyles, nodeDetailQuestionStyles, nodeDetailSharedStyles } from "./node-detail-shared-styles";
 import type { SolarDetailParams } from "./node-detail-types";
 import "../helman-simple/simple-card-solar";
 import "./detail-headline";
@@ -32,9 +33,13 @@ import { boldTemplate } from "./detail-section";
 import { renderForecastChart } from "./node-detail-forecast";
 import { historyRow, kwhText, renderShowMore, sectionNotReady, subTitle } from "./node-detail-history";
 import { modeStripWindow } from "../shared/mode-strip";
+import { describeError } from "../shared/describe-error";
 
 /** How many calendar days the outlook shows, today first. */
 const OUTLOOK_DAYS = 7;
+
+/** The forecast without snow: the forecast's own colour, faint. */
+const SNOW_FREE_COLOR = "color-mix(in srgb, var(--helman-solar) 45%, transparent)";
 
 /** One colour per string; every chart and row also names the string in text. */
 const STRING_COLORS: Record<string, string> = { "1": "#fb8c00", "2": "#3949ab" };
@@ -51,8 +56,11 @@ interface ForecastModel {
     remainingKwh: number;
     /** When today's forecast production next ends, if it does. */
     endsAt: number | null;
-    /** Today and the next days: their forecast total, `null` for a day without one. */
-    days: Array<{ key: string; firstMs: number | null; kwh: number | null }>;
+    /**
+     * Today and the next days: their forecast total, `null` for a day without
+     * one, and the same before snow while snow lies ahead (`null` otherwise).
+     */
+    days: Array<{ key: string; firstMs: number | null; kwh: number | null; snowFreeKwh: number | null }>;
     /** Whether the totals are the bias-corrected forecast. */
     corrected: boolean;
     /** Today's raw forecast total, before the bias correction, kWh. */
@@ -80,7 +88,7 @@ interface ForecastModel {
  */
 @customElement("node-detail-solar-content")
 export class NodeDetailSolarContent extends NodeDetailContentBase<SolarDetailPayload> {
-    static styles = [helmanColorVars, nodeDetailSharedStyles, nodeDetailQuestionStyles, css`
+    static styles = [helmanColorVars, nodeDetailSharedStyles, nodeDetailQuestionStyles, nodeDetailPictureStyles, css`
         .curve-head {
             display: flex;
             justify-content: space-between;
@@ -217,6 +225,7 @@ export class NodeDetailSolarContent extends NodeDetailContentBase<SolarDetailPay
         }
         .day-bar {
             flex: 1;
+            display: flex;
             height: 10px;
             border-radius: 3px;
             background: var(--secondary-background-color);
@@ -226,6 +235,38 @@ export class NodeDetailSolarContent extends NodeDetailContentBase<SolarDetailPay
             display: block;
             height: 100%;
             background: var(--helman-solar);
+        }
+        /* The energy snow takes from the day, hatched as the solar day gauge's rest. */
+        .day-bar > .snow-lost {
+            background: repeating-linear-gradient(-45deg, color-mix(in srgb, var(--helman-solar) 55%, transparent) 0px,
+                color-mix(in srgb, var(--helman-solar) 55%, transparent) 3px, transparent 3px, transparent 7px);
+        }
+        .snow-line {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            margin-top: -2px;
+            font-size: 0.8rem;
+            color: var(--secondary-text-color);
+            --meter-accent: var(--info-color, var(--primary-color));
+        }
+        .snow-line .meter {
+            flex: 0 1 40%;
+            margin-top: 0;
+        }
+        .snow {
+            display: flex;
+            flex-direction: column;
+            align-items: flex-start;
+            gap: 8px;
+        }
+        .snow-chip {
+            padding: 3px 10px;
+            border-radius: 999px;
+            border: 1px solid var(--info-color, var(--primary-color));
+            color: var(--info-color, var(--primary-color));
+            font-size: 0.85rem;
         }
     `];
 
@@ -251,6 +292,9 @@ export class NodeDetailSolarContent extends NodeDetailContentBase<SolarDetailPay
     });
 
     private _modelCache?: { forecast: unknown; slot: number; model: ForecastModel | null };
+    /** A snow button press is on its way. */
+    @state() private _snowPressing = false;
+    @state() private _snowError: string | null = null;
     private _powerChart?: { payload: SolarPowerSectionPayload; series: DayLineSeries[] };
 
     protected _start(): void {
@@ -288,14 +332,94 @@ export class NodeDetailSolarContent extends NodeDetailContentBase<SolarDetailPay
                         { node: "battery", powerW: flows.solarToBattery },
                         { node: "grid", powerW: flows.solarToGrid },
                     ] : []}></helman-flow-gauge>
-                ${overview.strings.length >= 2 ? html`<div class="section-title">${this.localize("node_detail.shared.strings_now")}</div>
-                    <div class="tile">${overview.strings.map((string) => {
-                        const watts = this._watts(overview, `pv_power_${string}`);
-                        return html`<div class="row" data-string=${string}><span>${fillTemplate(this._t("strings.string"), { n: String(string) })}</span>
-                            <span>${watts === null ? "—" : formatPower(watts).display}</span></div>`;
-                    })}</div>` : nothing}
+                ${this._renderStrings(overview, power)}
+                ${this._renderSnow()}
             </div>
         `;
+    }
+
+    /**
+     * Each string's power now, from two strings. While snow lies, each string's
+     * cover under it, or the whole array's in one Overall row when the cover is
+     * not per string (fewer than two strings, or strings facing different ways).
+     */
+    private _renderStrings(overview: SolarDetailPayload, power: number | null) {
+        const snow = this._snowing();
+        const strings = overview.strings.length >= 2 ? overview.strings.map(String) : [];
+        const perString = snow !== null && strings.length > 0 && strings.every((string) => snow.strings[string] !== undefined);
+        if (!strings.length && snow === null) return nothing;
+        return html`<div class="section-title">${this.localize("node_detail.shared.strings_now")}</div>
+            <div class="tile">${strings.map((string) => {
+                const watts = this._watts(overview, `pv_power_${string}`);
+                return html`<div class="row" data-string=${string}><span>${fillTemplate(this._t("strings.string"), { n: string })}</span>
+                    <span>${watts === null ? "—" : formatPower(watts).display}</span></div>
+                    ${perString ? this._coverLine(string, snow!.strings[string]) : nothing}`;
+            })}${snow !== null && !perString ? html`<div class="row" data-overall><span>${this._t("snow.overall")}</span>
+                    <span>${power === null ? "—" : formatPower(power).display}</span></div>
+                    ${this._coverLine("overall", snow.coverPct)}` : nothing}</div>`;
+    }
+
+    /** "❄ 30 % covered" and a thin bar of the same. */
+    private _coverLine(key: string, pct: number) {
+        return html`<div class="snow-line" data-snow-cover=${key}><span>${fillTemplate(this._t("snow.covered"), { pct: this._share(pct / 100) })}</span>
+            <span class="meter"><span class="meter-fill" style="width: ${Math.min(100, Math.max(0, pct))}%"></span></span></div>`;
+    }
+
+    /**
+     * Below the strings while snow lies: the snow chip, where the snow came from
+     * and when the panels should be clear, and "Panels are clear". Without snow
+     * only a quiet "Snow on panels", to report snow the weather missed. Both
+     * press the snow cover buttons, as an automation would.
+     */
+    private _renderSnow() {
+        const snow = this._snowCover();
+        if (!snow) return nothing;
+        const error = this._snowError ? html`<p class="error" role="alert" data-error>${this._snowError}</p>` : nothing;
+        if (!snow.episodeStart) {
+            return html`<button class="outline-button" data-snow-set ?disabled=${this._snowPressing}
+                @click=${() => void this._pressSnow(snow.setButtonEntityId)}>${this._t("snow.set")}</button>${error}`;
+        }
+        const since = new Intl.DateTimeFormat(this._locale, { day: "numeric", month: "short", timeZone: this._timeZone })
+            .format(Date.parse(snow.episodeStart));
+        const clear = snow.expectedClear ? Date.parse(snow.expectedClear) : null;
+        return html`<div class="snow" data-snow>
+            <span class="snow-chip" data-snow-chip>${fillTemplate(this._t("snow.chip"), { pct: this._share(snow.coverPct / 100), date: since })}</span>
+            <p class="note" data-snow-note>${this._t(`snow.source.${snow.source}`)} ${clear === null
+                ? this._t("snow.no_clear") : fillTemplate(this._t("snow.expected_clear"), { when: this._when(clear) })}</p>
+            <button class="outline-button" data-snow-clear ?disabled=${this._snowPressing}
+                @click=${() => void this._pressSnow(snow.clearButtonEntityId)}>${this._t("snow.clear")}</button>
+            ${error}
+        </div>`;
+    }
+
+    /** Press a snow cover button; the forecast it rebuilds brings the new cover. */
+    private async _pressSnow(entityId: string): Promise<void> {
+        this._snowPressing = true;
+        this._snowError = null;
+        try {
+            await this.hass.callWS({ type: "call_service", domain: "button", service: "press", service_data: { entity_id: entityId } });
+        } catch (error) {
+            this._snowError = describeError(error);
+        } finally {
+            this._snowPressing = false;
+        }
+    }
+
+    /** The snow cover while it is on, from the forecast. */
+    private _snowCover(): SnowCoverDTO | null {
+        return this._forecast?.solar.biasCorrection?.snowCover ?? null;
+    }
+
+    /** The snow cover while snow lies on the panels. */
+    private _snowing(): SnowCoverDTO | null {
+        const snow = this._snowCover();
+        return snow?.episodeStart ? snow : null;
+    }
+
+    /** A moment ahead: its time today, else its weekday and time. */
+    private _when(ms: number): string {
+        const key = dayKey(ms, this._timeZone);
+        return key === dayKey(Date.now(), this._timeZone) ? this._time(ms) : `${this._weekday(key ?? "", ms)} ${this._time(ms)}`;
     }
 
     // Forecast ----------------------------------------------------------------
@@ -323,12 +447,25 @@ export class NodeDetailSolarContent extends NodeDetailContentBase<SolarDetailPay
         const planned = getEffectiveSolarForecastPoints(this._forecast!.solar)
             .map((point) => ({ t: Date.parse(point.timestamp) + SLOT_MS / 2, v: slotW(point.value) / 1000 }))
             .filter((point) => point.t <= end);
+        // What the forecast would be without snow, from the slot in progress on.
+        const snowFree = (this._forecast!.solar.snowFreePoints ?? [])
+            .map((point) => ({ start: Date.parse(point.timestamp), v: slotW(point.value) / 1000 }))
+            .filter((point) => point.start + SLOT_MS > context.now)
+            .map((point) => ({ t: point.start + SLOT_MS / 2, v: point.v }))
+            .filter((point) => point.t <= end);
         const actual = (this._production.payload?.power?.points ?? []).map((point) => ({ t: Date.parse(point.start), v: Math.max(0, point.mean) / 1000 }));
         const rated = this._ratedW(overview);
         const peak = model.todaySlots.reduce<{ start: number; wh: number } | null>((best, slot) => !best || slot.wh > best.wh ? slot : best, null);
         const soFar = readEnergyKWh(this.hass, overview.entities.today_energy);
-        const days = model.days.slice(1).filter((day) => day.kwh !== null);
-        const most = Math.max(0, ...days.map((day) => day.kwh!));
+        const ahead = model.days.slice(1);
+        const days = ahead.filter((day) => day.kwh !== null);
+        // What snow takes from each day, hatched after its bar; the totals stay snow-aware.
+        const lost = days.map((day) => { const kwh = Math.max(0, (day.snowFreeKwh ?? 0) - day.kwh!); return kwh >= 0.05 ? kwh : 0; });
+        // Calendar days from tomorrow to the last day snow takes from.
+        let lastLost = -1;
+        days.forEach((day, index) => { if (lost[index] > 0) lastLost = ahead.indexOf(day); });
+        const most = Math.max(0, ...days.map((day, index) => day.kwh! + lost[index]));
+        const width = (kwh: number) => most > 0 ? (kwh / most * 100).toFixed(1) : 0;
         const bias = this._forecast!.solar.biasCorrection;
         const row = (key: string, label: unknown, value: unknown) => html`<div class="row" data-row=${key}><span class="label">${label}</span><span class="value">${value}</span></div>`;
         return html`
@@ -338,6 +475,7 @@ export class NodeDetailSolarContent extends NodeDetailContentBase<SolarDetailPay
                 series: [
                     { key: "actual", label: forecast("actual"), color: "var(--helman-solar)", points: actual, bucketMs: (this._production.payload?.power?.bucketMinutes ?? 5) * 60_000 },
                     { key: "forecast", label: forecast("forecast"), color: "var(--helman-solar)", points: planned, dashed: true },
+                    ...(snowFree.length ? [{ key: "snow_free", label: forecast("solar_without_snow"), color: SNOW_FREE_COLOR, points: snowFree, dashed: true }] : []),
                 ],
                 entities: overview.entities.power ? [overview.entities.power] : [],
                 references: rated !== null ? [{ value: rated / 1000, label: fillTemplate(this._t("limits.rating_short"), { power: formatPower(rated).display }) }] : [],
@@ -358,11 +496,14 @@ export class NodeDetailSolarContent extends NodeDetailContentBase<SolarDetailPay
             </div>
             ${days.length ? html`
                 <div class="section-title">${forecast("solar_days")}</div>
-                <div class="rows" data-days>${days.map((day) => html`
+                <div class="rows" data-days>${days.map((day, index) => html`
                     <div class="row day-row" data-day=${day.key}><span class="label">${this._weekday(day.key, day.firstMs)}</span>
-                        <span class="day-bar"><span style="width: ${most > 0 ? (day.kwh! / most * 100).toFixed(1) : 0}%"></span></span>
+                        <span class="day-bar"><span style="width: ${width(day.kwh!)}%"></span>${lost[index] > 0
+                            ? html`<span class="snow-lost" data-snow-lost style="width: ${width(lost[index])}%"></span>` : nothing}</span>
                         <span class="value">${formatKwh(day.kwh!)} kWh</span></div>`)}
-                </div>` : nothing}
+                </div>
+                ${lastLost >= 0 ? html`<p class="note" data-snow-loss>${fillTemplate(forecast(lastLost === 0 ? "solar_snow_loss_tomorrow" : "solar_snow_loss"), {
+                    kwh: formatKwh(lost.reduce((sum, kwh) => sum + kwh, 0)), days: String(lastLost + 1) })}</p>` : nothing}` : nothing}
         `;
     }
 
@@ -523,6 +664,11 @@ export class NodeDetailSolarContent extends NodeDetailContentBase<SolarDetailPay
         const todaySlots: Slot[] = [];
         let producingBefore = false;
         const byDay = new Map<string, { firstMs: number; kwh: number }>();
+        const snowFreeByDay = new Map<string, number>();
+        for (const slot of toSlots(solar.snowFreePoints ?? [])) {
+            const key = dayKey(slot.start, timeZone);
+            if (key !== null) snowFreeByDay.set(key, (snowFreeByDay.get(key) ?? 0) + Math.max(0, slot.wh) / 1000);
+        }
         for (const slot of effective) {
             const key = dayKey(slot.start, timeZone);
             if (key === null) continue;
@@ -548,7 +694,7 @@ export class NodeDetailSolarContent extends NodeDetailContentBase<SolarDetailPay
         for (let offset = 0; today !== null && offset < OUTLOOK_DAYS; offset += 1) {
             const key = addDaysToDayKey(today, offset);
             const day = byDay.get(key);
-            days.push({ key, firstMs: day?.firstMs ?? null, kwh: day ? day.kwh : null });
+            days.push({ key, firstMs: day?.firstMs ?? null, kwh: day ? day.kwh : null, snowFreeKwh: snowFreeByDay.get(key) ?? null });
         }
         const todayKwh = (slots: Slot[]) => slots.reduce((sum, slot) => isToday(slot.start) ? sum + Math.max(0, slot.wh) / 1000 : sum, 0);
         const rawTodayKwh = corrected ? todayKwh(toSlots(solar.points)) : byDay.get(today ?? "")?.kwh ?? 0;

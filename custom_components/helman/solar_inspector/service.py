@@ -30,8 +30,10 @@ from ..slot_grid import (
     floor_to_slot as _current_slot_start,
 )
 from ..solar_bias_correction.actuals import (
+    _expand_hourly_invalidations,
     load_actuals_for_day,
     slot_actuals_from_batched_slot_energy,
+    snow_invalidations,
 )
 from ..solar_bias_correction.adjuster import adjust
 from ..solar_bias_correction.battery_forecast_history import (
@@ -926,9 +928,20 @@ class SolarInspector:
             self._metadata.invalidated_slots_by_date.get(target_date.isoformat(), [])
         )
         if target_date < local_now.date() and actual_points and invalidated_slots:
+            day_key = target_date.isoformat()
+            snow_spans = (
+                self._bias_service.snow_spans(local_now)
+                if self._bias_service is not None
+                else ()
+            )
             actual_points, invalidated_points = _partition_actual_points(
                 actual_points,
                 invalidated_slots=invalidated_slots,
+                # Widened to whole hours on an hour-grain day, as training does.
+                snow_slots=_expand_hourly_invalidations(
+                    snow_invalidations(snow_spans, [day_key]),
+                    {day_key} if reads_statistics else set(),
+                ).get(day_key, set()),
             )
 
         return DaySolar(

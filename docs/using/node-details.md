@@ -16,7 +16,7 @@ Tap any icon on the flow card, or any device in the inspector or a report, and i
 
 | Node | Headline | Worth knowing |
 | --- | --- | --- |
-| **Solar** | Production now | Forecast section: the production chart, the [solar day gauge](#solar-day-gauge) for today, the day's total, peak and end of production, and the next days |
+| **Solar** | Production now | Forecast section: the production chart, the [solar day gauge](#solar-day-gauge) for today, the day's total, peak and end of production, and the next days. While snow lies on the panels, the [snow cover](#snow-on-the-panels) |
 | **Battery** | State of charge | Time to full or empty *at the recent rate*. The plan-based estimate is in Forecast. The battery is controlled through the inverter: its control tile is the inverter's, with the inverter's mode picker and a link to the inverter |
 | **Grid** | Import or export now | Per-phase bars when phase sensors exist; prices and planned import/export in Forecast |
 | **House** | Consumption now | The largest subdevices as bars; the forecast with planned appliance runs drawn on it |
@@ -45,6 +45,23 @@ Before now and after now each take at least a quarter of the width and are to sc
 
 - **The gap Helman has not corrected yet.** The [live day ratio](../concepts/forecasts.md#solar-your-providers-forecast-corrected-for-your-roof) is trusted only partly in the morning and is bounded to 0.3–2, so part of today's miss may still be in the forecast. When that gap is over 5 %, the chip's direction icon shows which way the rest is likely to go: ↓ lower or ↑ higher.
 - **Swings.** How much each elapsed hour's production ratio wandered around the day's, weighted by that hour's expected energy. A steady day scores near zero; a day of sun and cloud scores high and widens the likely range.
+
+## Snow on the panels
+
+With [snow cover](../concepts/forecasts.md#snow-on-the-panels) on (a weather entity set in the solar forecast inputs), the solar detail shows what snow does to the panels and to the forecast, and lets you correct it.
+
+![Solar detail during snow](../assets/images/detail-solar-snow.png){ .shot }
+
+- **Strings now.** Each string's row adds *❄ 30 % covered* and a thin bar: the share of that string's production snow takes away. When the cover is not per string (one string, or strings facing different ways), one **Overall** row shows the solar power now and the whole array's cover instead.
+- **Chip.** *❄ Snow on panels · 67 % · since 19 Oct*: the overall cover and when the snow episode started.
+- **Below the chip.** Where the snow came from (snowfall in the weather forecast, set by hand, or found in the weather history when snow cover was first switched on) and when the panels are expected to be clear: the first slot in which the model predicts the overall cover below 10 %, forecast snowfall and clearing included. Past the end of the forecast it says the panels are not expected to clear within it.
+- **Panels are clear** ends the snow episode, exactly like the automatic clear. Without snow, a quiet **❄ Snow on panels** is all that shows: press it when snow covers the panels and the weather missed it. It covers every string fully, and the measured production then takes over in daylight. Both press the same [buttons](../reference/entities.md#snow-cover) an automation can.
+
+While snow covers the current slot or a later one, the **Forecast** section shows what snow takes away:
+
+- **Without snow**, a faint dashed line in the production chart from now on: the same forecast with only the snow cut removed, so the gap between the two lines is what snow takes.
+- **Next days.** Each day's bar gets a hatched remainder for the energy snow takes from it. The kWh figure stays the snow-aware forecast the plan uses.
+- *❄ Snow takes about 21 kWh over the next 2 days*: the sum of the hatched parts, counted from tomorrow to the last day snow takes energy from.
 
 ## Switching by hand
 

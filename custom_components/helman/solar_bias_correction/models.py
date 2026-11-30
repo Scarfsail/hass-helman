@@ -225,12 +225,19 @@ class SolarBiasAdjustmentResult:
     #: ``adjusted_points`` carry the snow cover (#796), so consumers plan on
     #: them even without a profile.
     snow_cover_applied: bool = False
+    #: ``adjusted_points`` without the snow cut (profile and live day ratio
+    #: kept), while snow covers the current slot or a later one; else
+    #: ``None`` (#798).
+    snow_free_points: list[dict[str, Any]] | None = None
 
 
 @dataclass
 class SolarBiasInspectorPoint:
     slot: str
     value_wh: float
+    #: Why an invalidated point was kept out of training, when the inspector
+    #: knows: ``"snow"`` for a slot inside a snow episode (#798).
+    reason: str | None = None
 
 
 @dataclass
@@ -600,7 +607,10 @@ def inspector_day_to_payload(day: SolarBiasInspectorDay) -> dict[str, Any]:
 
 
 def _inspector_point_payload(point: SolarBiasInspectorPoint) -> dict[str, Any]:
-    return {"slot": point.slot, "valueWh": point.value_wh}
+    payload: dict[str, Any] = {"slot": point.slot, "valueWh": point.value_wh}
+    if point.reason is not None:
+        payload["reason"] = point.reason
+    return payload
 
 
 def _money_point_payload(point: SolarBiasMoneyPoint) -> dict[str, Any]:

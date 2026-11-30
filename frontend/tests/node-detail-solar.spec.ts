@@ -1,6 +1,6 @@
 import { prepareNodeDetailPage, mountSimpleCard, liveFigures, onDashboard, expectShowMore } from "./support/node-detail-harness";
 import { cardTree, forecastPayload, scheduleSlots } from "./support/payload-builders";
-import type { ForecastPayload, ForecastStatus, ScheduleActionDTO, SchedulePayload, ScheduleSlotDTO, TodayGaugeDTO } from "../cards/helman-api";
+import type { ForecastPayload, ForecastStatus, ScheduleActionDTO, SchedulePayload, ScheduleSlotDTO, SnowCoverDTO, TodayGaugeDTO } from "../cards/helman-api";
 import { test, expect, type Page } from "@playwright/test";
 import { formatKwh } from "../cards/shared/format";
 
@@ -72,7 +72,27 @@ type Variant = {
     admin?: boolean;
     /** Today's solar day gauge: a foggy morning, or before the first measured slot. */
     todayGauge?: "foggy" | "beforeSunrise";
+    /** Snow cover: on per string, on for the whole array only, or on with no snow. */
+    snow?: "strings" | "total" | "clear";
+    /** A snow button press the backend refuses. */
+    pressFails?: boolean;
+    /** No forecast for tomorrow. */
+    noTomorrow?: boolean;
 };
+
+/** Snow on the panels since the 19th: string 1 30 %, string 2 97 %, 67 % overall, clear on Friday. */
+const SNOW_COVER: SnowCoverDTO = {
+    coverPct: 67, strings: { "1": 30, "2": 97 }, source: "weather",
+    episodeStart: "2026-10-19T06:00:00+00:00", expectedClear: "2026-10-23T11:00:00+00:00",
+    setButtonEntityId: "button.helman_solar_snow_set", clearButtonEntityId: "button.helman_solar_snow_clear",
+};
+const SNOW_COVERS: Record<NonNullable<Variant["snow"]>, SnowCoverDTO> = {
+    strings: SNOW_COVER,
+    total: { ...SNOW_COVER, strings: { total: 67 } },
+    clear: { ...SNOW_COVER, coverPct: 0, strings: { "1": 0, "2": 0 }, source: null, episodeStart: null, expectedClear: null },
+};
+/** The share of the forecast snow leaves, today and the next two days, from now on. */
+const SNOW_LEFT = [0.33, 0.33, 0.6];
 
 /** The gauges the backend sends; see `inspector-day-gauge.spec.ts` for the same foggy day in the inspector. */
 const GAUGES: Record<"foggy" | "beforeSunrise", TodayGaugeDTO> = {
@@ -96,19 +116,30 @@ function rawWh(ms: number, night: boolean): number {
     return hour >= rise && hour < set ? Math.round(1650 * factor * Math.sin(Math.PI * (hour - rise) / (set - rise))) : 0;
 }
 
-function forecastPoints(night: boolean) {
+/** The forecast points; with `snow`, the adjusted ones carry the snow and `snowFree` the same without it. */
+function forecastPoints(night: boolean, snow = false) {
     const raw: Array<{ timestamp: string; value: number }> = [];
     const adjusted: Array<{ timestamp: string; value: number }> = [];
+    const snowFree: Array<{ timestamp: string; value: number }> = [];
     const actual: Array<{ timestamp: string; value: number }> = [];
     for (let ms = DAY_START; ; ms += SLOT_MS) {
         const wh = rawWh(ms, night);
         if (Number.isNaN(wh)) break;
         const timestamp = new Date(ms).toISOString().replace(".000Z", "+00:00");
+        const left = snow && ms >= NOW ? SNOW_LEFT[Math.floor((ms - DAY_START) / 86_400_000)] ?? 1 : 1;
         raw.push({ timestamp, value: wh });
-        adjusted.push({ timestamp, value: wh * CORRECTION });
+        adjusted.push({ timestamp, value: wh * CORRECTION * left });
+        if (snow) snowFree.push({ timestamp, value: wh * CORRECTION });
         if (ms + SLOT_MS <= NOW) actual.push({ timestamp, value: wh * CORRECTION * ACTUAL_SHARE });
     }
-    return { raw, adjusted, actual };
+    return { raw, adjusted, snowFree, actual };
+}
+
+/** The points without tomorrow's, when `drop`. */
+function withoutTomorrow(points: ReturnType<typeof forecastPoints>, drop: boolean): ReturnType<typeof forecastPoints> {
+    if (!drop) return points;
+    const tomorrow = (point: { timestamp: string }) => Math.floor((Date.parse(point.timestamp) - DAY_START) / 86_400_000) === 1;
+    return { raw: points.raw.filter((p) => !tomorrow(p)), adjusted: points.adjusted.filter((p) => !tomorrow(p)), snowFree: points.snowFree.filter((p) => !tomorrow(p)), actual: points.actual };
 }
 
 declare global {
@@ -120,7 +151,7 @@ declare global {
 
 async function mount(page: Page, variant: Variant = {}): Promise<void> {
     await prepareNodeDetailPage(page);
-    await page.evaluate(({ v, points, tree, forecastDefaults, scheduleDefaults, gauges }) => {
+    await page.evaluate(({ v, points, tree, forecastDefaults, scheduleDefaults, gauges, snowCovers }) => {
         const profile = v.profile !== false;
         const s = window.__nodeDetailState;
         const night = !!v.night;
@@ -266,10 +297,12 @@ async function mount(page: Page, variant: Variant = {}): Promise<void> {
                 ...forecastDefaults.solar,
                 status: v.forecastStatus ?? "available", unit: "Wh",
                 actualHistory: points.actual, points: points.raw, adjustedPoints: points.adjusted,
+                ...(points.snowFree.length ? { snowFreePoints: points.snowFree } : {}),
                 biasCorrection: {
                     status: "applied", effectiveVariant: "adjusted",
                     explainability: { fallbackReason: null, trainedAt: "2026-10-21T03:00:00+00:00", usableDays: 21, droppedDays: 2 },
                     todayGauge: v.todayGauge ? gauges[v.todayGauge] : null,
+                    snowCover: v.snow ? snowCovers[v.snow] : null,
                 },
             },
         };
@@ -277,9 +310,10 @@ async function mount(page: Page, variant: Variant = {}): Promise<void> {
         window.__SolarHass = window.__configureNodeDetail({
             states, tree, overviews: { solar: overview, inverter }, sections: { solar: { ...sections, ...(v.sectionFails ? { production: "error" } : {}) } }, forecast: v.forecastFails ? "error" : forecast, schedule,
             hass: v.admin ? { user: { is_admin: true } } : {},
+            replies: { call_service: () => { if (v.pressFails) throw new Error("Unable to find entity"); return null; } },
         });
         window.__SolarRequests = window.__NodeDetailRequests;
-    }, { v: variant, points: forecastPoints(!!variant.night), tree: cardTree(), forecastDefaults: forecastPayload(), scheduleDefaults: scheduleSlots({ slotMinutes: 15 }), gauges: GAUGES });
+    }, { v: variant, points: withoutTomorrow(forecastPoints(!!variant.night, variant.snow === "strings" || variant.snow === "total"), !!variant.noTomorrow), tree: cardTree(), forecastDefaults: forecastPayload(), scheduleDefaults: scheduleSlots({ slotMinutes: 15 }), gauges: GAUGES, snowCovers: SNOW_COVERS });
     await mountSimpleCard(page);
 }
 
@@ -541,4 +575,104 @@ test("solar Technical details is not rendered for a non-admin", async ({ page })
     await openSolar(page);
     await expect(content(page).locator("helman-detail-section[data-history]")).toHaveCount(1);
     await expect(content(page).locator("helman-detail-section[data-technical]")).toHaveCount(0);
+});
+
+// Snow cover -------------------------------------------------------------------
+
+/** The snow buttons pressed, as their entity ids. */
+const pressed = (page: Page) => page.evaluate(() => window.__SolarRequests
+    .filter((r: any) => r.type === "call_service" && r.domain === "button" && r.service === "press")
+    .map((r: any) => r.service_data.entity_id));
+
+test("solar Overview shows each string's snow cover, the snow chip and Panels are clear during snow", async ({ page }) => {
+    await mount(page, { snow: "strings" });
+    await openSolar(page);
+    const c = content(page);
+    await expect(c.locator("[data-string]")).toHaveCount(2);
+    await expect(c.locator("[data-snow-cover]")).toHaveText(["❄ 30 % covered", "❄ 97 % covered"]);
+    await expect(c.locator("[data-snow-cover='2'] .meter-fill")).toHaveAttribute("style", /width: 97%/);
+    await expect(c.locator("[data-overall]")).toHaveCount(0);
+    await expect(c.locator("[data-snow-chip]")).toHaveText("❄ Snow on panels · 67 % · since 19 Oct");
+    await expect(c.locator("[data-snow-note]")).toHaveText("Snowfall in the weather forecast, measured by production in daylight. Expected clear ≈ Fri 11:00.");
+    await expect(c.locator("[data-snow-set]")).toHaveCount(0);
+    await c.locator("[data-snow-clear]").click();
+    await expect.poll(() => pressed(page)).toEqual(["button.helman_solar_snow_clear"]);
+});
+
+test("solar Overview without snow offers only a quiet Snow on panels", async ({ page }) => {
+    await mount(page, { snow: "clear" });
+    await openSolar(page);
+    const c = content(page);
+    await expect(c.locator("[data-string]")).toHaveCount(2);
+    await expect(c.locator("[data-snow-cover], [data-snow-chip], [data-snow-clear], [data-overall]")).toHaveCount(0);
+    await expect(c.locator("[data-snow-set]")).toHaveText("❄ Snow on panels");
+    await expect(c.locator("[data-snow-set]")).toHaveClass("outline-button");
+    await c.locator("[data-snow-set]").click();
+    await expect.poll(() => pressed(page)).toEqual(["button.helman_solar_snow_set"]);
+});
+
+for (const [name, variant] of [["strings facing different ways", { snow: "total" }], ["a single string", { snow: "strings", singleString: true }]] as Array<[string, Variant]>) {
+    test(`solar Overview shows the snow cover in one Overall row for ${name}`, async ({ page }) => {
+        await mount(page, variant);
+        await openSolar(page);
+        const c = content(page);
+        await expect(c.locator("[data-overall]")).toContainText("Overall");
+        await expect(c.locator("[data-overall]")).toContainText("4.2 kW");
+        await expect(c.locator("[data-snow-cover]")).toHaveText(["❄ 67 % covered"]);
+    });
+}
+
+test("solar snow cover stays out of a dialog when snow cover is off", async ({ page }) => {
+    await mount(page);
+    await openSolar(page);
+    await expect(content(page).locator("[data-snow-cover], [data-snow-chip], [data-snow-set], [data-snow-clear]")).toHaveCount(0);
+});
+
+test("solar Forecast draws the without-snow line and hatches what snow takes, only during snow", async ({ page }) => {
+    const section = await openForecast(page, { snow: "strings" });
+    const chart = section.locator("helman-day-line-chart");
+    await expect(chart.locator("path.line.dashed[data-series=snow_free]")).toHaveCount(1);
+    await expect(chart.locator(".legend")).toContainText("without snow");
+    // Tomorrow and the day after carry snow; their totals stay snow-aware.
+    const { adjusted, snowFree } = forecastPoints(false, true);
+    const day = (points: typeof adjusted, offset: number) => points.filter((point) => {
+        const ms = Date.parse(point.timestamp) - DAY_START;
+        return ms >= offset * 86_400_000 && ms < (offset + 1) * 86_400_000;
+    }).reduce((sum, point) => sum + point.value, 0) / 1000;
+    const days = section.locator("[data-days] [data-day]");
+    await expect(days.nth(0)).toContainText(`${formatKwh(day(adjusted, 1))} kWh`);
+    await expect(days.nth(0).locator("[data-snow-lost]")).toHaveCount(1);
+    await expect(days.nth(1).locator("[data-snow-lost]")).toHaveCount(1);
+    await expect(days.nth(2).locator("[data-snow-lost]")).toHaveCount(0);
+    const loss = day(snowFree, 1) - day(adjusted, 1) + day(snowFree, 2) - day(adjusted, 2);
+    await expect(section.locator("[data-snow-loss]")).toHaveText(`❄ Snow takes about ${formatKwh(loss)} kWh over the next 2 days`);
+});
+
+test("solar Forecast counts calendar days to the last day snow takes from", async ({ page }) => {
+    const section = await openForecast(page, { snow: "strings", noTomorrow: true });
+    const { adjusted, snowFree } = forecastPoints(false, true);
+    const day = (points: typeof adjusted, offset: number) => points.filter((point) => {
+        const ms = Date.parse(point.timestamp) - DAY_START;
+        return ms >= offset * 86_400_000 && ms < (offset + 1) * 86_400_000;
+    }).reduce((sum, point) => sum + point.value, 0) / 1000;
+    // Tomorrow has no forecast; the day after is still two days out.
+    await expect(section.locator("[data-days] [data-day]").nth(0).locator("[data-snow-lost]")).toHaveCount(1);
+    await expect(section.locator("[data-snow-loss]")).toHaveText(`❄ Snow takes about ${formatKwh(day(snowFree, 2) - day(adjusted, 2))} kWh over the next 2 days`);
+});
+
+test("solar Overview shows why a snow button press failed", async ({ page }) => {
+    await mount(page, { snow: "strings", pressFails: true });
+    await openSolar(page);
+    const c = content(page);
+    await expect(c.locator("[data-error]")).toHaveCount(0);
+    await c.locator("[data-snow-clear]").click();
+    await expect(c.locator("[data-snow] [data-error]")).toHaveText("Unable to find entity");
+    await expect(c.locator("[data-snow-clear]")).toBeEnabled();
+});
+
+test("solar Forecast without snow has no without-snow line and no hatched days", async ({ page }) => {
+    const clear = await openForecast(page, { snow: "clear" });
+    await expect(clear.locator("[data-days] [data-day]")).toHaveCount(5);
+    await expect(clear.locator("helman-day-line-chart path.line[data-series=snow_free]")).toHaveCount(0);
+    await expect(clear.locator("[data-snow-lost], [data-snow-loss]")).toHaveCount(0);
 });
