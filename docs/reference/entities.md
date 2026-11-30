@@ -26,6 +26,16 @@ Helman publishes its live figures and forecasts as entities, so you can use them
 | `sensor.helman_battery_soc_forecast_current`, `sensor.helman_battery_net_forecast_current` | This slot's battery forecast |
 | `sensor.helman_grid_net_forecast_current`, `…_import_…`, `…_export_…` | This slot's grid forecast |
 
+## Snow cover
+
+Only while snow cover is on, which needs a weather entity in the solar forecast inputs. See [Forecasts → Snow on the panels](../concepts/forecasts.md#snow-on-the-panels).
+
+| Entity | Meaning |
+| --- | --- |
+| `sensor.helman_solar_snow_cover` | The share of the array's production snow takes away, %. Attributes: `strings` (each string's cover, %, or `total` for the whole array), `episode_start`, `source` (`weather`, `manual` or `bootstrap`), `expected_clear` |
+| `button.helman_solar_snow_set` | **Snow on panels**: covers every string fully and opens an episode, exactly like a snowfall. The measured production then takes over |
+| `button.helman_solar_snow_clear` | **Panels are clear**: ends the episode and logs it, exactly like the automatic clear |
+
 ## Prices
 
 | Entity | Meaning |

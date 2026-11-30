@@ -4,7 +4,12 @@ import unittest
 
 from _fakes import _valid_config
 
+from custom_components.helman.config_defaults import CONFIG_FIELD_DEFAULTS
 from custom_components.helman.config_validation import validate_config_document
+from custom_components.helman.snow_cover.model import (
+    SnowCoverConfig,
+    read_snow_cover_config,
+)
 
 
 class SolarBiasConfigValidationTests(unittest.TestCase):
@@ -278,6 +283,107 @@ class SolarBiasConfigValidationTests(unittest.TestCase):
             any(
                 issue.path.startswith("data_and_learning.solar_bias.live_day_ratio")
                 for issue in report.warnings
+            )
+        )
+
+    def test_snow_cover_fields_pass_and_read_back(self) -> None:
+        config = _valid_config()
+        config["energy_nodes"].setdefault("solar", {}).setdefault("forecast", {})[
+            "weather_entity_id"
+        ] = "weather.forecast_home"
+        config.setdefault("data_and_learning", {})["solar_bias"] = {
+            "snow_cover": {
+                "enabled": True,
+                "snow_temperature_c": 0.5,
+                "full_cover_snowfall_mm": 2,
+                "melt_per_degree_hour": 0.01,
+                "clearing_per_sun_hour": 0.3,
+            },
+        }
+
+        report = validate_config_document(config)
+        self.assertTrue(report.valid, report.errors)
+        self.assertFalse(any("snow_cover" in issue.path for issue in report.warnings))
+        self.assertEqual(
+            read_snow_cover_config(config),
+            SnowCoverConfig(
+                weather_entity_id="weather.forecast_home",
+                snow_temperature_c=0.5,
+                full_cover_snowfall_mm=2.0,
+                melt_per_degree_hour=0.01,
+                clearing_per_sun_hour=0.3,
+            ),
+        )
+
+    def test_snow_cover_defaults_apply_once_a_weather_entity_is_set(self) -> None:
+        config = {"energy_nodes": {"solar": {"forecast": {"weather_entity_id": "weather.home"}}}}
+
+        cfg = read_snow_cover_config(config)
+
+        self.assertEqual(
+            (
+                cfg.snow_temperature_c,
+                cfg.full_cover_snowfall_mm,
+                cfg.melt_per_degree_hour,
+                cfg.clearing_per_sun_hour,
+            ),
+            (1.0, 1.0, 0.004, 0.25),
+        )
+        for key in ("enabled", "snow_temperature_c", "full_cover_snowfall_mm",
+                    "melt_per_degree_hour", "clearing_per_sun_hour"):
+            default = CONFIG_FIELD_DEFAULTS[f"data_and_learning.solar_bias.snow_cover.{key}"]
+            self.assertEqual(default, True if key == "enabled" else getattr(cfg, key))
+
+    def test_snow_cover_stays_off_without_a_weather_entity_or_when_switched_off(self) -> None:
+        self.assertIsNone(read_snow_cover_config({}))
+        self.assertIsNone(
+            read_snow_cover_config(
+                {"data_and_learning": {"solar_bias": {"snow_cover": {"enabled": True}}}}
+            )
+        )
+        self.assertIsNone(
+            read_snow_cover_config(
+                {
+                    "energy_nodes": {"solar": {"forecast": {"weather_entity_id": "weather.home"}}},
+                    "data_and_learning": {"solar_bias": {"snow_cover": {"enabled": False}}},
+                }
+            )
+        )
+
+    def test_snow_cover_values_out_of_range_are_refused(self) -> None:
+        for key, value in (
+            ("enabled", "yes"),
+            ("snow_temperature_c", 6),
+            ("full_cover_snowfall_mm", 0),
+            ("melt_per_degree_hour", -0.1),
+            ("clearing_per_sun_hour", 6),
+        ):
+            with self.subTest(key=key, value=value):
+                config = _valid_config()
+                config.setdefault("data_and_learning", {})["solar_bias"] = {
+                    "snow_cover": {key: value},
+                }
+
+                report = validate_config_document(config)
+                self.assertFalse(report.valid)
+                self.assertTrue(
+                    any(
+                        issue.path == f"data_and_learning.solar_bias.snow_cover.{key}"
+                        for issue in report.errors
+                    )
+                )
+
+    def test_the_weather_entity_must_be_a_weather_entity(self) -> None:
+        config = _valid_config()
+        config["energy_nodes"].setdefault("solar", {}).setdefault("forecast", {})[
+            "weather_entity_id"
+        ] = "sensor.outdoor_temperature"
+
+        report = validate_config_document(config)
+        self.assertTrue(
+            any(
+                issue.path == "energy_nodes.solar.forecast.weather_entity_id"
+                for issue in report.errors
             )
         )
 

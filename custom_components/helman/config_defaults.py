@@ -9,6 +9,11 @@ from .const import (
     GRID_DEFAULT_MAX_POWER_W,
     HOUSE_FORECAST_DEFAULT_MIN_HISTORY_DAYS,
     HOUSE_FORECAST_DEFAULT_TRAINING_WINDOW_DAYS,
+    SNOW_COVER_DEFAULT_CLEARING_PER_SUN_HOUR,
+    SNOW_COVER_DEFAULT_ENABLED,
+    SNOW_COVER_DEFAULT_FULL_COVER_SNOWFALL_MM,
+    SNOW_COVER_DEFAULT_MELT_PER_DEGREE_HOUR,
+    SNOW_COVER_DEFAULT_SNOW_TEMPERATURE_C,
     SOLAR_BIAS_DEFAULT_AGGREGATION_METHOD,
     SOLAR_BIAS_DEFAULT_CLAMP_MAX,
     SOLAR_BIAS_DEFAULT_CLAMP_MIN,
@@ -77,6 +82,20 @@ CONFIG_FIELD_DEFAULTS: dict[str, object] = {
     ),
     "data_and_learning.solar_bias.live_day_ratio.max_ratio": (
         SOLAR_BIAS_DEFAULT_LIVE_DAY_RATIO_MAX_RATIO
+    ),
+    # snow_cover/model.py: read_snow_cover_config
+    "data_and_learning.solar_bias.snow_cover.enabled": SNOW_COVER_DEFAULT_ENABLED,
+    "data_and_learning.solar_bias.snow_cover.snow_temperature_c": (
+        SNOW_COVER_DEFAULT_SNOW_TEMPERATURE_C
+    ),
+    "data_and_learning.solar_bias.snow_cover.full_cover_snowfall_mm": (
+        SNOW_COVER_DEFAULT_FULL_COVER_SNOWFALL_MM
+    ),
+    "data_and_learning.solar_bias.snow_cover.melt_per_degree_hour": (
+        SNOW_COVER_DEFAULT_MELT_PER_DEGREE_HOUR
+    ),
+    "data_and_learning.solar_bias.snow_cover.clearing_per_sun_hour": (
+        SNOW_COVER_DEFAULT_CLEARING_PER_SUN_HOUR
     ),
     "data_and_learning.solar_bias.slot_invalidation.curtailment_max_export_w": (
         SOLAR_BIAS_DEFAULT_CURTAILMENT_MAX_EXPORT_W

@@ -780,6 +780,27 @@ def test_inspector_day_without_profile_keeps_corrected_equal_to_raw():
     assert payload["series"]["factors"] == []
 
 
+def test_inspector_day_without_profile_draws_the_snow_cut_the_plan_uses():
+    points = [{"timestamp": "2026-04-25T08:00:00+02:00", "value": 100.0}]
+    snow_cut = [{"timestamp": "2026-04-25T08:00:00+02:00", "value": 10.0}]
+    service = _make_service(_canonical_provider(points, snow_cut), points)
+
+    async def fake_actuals(*args, **kwargs):
+        return {}
+
+    old_now = service_mod.dt_util.now
+    try:
+        _seed_solar_actuals(service, fake_actuals)
+        service_mod.dt_util.now = lambda: datetime.fromisoformat("2026-04-25T07:00:00+02:00")
+        payload = asyncio.run(service.async_get_inspector_day("2026-04-25"))
+    finally:
+        service_mod.dt_util.now = old_now
+
+    assert payload["effectiveVariant"] == "raw"
+    assert payload["series"]["raw"] == [{"slot": "08:00", "valueWh": 100.0}]
+    assert payload["series"]["corrected"] == [{"slot": "08:00", "valueWh": 10.0}]
+
+
 def test_inspector_day_stale_profile_shows_factors_but_uses_raw_variant():
     service = _make_service(
         _canonical_provider(
@@ -1479,6 +1500,9 @@ def test_inspector_adjusted_curve_uses_bias_service_rule():
             last_outcome="training_failed",
             error_reason="boom",
         )
+        # Without a usable profile (and no snow) the forecast service publishes
+        # no correctedPoints.
+        service._live_sources._canonical_solar_forecast = _canonical_provider(points)
         payload_after_bad_fit = asyncio.run(service.async_get_inspector_day("2026-04-25"))
         assert payload_after_bad_fit["status"] == "training_failed"
         assert payload_after_bad_fit["effectiveVariant"] == "raw"

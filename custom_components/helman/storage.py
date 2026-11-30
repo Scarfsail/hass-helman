@@ -22,6 +22,8 @@ from .const import (
     FORECAST_SNAPSHOT_STORAGE_VERSION,
     SCHEDULE_STORAGE_KEY,
     SCHEDULE_STORAGE_VERSION,
+    SNOW_COVER_STORAGE_KEY,
+    SNOW_COVER_STORAGE_VERSION,
     STORAGE_KEY,
     STORAGE_VERSION,
 )
@@ -501,4 +503,31 @@ class SolarBiasCorrectionStore:
 
     async def async_save(self, payload: dict[str, Any]) -> None:
         self._profile = payload
+        await self._store.async_save(payload)
+
+
+class SnowCoverStore:
+    """Persistence for the snow cover state (#796).
+
+    The recorder keeps no precipitation history, so the cover cannot be rebuilt
+    after a restart: it lives here, rewritten on every forecast refresh. One
+    document, the shape :meth:`SnowCoverState.to_dict` writes.
+    """
+
+    def __init__(self, hass: HomeAssistant) -> None:
+        self._store = storage.Store(
+            hass, SNOW_COVER_STORAGE_VERSION, SNOW_COVER_STORAGE_KEY
+        )
+        self._data: dict[str, Any] | None = None
+
+    async def async_load(self) -> None:
+        stored = await self._store.async_load()
+        self._data = stored if isinstance(stored, dict) else None
+
+    @property
+    def data(self) -> dict[str, Any] | None:
+        return self._data
+
+    async def async_save(self, payload: dict[str, Any]) -> None:
+        self._data = payload
         await self._store.async_save(payload)

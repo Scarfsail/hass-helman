@@ -192,9 +192,12 @@ class ActuationChokePointTests(unittest.TestCase):
         # the gate, standing in for a user's own automation: it writes the
         # vendor entities only when someone selects one of its options, never
         # on its own, so a closed gate still leaves the hardware untouched.
+        # The snow cover reads the weather entity's hourly forecast through
+        # weather.get_forecasts, a read-only service: it writes nothing.
         allowed = {
             HELMAN_ROOT / "scheduling" / "actuation.py",
             HELMAN_ROOT / "select.py",
+            HELMAN_ROOT / "snow_cover" / "service.py",
         }
         offenders = [
             str(path.relative_to(ROOT))

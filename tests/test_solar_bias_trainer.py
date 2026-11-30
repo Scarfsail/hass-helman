@@ -1285,3 +1285,54 @@ def test_bias_soc_snapshot_requires_canonical_battery_entity_config():
     assert snapshot.battery_soc_entity_id == "sensor.soc"
     config["energy_nodes"]["battery"]["entities"]["capacity"] = "sensor.changed"
     assert snapshot.battery_soc_entity_id == "sensor.soc"
+
+
+def test_slots_inside_a_snow_episode_are_invalidated_and_the_rest_of_the_day_kept():
+    """#796: an episode's slots never reach the profile; the day's others do."""
+    from homeassistant.util import dt as dt_util
+
+    from custom_components.helman.solar_bias_correction.actuals import (
+        snow_invalidations,
+    )
+
+    tz = dt_util.get_default_time_zone()
+    slots = [f"{h:02d}:{m:02d}" for h in range(9, 14) for m in (0, 15, 30, 45)]
+    snowy = {f"{h:02d}:{m:02d}" for h in (10, 11) for m in (0, 15, 30, 45)}
+    forecast = {slot: 500.0 for slot in slots}
+    samples = [
+        models.TrainerSample(date=day, forecast_wh=10_000.0, slot_forecast_wh=dict(forecast))
+        for day in ("2026-11-26", "2026-11-27")
+    ]
+    actuals_by_date = {
+        "2026-11-26": dict(forecast),
+        # Snow from 10:00 to 12:00 took 90 % of the production.
+        "2026-11-27": {slot: 50.0 if slot in snowy else 500.0 for slot in slots},
+    }
+    invalidated = snow_invalidations(
+        [(datetime(2026, 11, 27, 10, 0, tzinfo=tz), datetime(2026, 11, 27, 12, 0, tzinfo=tz))],
+        actuals_by_date,
+    )
+    assert invalidated == {"2026-11-27": snowy}
+
+    outcome = trainer.train(
+        samples,
+        models.SolarActualsWindow(
+            slot_actuals_by_date=actuals_by_date, invalidated_slots_by_date=invalidated
+        ),
+        make_cfg(min_history_days=2),
+        now=datetime(2026, 11, 28, 3, 0),
+    )
+
+    assert outcome.metadata.usable_days == 2
+    assert outcome.metadata.invalidated_slots_by_date == {"2026-11-27": sorted(snowy)}
+    # Only the snow-free day trains the snow slots, so they stay at 1.
+    assert outcome.profile.factors["10:00"] == 1.0
+    # The snow day's other slots still count: two days behind 09:00.
+    rows = outcome.explainability.slots["09:00"].rows
+    assert {row.date for row in rows if row.status == "included"} == {"2026-11-26", "2026-11-27"}
+    rows = outcome.explainability.slots["10:00"].rows
+    assert {row.date: row.status for row in rows} == {
+        "2026-11-26": "included",
+        "2026-11-27": "invalidated",
+    }
+

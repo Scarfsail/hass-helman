@@ -108,6 +108,8 @@ from .scheduling.schedule_service import ScheduleService
 from .solar_bias_correction.models import read_bias_config
 from .solar_bias_correction.service import SolarBiasCorrectionService
 from .solar_bias_correction.service import health_for as solar_bias_health_for
+from .snow_cover.model import read_snow_cover_config
+from .snow_cover.service import SnowCoverService
 from .solar_inspector.service import SolarInspector
 from .span_history_model import SpanMeters, read_span_meters, recorder_tail_start
 from .storage import HelmanStorage
@@ -297,6 +299,8 @@ class HelmanCoordinator:
         )
         self._solar_bias_store: Any = None
         self._solar_bias_service: SolarBiasCorrectionService | None = None
+        #: The snow cover on the panels, while it is active (#796).
+        self.snow_cover: SnowCoverService | None = None
         self._solar_inspector: SolarInspector | None = None
         self._training_batch: TrainingBatch | None = None
         #: The training artifacts store and the house profile, appliance
@@ -351,6 +355,7 @@ class HelmanCoordinator:
             battery_boundary_history=self._battery_boundary_history,
             appliance_runtime_history=self._appliance_runtime_history,
             bias_provider=lambda: self._solar_bias_service,
+            snow_cover_provider=lambda: self.snow_cover,
             publish=lambda reason: async_dispatcher_send(
                 self._hass, self._forecast_published_signal, reason
             ),
@@ -449,13 +454,18 @@ class HelmanCoordinator:
             f"{self._entry.entry_id}_{kind}_"
             for kind in ("unmeasured_power", "share_power", "share_energy")
         )
+        # The snow cover sensor exists only while snow cover is active (#796).
+        snow_unique_id = (
+            None if self.snow_cover is not None else f"{self._entry.entry_id}_solar_snow_cover"
+        )
         remove_stale_entities(
             self._hass,
             self._entry,
             "sensor",
             lambda unique_id: (
                 unique_id.startswith(prefixes) and unique_id not in wanted_ids
-            ),
+            )
+            or unique_id == snow_unique_id,
         )
 
     async def async_setup(self) -> None:
@@ -467,16 +477,30 @@ class HelmanCoordinator:
         # past save only by a hand edit. Either way, say so and start anyway.
         for issue in vendor_issues:
             _LOGGER.warning("Hardware profile (%s): %s", issue.code, issue.message)
-        from .storage import SolarBiasCorrectionStore
+        from .storage import SnowCoverStore, SolarBiasCorrectionStore
 
         self._solar_bias_store = SolarBiasCorrectionStore(self._hass)
         await self._solar_bias_store.async_load()
         bias_config = read_bias_config(self._active_config)
+        snow_config = read_snow_cover_config(self._active_config)
+        if snow_config is not None:
+            self.snow_cover = SnowCoverService(
+                self._hass,
+                SnowCoverStore(self._hass),
+                snow_config,
+                bias_config,
+                read_config=lambda: self._active_config,
+                read_telemetry=lambda: self.live.vendor_telemetry,
+            )
+            await self.snow_cover.async_setup()
         self._solar_bias_service = SolarBiasCorrectionService(
             self._hass,
             self._solar_bias_store,
             bias_config,
             on_status_changed=self._on_solar_bias_changed,
+            snow_spans=lambda now: (
+                [] if self.snow_cover is None else self.snow_cover.training_spans(now)
+            ),
         )
         await self._solar_bias_service.async_setup()
         self._solar_inspector = SolarInspector(
@@ -1128,6 +1152,22 @@ class HelmanCoordinator:
             return
         await self._async_refresh_forecast(reason=reason)
 
+    async def async_mark_snow_cover(self, covered: bool) -> None:
+        """The snow buttons: cover every string or clear them, then rebuild.
+
+        The rebuild is what carries the change into the forecast, the plan and
+        the snow cover sensor.
+        """
+        snow_cover = self.snow_cover
+        if snow_cover is None or self._unloaded:
+            return
+        now = dt_util.now()
+        if covered:
+            await snow_cover.async_set(now)
+        else:
+            await snow_cover.async_clear(now)
+        await self._async_refresh_forecast(reason="snow_cover_changed", fresh=True)
+
     async def _async_on_solar_bias_trained(self) -> None:
         """Rebuild at once and announce that solar bias has changed."""
         if self._unloaded:
@@ -1438,9 +1478,15 @@ class HelmanCoordinator:
         return self.forecast.get_automation_input_bundle()
 
     async def _async_refresh_forecast(
-        self, *, reason: str, reference_time: datetime | None = None
+        self,
+        *,
+        reason: str,
+        reference_time: datetime | None = None,
+        fresh: bool = False,
     ) -> None:
-        if reference_time is None:
+        if fresh:
+            await self.forecast._async_refresh_forecast(reason=reason, fresh=True)
+        elif reference_time is None:
             await self.forecast._async_refresh_forecast(reason=reason)
         else:
             await self.forecast._async_refresh_forecast(

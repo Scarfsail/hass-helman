@@ -99,6 +99,7 @@ from ..solar_bias_correction.house_forecast_history import (
 from ..slot_grid import SLOT, SLOT_MINUTES, get_local_current_slot_start
 from ..solar_bias_correction.response import build_bias_correction_payload
 from ..solar_bias_correction.service import SolarBiasCorrectionService
+from ..snow_cover.service import SnowCoverService
 from ..storage import HelmanStorage
 from ..today_slot_readers import (
     TodaySlotBoundaryStateReader,
@@ -462,6 +463,7 @@ class ForecastService:
         publish: Callable[[str], None],
         request_replan: Callable[..., Coroutine[Any, Any, None]],
         ev_hold: EvHoldWatcher,
+        snow_cover_provider: Callable[[], SnowCoverService | None] = lambda: None,
     ) -> None:
         self._hass = hass
         self._storage = storage
@@ -475,6 +477,7 @@ class ForecastService:
         self._battery_boundary_history = battery_boundary_history
         self._appliance_runtime_history = appliance_runtime_history
         self._bias_provider = bias_provider
+        self._snow_cover_provider = snow_cover_provider
         self._publish = publish
         self._request_replan = request_replan
         self._ev_hold = ev_hold
@@ -733,20 +736,49 @@ class ForecastService:
         # full copy at a fraction of deepcopy's cost.
         snapshot["rawPoints"] = [dict(point) for point in raw_points]
         solar_bias_service = self._solar_bias_service
+        snow_cover = self._snow_cover_provider()
         if solar_bias_service is not None:
             bias_result = solar_bias_service.build_adjustment_result(
                 raw_points,
                 reference_time,
                 raw_solar.get("actualHistory") or [],
+                None if snow_cover is None else snow_cover.cover_by_slot,
             )
             if bias_result is not None:
                 snapshot["biasCorrection"] = build_bias_correction_payload(bias_result)
-                if bias_result.effective_variant == "adjusted":
+                if (
+                    bias_result.effective_variant == "adjusted"
+                    or bias_result.snow_cover_applied
+                ):
                     # The adjuster mints new point dicts per call and the
                     # service keeps no reference to them.
                     snapshot["correctedPoints"] = bias_result.adjusted_points
         snapshot["generatedAt"] = reference_time.isoformat()
         return snapshot
+
+    async def _async_update_snow_cover(
+        self, raw_solar: dict[str, Any], reference_time: datetime
+    ) -> None:
+        """Step the snow cover before the snapshot applies it (#796).
+
+        A failure keeps the last cover: the forecast is built regardless.
+        """
+        snow_cover = self._snow_cover_provider()
+        solar_bias_service = self._solar_bias_service
+        if snow_cover is None or solar_bias_service is None:
+            return
+        raw_points = build_solar_forecast_response(
+            raw_solar, forecast_days=MAX_FORECAST_DAYS
+        ).get("points", [])
+        try:
+            await snow_cover.async_update(
+                reference_time,
+                raw_points=raw_points,
+                expected_points=solar_bias_service.profile_corrected_points(raw_points),
+                actual_history=raw_solar.get("actualHistory") or [],
+            )
+        except Exception:
+            _LOGGER.exception("Error updating the snow cover")
 
     async def get_forecast(
         self,
@@ -1446,6 +1478,7 @@ class ForecastService:
         *,
         reason: str,
         reference_time: datetime | None = None,
+        fresh: bool = False,
     ) -> None:
         """The one way to rebuild the forecast. Never called from a read path.
 
@@ -1456,12 +1489,20 @@ class ForecastService:
         flight joins it and returns when it does. The joiner does not adopt its
         failure: the run under way already logs it, and the joiner has no
         recovery of its own to attempt.
+
+        ``fresh`` asks for a rebuild that starts after the call: a caller that
+        changed an input (a snow button) waits out the run in flight, which may
+        have read the input already, and then rebuilds.
         """
         if self._unloaded:
             return
         in_flight = self._forecast_refresh_task
         if in_flight is not None and not in_flight.done():
             await asyncio.wait({in_flight})
+            if fresh:
+                await self._async_refresh_forecast(
+                    reason=reason, reference_time=reference_time
+                )
             return
 
         task = self._create_tracked_refresh_task(
@@ -1548,6 +1589,9 @@ class ForecastService:
             # snapshot, the automation bundle and the published sensor.
             self._ingest_grid_export_price()
             grid_price_snapshot = self.grid_price_snapshot(request_now)
+            await self._async_update_snow_cover(raw_solar_forecast, request_now)
+            if self._unloaded:
+                return _ForecastRefreshResult(False, False)
             solar_snapshot = self._build_canonical_solar_forecast(
                 raw_solar_forecast,
                 reference_time=request_now,

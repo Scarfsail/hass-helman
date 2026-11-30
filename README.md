@@ -43,7 +43,7 @@ Helman replaces fixed rules with a plan built from tomorrow's forecast, your tar
 </tr>
 </table>
 
-**Forecasts you can trust.** Your solar forecast is corrected for the repeating errors of your own roof (a tree at 8:30, an optimistic provider) and scaled live as the day unfolds. Household consumption is learned per hour of the week. A battery projection follows every planned action.
+**Forecasts you can trust.** Your solar forecast is corrected for the repeating errors of your own roof (a tree at 8:30, an optimistic provider), scaled live as the day unfolds and cut while snow covers the panels. Household consumption is learned per hour of the week. A battery projection follows every planned action.
 
 **A 48-hour plan that acts.** You describe goals and optimizers turn them into actions, slot by slot:
 

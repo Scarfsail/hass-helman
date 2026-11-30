@@ -274,3 +274,21 @@ SOLAR_BIAS_DEFAULT_LIVE_DAY_RATIO_ENABLED = True
 SOLAR_BIAS_DEFAULT_LIVE_DAY_RATIO_FULL_CONFIDENCE_SHARE = 0.5
 SOLAR_BIAS_DEFAULT_LIVE_DAY_RATIO_MIN_RATIO = 0.3
 SOLAR_BIAS_DEFAULT_LIVE_DAY_RATIO_MAX_RATIO = 2.0
+
+# Snow cover on the panels (#796): the model's four tunable constants, and its
+# store. Calibrated on three events from one roof (Jan, Feb and Nov 2026), so
+# they are settings; the observation thresholds stay in snow_cover/model.py.
+SNOW_COVER_STORAGE_KEY = f"{DOMAIN}.snow_cover"
+SNOW_COVER_STORAGE_VERSION = 1
+SNOW_COVER_DEFAULT_ENABLED = True
+#: Precipitation counts as snow at or below this temperature, °C.
+SNOW_COVER_DEFAULT_SNOW_TEMPERATURE_C = 1.0
+#: The snowfall that covers the panels fully, mm of water.
+SNOW_COVER_DEFAULT_FULL_COVER_SNOWFALL_MM = 1.0
+#: Cover melted per degree above freezing per hour.
+SNOW_COVER_DEFAULT_MELT_PER_DEGREE_HOUR = 0.004
+#: Cover cleared per hour of full sun (raw forecast at the rated power).
+SNOW_COVER_DEFAULT_CLEARING_PER_SUN_HOUR = 0.25
+SNOW_COVER_SENSOR_ENTITY_ID = "sensor.helman_solar_snow_cover"
+SNOW_COVER_SET_BUTTON_ENTITY_ID = "button.helman_solar_snow_set"
+SNOW_COVER_CLEAR_BUTTON_ENTITY_ID = "button.helman_solar_snow_clear"

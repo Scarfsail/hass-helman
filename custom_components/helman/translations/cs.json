@@ -119,6 +119,9 @@
       },
       "share_energy_named": {
         "name": "{name} podíl energie"
+      },
+      "solar_snow_cover": {
+        "name": "Sněhová pokrývka"
       }
     },
     "select": {
@@ -140,6 +143,14 @@
       },
       "ev_charging_named": {
         "name": "{name} nabíjení EV"
+      }
+    },
+    "button": {
+      "solar_snow_set": {
+        "name": "Sníh na panelech"
+      },
+      "solar_snow_clear": {
+        "name": "Panely jsou čisté"
       }
     }
   },

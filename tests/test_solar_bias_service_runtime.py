@@ -146,6 +146,54 @@ def test_live_day_ratio_scales_the_rest_of_today_when_adjusted_and_enabled():
     assert gauge.direction is None
 
 
+# Snow cover (#796): half the array covered on all four slots.
+_SNOW = {
+    datetime.fromisoformat(point["timestamp"]): 0.5 for point in _LIVE_RAW
+}
+
+
+def test_snow_applies_before_the_live_day_ratio_so_a_snow_day_is_not_cut_twice():
+    service = _make_applied_service(_make_cfg())
+
+    result = service.build_adjustment_result(_LIVE_RAW, NOW, _LIVE_ACTUAL, _SNOW)
+
+    # The elapsed half made 5 of a snow-aware 5: the live ratio is 1, and the
+    # rest of today carries the snow alone.
+    assert [p["value"] for p in result.adjusted_points] == [10.0, 10.0, 5.0, 5.0]
+    assert result.today_gauge.corrected_so_far == pytest.approx(10.0)
+    assert result.snow_cover_applied is True
+
+
+def test_snow_applies_without_a_profile():
+    service = service_mod.SolarBiasCorrectionService(_make_hass(), _DummyStore(), _make_cfg())
+
+    result = service.build_adjustment_result(_LIVE_RAW, NOW, _LIVE_ACTUAL, _SNOW)
+
+    assert result.effective_variant == "raw"
+    assert [p["value"] for p in result.adjusted_points] == [10.0, 10.0, 5.0, 5.0]
+    assert result.snow_cover_applied is True
+
+
+def test_snow_leaves_elapsed_slots_and_the_raw_points_unchanged():
+    service = _make_applied_service(_make_cfg(live_day_ratio_enabled=False))
+    raw = [dict(point) for point in _LIVE_RAW]
+
+    result = service.build_adjustment_result(raw, NOW, _LIVE_ACTUAL, _SNOW)
+
+    assert [p["value"] for p in result.adjusted_points[:2]] == [10.0, 10.0]
+    assert raw == _LIVE_RAW
+
+
+def test_no_snow_cover_is_the_forecast_as_before():
+    service = _make_applied_service(_make_cfg())
+
+    assert service.build_adjustment_result(
+        _LIVE_RAW, NOW, _LIVE_ACTUAL, {}
+    ).adjusted_points == service.build_adjustment_result(
+        _LIVE_RAW, NOW, _LIVE_ACTUAL
+    ).adjusted_points
+
+
 def test_disabled_live_day_ratio_leaves_the_profile_only_forecast():
     enabled = _make_applied_service(_make_cfg())
     disabled = _make_applied_service(_make_cfg(live_day_ratio_enabled=False))
@@ -694,7 +742,7 @@ def test_async_train_uses_configured_max_training_window_days_for_actuals():
             async def _samples(*args, **kwargs):
                 return []
 
-            async def _actuals(hass, cfg_arg, days):
+            async def _actuals(hass, cfg_arg, days, **kwargs):
                 assert days == 12
                 return models.SolarActualsWindow(slot_actuals_by_date={})
 

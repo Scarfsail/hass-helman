@@ -38,7 +38,7 @@ Helman replaces those fixed rules with a plan. It knows tomorrow's solar forecas
 
     ---
 
-    Your solar forecast, corrected for the repeating errors of your own roof, and scaled live through the day. A learned house consumption profile. A battery state-of-charge projection that follows every planned action.
+    Your solar forecast, corrected for the repeating errors of your own roof, scaled live through the day and cut while snow covers the panels. A learned house consumption profile. A battery state-of-charge projection that follows every planned action.
 
     [:octicons-arrow-right-24: Forecasts](concepts/forecasts.md)
 

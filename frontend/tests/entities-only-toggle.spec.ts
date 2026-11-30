@@ -41,6 +41,7 @@ const CONFIG = configDoc({
             forecast: {
                 total_energy_entity_id: "sensor.solar_energy",
                 daily_energy_entity_ids: ["sensor.solar_day_0", "sensor.solar_day_1"],
+                weather_entity_id: "weather.home",
             },
         },
         battery: {
@@ -104,6 +105,7 @@ const POWER_DEVICE_ENTITY_PATHS = [
     "energy_nodes.solar.entities.power",
     "energy_nodes.solar.entities.today_energy",
     "energy_nodes.solar.forecast.total_energy_entity_id",
+    "energy_nodes.solar.forecast.weather_entity_id",
     ...DAILY_ENERGY_ENTITIES.map(
         (_value, index) => `energy_nodes.solar.forecast.daily_energy_entity_ids.${index}`,
     ),

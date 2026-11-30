@@ -3,8 +3,8 @@
 back to its device-class name (this is exactly how
 ``house_consumption_forecast_current`` rendered as plain "Power").
 
-Two checks: every ``_attr_translation_key`` that the ``sensor``, ``select``
-and ``switch`` platforms actually produce has a ``name`` entry under
+Two checks: every ``_attr_translation_key`` that the ``sensor``, ``select``,
+``switch`` and ``button`` platforms actually produce has a ``name`` entry under
 ``strings.json``'s ``entity.<platform>``, and ``strings.json``,
 ``translations/en.json`` and ``translations/cs.json`` all carry exactly the
 same key set -- ``strings.json`` is the file HA's own tooling treats as source
@@ -59,6 +59,8 @@ def _load_entity_translation_keys() -> set[str]:
         config={},
         set_entity_factory=Mock(),
         tree_index=object(),
+        # Snow cover active, so its sensor is among the keys.
+        snow_cover=SimpleNamespace(overall_percent=0.0, attributes={}),
     )
     hass = SimpleNamespace(states=SimpleNamespace(get=lambda entity_id: None))
     added_entities: list[object] = []
@@ -92,6 +94,7 @@ def _reachable_keys_by_platform() -> dict[str, set[str]]:
     A consumer entity on a foreign device it shares with other consumers uses
     its key's ``_named`` variant, so each of those is reachable too.
     """
+    from custom_components.helman.button import HelmanSnowCoverButton, _SNOW_BUTTONS
     from custom_components.helman.entity import consumer_device_binding
     from custom_components.helman.select import HelmanInverterModeSelect
     from custom_components.helman.switch import HelmanEvChargingSwitch
@@ -121,6 +124,12 @@ def _reachable_keys_by_platform() -> dict[str, set[str]]:
             [HelmanInverterModeSelect(None, entry, PROFILES["solax_inverter"], None)]
         ),
         "switch": switch | {f"{key}_named" for key in switch},
+        "button": _translation_keys(
+            [
+                HelmanSnowCoverButton(None, entry, key, entity_id, covered)
+                for key, entity_id, covered in _SNOW_BUTTONS
+            ]
+        ),
     }
 
 
@@ -154,7 +163,7 @@ class TranslationStringsCompletenessTests(unittest.TestCase):
         en = json.loads((HELMAN_DIR / "translations" / "en.json").read_text())
         cs = json.loads((HELMAN_DIR / "translations" / "cs.json").read_text())
 
-        for platform in ("sensor", "select", "switch"):
+        for platform in ("sensor", "select", "switch", "button"):
             strings_keys = set(strings["entity"][platform].keys())
             en_keys = set(en["entity"][platform].keys())
             cs_keys = set(cs["entity"][platform].keys())

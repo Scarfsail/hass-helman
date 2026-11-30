@@ -19,9 +19,30 @@ Learns how your forecast provider is wrong for your array, per 15-minute time of
 | Min / max forecast clamp | 0 / 3 | Bounds for a correction factor |
 | Max interpolated consecutive slots | 2 | Short gaps between corrected slots are interpolated |
 | **Live day ratio** | on | Scales the rest of today by how today is going. Fully trusted after half of the day's forecast; bounded 0.3–2. Its effect and the trust in the rest of today show in the [solar day gauge](../using/node-details.md#solar-day-gauge) |
+| **Snow cover** | on, with a weather entity | Scales the forecast by the snow on the panels and keeps snow slots out of training. See [Snow cover](#snow-cover) |
 | **Invalidate training slot data** | curtailment off | Setting *Max battery SoC %* turns curtailment detection on: a slot with the battery at or above it, export within the 50 W deadband and production below 0.8 × forecast is excluded. Meter glitches (spikes, false zeros) are excluded too |
 
 The diagnostics show the factors, how many slots were omitted or invalidated, and a day chart of raw against corrected forecast.
+
+### Snow cover
+
+Shown once a weather entity is set under **Energy nodes → Solar → Forecast**, and on by default. What it does: [Forecasts → Snow on the panels](../concepts/forecasts.md#snow-on-the-panels).
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| **Detect snow on the panels** | on | Models the snow cover and scales the forecast by it. Needs no trained profile |
+| Snow temperature | 1 °C | Precipitation at or below this counts as snow, as does any *snowy* or *snowy-rainy* hour |
+| Snowfall for full cover | 1 mm | The snowfall, in mm of water, that covers the panels fully |
+| Melt per degree-hour | 0.004 | Cover melted per degree above freezing per hour |
+| Clearing per sun-hour | 0.25 | Cover cleared per hour of full sun: the raw forecast at the inverter's rated power, or at the solar max power without a rating |
+
+The four constants were calibrated on three snow events on one roof, so the predicted clearing can be a day off. In daylight the measured production corrects the cover within the hour.
+
+**Snow is kept out of training.** Every 15-minute slot inside a snow episode is invalidated like a curtailed slot, so a covered week never drags the correction factors down. The rest of the day still trains. Helman keeps a log of the episodes for the training window: a start, an end and where it came from (*weather*, *manual* or *bootstrap*).
+
+**The first update fills the past.** The weather history is too short to rebuild past snow, so the first update after snow cover is switched on does it once. It opens a live episode at the start of the last *snowy* run in the weather entity's recorded states (about 10 days), unless a logged episode already ended after it. And it logs the past days whose production collapsed over the training window: at least 3 hours with a raw forecast of 1 kWh or more that produced under 12 % of it. String divergence is not used for the past, because without temperature it also flags summer clipping days.
+
+**A cover more than a day old is dropped.** When snow cover was switched off, or Home Assistant was down, for over a day, Helman cannot know what happened on the panels meanwhile. It ends any open episode where tracking stopped, so the gap is never kept out of training, and starts every string clear.
 
 ## House consumption forecast
 
