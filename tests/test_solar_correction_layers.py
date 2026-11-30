@@ -198,7 +198,8 @@ class ForecastServiceCorrectionLayersTests(unittest.IsolatedAsyncioTestCase):
         load.assert_awaited_once()
         # The slot in progress only from a row of its own, never held forward.
         self.assertEqual(
-            load.await_args.kwargs, {"hold_until": _at("2026-04-25T10:30:00+02:00")}
+            load.await_args.kwargs,
+            {"hold_until": _at("2026-04-25T10:30:00+02:00"), "strict": True},
         )
         self.assertEqual(
             service._today_correction_layers.totals({}, NOW),

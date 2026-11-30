@@ -122,10 +122,12 @@ async def _load_slots_by_entity(
     first_date: date,
     last_date: date,
     hold_until: datetime | None = None,
+    strict: bool = False,
 ) -> dict[str, dict[str, dict[str, float]]]:
     """``{entity_id: {"YYYY-MM-DD": {"HH:MM": wh}}}``, from one recorder read.
 
-    ``hold_until`` is :func:`resolve_forecast_slot_values`'s.
+    ``hold_until`` is :func:`resolve_forecast_slot_values`'s; ``strict`` is
+    :func:`read_states`'s.
     """
     if last_date < first_date:
         return {entity_id: {} for entity_id in entity_ids}
@@ -134,7 +136,9 @@ async def _load_slots_by_entity(
     window_start = datetime.combine(first_date, time.min, tzinfo=local_tz)
     window_end = datetime.combine(last_date, time.min, tzinfo=local_tz) + timedelta(days=1)
 
-    timelines = await _load_timelines(hass, entity_ids, window_start, window_end)
+    timelines = await _load_timelines(
+        hass, entity_ids, window_start, window_end, strict=strict
+    )
     slot_starts = _slot_starts_for_window(first_date, last_date, local_tz=local_tz)
     slots_by_entity: dict[str, dict[str, dict[str, float]]] = {}
     for entity_id in entity_ids:
@@ -330,6 +334,7 @@ async def load_forecast_layer_slots_for_day(
     target_date: date,
     *,
     hold_until: datetime | None = None,
+    strict: bool = False,
 ) -> dict[str, dict[str, float]]:
     """``{layer: {"HH:MM": wh}}`` for one day, every layer in one recorder read.
 
@@ -342,6 +347,7 @@ async def load_forecast_layer_slots_for_day(
         first_date=target_date,
         last_date=target_date,
         hold_until=hold_until,
+        strict=strict,
     )
     return {
         layer: slots_by_entity[entity_id].get(target_date.isoformat(), {})
@@ -354,6 +360,8 @@ async def _load_timelines(
     entity_ids: list[str],
     window_start: datetime,
     window_end: datetime,
+    *,
+    strict: bool = False,
 ) -> dict[str, list[tuple[datetime, float | None]]]:
     """Per entity, (instant, Wh or None) pairs across the window, oldest first.
 
@@ -372,6 +380,7 @@ async def _load_timelines(
         window_end,
         include_start_state=True,
         no_attributes=True,
+        strict=strict,
     )
     return {
         entity_id: numeric_timeline(

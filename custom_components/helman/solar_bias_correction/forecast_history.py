@@ -20,6 +20,7 @@ async def load_archived_forecast_layers(
     timezone: ZoneInfo,
     *,
     hold_until: datetime | None = None,
+    strict: bool = False,
 ) -> dict[str, list[dict[str, Any]]]:
     """The recorded forecast curves for a day, per layer, at each slot's own horizon.
 
@@ -37,9 +38,11 @@ async def load_archived_forecast_layers(
 
     From ``hold_until`` on, a slot counts only with a row of its own rather
     than holding the one before it forward.
+
+    ``strict`` raises a failed recorder read instead of answering it empty.
     """
     slots_by_layer = await load_forecast_layer_slots_for_day(
-        hass, target_date, hold_until=hold_until
+        hass, target_date, hold_until=hold_until, strict=strict
     )
     return {
         layer: _points_from_slot_map(slots, target_date, timezone)

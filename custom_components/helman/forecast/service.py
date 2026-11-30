@@ -590,6 +590,8 @@ class ForecastService:
                 ZoneInfo(str(self._hass.config.time_zone)),
                 # The slot in progress only from a publication made inside it.
                 hold_until=current_slot,
+                # An unreadable recorder must retry, not seed an empty day.
+                strict=True,
             )
         except Exception:
             # The live record still counts; the next request tries the seed again.

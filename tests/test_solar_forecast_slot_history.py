@@ -245,6 +245,18 @@ class SingleDayLayersTests(unittest.TestCase):
         # A layer with no history that day is an empty map, not an error.
         self.assertEqual(layers["snow_aware"], {})
 
+    def test_strict_reaches_the_recorder_read_and_its_failure_propagates(self):
+        read = AsyncMock(side_effect=RuntimeError("recorder down"))
+        with patch.object(mod, "read_states", read):
+            with self.assertRaises(RuntimeError):
+                asyncio.run(
+                    mod.load_forecast_layer_slots_for_day(
+                        HASS, date(2026, 4, 24), strict=True
+                    )
+                )
+
+        self.assertTrue(read.await_args.kwargs["strict"])
+
     def test_a_day_with_nothing_recorded_is_empty(self):
         with patch.object(mod, "read_states", AsyncMock(return_value={})):
             layers = asyncio.run(
