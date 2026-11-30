@@ -9,6 +9,7 @@ from types import MappingProxyType
 from homeassistant.core import HomeAssistant
 
 from .config_read import read_entity_id, read_mapping
+from .entity import registered_entity_id
 from .const import (
     BATTERY_DEFAULT_MAX_POWER_W,
     CONSUMPTION_TOTAL_ENTITY_ID,
@@ -55,7 +56,9 @@ def _max_power_w(config: Mapping[str, Any], device: str) -> float:
     return value if value is not None else float(_DEFAULT_MAX_POWER_W[device])
 
 
-def energy_node_fields(device: str, config: Mapping[str, Any]) -> dict[str, Any]:
+def energy_node_fields(
+    hass: HomeAssistant, device: str, config: Mapping[str, Any]
+) -> dict[str, Any]:
     """The resolved fields a card reads off ``device``'s nodes, as ``TreeItemDTO`` kwargs.
 
     The stored config never reaches the card: a renamed key is renamed here and
@@ -73,7 +76,9 @@ def energy_node_fields(device: str, config: Mapping[str, Any]) -> dict[str, Any]
     if device == "solar":
         fields["today_energy_entity_id"] = entity("today_energy")
         # Helman's own snow cover sensor, for the badge on the sun (#798).
-        fields["snow_cover_entity_id"] = SNOW_COVER_SENSOR_ENTITY_ID
+        fields["snow_cover_entity_id"] = registered_entity_id(
+            hass, "sensor", "solar_snow_cover", SNOW_COVER_SENSOR_ENTITY_ID
+        )
         return fields
     fields["power"] = {"entityId": entity("power"), "sign": power_sign(config, device)}
     if device == "battery":
@@ -355,7 +360,7 @@ class HelmanTreeBuilder:
                 hide_children_indicator=True,
                 sort_children_by_power=True,
                 children=house_children,
-                **energy_node_fields("house", house_config),
+                **energy_node_fields(self._hass, "house", house_config),
             )
             self._add_unmeasured_items(house_node)
             consumers.append(house_node)
@@ -420,7 +425,7 @@ class HelmanTreeBuilder:
             sort_children_by_power=False,
             ratio_sensor_id=f"sensor.helman_{source_type}_source_ratio",
             source_type=source_type,
-            **energy_node_fields(source_type, config),
+            **energy_node_fields(self._hass, source_type, config),
         )
 
     def _make_consumer_node(
@@ -448,7 +453,7 @@ class HelmanTreeBuilder:
             hide_children_indicator=False,
             sort_children_by_power=False,
             source_type=source_type,
-            **energy_node_fields(source_type, config),
+            **energy_node_fields(self._hass, source_type, config),
         )
 
     def _build_house_children(

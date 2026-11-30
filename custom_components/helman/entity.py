@@ -20,6 +20,7 @@ from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.entity import Entity
 
 from .const import DOMAIN
+from .vendors import helman_entity_id
 from .controllables.config import (
     Device,
     device_energy_entity,
@@ -258,6 +259,20 @@ def remove_stale_devices(hass: HomeAssistant, entry: ConfigEntry) -> None:
     for device in dr.async_entries_for_config_entry(dev_reg, entry.entry_id):
         if device_owner_entry_ids(device) == {entry.entry_id} and device.id not in referenced:
             dev_reg.async_remove_device(device.id)
+
+
+@callback
+def registered_entity_id(
+    hass: HomeAssistant, domain: str, key: str, default: str
+) -> str:
+    """The registry's id of Helman's ``domain`` entity ``key``, else ``default``.
+
+    The id a user renamed it to: its unique id is ``<entry id>_<key>``.
+    """
+    entries = hass.config_entries.async_entries(DOMAIN)
+    if not entries:
+        return default
+    return helman_entity_id(hass, domain, f"{entries[0].entry_id}_{key}", default)
 
 
 @callback

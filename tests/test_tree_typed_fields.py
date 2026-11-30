@@ -11,6 +11,9 @@ from __future__ import annotations
 
 import asyncio
 import unittest
+from types import SimpleNamespace
+
+from homeassistant.helpers import entity_registry as er
 
 from custom_components.helman.config_defaults import CONFIG_FIELD_DEFAULTS
 from custom_components.helman.const import (
@@ -28,6 +31,8 @@ TYPED_KEYS = {
 
 
 class _Hass:
+    config_entries = SimpleNamespace(async_entries=lambda domain: [])
+
     class states:
         @staticmethod
         def get(entity_id):
@@ -122,6 +127,24 @@ class TestTypedFields(unittest.TestCase):
             with self.subTest(node=key):
                 self.assertNotIn("sourceConfig", node)
                 self.assertLessEqual(TYPED_KEYS, node.keys())
+
+    def test_a_renamed_snow_cover_sensor_resolves_to_its_registry_id(self):
+        hass = _Hass()
+        hass.config_entries = SimpleNamespace(
+            async_entries=lambda domain: [SimpleNamespace(entry_id="entry1")]
+        )
+        hass.data = {
+            er.DATA_REGISTRY: SimpleNamespace(
+                async_get_entity_id=lambda domain, platform, unique_id: (
+                    "sensor.snow" if unique_id == "entry1_solar_snow_cover" else None
+                )
+            )
+        }
+        tree = asyncio.run(
+            HelmanTreeBuilder(hass, {"energy_nodes": FULL}).build()
+        ).tree
+
+        self.assertEqual(_nodes(tree)["sources:solar"]["snowCoverEntityId"], "sensor.snow")
 
     def test_each_node_carries_its_resolved_fields(self):
         nodes = _nodes(_build(FULL))
