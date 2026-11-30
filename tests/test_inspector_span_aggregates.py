@@ -1070,7 +1070,7 @@ class TestSolarForecastLayers(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(
             [second[key] for key in ("rawWh", "profiledWh", "snowAwareWh", "finalWh")],
-            [2000.0, None, None, 2000.0],
+            [2000.0, None, None, None],
         )
         self.assertEqual([first["layersPartial"], second["layersPartial"]], [False, False])
         # Still one read: the layer sensors joined the entity list.
@@ -1103,6 +1103,34 @@ class TestSolarForecastLayers(unittest.IsolatedAsyncioTestCase):
             [2000.0, 1600.0, 1600.0, 1200.0],
         )
         self.assertTrue(month["layersPartial"])
+
+    async def test_a_bucket_with_no_hour_every_layer_recorded_keeps_raw_alone(self):
+        _set_rows(
+            {
+                "sensor.helman_solar_forecast_current": [
+                    _row(_hour("2026-04-23T08:00:00+02:00"), mean=0.5)
+                ],
+                "sensor.helman_solar_forecast_current_profiled": [
+                    _row(_hour("2026-04-23T09:00:00+02:00"), mean=0.4)
+                ],
+                "sensor.helman_solar_forecast_current_snow_aware": [
+                    _row(_hour("2026-04-23T10:00:00+02:00"), mean=0.3)
+                ],
+                "sensor.helman_solar_forecast_current_corrected": [
+                    _row(_hour("2026-04-23T11:00:00+02:00"), mean=0.2)
+                ],
+            }
+        )
+        service = _make_service()
+
+        payload = await service.async_get_span_aggregates("2026-04-23", "2026-04-23")
+
+        (day,) = payload["days"]
+        self.assertEqual(
+            [day[key] for key in ("rawWh", "profiledWh", "snowAwareWh", "finalWh")],
+            [2000.0, None, None, None],
+        )
+        self.assertFalse(day["layersPartial"])
 
 
 class TestMonthBuckets(unittest.IsolatedAsyncioTestCase):

@@ -244,7 +244,8 @@ def _solar_forecast_layers_by_bucket(
     those hours alone, so the layers compare like with like: the raw and final
     sensors predate the other two, and summing each over its own hours would
     set a month of raw against the one day of profiled since the release. Such a
-    bucket that left hours out is returned in the second item.
+    bucket that left hours out is returned in the second item. A bucket with no
+    such hour keeps raw alone, the layers' unrelated hours never compared.
     """
     slots_by_layer = {
         layer: {
@@ -268,7 +269,11 @@ def _solar_forecast_layers_by_bucket(
         by_bucket: dict[str, float] = {}
         for (day, slot), wh in slots.items():
             key = key_for(day)
-            if key in recorded and (day, slot) not in common:
+            if key not in recorded:
+                # No hour of the bucket has every layer: only raw stands alone.
+                if layer != "raw":
+                    continue
+            elif (day, slot) not in common:
                 partial.add(key)
                 continue
             by_bucket[key] = by_bucket.get(key, 0.0) + wh
