@@ -1,12 +1,10 @@
 import { html } from "lit";
-import { CHART_COLORS } from "../chart-colors";
 import type { DayCoverage, InspectorPayload, SeriesKey } from "../inspector-day-model";
-import { formatIncompleteNote, formatWh } from "../inspector-format";
-import "../../shared/solar-day-gauge";
+import { formatIncompleteNote } from "../inspector-format";
 import {
+  renderCorrectionsTile,
   renderFamilyRow,
   renderHouseForecastErrorMetric,
-  renderMetric,
   renderMoneyMetrics,
   type PanelContext,
 } from "./metrics";
@@ -16,11 +14,8 @@ import {
  *
  * Read off `payload.totals`, never summed from the series: the backend counts
  * the slot in progress in them, deliberately, and a sum of the drawn series
- * would not.
- *
- * Today, while the bias correction applies, the solar day gauge closes the
- * grid as a tile three columns wide and two rows tall on the right; the
- * regular tiles keep their order and fill the columns to its left.
+ * would not. The forecast corrections follow the solar tile, whose forecast is
+ * their last layer.
  */
 export function renderTotals(
   ctx: PanelContext,
@@ -44,13 +39,15 @@ export function renderTotals(
       : null;
   };
   return html`
-    <div class="metrics-section totals-section">
+    <div class="metrics-section">
       <strong>${t("bias_correction.inspector.daily_totals")}</strong>
-      <div class="metric-grid ${payload.todayGauge ? "with-gauge" : ""}">
-        ${ctx.isSeriesVisible("raw")
-          ? renderMetric(ctx, t("bias_correction.inspector.raw_forecast"), formatWh(t, totals.rawWh), CHART_COLORS.raw, true, "raw", incomplete("raw"))
-          : ""}
+      <div class="metric-grid">
         ${renderFamilyRow(ctx, "solar", totals.correctedWh, totals.actualWh, incomplete)}
+        ${renderCorrectionsTile(ctx, totals, {
+          stored: payload.layersStored,
+          toggle: true,
+          incomplete: incomplete("corrected"),
+        })}
         ${renderFamilyRow(ctx, "house", totals.houseForecastWh, totals.houseActualWh, incomplete)}
         ${options.houseFocus && options.past
           ? renderHouseForecastErrorMetric(
@@ -64,12 +61,6 @@ export function renderTotals(
         ${renderFamilyRow(ctx, "grid", totals.gridForecastWh, totals.gridActualWh, incomplete)}
         ${renderFamilyRow(ctx, "battery", totals.batteryForecastWh, totals.batteryActualWh, incomplete)}
         ${options.hideMoneyStrip ? "" : renderMoneyMetrics(ctx, payload, null)}
-        ${payload.todayGauge
-          ? html`<div class="metric-card today-gauge" data-today-gauge>
-            <div class="metric-label">${t("node_detail.shared.solar_day_gauge.title")}</div>
-            <helman-solar-day-gauge .gauge=${payload.todayGauge} .hass=${ctx.hass} .localize=${t}></helman-solar-day-gauge>
-          </div>`
-          : ""}
       </div>
     </div>
   `;

@@ -48,7 +48,7 @@ async function mountPurgedPastDay(
             // Past the forecast entity's purge horizon: no raw curve, and with
             // it no impact — only what the meter measured and the corrected
             // curve rebuilt from the profile.
-            series: { raw: [], corrected, actual, invalidated: [], factors: [], impact: [],
+            series: { raw: [], profiled: [], snowAware: [], corrected, actual, invalidated: [], factors: [], impact: [],
                 houseForecast: [], houseActual: [],
                 batterySocForecast: [], batterySocActual: [],
                 gridForecast: [], gridActual: [], batteryForecast: [], batteryActual: [],

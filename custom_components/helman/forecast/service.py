@@ -250,22 +250,6 @@ def _battery_forecast_slot_values(entry: dict[str, Any]) -> dict[str, float] | N
     return values or None
 
 
-def _without_stale_today_gauge(
-    snapshot: dict[str, Any], reference_time: datetime
-) -> dict[str, Any]:
-    bias = snapshot.get("biasCorrection")
-    if not isinstance(bias, dict) or bias.get("todayGauge") is None:
-        return snapshot
-    generated_at = dt_util.parse_datetime(snapshot.get("generatedAt") or "")
-    if (
-        generated_at is not None
-        and dt_util.as_local(generated_at).date()
-        == dt_util.as_local(reference_time).date()
-    ):
-        return snapshot
-    return {**snapshot, "biasCorrection": {**bias, "todayGauge": None}}
-
-
 def _build_forecast_staleness(
     generated_at: Any,
     *,
@@ -593,9 +577,10 @@ class ForecastService:
                 # An unreadable recorder must retry, not seed an empty day.
                 strict=True,
             )
-        except Exception:
+        except Exception as err:
             # The live record still counts; the next request tries the seed again.
-            _LOGGER.exception("Failed to seed today's solar correction layers")
+            # One line, no traceback: while the recorder is busy every poll retries.
+            _LOGGER.warning("Failed to seed today's solar correction layers: %s", err)
             return
         self._today_correction_layers_seeded = True
         self._today_correction_layers.seed(current_slot.date(), current_slot, archived)
@@ -1129,15 +1114,11 @@ class ForecastService:
 
         A pure cache read: rebuilding here would put a 56-day recorder scan on
         the path of every card open. The snapshot's age reaches the card in the
-        payload's ``staleness`` block instead. Only today's solar gauge is
-        withheld from a snapshot built on an earlier local day: it describes
-        the day it was measured on, and must not be read as today's.
+        payload's ``staleness`` block instead.
         """
         cached_solar_forecast = self._cached_solar_forecast
         if isinstance(cached_solar_forecast, dict):
-            return _without_stale_today_gauge(
-                cached_solar_forecast, reference_time
-            )
+            return cached_solar_forecast
         return None
 
     def _canonical_house_forecast(self) -> dict[str, Any]:

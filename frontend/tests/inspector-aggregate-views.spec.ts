@@ -724,7 +724,9 @@ test.describe("solar inspector aggregate views", () => {
         const meters = ["Solar production", "House", "Grid import", "Grid export", "Battery charge", "Battery discharge"];
         const money = ["Import cost", "Export gain", "Net cost"];
         expect(Object.keys(await sectionMetrics(page, 0))).toEqual([...meters, "SoC range", ...money]);
-        expect(Object.keys(await sectionMetrics(page, 1))).toEqual([...meters, ...money]);
+        // The span totals follow the solar meter with the forecast corrections, marked: the
+        // first bucket predates the layers.
+        expect(Object.keys(await sectionMetrics(page, 1))).toEqual([meters[0], "Forecast corrections*", ...meters.slice(1), ...money]);
     });
 
     test("a bucket with no price and no SoC bounds says so rather than showing zero", async ({ page }) => {

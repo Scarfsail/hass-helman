@@ -27,6 +27,20 @@ export interface DayAggregateRow {
     /** Only when the request asks for house_forecast. */
     houseForecastWh?: number | null;
     /**
+     * The solar forecast after each correction layer, as recorded: raw, after
+     * the slot profile, after snow, after the live day ratio. Null where the
+     * bucket has nothing recorded for that layer.
+     */
+    rawWh: number | null;
+    profiledWh: number | null;
+    snowAwareWh: number | null;
+    finalWh: number | null;
+    /**
+     * Whether the bucket has hours not every layer was recorded for. The four
+     * figures above then cover only the hours all of them were.
+     */
+    layersPartial: boolean;
+    /**
      * What the house was doing this bucket: every metered consumer's energy plus
      * the remainder no individual meter accounted for.
      *

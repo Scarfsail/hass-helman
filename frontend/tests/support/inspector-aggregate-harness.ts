@@ -134,7 +134,7 @@ export async function mountInspector(
             range: { minDate: dayFloor, maxDate: date, canGoPrevious: true, canGoNext: false,
                 isToday: true, isFuture: false,
             },
-            series: { raw: [], corrected, actual: [], invalidated: [], factors: [], impact,
+            series: { raw: [], profiled: [], snowAware: [], corrected, actual: [], invalidated: [], factors: [], impact,
                 houseForecast: [], houseActual,
                 houseActualBreakdown, houseForecastBreakdown: [],
                 batterySocForecast: [], batterySocActual: [],
@@ -198,6 +198,16 @@ export async function mountInspector(
                         grid: 4000,
                         unattributed: 0,
                     },
+                    // The forecast after each correction layer: the first
+                    // bucket predates the layer sensors, so only raw and the
+                    // final forecast were recorded for it.
+                    rawWh: missing ? null : 20000,
+                    profiledWh: missing || index === 0 ? null : 19000,
+                    snowAwareWh: missing || index === 0 ? null : 19000,
+                    finalWh: missing ? null : 17100,
+                    // The second bucket is the one they shipped in: its
+                    // figures leave out the hours before.
+                    layersPartial: index === 1,
                     batteryChargeWh: missing || noEnergy ? null : 7000,
                     batteryDischargeWh: missing || noEnergy ? null : 6000,
                     moneyCost: missing ? null : 40,

@@ -5,13 +5,25 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from ..device_reports.dataset import _UNATTRIBUTED_HOUR, _hourly_mix, price_hourly_series
+from ..solar_bias_correction.forecast_slot_history import (
+    SOLAR_FORECAST_LAYER_ENTITIES,
+    forecast_slots_from_hourly_statistics,
+)
 from ..solar_bias_correction.statistics_day import finite_mean
-from ..span_buckets import add_months, bucket_key, bucket_keys
+from ..span_buckets import add_months, bucket_key, bucket_keys, bucket_start
 from ..span_history_model import period_hours
 from .day import _consumer_own_energy, _round_kwh, _round_wh
 
 #: How many buckets one span read may return, per bucket size.
 _MAX_AGGREGATE_BUCKETS = {"day": 366, "month": 13}
+
+#: The bucket row's key for each correction layer's forecast (#806).
+_LAYER_ROW_KEYS = {
+    "raw": "rawWh",
+    "profiled": "profiledWh",
+    "snow_aware": "snowAwareWh",
+    "final": "finalWh",
+}
 
 def _last_day_of_month(anchor: date) -> date:
     return add_months(anchor, 1) - timedelta(days=1)
@@ -215,6 +227,60 @@ def _house_forecast_by_bucket(
     return by_bucket
 
 
+def _solar_forecast_layers_by_bucket(
+    history: Any,
+    bucket: str,
+    local_tz: ZoneInfo,
+) -> tuple[dict[str, dict[str, float]], set[str]]:
+    """Each correction layer's recorded solar forecast per bucket, in Wh (#806).
+
+    Read from the four current-slot sensors' hourly statistics through
+    :func:`forecast_slots_from_hourly_statistics`, the conversion the day view's
+    statistics day reads them through, so the ``mean x 4`` arithmetic stays in
+    one place. A bucket no hour of a layer was recorded in is absent from that
+    layer, which the payload reports as ``None``.
+
+    A bucket with some hour every layer was recorded for sums every layer over
+    those hours alone, so the layers compare like with like: the raw and final
+    sensors predate the other two, and summing each over its own hours would
+    set a month of raw against the one day of profiled since the release. Such a
+    bucket that left hours out is returned in the second item. A bucket with no
+    such hour keeps raw alone, the layers' unrelated hours never compared.
+    """
+    slots_by_layer = {
+        layer: {
+            (day, slot): wh
+            for day, slots in forecast_slots_from_hourly_statistics(
+                history.rows_for(entity_id), local_tz=local_tz
+            ).items()
+            for slot, wh in slots.items()
+        }
+        for layer, entity_id in SOLAR_FORECAST_LAYER_ENTITIES.items()
+    }
+    common = set.intersection(*(set(slots) for slots in slots_by_layer.values()))
+
+    def key_for(day: str) -> str:
+        return bucket_start(date.fromisoformat(day), bucket).isoformat()
+
+    recorded = {key_for(day) for day, _ in common}
+    layers: dict[str, dict[str, float]] = {}
+    partial: set[str] = set()
+    for layer, slots in slots_by_layer.items():
+        by_bucket: dict[str, float] = {}
+        for (day, slot), wh in slots.items():
+            key = key_for(day)
+            if key not in recorded:
+                # No hour of the bucket has every layer: only raw stands alone.
+                if layer != "raw":
+                    continue
+            elif (day, slot) not in common:
+                partial.add(key)
+                continue
+            by_bucket[key] = by_bucket.get(key, 0.0) + wh
+        layers[layer] = by_bucket
+    return layers, partial
+
+
 def _bucket_house_breakdown(
     consumers: list[dict],
     consumer_kwh_by_entity: dict[str, dict[str, float]],
@@ -341,6 +407,9 @@ def _fold_span_aggregates_days(
         local_tz=local_tz,
     )
     source_mix_by_bucket = _house_source_mix_by_bucket(history, bucket, local_tz)
+    forecast_layers, partial_layers = _solar_forecast_layers_by_bucket(
+        history, bucket, local_tz
+    )
 
     days: list[dict[str, Any]] = []
     for key in bucket_keys(start_date, end_date, bucket):
@@ -389,6 +458,11 @@ def _fold_span_aggregates_days(
                 _round_wh(house_energy),
             ),
         }
+        for layer, row_key in _LAYER_ROW_KEYS.items():
+            wh = forecast_layers[layer].get(key)
+            row[row_key] = None if wh is None else round(wh, 1)
+        # Hours of the bucket the layers above leave out, for the tile's mark.
+        row["layersPartial"] = key in partial_layers
         if house_forecast:
             row["houseForecastWh"] = _round_wh(house_forecast_kwh.get(key))
         days.append(row)

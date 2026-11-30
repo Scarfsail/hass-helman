@@ -90,6 +90,8 @@ async function seedEverySeries(page: Page): Promise<void> {
         const pct = (value: number) => hours.map((slot) => ({ slot, pct: value }));
         payload.series.corrected = wh(500);
         payload.series.raw = wh(400);
+        payload.series.profiled = wh(480);
+        payload.series.snowAware = wh(480);
         payload.series.actual = wh(450);
         // Consumption-positive, as the backend sends it; the card flips it.
         payload.series.houseForecast = wh(300);
@@ -248,14 +250,15 @@ test("the solar-only config leaves no tile for a series it dropped", async ({ pa
 
     // What the diagnostic is for is still there.
     expect(labels).toContain("Solar production");
-    expect(labels).toContain("Raw forecast");
+    // Marked incomplete as the solar forecast is, where the seeded day has gaps.
+    expect(labels.some((label) => label.replace(/\*$/, "") === "Forecast corrections")).toBe(true);
 });
 
 test("the solar-only config draws the three solar series and nothing else", async ({ page }) => {
     await mountCard(page, SOLAR_ONLY);
     await seedEverySeries(page);
 
-    for (const series of ["raw", "corrected", "actual"]) {
+    for (const series of ["corrected", "actual"]) {
         expect(await seriesEnabled(page, series)).toBe(true);
     }
     for (const series of [
@@ -271,6 +274,7 @@ test("the solar-only config draws the three solar series and nothing else", asyn
         expect(await seriesEnabled(page, series)).toBe(false);
     }
 
+    // The embed opens with the corrections shown, so the raw line is drawn too.
     const colors = await chartColors(page);
     expect(colors).toContain(SOLAR_COLOR);
     expect(colors).toContain(RAW_COLOR);
@@ -285,8 +289,8 @@ test("narrowing chart_series on a mounted card repaints the chart", async ({ pag
     expect((await rowsPresent(page)).soc).toBe(true);
 
     // `chart_series` alone, and deliberately not through `SOLAR_ONLY`: flipping
-    // `show_bias_ratio` rebuilds `_hiddenSeries`, whose new identity would
-    // invalidate the day model by itself and hide the bug this pins. The
+    // `show_bias_ratio` switches the correction lines, which would invalidate
+    // the day model by itself and hide the bug this pins. The
     // Lovelace editor reconfigures a live card on every keystroke, so the model
     // has to follow the allowlist too -- not just the payload, the slot width
     // and the legend. `_config` is not reactive, so the repaint comes from the
@@ -592,23 +596,25 @@ function chartWindow(page: Page): Promise<{ start: number; end: number; daylight
     });
 }
 
-test("a solar series that is allowed but not drawn does not crop the day", async ({ page }) => {
-    // `raw` is hidden by default, so this card allows a solar series and draws
-    // none: cropping to solar hours would hide the hours its house series lives in.
+test("the correction lines crop the day only while they are drawn", async ({ page }) => {
+    // A `chart_series` from before the `raw` key went still loads: the entry is
+    // ignored, so this card draws no solar series and must not crop to solar
+    // hours, which would hide the hours its house series lives in.
     await mountCard(page, { chart_series: ["raw", "houseActual"] });
     await seedEverySeries(page);
     // The seed is flat across the day, which is above the daylight threshold
-    // everywhere and so crops to nothing; give raw real solar hours instead.
+    // everywhere and so crops to nothing; give the layers real solar hours instead.
     await page.evaluate(async () => {
         const root = (window as unknown as {
             __inspectorRoot: () => ShadowRoot | null | undefined;
         }).__inspectorRoot();
         const el = root?.host as any;
         const payload = JSON.parse(JSON.stringify(el._payload));
-        payload.series.raw = Array.from({ length: 24 }, (_, hour) => ({
+        const sunny = Array.from({ length: 24 }, (_, hour) => ({
             slot: `${String(hour).padStart(2, "0")}:00`,
             valueWh: hour >= 9 && hour < 15 ? 400 : 0,
         }));
+        for (const key of ["raw", "profiled", "snowAware"]) payload.series[key] = sunny;
         el._payload = payload;
         el.requestUpdate();
         await el.updateComplete;
@@ -618,7 +624,7 @@ test("a solar series that is allowed but not drawn does not crop the day", async
     expect(hidden.daylightOnly).toBe(true);
     expect(hidden).toMatchObject({ start: 0, end: 1440 });
 
-    // With the raw overlay actually drawn, it crops as it always did.
+    // With the correction lines drawn, they crop to their solar hours.
     await reconfigure(page, { chart_series: ["raw", "houseActual"], show_bias_ratio: true });
     const drawn = await chartWindow(page);
     expect(drawn.end - drawn.start).toBeLessThan(1440);
@@ -667,7 +673,6 @@ test("the house embed config draws the house series alone, day view only", async
         expect(await seriesEnabled(page, series)).toBe(true);
     }
     for (const series of [
-        "raw",
         "corrected",
         "actual",
         "gridForecast",
@@ -683,7 +688,8 @@ test("the house embed config draws the house series alone, day view only", async
     const labels = await metricLabels(page);
     expect(labels).toContain("House");
     expect(labels).not.toContain("Solar production");
-    expect(labels).not.toContain("Raw forecast");
+    // The embed judges the house forecast: no solar forecast corrections.
+    expect(labels).not.toContain("Forecast corrections");
     expect(labels).not.toContain("Grid");
     expect(labels).not.toContain("Battery");
     expect(labels).not.toContain("Battery SoC");

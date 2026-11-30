@@ -4,12 +4,12 @@ import type { BucketSourceMix } from "../../shared/power-history-bars";
 import { CHART_COLORS } from "../chart-colors";
 import type { SpanAggregateRow } from "../helman-solar-aggregate-chart";
 import { MINUTES_PER_DAY } from "../inspector-day-model";
-import { formatWh } from "../inspector-format";
+import { formatIncompleteNote, formatWh } from "../inspector-format";
 import { sumMoney, type MoneyPoint, type MoneyTotals } from "../money-model";
 import { aggregateBreakdownOverSlots } from "../slot-aggregation.js";
 import type { HouseBreakdownPoint } from "../solar-inspector-model.js";
 import { renderBreakdownPanel, type BreakdownGroups } from "./breakdown";
-import { renderMetric, type PanelContext } from "./metrics";
+import { renderCorrectionsTile, renderMetric, type PanelContext } from "./metrics";
 
 /**
  * The aggregate views' two panels: the selected buckets, and the whole span.
@@ -50,21 +50,55 @@ export function renderSpanTotals(ctx: PanelContext, rows: readonly SpanAggregate
   return html`
     <div class="metrics-section">
       <strong>${ctx.t("bias_correction.inspector.span_totals")}</strong>
-      <div class="metric-grid">${renderSpanMetrics(ctx, rows, currency, { socRange: false })}</div>
+      <div class="metric-grid">
+        ${renderSpanMetrics(ctx, rows, currency, { socRange: false, corrections: renderSpanCorrections(ctx, rows) })}
+      </div>
     </div>
   `;
 }
 
 /**
+ * The forecast corrections summed over the span, display only: the aggregate
+ * chart has no slot lines to switch on.
+ *
+ * Summed over the buckets that recorded all four layers, each over the hours it
+ * recorded all four for, so every cell compares the same hours. A bucket with a
+ * raw forecast and no layers -- one from before they were recorded -- is left
+ * out, and the tile counts it with the buckets that left some hours out. With
+ * none recorded at all, the change cells read "not stored".
+ */
+function renderSpanCorrections(ctx: PanelContext, rows: readonly SpanAggregateRow[]) {
+  const forecast = rows.filter((row) => row.rawWh !== null);
+  const recorded = forecast.filter((row) =>
+    row.profiledWh !== null && row.snowAwareWh !== null && row.finalWh !== null);
+  const sum = (read: (row: SpanAggregateRow) => number | null) => sumBuckets(recorded, read);
+  const missing = forecast.length - recorded.length + recorded.filter((row) => row.layersPartial).length;
+  return renderCorrectionsTile(ctx, {
+    // With no bucket recorded the raw forecast still stands on its own.
+    rawWh: sumBuckets(recorded.length ? recorded : forecast, (row) => row.rawWh),
+    profiledWh: sum((row) => row.profiledWh),
+    snowAwareWh: sum((row) => row.snowAwareWh),
+    finalWh: sum((row) => row.finalWh),
+  }, {
+    stored: recorded.length > 0 || forecast.length === 0,
+    toggle: false,
+    incomplete: missing > 0 && recorded.length > 0
+      ? formatIncompleteNote(ctx.t, "node_detail.shared.correction_layers.partial", missing, forecast.length)
+      : null,
+  });
+}
+
+/**
  * The span pair's meters, in the chart's own order and colours. `socRange`
  * adds the battery's range after its two flows; a bucket the battery reported
- * no bounds for drops the row rather than claiming one.
+ * no bounds for drops the row rather than claiming one. `corrections` is the
+ * tile that follows the solar meter, as in the daily totals.
  */
 function renderSpanMetrics(
   ctx: PanelContext,
   rows: readonly SpanAggregateRow[],
   currency: string,
-  options: { socRange: boolean },
+  options: { socRange: boolean; corrections?: ReturnType<typeof renderCorrectionsTile> },
 ) {
   const t = ctx.t;
   const sum = (read: (row: SpanAggregateRow) => number | null) => formatWh(t, sumBuckets(rows, read));
@@ -79,6 +113,7 @@ function renderSpanMetrics(
   const socRange = options.socRange ? formatSocRange(rows) : null;
   return html`
     ${renderMetric(ctx, t("bias_correction.inspector.merged.solar"), sum((row) => row.solarWh), CHART_COLORS.corrected)}
+    ${options.corrections ?? ""}
     ${renderMetric(ctx, t("bias_correction.inspector.merged.house"), sum((row) => row.houseWh), CHART_COLORS.house)}
     ${renderMetric(ctx, t("bias_correction.inspector.grid_import"), kwhSum((row) => row.gridImportKwh), CHART_COLORS.gridImport)}
     ${renderMetric(ctx, t("bias_correction.inspector.grid_export"), kwhSum((row) => row.gridExportKwh), CHART_COLORS.gridExport)}

@@ -77,7 +77,7 @@ export async function mountInspector(
                     isFuture: date > today,
                 },
                 series: {
-                    raw: [], actual: [], invalidated: [], factors: [], impact: [],
+                    raw: [], profiled: [], snowAware: [], actual: [], invalidated: [], factors: [], impact: [],
                     corrected: slots.map((slot) => ({ slot, valueWh: sunny(slot) ? 100 * (offset + 3) * perBucket : 0 })),
                     houseForecast: [], houseActual: [], houseActualBreakdown: [],
                     batterySocForecast: slots.map((slot) => ({ slot, pct: 50 + 10 * offset })),

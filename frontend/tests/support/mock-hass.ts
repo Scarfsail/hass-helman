@@ -311,6 +311,10 @@ export async function installFakeHass(page: Page, options: FakeHassOptions): Pro
             actualWh = value;
         };
 
+        const solarDay = Array.from({ length: 96 }, (_, index) => ({
+            slot: `${String(Math.floor(index / 4)).padStart(2, "0")}:${String(index % 4 * 15).padStart(2, "0")}`,
+            valueWh: index >= 8 * 4 && index < 16 * 4 ? 125 : 0,
+        }));
         // A day with real series, so the card draws its chart and totals rather
         // than the "no data" note — the note is indistinguishable from a blank.
         const inspectorPayload = (date: string) => (window.__inspectorDay({
@@ -327,12 +331,9 @@ export async function installFakeHass(page: Page, options: FakeHassOptions): Pro
                 isToday: date === isoDay(0),
                 isFuture: date > isoDay(0),
             },
+            // The same forecast before and after every correction.
             series: {
-                raw: [],
-                corrected: Array.from({ length: 96 }, (_, index) => ({
-                    slot: `${String(Math.floor(index / 4)).padStart(2, "0")}:${String(index % 4 * 15).padStart(2, "0")}`,
-                    valueWh: index >= 8 * 4 && index < 16 * 4 ? 125 : 0,
-                })),
+                raw: solarDay, profiled: solarDay, snowAware: solarDay, corrected: solarDay,
                 actual: [],
                 invalidated: [],
                 factors: [],
@@ -348,7 +349,10 @@ export async function installFakeHass(page: Page, options: FakeHassOptions): Pro
                 batteryActual: [],
             },
             totals: {
-                rawWh: null,
+                rawWh: 4000,
+                profiledWh: 4000,
+                snowAwareWh: 4000,
+                finalWh: 4000,
                 correctedWh: 4000,
                 actualWh,
                 houseForecastWh: null,

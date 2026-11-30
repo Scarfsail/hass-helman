@@ -21,10 +21,10 @@ export function inspectorDay(overrides: InspectorDayOverrides = {}): InspectorPa
     return {
         date: "2026-01-01", timezone: "UTC", status: "unavailable", effectiveVariant: null, trainedAt: null,
         range: { minDate: "", maxDate: "", canGoPrevious: false, canGoNext: false, isToday: false, isFuture: false, ...range },
-        series: { raw: [], corrected: [], actual: [], invalidated: [], factors: [], impact: [], houseForecast: [], houseActual: [], houseActualBreakdown: [], houseForecastBreakdown: [], batterySocForecast: [], batterySocActual: [], gridForecast: [], gridActual: [], batteryForecast: [], batteryActual: [], importPrice: [], exportPrice: [], moneyActual: [], moneyForecast: [], ...series },
-        totals: { rawWh: null, correctedWh: null, actualWh: null, houseForecastWh: null, houseActualWh: null, gridForecastWh: null, gridActualWh: null, batteryForecastWh: null, batteryActualWh: null, moneyActual: null, moneyForecast: null, ...totals },
+        series: { raw: [], profiled: [], snowAware: [], corrected: [], actual: [], invalidated: [], factors: [], impact: [], houseForecast: [], houseActual: [], houseActualBreakdown: [], houseForecastBreakdown: [], batterySocForecast: [], batterySocActual: [], gridForecast: [], gridActual: [], batteryForecast: [], batteryActual: [], importPrice: [], exportPrice: [], moneyActual: [], moneyForecast: [], ...series },
+        totals: { rawWh: null, profiledWh: null, snowAwareWh: null, finalWh: null, correctedWh: null, actualWh: null, houseForecastWh: null, houseActualWh: null, gridForecastWh: null, gridActualWh: null, batteryForecastWh: null, batteryActualWh: null, moneyActual: null, moneyForecast: null, ...totals },
         availability: { hasProfile: false, ...availability },
-        batterySocBounds: [], priceUnit: null,
+        batterySocBounds: [], priceUnit: null, layersStored: true,
         ...rest,
     };
 }

@@ -18,7 +18,7 @@ import { helmanColorVars } from "../color-vars";
 
 import { addDaysToDayKey } from "../shared/schedule/model/schedule-time";
 import "../shared/day-line-chart";
-import "../shared/solar-day-gauge";
+import "../shared/correction-layers";
 import type { DayLineSeries } from "../shared/day-line-chart";
 import { IDLE_W, NodeDetailContentBase } from "./node-detail-base";
 import { readEnergyKWh } from "./node-detail-readings";
@@ -236,7 +236,7 @@ export class NodeDetailSolarContent extends NodeDetailContentBase<SolarDetailPay
             height: 100%;
             background: var(--helman-solar);
         }
-        /* The energy snow takes from the day, hatched as the solar day gauge's rest. */
+        /* The energy snow takes from the day, hatched as a forecast. */
         .day-bar > .snow-lost {
             background: repeating-linear-gradient(-45deg, color-mix(in srgb, var(--helman-solar) 55%, transparent) 0px,
                 color-mix(in srgb, var(--helman-solar) 55%, transparent) 3px, transparent 3px, transparent 7px);
@@ -482,10 +482,10 @@ export class NodeDetailSolarContent extends NodeDetailContentBase<SolarDetailPay
                 markers: peak && peak.wh > 0 ? [{ t: peak.start + SLOT_MS / 2, v: slotW(peak.wh) / 1000, color: "var(--helman-solar)" }] : [],
                 formatValue: (value) => formatPower(value * 1000).display,
             })}
-            ${bias?.todayGauge ? html`
-                <div class="section-title">${this.localize("node_detail.shared.solar_day_gauge.title")}</div>
-                <div class="tile" data-today-gauge>
-                    <helman-solar-day-gauge .gauge=${bias.todayGauge} .hass=${this.hass} .localize=${this.localize}></helman-solar-day-gauge>
+            ${bias?.correctionLayers ? html`
+                <div class="section-title">${this.localize("node_detail.shared.correction_layers.title")}</div>
+                <div class="tile" data-corrections>
+                    <helman-correction-layers .layers=${bias.correctionLayers} .localize=${this.localize}></helman-correction-layers>
                 </div>` : nothing}
             <div class="rows">
                 ${soFar !== null ? row("total", forecast("solar_total"), html`≈ ${formatKwh(soFar + model.remainingKwh)} kWh <span class="label">${fillTemplate(forecast("solar_total_parts"), {

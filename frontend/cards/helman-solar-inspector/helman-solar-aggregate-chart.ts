@@ -16,7 +16,8 @@ import { SLOT_BAND_STYLE } from "./strip-geometry";
 /** The chart reads the measured composition and totals from each bucket. */
 export type SpanAggregateRow = Pick<DayAggregateRow,
     "date" | "solarWh" | "gridImportKwh" | "gridExportKwh" | "batteryMinSocPct" | "batteryMaxSocPct"
-    | "houseWh" | "batteryChargeWh" | "batteryDischargeWh" | "moneyCost" | "moneyGain" | "houseBreakdown" | "houseSourceMix">;
+    | "houseWh" | "batteryChargeWh" | "batteryDischargeWh" | "moneyCost" | "moneyGain" | "houseBreakdown" | "houseSourceMix"
+    | "rawWh" | "profiledWh" | "snowAwareWh" | "finalWh" | "layersPartial">;
 
 /** What `helman/solar_bias/day_aggregates` answers with. */
 export type SpanAggregatePayload = Pick<DayAggregatesPayload, "bucket" | "priceUnit" | "range"> & {

@@ -22,7 +22,12 @@
         "battery": 0.0,
         "grid": 0.0,
         "unattributed": 2000.0
-      }
+      },
+      "rawWh": null,
+      "profiledWh": null,
+      "snowAwareWh": null,
+      "finalWh": null,
+      "layersPartial": false
     },
     {
       "date": "2026-04-24",
@@ -39,7 +44,12 @@
       "moneyCostKwh": null,
       "moneyGainKwh": null,
       "houseBreakdown": null,
-      "houseSourceMix": null
+      "houseSourceMix": null,
+      "rawWh": null,
+      "profiledWh": null,
+      "snowAwareWh": null,
+      "finalWh": null,
+      "layersPartial": false
     }
   ],
   "range": {

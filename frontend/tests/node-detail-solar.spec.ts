@@ -1,6 +1,6 @@
 import { prepareNodeDetailPage, mountSimpleCard, liveFigures, onDashboard, expectShowMore } from "./support/node-detail-harness";
 import { cardTree, forecastPayload, scheduleSlots } from "./support/payload-builders";
-import type { ForecastPayload, ForecastStatus, ScheduleActionDTO, SchedulePayload, ScheduleSlotDTO, SnowCoverDTO, TodayGaugeDTO } from "../cards/helman-api";
+import type { ForecastPayload, ForecastStatus, ScheduleActionDTO, SchedulePayload, ScheduleSlotDTO, SnowCoverDTO, CorrectionLayersDTO } from "../cards/helman-api";
 import { test, expect, type Page } from "@playwright/test";
 import { formatKwh } from "../cards/shared/format";
 
@@ -70,8 +70,8 @@ type Variant = {
     battery?: string;
     /** The viewer is an admin. */
     admin?: boolean;
-    /** Today's solar day gauge: a foggy morning, or before the first measured slot. */
-    todayGauge?: "foggy" | "beforeSunrise";
+    /** Today's forecast after each correction layer is on the forecast response. */
+    correctionLayers?: boolean;
     /** Snow cover: on per string, on for the whole array only, or on with no snow. */
     snow?: "strings" | "total" | "clear";
     /** A snow button press the backend refuses. */
@@ -94,17 +94,8 @@ const SNOW_COVERS: Record<NonNullable<Variant["snow"]>, SnowCoverDTO> = {
 /** The share of the forecast snow leaves, today and the next two days, from now on. */
 const SNOW_LEFT = [0.33, 0.33, 0.6];
 
-/** The gauges the backend sends; see `inspector-day-gauge.spec.ts` for the same foggy day in the inspector. */
-const GAUGES: Record<"foggy" | "beforeSunrise", TodayGaugeDTO> = {
-    foggy: {
-        at: "2026-10-21T12:00:00+00:00", rawSoFarWh: 5400, correctedSoFarWh: 4900, actualSoFarWh: 2000,
-        rawRestWh: 14000, finalRestWh: 7600, trust: 0.664, likelyLowWh: 4600, likelyHighWh: 5640, direction: "lower",
-    },
-    beforeSunrise: {
-        at: "2026-10-21T12:00:00+00:00", rawSoFarWh: null, correctedSoFarWh: null, actualSoFarWh: null,
-        rawRestWh: 16200, finalRestWh: 13100, trust: null, likelyLowWh: null, likelyHighWh: null, direction: null,
-    },
-};
+/** A snow day: raw 17.9 kWh, the slot profile −4 %, snow −44 %, the live day ratio −12 %. */
+const CORRECTION_LAYERS: CorrectionLayersDTO = { rawWh: 17900, profiledWh: 17200, snowAwareWh: 9600, finalWh: 8450 };
 
 /** Raw forecast Wh for the slot starting at `ms`. */
 function rawWh(ms: number, night: boolean): number {
@@ -151,7 +142,7 @@ declare global {
 
 async function mount(page: Page, variant: Variant = {}): Promise<void> {
     await prepareNodeDetailPage(page);
-    await page.evaluate(({ v, points, tree, forecastDefaults, scheduleDefaults, gauges, snowCovers }) => {
+    await page.evaluate(({ v, points, tree, forecastDefaults, scheduleDefaults, correctionLayers, snowCovers }) => {
         const profile = v.profile !== false;
         const s = window.__nodeDetailState;
         const night = !!v.night;
@@ -301,7 +292,7 @@ async function mount(page: Page, variant: Variant = {}): Promise<void> {
                 biasCorrection: {
                     status: "applied", effectiveVariant: "adjusted",
                     explainability: { fallbackReason: null, trainedAt: "2026-10-21T03:00:00+00:00", usableDays: 21, droppedDays: 2 },
-                    todayGauge: v.todayGauge ? gauges[v.todayGauge] : null,
+                    ...(v.correctionLayers ? { correctionLayers } : {}),
                     snowCover: v.snow ? snowCovers[v.snow] : null,
                 },
             },
@@ -313,7 +304,7 @@ async function mount(page: Page, variant: Variant = {}): Promise<void> {
             replies: { call_service: () => { if (v.pressFails) throw new Error("Unable to find entity"); return null; } },
         });
         window.__SolarRequests = window.__NodeDetailRequests;
-    }, { v: variant, points: withoutTomorrow(forecastPoints(!!variant.night, variant.snow === "strings" || variant.snow === "total"), !!variant.noTomorrow), tree: cardTree(), forecastDefaults: forecastPayload(), scheduleDefaults: scheduleSlots({ slotMinutes: 15 }), gauges: GAUGES, snowCovers: SNOW_COVERS });
+    }, { v: variant, points: withoutTomorrow(forecastPoints(!!variant.night, variant.snow === "strings" || variant.snow === "total"), !!variant.noTomorrow), tree: cardTree(), forecastDefaults: forecastPayload(), scheduleDefaults: scheduleSlots({ slotMinutes: 15 }), correctionLayers: CORRECTION_LAYERS, snowCovers: SNOW_COVERS });
     await mountSimpleCard(page);
 }
 
@@ -538,36 +529,39 @@ async function openForecast(page: Page, variant: Variant) {
     return section;
 }
 
-test("solar Forecast shows today's gauge between the chart and the summary rows", async ({ page }) => {
-    const section = await openForecast(page, { todayGauge: "foggy" });
-    const block = section.locator("[data-today-gauge]");
+test("solar Forecast shows today's forecast corrections between the chart and the summary rows", async ({ page }) => {
+    const section = await openForecast(page, { correctionLayers: true });
+    const block = section.locator("[data-corrections]");
     await expect(block).toHaveCount(1);
     expect(await section.evaluate((el) => {
-        const order = [...el.querySelectorAll("helman-day-line-chart, [data-today-gauge], [data-row=total]")];
-        return order.map((node) => node.matches("[data-today-gauge]") ? "gauge" : node.matches("[data-row]") ? "rows" : "chart");
-    })).toEqual(["chart", "gauge", "rows"]);
-    const gauge = block.locator("helman-solar-day-gauge");
-    await expect(gauge.locator("[data-chip]")).toHaveText(/^Remaining 4\.6–5\.6 kWh · trust 66 %↓/);
-    await expect(gauge.locator("[data-chip] [data-direction=lower]")).toHaveCount(1);
-    await expect(gauge.locator("[data-label=so-far]")).toHaveText(/^2\.0\s+of 4\.9 forecast so far\s+−59 %$/);
-    await expect(gauge.locator("[data-label=final-rest]")).toHaveText("7.6");
-    await expect(gauge.locator("[data-label=range]")).toHaveText(/^4\.6–5\.6\s+−33 %$/);
-    expect(await gauge.locator("helman-help-tip[data-legend]").evaluate((el: any) => el.explanation)).toContain("against the corrected forecast");
+        const order = [...el.querySelectorAll("helman-day-line-chart, [data-corrections], [data-row=total]")];
+        return order.map((node) => node.matches("[data-corrections]") ? "corrections" : node.matches("[data-row]") ? "rows" : "chart");
+    })).toEqual(["chart", "corrections", "rows"]);
+    await expect(section.locator(".section-title", { hasText: "Forecast corrections" })).toHaveCount(1);
+    const cells = block.locator("helman-correction-layers");
+    await expect(cells.locator("[data-layer=raw] .figure")).toHaveText(/^17\.9\s*kWh$/);
+    await expect(cells.locator("[data-layer=slots] .figure")).toHaveText(/^▼\s*−4\s*%$/);
+    await expect(cells.locator("[data-layer=snow] .figure")).toHaveText(/^▼\s*−44\s*%$/);
+    await expect(cells.locator("[data-layer=snow] .sub")).toHaveText("−7.6 kWh");
+    await expect(cells.locator("[data-layer=live] .figure")).toHaveText(/^▼\s*−12\s*%$/);
+    // No toggle in the dialog, and the gauge is gone.
+    await expect(block.locator("button")).toHaveCount(0);
+    await expect(section.locator("[data-today-gauge]")).toHaveCount(0);
 });
 
-test("solar Forecast gauge before the first measured slot shows the rest of today only", async ({ page }) => {
-    const section = await openForecast(page, { todayGauge: "beforeSunrise" });
-    const gauge = section.locator("[data-today-gauge] helman-solar-day-gauge");
-    await expect(gauge.locator("[data-chip]")).toHaveText("Remaining 13.1 kWh · trust after first slot");
-    await expect(gauge.locator("[data-direction]")).toHaveCount(0);
-    await expect(gauge.locator("[data-label=raw-rest]")).toHaveText("16.2");
-    await expect(gauge.locator("[data-label=final-rest]")).toHaveText("13.1");
-    await expect(gauge.locator("[data-label=so-far]")).toHaveCount(0);
-    await expect(gauge.locator("[data-label=raw-so-far]")).toHaveCount(0);
-    await expect(gauge.locator("[data-range]")).toHaveCount(0);
-    // No step at now without a measured slot, not even a stray line at the left edge.
-    await expect(gauge.locator(".step-now")).toHaveCount(0);
-    await expect(gauge.locator(".step-end")).toHaveCount(1);
+test("solar Forecast keeps the corrections in one row in a narrow dialog", async ({ page }) => {
+    await page.setViewportSize({ width: 490, height: 900 });
+    const section = await openForecast(page, { correctionLayers: true });
+    const cells = section.locator("[data-corrections] helman-correction-layers");
+    const ys = await Promise.all(["raw", "slots", "snow", "live"].map(async (layer) => (await cells.locator(`[data-layer=${layer}]`).boundingBox())!.y));
+    for (const y of ys) expect(y).toBeCloseTo(ys[0], 0);
+    await expect(cells.locator(".chevron").first()).toBeVisible();
+});
+
+test("solar Forecast without correction layers shows no corrections block", async ({ page }) => {
+    const section = await openForecast(page, {});
+    await expect(section.locator("helman-day-line-chart")).toHaveCount(1);
+    await expect(section.locator("[data-corrections]")).toHaveCount(0);
 });
 
 test("solar Technical details is not rendered for a non-admin", async ({ page }) => {

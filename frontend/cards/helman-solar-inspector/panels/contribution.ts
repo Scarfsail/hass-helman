@@ -12,12 +12,10 @@ import type { PanelContext } from "./metrics";
 /** The contribution table's own state, which the card keeps. */
 export interface ContributionState {
   collapsed: boolean;
-  impactStripVisible: boolean;
   /** The day on screen, which the table prefers as its selected row. */
   selectedDate: string;
   selectedTrainingDate: string | null;
   toggleCollapsed(): void;
-  toggleImpactStrip(): void;
   selectTrainingDate(date: string): void;
 }
 
@@ -83,8 +81,8 @@ export function renderContributionTable(
         <label class="impact-strip-switch">
           <input
             type="checkbox"
-            .checked=${state.impactStripVisible}
-            @change=${() => state.toggleImpactStrip()}
+            .checked=${ctx.correctionsShown}
+            @change=${() => ctx.toggleCorrections()}
           />
           ${t("bias_correction.inspector.show_impact_strip")}
         </label>

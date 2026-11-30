@@ -49,6 +49,10 @@ export class HelmanSolarInspectorCard extends LitElement implements LovelaceCard
                     selector: { boolean: {} },
                 },
                 {
+                    name: "hide_corrections",
+                    selector: { boolean: {} },
+                },
+                {
                     name: "dim_incomplete_slots",
                     selector: { boolean: {} },
                 },
@@ -181,6 +185,7 @@ export class HelmanSolarInspectorCard extends LitElement implements LovelaceCard
             daylight_threshold_w: 100,
             daylight_only_default: true,
             show_bias_ratio: false,
+            hide_corrections: false,
             dim_incomplete_slots: true,
             hide_schedule_strip: false,
             hide_price_strip: false,
@@ -188,6 +193,9 @@ export class HelmanSolarInspectorCard extends LitElement implements LovelaceCard
             hide_aggregate_views: false,
             house_focus: false,
             ...config,
+            // A key the card no longer draws (`raw`, since #806) is dropped, so a
+            // list of only such keys reads as unset rather than as "draw nothing".
+            chart_series: config.chart_series?.filter((key) => SERIES_KEYS.includes(key)),
         };
     }
 
@@ -208,6 +216,7 @@ export class HelmanSolarInspectorCard extends LitElement implements LovelaceCard
                         .daylightOnlyDefault=${this._config?.daylight_only_default ?? true}
                         .slotMinutesDefault=${this._config?.slot_minutes != null ? Number(this._config.slot_minutes) : undefined}
                         .biasRatioDefault=${this._config?.show_bias_ratio ?? false}
+                        .hideCorrections=${this._config?.hide_corrections ?? false}
                         .dimIncompleteSlots=${this._config?.dim_incomplete_slots ?? true}
                         .hideScheduleStrip=${this._config?.hide_schedule_strip ?? false}
                         .hidePriceStrip=${this._config?.hide_price_strip ?? false}

@@ -8,7 +8,6 @@ import {
   formatPrice,
   formatSignedWh,
   formatSlotRange,
-  formatWh,
 } from "../inspector-format";
 import {
   aggregateBreakdownOverSlots,
@@ -25,6 +24,7 @@ import {
 import { renderHouseBreakdown, type BreakdownGroups } from "./breakdown";
 import { renderContributionTable, type ContributionState } from "./contribution";
 import {
+  renderCorrectionsTile,
   renderFamilyRow,
   renderHouseForecastErrorMetric,
   renderMetric,
@@ -46,6 +46,8 @@ export function renderSelectedSlotDetails(
     slots: string[];
     focusSlot: string | null;
     slotMinutes: number;
+    /** The clock's minute on this day, or null when the clock is on another day. */
+    nowMinutes: number | null;
     coverage: DayCoverage;
     /** The payload as served, for the composition panels' native bars. */
     native: InspectorPayload["series"];
@@ -66,7 +68,6 @@ export function renderSelectedSlotDetails(
     ?? null;
   if (!selectedSlot || slots.length === 0) return "";
   const impact = aggregateImpactOverSlots(payload.series.impact, slots);
-  const rawWh = sumWhOverSlots(payload.series.raw, slots);
   const correctedWh = sumWhOverSlots(payload.series.corrected, slots);
   const actualWh = sumWhOverSlots(payload.series.actual, slots);
   const trainingSlot = findTrainingSlot(options.trainingExplainability, selectedSlot);
@@ -101,13 +102,19 @@ export function renderSelectedSlotDetails(
       missingInSelection.set(key, (missingInSelection.get(key) ?? 0) + count);
     }
   }
+  // Only an elapsed slot's layers were recorded, so only one can lack them: a
+  // slot ahead of the clock comes from the live forecast. With the clock on
+  // another day, every slot of a day before it has elapsed and none after it.
+  const elapsed = (slot: string) => options.nowMinutes === null
+    ? !payload.range.isFuture
+    : (slotToMinutes(slot) ?? 0) <= options.nowMinutes;
   const impactColor = (impact?.impactWh ?? null) === null
     ? undefined
     : (impact!.impactWh! >= 0 ? CHART_COLORS.impactPositive : CHART_COLORS.impactNegative);
   // The bias-correction internals (impact, factor, interpolation, training
-  // contributions) ride along with the raw forecast: hidden by default, they
-  // surface only once the raw diagnostic is turned on.
-  const showDiagnostics = ctx.isSeriesVisible("raw");
+  // contributions) ride along with the correction lines: hidden by default,
+  // they surface only once the corrections are shown.
+  const showDiagnostics = ctx.correctionsShown;
   return html`
     <div class="metrics-section">
       <strong>
@@ -132,10 +139,13 @@ export function renderSelectedSlotDetails(
         )}</div>`
         : ""}
       <div class="metric-grid">
-        ${ctx.isSeriesVisible("raw")
-          ? renderMetric(ctx, t("bias_correction.inspector.raw_forecast"), formatWh(t, rawWh ?? impact?.rawWh ?? null), CHART_COLORS.raw, true, "raw")
-          : ""}
         ${renderFamilyRow(ctx, "solar", correctedWh ?? impact?.correctedWh ?? null, actualWh)}
+        ${renderCorrectionsTile(ctx, {
+          rawWh: sumWhOverSlots(payload.series.raw, slots),
+          profiledWh: sumWhOverSlots(payload.series.profiled, slots),
+          snowAwareWh: sumWhOverSlots(payload.series.snowAware, slots),
+          finalWh: correctedWh,
+        }, { stored: payload.layersStored || !slots.some(elapsed), toggle: true })}
         ${renderFamilyRow(ctx, "house", houseFcWh, houseAcWh)}
         ${options.houseFocus
           && everySlotHasActual(payload.series.houseActual, slots)

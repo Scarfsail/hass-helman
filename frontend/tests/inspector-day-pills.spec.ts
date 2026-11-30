@@ -137,7 +137,7 @@ async function mountInspector(
                 isToday: date === isoDay(0),
                 isFuture: date > isoDay(0),
             },
-            series: { raw: [],
+            series: { raw: [], profiled: [], snowAware: [],
                 corrected: [],
                 actual: [],
                 invalidated: [],
