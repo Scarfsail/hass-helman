@@ -9,6 +9,7 @@ def resolve_forecast_slot_values(
     slot_starts: Iterable[datetime],
     *,
     slot_minutes: int,
+    hold_until: datetime | None = None,
 ) -> dict[datetime, float]:
     """Map each slot to the forecast published *for* it, held forward when absent.
 
@@ -51,6 +52,10 @@ def resolve_forecast_slot_values(
     pinned at one value recorded no rows at all across the stretch and every
     slot in it was hold-derived, which put far more than a tenth of a slot a day
     at the mercy of a single restart.
+
+    A slot starting at or after ``hold_until`` takes only a row of its own and
+    is otherwise absent: a slot still in progress may simply not have been
+    published (or committed) yet, and the standing value is the slot before it.
     """
     result: dict[datetime, float] = {}
     cursor = 0
@@ -73,7 +78,12 @@ def resolve_forecast_slot_values(
                 slot_value = value
             standing = value
             cursor += 1
-        resolved = slot_value if slot_value is not None else standing
+        if slot_value is not None:
+            resolved = slot_value
+        elif hold_until is None or slot_start < hold_until:
+            resolved = standing
+        else:
+            resolved = None
         if resolved is not None:
             result[slot_start] = resolved
     return result

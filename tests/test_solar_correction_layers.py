@@ -93,12 +93,7 @@ class TodayCorrectionLayersTests(unittest.TestCase):
         layers.record(current, _layers(1.0, 1.0, 1.0, 1.0))
         archived = {
             layer: _points(
-                {
-                    "2026-04-25T10:00:00+02:00": value,
-                    # The slot in progress is the live record's, not the archive's.
-                    "2026-04-25T10:30:00+02:00": 500.0,
-                }
-            )
+{"2026-04-25T10:00:00+02:00": value})
             for layer, value in _layers(10.0, 20.0, 15.0, 12.0).items()
         }
         # A slot only raw and final were recorded for: the missing layers carry
@@ -111,6 +106,35 @@ class TodayCorrectionLayersTests(unittest.TestCase):
         layers.seed(current.date(), current, archived)
 
         self.assertEqual(layers.totals({}, NOW), _layers(18.0, 28.0, 23.0, 18.0))
+
+    def test_a_restart_mid_slot_keeps_the_slots_archived_first_publication(self):
+        layers = TodayCorrectionLayers()
+        current = _at("2026-04-25T10:30:00+02:00")
+        # Published live after the restart, a revision of the slot.
+        layers.record(current, _layers(99.0, 99.0, 99.0, 99.0))
+        archived = {
+            layer: _points({"2026-04-25T10:30:00+02:00": value})
+            for layer, value in _layers(10.0, 20.0, 15.0, 12.0).items()
+        }
+
+        layers.seed(current.date(), current, archived)
+        # A later republication in the slot does not displace it either.
+        layers.record(current, _layers(98.0, 98.0, 98.0, 98.0))
+
+        self.assertEqual(layers.totals({}, NOW), _layers(10.0, 20.0, 15.0, 12.0))
+
+    def test_a_seed_without_the_slot_in_progress_keeps_the_live_record(self):
+        layers = TodayCorrectionLayers()
+        current = _at("2026-04-25T10:30:00+02:00")
+        layers.record(current, _layers(1.0, 2.0, 3.0, 4.0))
+        archived = {
+            layer: _points({"2026-04-25T10:00:00+02:00": 10.0})
+            for layer in ("raw", "profiled", "snow_aware", "final")
+        }
+
+        layers.seed(current.date(), current, archived)
+
+        self.assertEqual(layers.totals({}, NOW), _layers(11.0, 12.0, 13.0, 14.0))
 
     def test_a_seed_for_a_day_already_over_is_dropped(self):
         layers = TodayCorrectionLayers()
@@ -172,6 +196,10 @@ class ForecastServiceCorrectionLayersTests(unittest.IsolatedAsyncioTestCase):
             await service._async_seed_today_correction_layers(NOW)
 
         load.assert_awaited_once()
+        # The slot in progress only from a row of its own, never held forward.
+        self.assertEqual(
+            load.await_args.kwargs, {"hold_until": _at("2026-04-25T10:30:00+02:00")}
+        )
         self.assertEqual(
             service._today_correction_layers.totals({}, NOW),
             _layers(10.0, 20.0, 15.0, 12.0),

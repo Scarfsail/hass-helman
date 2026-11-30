@@ -18,6 +18,8 @@ async def load_archived_forecast_layers(
     hass: HomeAssistant,
     target_date: date,
     timezone: ZoneInfo,
+    *,
+    hold_until: datetime | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
     """The recorded forecast curves for a day, per layer, at each slot's own horizon.
 
@@ -32,8 +34,13 @@ async def load_archived_forecast_layers(
     The whole day is returned, today's not-yet-started slots included; the
     caller decides how much of it to take. The days ahead are not served from
     here -- the canonical snapshot already carries them.
+
+    From ``hold_until`` on, a slot counts only with a row of its own rather
+    than holding the one before it forward.
     """
-    slots_by_layer = await load_forecast_layer_slots_for_day(hass, target_date)
+    slots_by_layer = await load_forecast_layer_slots_for_day(
+        hass, target_date, hold_until=hold_until
+    )
     return {
         layer: _points_from_slot_map(slots, target_date, timezone)
         for layer, slots in slots_by_layer.items()

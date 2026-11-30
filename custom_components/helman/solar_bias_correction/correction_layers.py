@@ -87,13 +87,15 @@ class TodayCorrectionLayers:
         current_slot: datetime,
         archived: dict[str, list[dict[str, Any]]],
     ) -> None:
-        """Fill today's slots before ``current_slot`` from the recorder archive.
+        """Fill today's slots up to ``current_slot`` from the recorder archive.
 
         The archive wins over a value recorded live: it holds each slot's first
-        publication, which a restarted instance may not have seen. A slot with
-        a raw value counts; a layer missing from it carries the one before it,
-        as the inspector reads it, so a restart on the day the layer sensors
-        arrive still covers the morning.
+        publication, which a restarted instance may not have seen -- the slot in
+        progress too, when Home Assistant restarted inside it. That slot must
+        come from a row of its own (``hold_until``), never the slot before it
+        held forward. A slot with a raw value counts; a layer missing from it
+        carries the one before it, as the inspector reads it, so a restart on
+        the day the layer sensors arrive still covers the morning.
         """
         if self._date not in (None, day):
             # Midnight passed while the archive was read: that day is over.
@@ -103,7 +105,7 @@ class TodayCorrectionLayers:
         for layer in LAYER_SNAPSHOT_KEYS:
             for point in archived.get(layer, []):
                 slot_start = datetime.fromisoformat(point["timestamp"])
-                if slot_start < current_slot:
+                if slot_start <= current_slot:
                     by_slot.setdefault(slot_start, {})[layer] = float(point["value"])
         for slot_start, values in by_slot.items():
             if "raw" in values:

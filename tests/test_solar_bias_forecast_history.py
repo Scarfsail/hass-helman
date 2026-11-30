@@ -95,7 +95,7 @@ class LoadArchivedForecastLayersTests(unittest.IsolatedAsyncioTestCase):
     async def test_each_layer_comes_back_as_chronological_points(self):
         from datetime import date as date_cls
 
-        async def _day(hass, target_date):
+        async def _day(hass, target_date, *, hold_until=None):
             assert str(target_date) == "2026-08-20"
             return {
                 "raw": {"07:15": 20.0, "07:00": 10.0},

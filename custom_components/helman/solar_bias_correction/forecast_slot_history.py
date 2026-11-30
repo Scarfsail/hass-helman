@@ -121,8 +121,12 @@ async def _load_slots_by_entity(
     *,
     first_date: date,
     last_date: date,
+    hold_until: datetime | None = None,
 ) -> dict[str, dict[str, dict[str, float]]]:
-    """``{entity_id: {"YYYY-MM-DD": {"HH:MM": wh}}}``, from one recorder read."""
+    """``{entity_id: {"YYYY-MM-DD": {"HH:MM": wh}}}``, from one recorder read.
+
+    ``hold_until`` is :func:`resolve_forecast_slot_values`'s.
+    """
     if last_date < first_date:
         return {entity_id: {} for entity_id in entity_ids}
 
@@ -143,7 +147,7 @@ async def _load_slots_by_entity(
         # cursor carries the standing value across midnight by itself, which is
         # the only thing that made this loop awkward to share in the first place.
         resolved = resolve_forecast_slot_values(
-            timeline, slot_starts, slot_minutes=SLOT_MINUTES
+            timeline, slot_starts, slot_minutes=SLOT_MINUTES, hold_until=hold_until
         )
         for slot_start, value_wh in resolved.items():
             slots = days.setdefault(slot_start.date().isoformat(), {})
@@ -324,6 +328,8 @@ def forecast_slots_from_hourly_statistics(
 async def load_forecast_layer_slots_for_day(
     hass: HomeAssistant,
     target_date: date,
+    *,
+    hold_until: datetime | None = None,
 ) -> dict[str, dict[str, float]]:
     """``{layer: {"HH:MM": wh}}`` for one day, every layer in one recorder read.
 
@@ -335,6 +341,7 @@ async def load_forecast_layer_slots_for_day(
         list(SOLAR_FORECAST_LAYER_ENTITIES.values()),
         first_date=target_date,
         last_date=target_date,
+        hold_until=hold_until,
     )
     return {
         layer: slots_by_entity[entity_id].get(target_date.isoformat(), {})

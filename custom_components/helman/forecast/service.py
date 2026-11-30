@@ -588,6 +588,8 @@ class ForecastService:
                 self._hass,
                 current_slot.date(),
                 ZoneInfo(str(self._hass.config.time_zone)),
+                # The slot in progress only from a publication made inside it.
+                hold_until=current_slot,
             )
         except Exception:
             # The live record still counts; the next request tries the seed again.
