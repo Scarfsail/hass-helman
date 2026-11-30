@@ -97,6 +97,14 @@ from ..solar_bias_correction.house_forecast_history import (
     load_house_forecast_points_for_day,
 )
 from ..slot_grid import SLOT, SLOT_MINUTES, get_local_current_slot_start
+from ..solar_bias_correction.correction_layers import (
+    LAYER_SNAPSHOT_KEYS,
+    CorrectionLayer,
+    TodayCorrectionLayers,
+    correction_layers_payload,
+    layer_points,
+)
+from ..solar_bias_correction.forecast_history import load_archived_forecast_layers
 from ..solar_bias_correction.response import build_bias_correction_payload
 from ..solar_bias_correction.service import SolarBiasCorrectionService, snow_ahead
 from ..snow_cover.service import SnowCoverService
@@ -493,7 +501,7 @@ class ForecastService:
             _BackfillJob(
                 name="helman_solar_forecast_backfill",
                 ready=lambda: (
-                    self.get_solar_forecast_current_wh(corrected=False) is not None
+                    self.get_solar_forecast_current_wh("raw") is not None
                     and bool(self._get_solar_forecast_source_entity_id())
                 ),
                 start=self._start_solar_forecast_backfill,
@@ -514,6 +522,8 @@ class ForecastService:
             ),
         ]
         self._cached_solar_forecast: dict[str, Any] | None = None
+        self._today_correction_layers = TodayCorrectionLayers()
+        self._today_correction_layers_seeded = False
         self._grid_price_snapshot_cache: tuple[datetime, dict[str, Any]] | None = None
         self._pipeline_cache: _PipelineCacheEntry | None = None
         self._appliance_forecast_pipeline_lock = asyncio.Lock()
@@ -551,8 +561,44 @@ class ForecastService:
     def publish_forecast_entities(self, *, reason: str) -> None:
         if self._unloaded:
             return
+        self._record_today_correction_layers()
         self._publish(reason)
         self._maybe_start_backfill_jobs()
+
+    def _record_today_correction_layers(self) -> None:
+        """Add the current slot's layers to today's sum, as the sensors publish them."""
+        values = {
+            layer: self.get_solar_forecast_current_wh(layer)
+            for layer in LAYER_SNAPSHOT_KEYS
+        }
+        if any(value is None for value in values.values()):
+            return
+        self._today_correction_layers.record(
+            get_local_current_slot_start(dt_util.as_local(dt_util.now())),
+            {layer: round(value, 2) for layer, value in values.items()},
+        )
+
+    async def _async_seed_today_correction_layers(self, request_now: datetime) -> None:
+        """Seed today's elapsed slots from the recorder, once after a restart."""
+        if self._today_correction_layers_seeded:
+            return
+        current_slot = get_local_current_slot_start(dt_util.as_local(request_now))
+        try:
+            archived = await load_archived_forecast_layers(
+                self._hass,
+                current_slot.date(),
+                ZoneInfo(str(self._hass.config.time_zone)),
+                # The slot in progress only from a publication made inside it.
+                hold_until=current_slot,
+                # An unreadable recorder must retry, not seed an empty day.
+                strict=True,
+            )
+        except Exception:
+            # The live record still counts; the next request tries the seed again.
+            _LOGGER.exception("Failed to seed today's solar correction layers")
+            return
+        self._today_correction_layers_seeded = True
+        self._today_correction_layers.seed(current_slot.date(), current_slot, archived)
 
     def _read_schedule_control_config(self) -> ScheduleControlConfig | None:
         return read_schedule_control_config(self._active_config)
@@ -746,6 +792,10 @@ class ForecastService:
             )
             if bias_result is not None:
                 snapshot["biasCorrection"] = build_bias_correction_payload(bias_result)
+                # Every correction layer, for the current-slot sensors that
+                # record them and the inspector that draws them (#805).
+                snapshot["profilePoints"] = bias_result.profile_points
+                snapshot["snowAwarePoints"] = bias_result.snow_aware_points
                 if bias_result.snow_free_points is not None:
                     # What snow takes away, for the card to draw beside it (#798).
                     snapshot["snowFreePoints"] = bias_result.snow_free_points
@@ -825,6 +875,14 @@ class ForecastService:
                 solar_response["biasCorrection"]["snowCover"] = snow_cover.payload
                 if not snow_ahead(snow_cover.cover_by_slot, request_now):
                     solar_response.pop("snowFreePoints", None)
+            await self._async_seed_today_correction_layers(request_now)
+            solar_response["biasCorrection"]["correctionLayers"] = (
+                correction_layers_payload(
+                    self._today_correction_layers.totals(
+                        canonical_solar_forecast, request_now
+                    )
+                )
+            )
         solar_response["staleness"] = _build_forecast_staleness(
             canonical_solar_forecast.get("generatedAt"),
             reference_time=request_now,
@@ -1135,14 +1193,13 @@ class ForecastService:
             return None
         return round(sum(values) / 1000.0, 4)
 
-    def get_solar_forecast_current_wh(self, *, corrected: bool) -> float | None:
-        """The current slot's forecast energy in Wh, or None.
+    def get_solar_forecast_current_wh(self, layer: CorrectionLayer) -> float | None:
+        """The current slot's forecast energy in Wh after ``layer``, or None.
 
-        Reads the canonical snapshot's own series -- ``rawPoints`` for the
-        pre-correction curve, ``correctedPoints`` for the adjusted one. When no
-        profile is being applied there is no corrected series, and the corrected
-        sensor reports the raw value rather than going unavailable: "no
-        correction yet" is honestly the same number, and a gap in the chart
+        Reads the canonical snapshot's own series for the layer -- see
+        :func:`layer_points`. A layer the snapshot does not carry (no profile
+        applied, no snow) reports the raw value rather than going unavailable:
+        "not corrected" is honestly the same number, and a gap in the chart
         would read as missing data instead.
 
         The snapshot's points are already the slot's Wh, so nothing is
@@ -1151,12 +1208,8 @@ class ForecastService:
         snapshot = self._cached_solar_forecast
         if not isinstance(snapshot, dict):
             return None
-        points = None
-        if corrected:
-            points = snapshot.get("correctedPoints")
+        points = layer_points(snapshot, layer)
         if not points:
-            points = snapshot.get("rawPoints") or snapshot.get("points")
-        if not isinstance(points, list) or not points:
             return None
 
         timezone = ZoneInfo(str(self._hass.config.time_zone))

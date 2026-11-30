@@ -42,17 +42,25 @@ def test_inspector_day_serializes_frontend_contract():
                     )
                 ],
                 factors=[models.SolarBiasFactorPoint(slot="08:00", factor=1.21)],
+                profiled=[models.SolarBiasInspectorPoint(slot="08:00", value_wh=508.0)],
+                snow_aware=[
+                    models.SolarBiasInspectorPoint(slot="08:00", value_wh=254.0)
+                ],
             ),
             totals=models.SolarBiasInspectorTotals(
                 raw_wh=420.0,
                 corrected_wh=510.0,
                 actual_wh=480.0,
+                profiled_wh=508.0,
+                snow_aware_wh=254.0,
+                final_wh=510.0,
             ),
             availability=models.SolarBiasInspectorAvailability(
                 has_profile=True,
             ),
             is_today=True,
             is_future=False,
+            layers_stored=False,
         )
     )
 
@@ -73,6 +81,8 @@ def test_inspector_day_serializes_frontend_contract():
         },
         "series": {
             "raw": [{"slot": "08:00", "valueWh": 420.0}],
+            "profiled": [{"slot": "08:00", "valueWh": 508.0}],
+            "snowAware": [{"slot": "08:00", "valueWh": 254.0}],
             "corrected": [{"slot": "08:00", "valueWh": 510.0}],
             "actual": [{"slot": "08:00", "valueWh": 480.0}],
             "invalidated": [],
@@ -96,6 +106,9 @@ def test_inspector_day_serializes_frontend_contract():
         "totals": {
             "rawWh": 420.0,
             "correctedWh": 510.0,
+            "profiledWh": 508.0,
+            "snowAwareWh": 254.0,
+            "finalWh": 510.0,
             "actualWh": 480.0,
             "houseForecastWh": None,
             "houseActualWh": None,
@@ -111,6 +124,7 @@ def test_inspector_day_serializes_frontend_contract():
         },
         "priceUnit": None,
         "todayGauge": None,
+        "layersStored": False,
         "batterySocBounds": [],
     }
 
@@ -358,9 +372,11 @@ def _recorded_points_of(points: list[dict]):
         by_date.setdefault(day, []).append(dict(point))
 
     async def _load(hass, target_date, timezone):
-        return sorted(
-            by_date.get(str(target_date), []), key=lambda item: item["timestamp"]
-        )
+        return {
+            "raw": sorted(
+                by_date.get(str(target_date), []), key=lambda item: item["timestamp"]
+            )
+        }
 
     return _load
 
@@ -375,7 +391,7 @@ def _make_service(canonical_provider=None, recorded=None):
         # The fit runs on the executor; run it inline so a test sees its result.
         async_add_executor_job=_executor_job,
     )
-    service_mod.load_archived_forecast_points = _recorded_points_of(recorded or [])
+    service_mod.load_archived_forecast_layers = _recorded_points_of(recorded or [])
     return service_mod.SolarInspector(
         hass,
         _DummyStore(),
@@ -389,8 +405,10 @@ def _make_service(canonical_provider=None, recorded=None):
 
 def _canonical_provider(raw_points, corrected_points=None):
     async def provider(*, reference_time):
+        # No snow and no live day ratio: the profile is the only correction.
         return {
             "rawPoints": raw_points,
+            "profilePoints": corrected_points or [],
             "correctedPoints": corrected_points or [],
         }
 
@@ -464,10 +482,10 @@ def test_inspector_day_applies_current_profile_and_totals():
         {"slot": "09:30", "valueWh": 50.0},
         {"slot": "09:45", "valueWh": 50.0},
     ]
-    # Every slot here has elapsed, so the whole curve comes from the archive and
-    # is corrected by applying the current profile -- exactly as the same day
-    # will be drawn tomorrow. The snapshot's own correctedPoints cover only the
-    # slots the clock has not reached, of which this day has none.
+    # Every slot here has elapsed, so the whole curve comes from the archive.
+    # No layer was recorded, so it is corrected by applying the current
+    # profile; the snapshot's own correctedPoints cover only the slots the
+    # clock has not reached, of which this day has none.
     assert payload["series"]["corrected"] == [
         {"slot": "08:00", "valueWh": 37.5},
         {"slot": "08:15", "valueWh": 25.0},
@@ -488,6 +506,9 @@ def test_inspector_day_applies_current_profile_and_totals():
     assert payload["totals"] == {
         "rawWh": 300.0,
         "correctedWh": 287.5,
+        "profiledWh": 287.5,
+        "snowAwareWh": 287.5,
+        "finalWh": 287.5,
         "actualWh": 90.0,
         "houseForecastWh": None,
         "houseActualWh": None,
@@ -500,6 +521,131 @@ def test_inspector_day_applies_current_profile_and_totals():
     }
     assert payload["range"]["minDate"] == "2026-04-13"
     assert payload["range"]["isToday"] is True
+    assert payload["layersStored"] is False
+
+
+def _profiled_service(provider):
+    service = _make_service(provider)
+    service._profile = models.SolarBiasProfile(
+        factors={"08:00": 2.0, "08:15": 2.0}, omitted_slots=[]
+    )
+    service._metadata = models.SolarBiasMetadata(
+        trained_at="2026-04-25T03:00:00+02:00",
+        training_config_fingerprint=compute_fingerprint(_make_cfg()),
+        usable_days=12,
+        dropped_days=[],
+        factor_min=2.0,
+        factor_max=2.0,
+        factor_median=2.0,
+        omitted_slot_count=0,
+        last_outcome="profile_trained",
+        error_reason=None,
+    )
+    return service
+
+
+def _inspect(service, archived_layers, day):
+    async def fake_layers(hass, target_date, timezone):
+        return archived_layers
+
+    async def fake_actuals(*args, **kwargs):
+        # Something measured, so an elapsed day reads raw states rather than
+        # being taken for one the recorder purged.
+        return {"08:00": 50.0}
+
+    old_now = service_mod.dt_util.now
+    try:
+        service_mod.load_archived_forecast_layers = fake_layers
+        _seed_solar_actuals(service, fake_actuals)
+        service_mod.dt_util.now = lambda: datetime.fromisoformat("2026-04-25T10:00:00+02:00")
+        return asyncio.run(service.async_get_inspector_day(day))
+    finally:
+        service_mod.dt_util.now = old_now
+
+
+def _slots(day, values):
+    return [
+        {"timestamp": f"{day}T{slot}:00+02:00", "value": value}
+        for slot, value in values.items()
+    ]
+
+
+def test_inspector_past_day_draws_the_recorded_layers():
+    # What was planned then, not today's profile: the recorded final forecast is
+    # the corrected band, and each layer reads its own sensor's history.
+    day = "2026-04-24"
+    service = _profiled_service(_canonical_provider([]))
+    payload = _inspect(
+        service,
+        {
+            "raw": _slots(day, {"08:00": 100.0, "08:15": 100.0}),
+            "profiled": _slots(day, {"08:00": 150.0, "08:15": 150.0}),
+            "snow_aware": _slots(day, {"08:00": 75.0, "08:15": 150.0}),
+            "final": _slots(day, {"08:00": 60.0, "08:15": 120.0}),
+        },
+        day,
+    )
+
+    def values(key):
+        return [p["valueWh"] for p in payload["series"][key]]
+
+    assert values("raw") == [100.0, 100.0]
+    assert values("profiled") == [150.0, 150.0]
+    assert values("snowAware") == [75.0, 150.0]
+    assert values("corrected") == [60.0, 120.0]
+    assert payload["layersStored"] is True
+    totals = payload["totals"]
+    assert (totals["rawWh"], totals["profiledWh"], totals["snowAwareWh"], totals["finalWh"]) == (
+        200.0,
+        300.0,
+        225.0,
+        180.0,
+    )
+    assert totals["correctedWh"] == 180.0
+    # The impact strip still explains the profile in force now (x2).
+    assert [entry["factor"] for entry in payload["series"]["impact"]] == [2.0, 2.0]
+
+
+def test_inspector_past_day_recomputes_a_slot_without_recorded_layers():
+    # Only the 08:00 slot was recorded (the layers predate the release for the
+    # rest): the gap falls back to raw x the profile in force now, and the day
+    # says it is not wholly stored.
+    day = "2026-04-24"
+    service = _profiled_service(_canonical_provider([]))
+    payload = _inspect(
+        service,
+        {
+            "raw": _slots(day, {"08:00": 100.0, "08:15": 100.0}),
+            "profiled": _slots(day, {"08:00": 150.0}),
+            "snow_aware": _slots(day, {"08:00": 150.0}),
+            "final": _slots(day, {"08:00": 140.0}),
+        },
+        day,
+    )
+
+    assert [p["valueWh"] for p in payload["series"]["profiled"]] == [150.0, 200.0]
+    assert [p["valueWh"] for p in payload["series"]["corrected"]] == [140.0, 200.0]
+    assert payload["layersStored"] is False
+
+
+def test_inspector_today_takes_the_layers_ahead_from_the_snapshot():
+    async def provider(*, reference_time):
+        return {
+            "rawPoints": _slots("2026-04-25", {"12:00": 100.0}),
+            "profilePoints": _slots("2026-04-25", {"12:00": 200.0}),
+            "snowAwarePoints": _slots("2026-04-25", {"12:00": 50.0}),
+            "correctedPoints": _slots("2026-04-25", {"12:00": 40.0}),
+        }
+
+    service = _profiled_service(provider)
+    payload = _inspect(service, {}, "2026-04-25")
+
+    assert payload["series"]["profiled"] == [{"slot": "12:00", "valueWh": 200.0}]
+    assert payload["series"]["snowAware"] == [{"slot": "12:00", "valueWh": 50.0}]
+    assert payload["series"]["corrected"] == [{"slot": "12:00", "valueWh": 40.0}]
+    assert payload["totals"]["finalWh"] == 40.0
+    # No elapsed slot, so nothing is recomputed.
+    assert payload["layersStored"] is True
 
 
 def test_inspector_day_today_preserves_15min_granularity():
@@ -663,15 +809,15 @@ def test_inspector_day_uses_trained_usable_days_for_previous_range():
     async def fake_actuals(*args, **kwargs):
         return {}
 
-    old_forecast = service_mod.load_archived_forecast_points
+    old_forecast = service_mod.load_archived_forecast_layers
     old_now = service_mod.dt_util.now
     try:
-        service_mod.load_archived_forecast_points = fake_forecast_points
+        service_mod.load_archived_forecast_layers = fake_forecast_points
         _seed_solar_actuals(service, fake_actuals)
         service_mod.dt_util.now = lambda: datetime.fromisoformat("2026-04-25T10:00:00+02:00")
         payload = asyncio.run(service.async_get_inspector_day("2026-04-25"))
     finally:
-        service_mod.load_archived_forecast_points = old_forecast
+        service_mod.load_archived_forecast_layers = old_forecast
         service_mod.dt_util.now = old_now
 
     assert payload["range"]["minDate"] == "2026-04-10"
@@ -911,23 +1057,25 @@ def test_inspector_day_routes_invalidated_actual_points_out_of_actual_series():
     )
 
     async def fake_forecast_points(*args, **kwargs):
-        return [
-            {"timestamp": "2026-04-24T08:00:00+02:00", "value": 100.0},
-            {"timestamp": "2026-04-24T09:00:00+02:00", "value": 200.0},
-        ]
+        return {
+            "raw": [
+                {"timestamp": "2026-04-24T08:00:00+02:00", "value": 100.0},
+                {"timestamp": "2026-04-24T09:00:00+02:00", "value": 200.0},
+            ]
+        }
 
     async def fake_actuals(*args, **kwargs):
         return {"08:00": 40.0, "08:15": 50.0, "09:00": 60.0}
 
-    old_forecast = service_mod.load_archived_forecast_points
+    old_forecast = service_mod.load_archived_forecast_layers
     old_now = service_mod.dt_util.now
     try:
-        service_mod.load_archived_forecast_points = fake_forecast_points
+        service_mod.load_archived_forecast_layers = fake_forecast_points
         _seed_solar_actuals(service, fake_actuals)
         service_mod.dt_util.now = lambda: datetime.fromisoformat("2026-04-25T10:00:00+02:00")
         payload = asyncio.run(service.async_get_inspector_day("2026-04-24"))
     finally:
-        service_mod.load_archived_forecast_points = old_forecast
+        service_mod.load_archived_forecast_layers = old_forecast
         service_mod.dt_util.now = old_now
 
     assert payload["series"]["actual"] == [
@@ -1056,23 +1204,25 @@ def test_inspector_day_keeps_before_first_forecast_slot_actual_in_actual_series(
     )
 
     async def fake_forecast_points(*args, **kwargs):
-        return [
-            {"timestamp": "2026-04-24T08:00:00+02:00", "value": 100.0},
-            {"timestamp": "2026-04-24T09:00:00+02:00", "value": 200.0},
-        ]
+        return {
+            "raw": [
+                {"timestamp": "2026-04-24T08:00:00+02:00", "value": 100.0},
+                {"timestamp": "2026-04-24T09:00:00+02:00", "value": 200.0},
+            ]
+        }
 
     async def fake_actuals(*args, **kwargs):
         return {"07:45": 30.0, "08:00": 40.0}
 
-    old_forecast = service_mod.load_archived_forecast_points
+    old_forecast = service_mod.load_archived_forecast_layers
     old_now = service_mod.dt_util.now
     try:
-        service_mod.load_archived_forecast_points = fake_forecast_points
+        service_mod.load_archived_forecast_layers = fake_forecast_points
         _seed_solar_actuals(service, fake_actuals)
         service_mod.dt_util.now = lambda: datetime.fromisoformat("2026-04-25T10:00:00+02:00")
         payload = asyncio.run(service.async_get_inspector_day("2026-04-24"))
     finally:
-        service_mod.load_archived_forecast_points = old_forecast
+        service_mod.load_archived_forecast_layers = old_forecast
         service_mod.dt_util.now = old_now
 
     assert payload["series"]["actual"] == [
@@ -1105,23 +1255,25 @@ def test_inspector_day_without_date_invalidations_keeps_invalidated_series_empty
     )
 
     async def fake_forecast_points(*args, **kwargs):
-        return [
-            {"timestamp": "2026-04-25T08:00:00+02:00", "value": 100.0},
-            {"timestamp": "2026-04-25T09:00:00+02:00", "value": 200.0},
-        ]
+        return {
+            "raw": [
+                {"timestamp": "2026-04-25T08:00:00+02:00", "value": 100.0},
+                {"timestamp": "2026-04-25T09:00:00+02:00", "value": 200.0},
+            ]
+        }
 
     async def fake_actuals(*args, **kwargs):
         return {"08:00": 40.0, "08:15": 50.0, "09:00": 60.0}
 
-    old_forecast = service_mod.load_archived_forecast_points
+    old_forecast = service_mod.load_archived_forecast_layers
     old_now = service_mod.dt_util.now
     try:
-        service_mod.load_archived_forecast_points = fake_forecast_points
+        service_mod.load_archived_forecast_layers = fake_forecast_points
         _seed_solar_actuals(service, fake_actuals)
         service_mod.dt_util.now = lambda: datetime.fromisoformat("2026-04-25T10:00:00+02:00")
         payload = asyncio.run(service.async_get_inspector_day("2026-04-25"))
     finally:
-        service_mod.load_archived_forecast_points = old_forecast
+        service_mod.load_archived_forecast_layers = old_forecast
         service_mod.dt_util.now = old_now
 
     assert payload["series"]["actual"] == [
@@ -1158,25 +1310,27 @@ def test_inspector_day_does_not_show_invalidated_series_for_today_or_future():
 
     async def fake_forecast_points(*args, **kwargs):
         target_date = args[1]
-        return [
-            {"timestamp": f"{target_date.isoformat()}T08:00:00+02:00", "value": 100.0},
-            {"timestamp": f"{target_date.isoformat()}T09:00:00+02:00", "value": 200.0},
-        ]
+        return {
+            "raw": [
+                {"timestamp": f"{target_date.isoformat()}T08:00:00+02:00", "value": 100.0},
+                {"timestamp": f"{target_date.isoformat()}T09:00:00+02:00", "value": 200.0},
+            ]
+        }
 
     async def fake_actuals(*args, **kwargs):
         return {"08:00": 40.0, "08:15": 50.0, "09:00": 60.0}
 
-    old_forecast = service_mod.load_archived_forecast_points
+    old_forecast = service_mod.load_archived_forecast_layers
     old_now = service_mod.dt_util.now
     try:
-        service_mod.load_archived_forecast_points = fake_forecast_points
+        service_mod.load_archived_forecast_layers = fake_forecast_points
         _seed_solar_actuals(service, fake_actuals)
         service_mod.dt_util.now = lambda: datetime.fromisoformat("2026-04-25T10:00:00+02:00")
 
         today_payload = asyncio.run(service.async_get_inspector_day("2026-04-25"))
         future_payload = asyncio.run(service.async_get_inspector_day("2026-04-26"))
     finally:
-        service_mod.load_archived_forecast_points = old_forecast
+        service_mod.load_archived_forecast_layers = old_forecast
         service_mod.dt_util.now = old_now
 
     assert today_payload["series"]["invalidated"] == []

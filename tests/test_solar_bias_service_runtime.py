@@ -227,6 +227,48 @@ def test_no_snow_cover_is_the_forecast_as_before():
     ).adjusted_points
 
 
+def _values(points):
+    return [p["value"] for p in points]
+
+
+def test_the_result_keeps_every_correction_layer():
+    # #805: raw x the slot profile, then x (1 - snow cover) from the current
+    # slot on, then the live day ratio on the rest of today.
+    service = _make_applied_service(_make_cfg())
+    service._profile = models.SolarBiasProfile(
+        factors={"10:00": 2.0, "10:15": 2.0}, omitted_slots=[]
+    )
+    snow_ahead_only = {slot: cover for slot, cover in _SNOW.items() if slot >= NOW}
+
+    result = service.build_adjustment_result(
+        _LIVE_RAW, NOW, _LIVE_ACTUAL, snow_ahead_only
+    )
+
+    assert _values(result.profile_points) == [10.0, 10.0, 20.0, 20.0]
+    assert _values(result.snow_aware_points) == [10.0, 10.0, 10.0, 10.0]
+    # The morning ran at half its forecast, so the live ratio halves the rest.
+    assert _values(result.adjusted_points) == [10.0, 10.0, 5.0, 5.0]
+
+
+def test_without_a_profile_the_profiled_layer_is_raw():
+    service = service_mod.SolarBiasCorrectionService(_make_hass(), _DummyStore(), _make_cfg())
+
+    result = service.build_adjustment_result(_LIVE_RAW, NOW, _LIVE_ACTUAL, _SNOW)
+
+    assert result.profile_points == _LIVE_RAW
+    assert result.profile_points is not _LIVE_RAW
+    assert _values(result.snow_aware_points) == [10.0, 10.0, 5.0, 5.0]
+
+
+def test_without_snow_the_snow_aware_layer_is_the_profiled_one():
+    service = _make_applied_service(_make_cfg())
+
+    result = service.build_adjustment_result(_LIVE_RAW, NOW, _LIVE_ACTUAL)
+
+    assert result.snow_aware_points == result.profile_points
+    assert _values(result.adjusted_points) == [10.0, 10.0, 5.0, 5.0]
+
+
 def test_disabled_live_day_ratio_leaves_the_profile_only_forecast():
     enabled = _make_applied_service(_make_cfg())
     disabled = _make_applied_service(_make_cfg(live_day_ratio_enabled=False))

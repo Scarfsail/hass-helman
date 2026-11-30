@@ -27,7 +27,7 @@
 
 ## What it is good for
 
-- **Checking the solar correction.** Compare the raw forecast, the corrected forecast and the actual production. A correction that works brings the dashed line onto the measured area.
+- **Checking the solar correction.** Compare the raw forecast, the corrected forecast and the actual production. A correction that works brings the dashed line onto the measured area. On a past day the corrected forecast is the one Helman planned on then, as its [forecast sensors](../reference/entities.md#forecasts) recorded it each slot. Slots from before these were recorded use the raw forecast with today's slot profile for the profiled and snow-aware steps; the corrected forecast is still the recorded one wherever it was.
 - **Checking the plan.** Look at tomorrow: does the battery reach full? Does it fall to the reserve before the cheap night tariff? Are the appliances where you expect them?
 - **Understanding a bill.** Pick a past day and read the money row and totals.
 

@@ -216,23 +216,56 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(days, {})
 
 
-class SingleDayTests(unittest.TestCase):
-    def test_the_day_helper_returns_that_day_alone(self):
+class SingleDayLayersTests(unittest.TestCase):
+    def test_every_layer_comes_back_from_one_read(self):
         fake_result = {
             mod.SOLAR_FORECAST_CURRENT_ENTITY: [
                 _state("2026-04-24T09:00:00.412+02:00", "250")
-            ]
+            ],
+            "sensor.helman_solar_forecast_current_profiled": [
+                _state("2026-04-24T09:00:00.412+02:00", "300")
+            ],
+            "sensor.helman_solar_forecast_current_corrected": [
+                _state("2026-04-24T09:00:00.412+02:00", "330")
+            ],
         }
-        with patch.object(mod, "read_states", AsyncMock(return_value=fake_result)):
-            slots = asyncio.run(mod.load_forecast_slots_for_day(HASS, date(2026, 4, 24)))
+        read = AsyncMock(return_value=fake_result)
+        with patch.object(mod, "read_states", read):
+            layers = asyncio.run(
+                mod.load_forecast_layer_slots_for_day(HASS, date(2026, 4, 24))
+            )
 
-        self.assertEqual(slots["09:00"], 250.0)
+        read.assert_awaited_once()
+        self.assertEqual(
+            read.await_args.args[1], list(mod.SOLAR_FORECAST_LAYER_ENTITIES.values())
+        )
+        self.assertEqual(layers["raw"]["09:00"], 250.0)
+        self.assertEqual(layers["profiled"]["09:00"], 300.0)
+        self.assertEqual(layers["final"]["09:00"], 330.0)
+        # A layer with no history that day is an empty map, not an error.
+        self.assertEqual(layers["snow_aware"], {})
+
+    def test_strict_reaches_the_recorder_read_and_its_failure_propagates(self):
+        read = AsyncMock(side_effect=RuntimeError("recorder down"))
+        with patch.object(mod, "read_states", read):
+            with self.assertRaises(RuntimeError):
+                asyncio.run(
+                    mod.load_forecast_layer_slots_for_day(
+                        HASS, date(2026, 4, 24), strict=True
+                    )
+                )
+
+        self.assertTrue(read.await_args.kwargs["strict"])
 
     def test_a_day_with_nothing_recorded_is_empty(self):
         with patch.object(mod, "read_states", AsyncMock(return_value={})):
-            slots = asyncio.run(mod.load_forecast_slots_for_day(HASS, date(2026, 4, 24)))
+            layers = asyncio.run(
+                mod.load_forecast_layer_slots_for_day(HASS, date(2026, 4, 24))
+            )
 
-        self.assertEqual(slots, {})
+        self.assertEqual(
+            layers, {layer: {} for layer in mod.SOLAR_FORECAST_LAYER_ENTITIES}
+        )
 
 
 class HourlyStatisticsConversionTests(unittest.TestCase):

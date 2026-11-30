@@ -31,9 +31,10 @@ read are both built on. Every id the day needs goes into one call.
 A statistics-only day draws its solar forecast too. ``solar_forecast_backfill``
 has been compiling ``sensor.helman_solar_forecast_current``'s hourly statistics
 since before anything read them, so ``SOLAR_FORECAST_CURRENT_ENTITY`` rides in on
-the one hourly read alongside every measured series and comes back as
-``solar_forecast_by_slot`` -- at hour grain, each hour's four slots carrying that
-hour's mean. The hour-to-slot conversion is not duplicated here: it is
+the one hourly read alongside every measured series, with the other correction
+layers' entities (whose statistics the recorder compiles itself), and comes back
+in ``solar_forecast_layers_by_slot`` -- at hour grain, each hour's four slots
+carrying that hour's mean. The hour-to-slot conversion is not duplicated here: it is
 :func:`~.forecast_slot_history.forecast_slots_from_hourly_statistics`, the same
 one the training window's states/statistics splice reads through. The four equal
 quarters are a weight, not a claim about within-hour production.
@@ -91,11 +92,14 @@ class StatisticsDay:
     #: Solar actuals as ``{"HH:MM": wh}``, the shape ``load_actuals_for_day``
     #: returns.
     solar_actuals_by_slot: dict[str, float] = field(default_factory=dict)
-    #: The recorded solar forecast as ``{"HH:MM": wh}``, the shape the raw-states
-    #: reader hands back -- but folded from the hourly statistics tail, so each
-    #: hour's four slots carry that hour's mean. Empty when the back-fill wrote
-    #: nothing for the day, which leaves it an actuals-only day exactly as before.
-    solar_forecast_by_slot: dict[str, float] = field(default_factory=dict)
+    #: The recorded solar forecast per correction layer as
+    #: ``{layer: {"HH:MM": wh}}``, the shape the raw-states reader hands back --
+    #: but folded from the hourly statistics tail, so each hour's four slots
+    #: carry that hour's mean. A layer with nothing recorded for the day maps to
+    #: an empty slot map; an empty raw one leaves it an actuals-only day.
+    solar_forecast_layers_by_slot: dict[str, dict[str, float]] = field(
+        default_factory=dict
+    )
     #: ``[{"slot": "HH:MM", "pct": float}]``, the hour's mean state of charge.
     battery_soc_points: list[dict] = field(default_factory=list)
     #: ``[{"timestamp": iso_local, "wh": float}]`` for the house forecast.
@@ -145,7 +149,7 @@ async def load_statistics_day(
     """
     from ..recorder_statistics_span import SpanStatistics, query_hourly_statistics
     from .forecast_slot_history import (
-        SOLAR_FORECAST_CURRENT_ENTITY,
+        SOLAR_FORECAST_LAYER_ENTITIES,
         forecast_slots_from_hourly_statistics,
     )
 
@@ -156,7 +160,7 @@ async def load_statistics_day(
             hass,
             [
                 solar_entity_id,
-                SOLAR_FORECAST_CURRENT_ENTITY,
+                *SOLAR_FORECAST_LAYER_ENTITIES.values(),
                 *meter_entity_ids,
                 battery_soc_entity_id,
                 house_forecast_entity_id,
@@ -180,9 +184,12 @@ async def load_statistics_day(
         solar_actuals_by_slot=_energy_wh_by_slot(
             span.energy_for(solar_entity_id), target_date
         ),
-        solar_forecast_by_slot=forecast_slots_from_hourly_statistics(
-            span.rows_for(SOLAR_FORECAST_CURRENT_ENTITY), local_tz=local_tz
-        ).get(target_date.isoformat(), {}),
+        solar_forecast_layers_by_slot={
+            layer: forecast_slots_from_hourly_statistics(
+                span.rows_for(entity_id), local_tz=local_tz
+            ).get(target_date.isoformat(), {})
+            for layer, entity_id in SOLAR_FORECAST_LAYER_ENTITIES.items()
+        },
         battery_soc_points=[
             {"slot": slot, "pct": value}
             for slot, value in _mean_by_slot(

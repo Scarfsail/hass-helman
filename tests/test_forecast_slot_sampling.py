@@ -113,6 +113,23 @@ class ResolveForecastSlotValuesTests(unittest.TestCase):
         # The restore starts a fresh hold in its own slot.
         self.assertEqual(by_label["10:30"], 40.0)
 
+    def test_from_hold_until_a_slot_needs_a_row_of_its_own(self):
+        timeline = [
+            (_at("10:00", after_seconds=0.3), 40.0),
+            (_at("10:30", after_seconds=0.2), 60.0),
+        ]
+        by_label = self._by_label(
+            resolve_forecast_slot_values(
+                timeline, SLOT_STARTS, slot_minutes=15, hold_until=_at("10:15")
+            )
+        )
+        # Before it the hold applies as ever.
+        self.assertEqual(by_label["10:00"], 40.0)
+        # From it on a slot without its own row is absent, not the slot before.
+        self.assertNotIn("10:15", by_label)
+        self.assertEqual(by_label["10:30"], 60.0)
+        self.assertNotIn("10:45", by_label)
+
     def test_empty_timeline_yields_nothing(self):
         self.assertEqual(
             resolve_forecast_slot_values([], SLOT_STARTS, slot_minutes=15), {}

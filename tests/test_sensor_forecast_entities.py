@@ -74,12 +74,12 @@ class ForecastSensorEntityTests(unittest.IsolatedAsyncioTestCase):
             added_entities.extend,
         )
 
-        # The nine day-total forecast sensors, then the ten that read the
-        # current slot or rate: the house consumption forecast, the two
-        # current-slot solar forecasts, the five current-slot battery
+        # The nine day-total forecast sensors, then the twelve that read the
+        # current slot or rate: the house consumption forecast, the four
+        # current-slot solar forecast layers, the five current-slot battery
         # forecasts, and the two price sensors.
         self.assertEqual(
-            [entity.entity_id for entity in added_entities[-19:]],
+            [entity.entity_id for entity in added_entities[-21:]],
             [
                 "sensor.helman_solar_forecast_today",
                 "sensor.helman_solar_forecast_tomorrow",
@@ -87,6 +87,8 @@ class ForecastSensorEntityTests(unittest.IsolatedAsyncioTestCase):
                 "sensor.helman_solar_forecast_today_remaining",
                 "sensor.helman_house_consumption_forecast_current",
                 "sensor.helman_solar_forecast_current",
+                "sensor.helman_solar_forecast_current_profiled",
+                "sensor.helman_solar_forecast_current_snow_aware",
                 "sensor.helman_solar_forecast_current_corrected",
                 "sensor.helman_battery_soc_forecast_current",
                 "sensor.helman_battery_net_forecast_current",
@@ -253,6 +255,18 @@ class ForecastSensorEntityTests(unittest.IsolatedAsyncioTestCase):
                     SimpleNamespace(), _FakeEntry()
                 ),
                 "solar_forecast_current",
+            ),
+            (
+                sensor_module.HelmanSolarForecastCurrentProfiledSensor(
+                    SimpleNamespace(), _FakeEntry()
+                ),
+                "solar_forecast_current_profiled",
+            ),
+            (
+                sensor_module.HelmanSolarForecastCurrentSnowAwareSensor(
+                    SimpleNamespace(), _FakeEntry()
+                ),
+                "solar_forecast_current_snow_aware",
             ),
             (
                 sensor_module.HelmanSolarForecastCurrentCorrectedSensor(
@@ -775,6 +789,12 @@ class ForecastSensorEntityTests(unittest.IsolatedAsyncioTestCase):
                 {"timestamp": "2026-03-20T21:15:00+01:00", "value": 250.0},
                 {"timestamp": "2026-03-20T21:30:00+01:00", "value": 999.0},
             ],
+            "profilePoints": [
+                {"timestamp": "2026-03-20T21:15:00+01:00", "value": 275.0},
+            ],
+            "snowAwarePoints": [
+                {"timestamp": "2026-03-20T21:15:00+01:00", "value": 200.0},
+            ],
             "correctedPoints": [
                 {"timestamp": "2026-03-20T21:15:00+01:00", "value": 300.0},
             ],
@@ -784,21 +804,25 @@ class ForecastSensorEntityTests(unittest.IsolatedAsyncioTestCase):
             coordinator_module.dt_util.now = lambda: REFERENCE_TIME
             # The snapshot's points are already the slot's Wh, so the entity
             # publishes the figure the inspector draws rather than an encoding
-            # of it.
+            # of it. Each layer reads its own series.
+            self.assertEqual(coordinator.get_solar_forecast_current_wh("raw"), 250.0)
             self.assertEqual(
-                coordinator.get_solar_forecast_current_wh(corrected=False), 250.0
+                coordinator.get_solar_forecast_current_wh("profiled"), 275.0
             )
             self.assertEqual(
-                coordinator.get_solar_forecast_current_wh(corrected=True), 300.0
+                coordinator.get_solar_forecast_current_wh("snow_aware"), 200.0
             )
+            self.assertEqual(coordinator.get_solar_forecast_current_wh("final"), 300.0)
 
-            # No profile applied means no corrected series; the corrected sensor
+            # A layer the snapshot does not carry changed nothing; its sensor
             # reports the raw number rather than going unavailable, because "not
-            # corrected yet" is honestly the same value.
-            coordinator.forecast._cached_solar_forecast.pop("correctedPoints")
-            self.assertEqual(
-                coordinator.get_solar_forecast_current_wh(corrected=True), 250.0
-            )
+            # corrected" is honestly the same value.
+            for key in ("profilePoints", "snowAwarePoints", "correctedPoints"):
+                coordinator.forecast._cached_solar_forecast.pop(key)
+            for layer in ("profiled", "snow_aware", "final"):
+                self.assertEqual(
+                    coordinator.get_solar_forecast_current_wh(layer), 250.0
+                )
 
             # A snapshot that does not cover the current slot reports nothing
             # rather than the nearest slot it does have.
@@ -808,11 +832,11 @@ class ForecastSensorEntityTests(unittest.IsolatedAsyncioTestCase):
                 ]
             }
             self.assertIsNone(
-                coordinator.get_solar_forecast_current_wh(corrected=False)
+                coordinator.get_solar_forecast_current_wh("raw")
             )
             coordinator.forecast._cached_solar_forecast = None
             self.assertIsNone(
-                coordinator.get_solar_forecast_current_wh(corrected=False)
+                coordinator.get_solar_forecast_current_wh("raw")
             )
         finally:
             coordinator_module.dt_util.now = now

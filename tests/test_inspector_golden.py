@@ -80,12 +80,12 @@ class InspectorGoldenTests(unittest.IsolatedAsyncioTestCase):
             states=SimpleNamespace(get=lambda entity_id: None),
         )
 
-        old_load_archived = getattr(service_mod, "load_archived_forecast_points", None)
+        old_load_archived = getattr(service_mod, "load_archived_forecast_layers", None)
 
         async def _fake_archived(h, d, tz):
-            return raw_15min
+            return {"raw": raw_15min}
 
-        service_mod.load_archived_forecast_points = _fake_archived
+        service_mod.load_archived_forecast_layers = _fake_archived
 
         try:
             service = service_mod.SolarInspector(
@@ -155,7 +155,7 @@ class InspectorGoldenTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(conn.results[0][1], expected)
         finally:
             if old_load_archived is not None:
-                service_mod.load_archived_forecast_points = old_load_archived
+                service_mod.load_archived_forecast_layers = old_load_archived
 
     async def test_ws_inspector_day_aggregates_golden(self) -> None:
         span_test._set_rows(

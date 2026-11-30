@@ -75,6 +75,12 @@
       "solar_forecast_current": {
         "name": "Solární prognóza aktuální slot"
       },
+      "solar_forecast_current_profiled": {
+        "name": "Solární prognóza aktuální slot (profil slotů)"
+      },
+      "solar_forecast_current_snow_aware": {
+        "name": "Solární prognóza aktuální slot (se sněhem)"
+      },
       "solar_forecast_current_corrected": {
         "name": "Solární prognóza aktuální slot (korigovaná)"
       },

@@ -205,7 +205,8 @@ class SolarBiasCorrectionService:
         """The forecast consumers plan on: profile, then snow, then the live day ratio.
 
         Snow scales the current and later slots by ``1 − cover``, with or
-        without a profile, before the live day ratio (#796). While snow lies
+        without a profile, before the live day ratio (#796). The result keeps
+        the forecast after each step, so every layer can be recorded (#805). While snow lies
         ahead, ``snow_free_points`` is the same forecast without the snow cut. The live ratio
         and the gauge measure today against the snow-aware forecast, elapsed
         slots included at the cover they ran under, so a snow day is not cut
@@ -217,6 +218,7 @@ class SolarBiasCorrectionService:
         adjusted_points = (
             apply_snow_cover(corrected_points, snow, now) if snow else corrected_points
         )
+        snow_aware_points = adjusted_points
         snow_free_points = corrected_points
         gauge = None
         if effective_variant == "adjusted" and self._profile is not None:
@@ -262,6 +264,8 @@ class SolarBiasCorrectionService:
             today_gauge=gauge,
             snow_cover_applied=bool(snow),
             snow_free_points=snow_free_points if snow_ahead(snow, now) else None,
+            profile_points=corrected_points,
+            snow_aware_points=snow_aware_points,
         )
 
     def get_status_payload(self) -> dict[str, Any]:

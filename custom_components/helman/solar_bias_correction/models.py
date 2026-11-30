@@ -229,6 +229,11 @@ class SolarBiasAdjustmentResult:
     #: kept), while snow covers the current slot or a later one; else
     #: ``None`` (#798).
     snow_free_points: list[dict[str, Any]] | None = None
+    #: The forecast after each correction layer (#805): raw × the slot profile
+    #: (a copy of raw without one), then that after the snow cover (the same
+    #: list without snow). ``adjusted_points`` adds the live day ratio on top.
+    profile_points: list[dict[str, Any]] = field(default_factory=list)
+    snow_aware_points: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass
@@ -418,6 +423,11 @@ class SolarBiasInspectorSeries:
     actual: list[SolarBiasInspectorPoint]
     factors: list[SolarBiasFactorPoint]
     invalidated: list[SolarBiasInspectorPoint] = field(default_factory=list)
+    #: The forecast after the slot profile, and after snow too (#805); with
+    #: ``raw`` and ``corrected`` (the final forecast) the four correction
+    #: layers. Elapsed slots carry what was recorded then.
+    profiled: list[SolarBiasInspectorPoint] = field(default_factory=list)
+    snow_aware: list[SolarBiasInspectorPoint] = field(default_factory=list)
     impact: list[SolarBiasImpactPoint] = field(default_factory=list)
     house_forecast: list[SolarBiasInspectorPoint] = field(default_factory=list)
     house_actual: list[SolarBiasInspectorPoint] = field(default_factory=list)
@@ -452,6 +462,11 @@ class SolarBiasInspectorTotals:
     raw_wh: float | None
     corrected_wh: float | None
     actual_wh: float | None
+    #: The day's sum after each correction layer (#805); ``final_wh`` is the
+    #: corrected forecast's.
+    profiled_wh: float | None = None
+    snow_aware_wh: float | None = None
+    final_wh: float | None = None
     house_forecast_wh: float | None = None
     house_actual_wh: float | None = None
     grid_forecast_wh: float | None = None
@@ -503,6 +518,10 @@ class SolarBiasInspectorDay:
     #: Today's solar day gauge as the canonical snapshot reports it; ``None``
     #: on any other date.
     today_gauge: dict[str, Any] | None = None
+    #: Every elapsed slot had all three correction layers recorded, so the
+    #: layer series and the corrected band are what was planned then rather
+    #: than a recomputation with today's profile (#805).
+    layers_stored: bool = True
 
 
 def navigation_range_payload(min_date: str, max_date: str) -> dict[str, str]:
@@ -534,6 +553,12 @@ def inspector_day_to_payload(day: SolarBiasInspectorDay) -> dict[str, Any]:
         },
         "series": {
             "raw": [_inspector_point_payload(point) for point in day.series.raw],
+            "profiled": [
+                _inspector_point_payload(point) for point in day.series.profiled
+            ],
+            "snowAware": [
+                _inspector_point_payload(point) for point in day.series.snow_aware
+            ],
             "corrected": [
                 _inspector_point_payload(point) for point in day.series.corrected
             ],
@@ -584,6 +609,9 @@ def inspector_day_to_payload(day: SolarBiasInspectorDay) -> dict[str, Any]:
         "totals": {
             "rawWh": day.totals.raw_wh,
             "correctedWh": day.totals.corrected_wh,
+            "profiledWh": day.totals.profiled_wh,
+            "snowAwareWh": day.totals.snow_aware_wh,
+            "finalWh": day.totals.final_wh,
             "actualWh": day.totals.actual_wh,
             "houseForecastWh": day.totals.house_forecast_wh,
             "houseActualWh": day.totals.house_actual_wh,
@@ -599,6 +627,7 @@ def inspector_day_to_payload(day: SolarBiasInspectorDay) -> dict[str, Any]:
         },
         "priceUnit": day.price_unit,
         "todayGauge": day.today_gauge,
+        "layersStored": day.layers_stored,
         "batterySocBounds": [
             {"slot": p.slot, "minPct": p.min_pct, "maxPct": p.max_pct}
             for p in day.battery_soc_bounds

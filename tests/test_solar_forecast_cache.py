@@ -988,6 +988,11 @@ class CoordinatorSolarForecastCacheTests(unittest.IsolatedAsyncioTestCase):
             {"coverPct": 0.0, "episodeStart": None},
         )
         self.assertNotIn("snowFreePoints", result["solar"])
+        # Today's correction layers ride along with the bias correction (#805).
+        self.assertEqual(
+            set(result["solar"]["biasCorrection"]["correctionLayers"]),
+            {"rawWh", "profiledWh", "snowAwareWh", "finalWh"},
+        )
 
     async def test_build_canonical_solar_forecast_keeps_raw_points_and_corrected_points_separate(self) -> None:
         coordinator_module = self._load_coordinator_module()
@@ -1010,6 +1015,8 @@ class CoordinatorSolarForecastCacheTests(unittest.IsolatedAsyncioTestCase):
             explainability=None,
             today_gauge=None,
             snow_free_points=None,
+            profile_points=raw_points,
+            snow_aware_points=adjusted_points,
         )
         coordinator._solar_bias_service = SimpleNamespace(
             build_adjustment_result=Mock(return_value=bias_result)
@@ -1032,6 +1039,8 @@ class CoordinatorSolarForecastCacheTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNot(snapshot["rawPoints"], snapshot["points"])
         self.assertIsNot(snapshot["rawPoints"][0], snapshot["points"][0])
         self.assertEqual(snapshot["correctedPoints"], adjusted_points)
+        self.assertEqual(snapshot["profilePoints"], raw_points)
+        self.assertEqual(snapshot["snowAwarePoints"], adjusted_points)
         self.assertEqual(snapshot["biasCorrection"]["status"], "applied")
         self.assertEqual(
             snapshot["biasCorrection"]["effectiveVariant"],

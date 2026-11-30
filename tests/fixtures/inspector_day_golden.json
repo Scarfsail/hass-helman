@@ -48,6 +48,74 @@
         "valueWh": 50.0
       }
     ],
+    "profiled": [
+      {
+        "slot": "08:00",
+        "valueWh": 37.5
+      },
+      {
+        "slot": "08:15",
+        "valueWh": 25.0
+      },
+      {
+        "slot": "08:30",
+        "valueWh": 25.0
+      },
+      {
+        "slot": "08:45",
+        "valueWh": 25.0
+      },
+      {
+        "slot": "09:00",
+        "valueWh": 25.0
+      },
+      {
+        "slot": "09:15",
+        "valueWh": 50.0
+      },
+      {
+        "slot": "09:30",
+        "valueWh": 50.0
+      },
+      {
+        "slot": "09:45",
+        "valueWh": 50.0
+      }
+    ],
+    "snowAware": [
+      {
+        "slot": "08:00",
+        "valueWh": 37.5
+      },
+      {
+        "slot": "08:15",
+        "valueWh": 25.0
+      },
+      {
+        "slot": "08:30",
+        "valueWh": 25.0
+      },
+      {
+        "slot": "08:45",
+        "valueWh": 25.0
+      },
+      {
+        "slot": "09:00",
+        "valueWh": 25.0
+      },
+      {
+        "slot": "09:15",
+        "valueWh": 50.0
+      },
+      {
+        "slot": "09:30",
+        "valueWh": 50.0
+      },
+      {
+        "slot": "09:45",
+        "valueWh": 50.0
+      }
+    ],
     "corrected": [
       {
         "slot": "08:00",
@@ -175,6 +243,9 @@
   "totals": {
     "rawWh": 300.0,
     "correctedWh": 287.5,
+    "profiledWh": 287.5,
+    "snowAwareWh": 287.5,
+    "finalWh": 287.5,
     "actualWh": 90.0,
     "houseForecastWh": null,
     "houseActualWh": null,
@@ -190,5 +261,6 @@
   },
   "priceUnit": null,
   "todayGauge": null,
+  "layersStored": false,
   "batterySocBounds": []
 }

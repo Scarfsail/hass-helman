@@ -85,6 +85,8 @@ SENSOR_IDS = {
         "house_consumption_forecast_current",
     ),
     ("sensor.helman_solar_forecast_current", "solar_forecast_current"),
+    ("sensor.helman_solar_forecast_current_profiled", "solar_forecast_current_profiled"),
+    ("sensor.helman_solar_forecast_current_snow_aware", "solar_forecast_current_snow_aware"),
     ("sensor.helman_solar_forecast_current_corrected", "solar_forecast_current_corrected"),
     ("sensor.helman_battery_soc_forecast_current", "battery_soc_forecast_current"),
     ("sensor.helman_battery_net_forecast_current", "battery_net_forecast_current"),
