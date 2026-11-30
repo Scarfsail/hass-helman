@@ -928,7 +928,7 @@ test.describe("solar inspector house composition", () => {
                 const el = document.querySelector("helman-solar-inspector") as any;
                 const sections = el.shadowRoot.querySelectorAll(".metrics-section");
                 const cards = [...sections[sections.length - 1].querySelectorAll(".metric-card")];
-                const solar = cards.find((c) => /Solar production/.test(c.textContent ?? ""));
+                const solar = cards.find((c) => /Production/.test(c.textContent ?? ""));
                 return (solar?.querySelector(".metric-value")?.textContent ?? "").trim();
             });
 

@@ -422,8 +422,8 @@ class SolarBiasInspectorTotals:
     raw_wh: float | None
     corrected_wh: float | None
     actual_wh: float | None
-    #: The day's sum after each correction layer (#805); ``final_wh`` is the
-    #: corrected forecast's.
+    #: The day's sum after each correction layer (#805), raw included, over
+    #: the slots every layer was recorded for and the slots ahead.
     profiled_wh: float | None = None
     snow_aware_wh: float | None = None
     final_wh: float | None = None
@@ -479,6 +479,9 @@ class SolarBiasInspectorDay:
     #: layer series and the corrected band are what was planned then rather
     #: than a recomputation with today's profile (#805).
     layers_stored: bool = True
+    #: The elapsed slots ("HH:MM") some correction layer was not recorded for,
+    #: which the layer totals leave out.
+    unrecorded_layer_slots: list[str] = field(default_factory=list)
 
 
 def navigation_range_payload(min_date: str, max_date: str) -> dict[str, str]:
@@ -584,6 +587,7 @@ def inspector_day_to_payload(day: SolarBiasInspectorDay) -> dict[str, Any]:
         },
         "priceUnit": day.price_unit,
         "layersStored": day.layers_stored,
+        "unrecordedLayerSlots": day.unrecorded_layer_slots,
         "batterySocBounds": [
             {"slot": p.slot, "minPct": p.min_pct, "maxPct": p.max_pct}
             for p in day.battery_soc_bounds

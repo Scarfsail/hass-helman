@@ -31,12 +31,12 @@ hide_money_strip: false
 | `slot_minutes` | by width | Slot width at open: `15`, `30` or `60`. A phone opens at 60, a laptop at 30 |
 | `daylight_only_default` | `true` | Open cropped to the hours with sun. Today then starts an hour before now and follows the clock |
 | `daylight_threshold_w` | 100 | Solar power from which a slot counts as having sun |
-| `show_bias_ratio` | `false` | Open with the solar-correction diagnostics on: the forecast before each correction as dashed lines, the correction strip, per-slot factors. Clicking the Forecast corrections tile switches them at runtime |
-| `hide_corrections` | `false` | Hide the [Forecast corrections](../using/node-details.md#forecast-corrections) tile. It shows otherwise, whatever `chart_series` lists |
+| `show_bias_ratio` | `false` | Open with the solar-correction diagnostics on: the forecast before each correction as dashed lines, the correction strip, per-slot factors. Clicking the Forecast corrections switches them at runtime |
+| `hide_corrections` | `false` | Hide the [Forecast corrections](../using/node-details.md#forecast-corrections) under the inspector's solar rows. They show otherwise, whatever `chart_series` lists |
 | `dim_incomplete_slots` | `true` | Dim chart columns whose data is incomplete |
 | `hide_schedule_strip` | `false` | Hide the scheduled actions |
 | `hide_price_strip` | `false` | Hide the price rows |
-| `hide_money_strip` | `false` | Hide the money row and money tiles |
+| `hide_money_strip` | `false` | Hide the money row and the money rows of the totals |
 | `hide_aggregate_views` | `false` | Hide the month (**D**) and year (**M**) views |
 | `house_focus` | `false` | Judge the house consumption forecast: day pills and totals compare actual with predicted |
 | `chart_series` | all | Limit the chart to some series: `corrected`, `actual`, `houseForecast`, `houseActual`, `batterySocForecast`, `batterySocActual`, `gridForecast`, `gridActual`, `batteryForecast`…; a `raw` entry from an older config is ignored |

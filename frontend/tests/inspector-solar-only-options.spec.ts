@@ -66,7 +66,7 @@ async function mountCard(page: Page, config: Record<string, unknown>): Promise<v
     }).__releaseInspector());
     await page.waitForFunction(() => !!(window as unknown as {
         __inspectorRoot: () => ShadowRoot | null | undefined;
-    }).__inspectorRoot()?.querySelector(".metric-card"));
+    }).__inspectorRoot()?.querySelector(".metrics-section"));
 }
 
 /**
@@ -109,6 +109,7 @@ async function seedEverySeries(page: Page): Promise<void> {
         payload.totals.gridActualWh = -2880;
         payload.totals.batteryForecastWh = -1920;
         payload.totals.batteryActualWh = -2160;
+        payload.totals.moneyActual = { cost: 12.5, gain: 1.25, net: 11.25 };
         el._payload = payload;
         el.requestUpdate();
     });
@@ -208,7 +209,7 @@ test("a default card keeps every row and every series", async ({ page }) => {
     });
     const labels = await metricLabels(page);
     expect(labels).toContain("House");
-    expect(labels).toContain("Grid");
+    expect(labels).toContain("Energy");
     expect(labels).toContain("Battery");
     expect(labels).toContain("Import cost");
     expect(await seriesEnabled(page, "houseForecast")).toBe(true);
@@ -239,7 +240,7 @@ test("the solar-only config leaves no tile for a series it dropped", async ({ pa
     const labels = await metricLabels(page);
     // Gone, not dimmed: a tile that cannot be un-dimmed reads as toggled off.
     expect(labels).not.toContain("House");
-    expect(labels).not.toContain("Grid");
+    expect(labels).not.toContain("Energy");
     expect(labels).not.toContain("Battery");
     expect(labels).not.toContain("Battery SoC");
     // The money tiles go with the money rails.
@@ -249,7 +250,7 @@ test("the solar-only config leaves no tile for a series it dropped", async ({ pa
     expect(await dimmedTileLabels(page)).toEqual([]);
 
     // What the diagnostic is for is still there.
-    expect(labels).toContain("Solar production");
+    expect(labels).toContain("Production");
     // Marked incomplete as the solar forecast is, where the seeded day has gaps.
     expect(labels.some((label) => label.replace(/\*$/, "") === "Forecast corrections")).toBe(true);
 });
@@ -319,7 +320,7 @@ test("narrowing chart_series on a mounted card repaints the chart", async ({ pag
     expect(colors).not.toContain(BATT_COLOR);
     // The SoC row empties through the same model, so it goes with them.
     expect((await rowsPresent(page)).soc).toBe(false);
-    expect(await metricLabels(page)).not.toContain("Grid");
+    expect(await metricLabels(page)).not.toContain("Energy");
 });
 
 test("an empty chart_series reads as unset rather than as an empty chart", async ({ page }) => {
@@ -330,7 +331,7 @@ test("an empty chart_series reads as unset rather than as an empty chart", async
 
     expect(await seriesEnabled(page, "gridForecast")).toBe(true);
     expect(await chartColors(page)).toContain(SOLAR_COLOR);
-    expect(await metricLabels(page)).toContain("Grid");
+    expect(await metricLabels(page)).toContain("Energy");
 });
 
 /** Select a slot, so the detail panel above the daily totals is drawn. */
@@ -687,10 +688,10 @@ test("the house embed config draws the house series alone, day view only", async
 
     const labels = await metricLabels(page);
     expect(labels).toContain("House");
-    expect(labels).not.toContain("Solar production");
+    expect(labels).not.toContain("Production");
     // The embed judges the house forecast: no solar forecast corrections.
     expect(labels).not.toContain("Forecast corrections");
-    expect(labels).not.toContain("Grid");
+    expect(labels).not.toContain("Energy");
     expect(labels).not.toContain("Battery");
     expect(labels).not.toContain("Battery SoC");
 

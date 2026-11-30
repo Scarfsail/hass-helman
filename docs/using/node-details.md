@@ -40,9 +40,9 @@ Read the cells left to right, **Raw › Slots › Snow › Live**:
 - **▼ and a bar left of centre** mean the layer cut the forecast, **▲ and a bar right of centre** that it raised it. The bar's length is the size of the change, full at 50 %, and the cell's shade deepens with it.
 - **<1 %** is a change too small for a whole %, still with its energy beneath it, and **▲ –** a raise from a layer that was 0, which has no %.
 - **±0 · no effect** is a layer whose change rounds to nothing in the energy shown, for example Snow on a day without snow, or Live before the first measured slot of the day.
-- **– · not stored** marks a day from before Helman recorded every layer: only the raw forecast and the final one were kept then. On the day you upgrade, the slots still ahead of the clock show their layers.
+- **– · not stored** marks a day none of whose slots had every layer recorded, such as a day from before Helman recorded them: only the raw forecast and the final one were kept then. A day only partly recorded, such as the day you upgrade, shows the figures of the slots that were recorded and of those still ahead of the clock, marked with an asterisk; the other slots are left out.
 
-Each % is against the layer before it, not against raw, so the layers multiply: raw × (1 − 4 %) × (1 − 44 %) × (1 − 12 %) is the forecast Helman plans with, the one in the Solar production tile. For today, elapsed slots count as their layers were recorded, and the rest of today as forecast now.
+Each % is against the layer before it, not against raw, so the layers multiply: raw × (1 − 4 %) × (1 − 44 %) × (1 − 12 %) is the forecast Helman plans with, the forecast in the inspector's Production row. On a day only partly recorded the cells leave out the slots without recorded layers, which the Production row still counts, so the two differ there. For today, elapsed slots count as their layers were recorded, and the rest of today as forecast now.
 
 ## Snow on the panels
 

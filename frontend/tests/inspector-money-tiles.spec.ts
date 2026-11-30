@@ -105,13 +105,14 @@ async function mountInspector(
 
     await page.waitForFunction(() => {
         const el = document.querySelector("helman-solar-inspector") as any;
-        return !!el?.shadowRoot?.querySelector(".metric-card");
+        return !!el?.shadowRoot?.querySelector(".metrics-section");
     });
 }
 
 /**
- * The actual chip of a money tile, in the daily-totals panel or — when `slots`
- * is given — in the selection panel opened on those slots.
+ * The actual cell of a money row, in the daily-totals panel or — when `slots`
+ * is given — in the selection panel opened on those slots. Empty where the
+ * actual is not known: an empty cell, or no row at all.
  */
 async function moneyTile(
     page: Page,
@@ -138,8 +139,8 @@ async function moneyTile(
             const card = [...section.querySelectorAll(".metric-card")].find(
                 (node: Element) => (node.querySelector(".metric-label")?.textContent ?? "").trim() === wanted,
             );
-            // Actual is the first chip; forecast, where present, follows it.
-            return (card?.querySelector(".metric-chip")?.textContent ?? "").trim();
+            // The actual column follows the label; the forecast follows it.
+            return (card?.querySelector(".metric-label + *")?.textContent ?? "").trim();
         });
     }, { wanted: label, selected: slots });
 }
@@ -164,25 +165,25 @@ test.describe("solar inspector money tiles", () => {
         expect(await moneyTile(page, "Import cost", ["08:00"])).toBe("2.00 CZK");
     });
 
-    test("a selection over slots the day never priced reads an em dash", async ({ page }) => {
+    test("a selection over slots the day never priced reads nothing", async ({ page }) => {
         // Presence is asked of the selection, not the day: an unpriced hour must
         // not inherit the day's total, nor be claimed to have cost nothing.
         await mountInspector(page);
-        expect(await moneyTile(page, "Import cost", ["14:00"])).toBe("—");
+        expect(await moneyTile(page, "Import cost", ["14:00"])).toBe("");
     });
 
-    test("a day that priced nothing shows an em dash rather than 0.00", async ({ page }) => {
+    test("a day that priced nothing shows no figure rather than 0.00", async ({ page }) => {
         // A day past the recorder's reach has real kWh at an unknown rate;
         // "cost 0" would be a claim the data cannot support.
         await mountInspector(page, { moneyActual: [], totalsActual: null });
-        expect(await moneyTile(page, "Import cost")).toBe("—");
+        expect(await moneyTile(page, "Import cost")).toBe("");
     });
 
-    test("a day priced on one side only dashes that side, and the net", async ({ page }) => {
+    test("a day priced on one side only leaves that side out, and the net", async ({ page }) => {
         // The reachable case: an import rail filled from the configured
         // windows, an export rail from before the sell-price entity existed.
         // The import bill is real and stands; the exported kWh are real too and
-        // their rate is unknown, so the gain is an em dash rather than 0.00 —
+        // their rate is unknown, so the gain shows nothing rather than 0.00 —
         // and the net follows it, since a balance missing one direction is the
         // import bill under another name.
         await mountInspector(page, {
@@ -193,11 +194,11 @@ test.describe("solar inspector money tiles", () => {
             totalsActual: { cost: 5, gain: null, net: null },
         });
         expect(await moneyTile(page, "Import cost")).toBe("5.00 CZK");
-        expect(await moneyTile(page, "Export gain")).toBe("—");
-        expect(await moneyTile(page, "Net cost")).toBe("—");
+        expect(await moneyTile(page, "Export gain")).toBe("");
+        expect(await moneyTile(page, "Net cost")).toBe("");
     });
 
-    test("a selection over one unpriced direction dashes it too", async ({ page }) => {
+    test("a selection over one unpriced direction leaves it out too", async ({ page }) => {
         // The selection path asks the same question of its own sum, so the two
         // panels cannot disagree about what is known.
         await mountInspector(page, {
@@ -208,7 +209,7 @@ test.describe("solar inspector money tiles", () => {
             totalsActual: { cost: 5, gain: null, net: null },
         });
         expect(await moneyTile(page, "Import cost", ["08:00"])).toBe("2.00 CZK");
-        expect(await moneyTile(page, "Export gain", ["08:00"])).toBe("—");
-        expect(await moneyTile(page, "Net cost", ["08:00"])).toBe("—");
+        expect(await moneyTile(page, "Export gain", ["08:00"])).toBe("");
+        expect(await moneyTile(page, "Net cost", ["08:00"])).toBe("");
     });
 });

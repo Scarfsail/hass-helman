@@ -550,12 +550,17 @@ test("solar Forecast shows today's forecast corrections between the chart and th
 });
 
 test("solar Forecast keeps the corrections in one row in a narrow dialog", async ({ page }) => {
-    await page.setViewportSize({ width: 490, height: 900 });
-    const section = await openForecast(page, { correctionLayers: true });
-    const cells = section.locator("[data-corrections] helman-correction-layers");
-    const ys = await Promise.all(["raw", "slots", "snow", "live"].map(async (layer) => (await cells.locator(`[data-layer=${layer}]`).boundingBox())!.y));
-    for (const y of ys) expect(y).toBeCloseTo(ys[0], 0);
-    await expect(cells.locator(".chevron").first()).toBeVisible();
+    for (const width of [490, 360]) {
+        await page.setViewportSize({ width, height: 900 });
+        const section = await openForecast(page, { correctionLayers: true });
+        const cells = section.locator("[data-corrections] helman-correction-layers");
+        const ys = await Promise.all(["raw", "slots", "snow", "live"].map(async (layer) => (await cells.locator(`[data-layer=${layer}]`).boundingBox())!.y));
+        for (const y of ys) expect(y).toBeCloseTo(ys[0], 0);
+        // As in the inspector: no chevrons, and the figures fit uncut.
+        await expect(cells.locator(".chevron")).toHaveCount(0);
+        expect(await cells.locator(".figure, .sub").evaluateAll((nodes) =>
+            nodes.filter((node) => node.scrollWidth > node.clientWidth).length)).toBe(0);
+    }
 });
 
 test("solar Forecast without correction layers shows no corrections block", async ({ page }) => {

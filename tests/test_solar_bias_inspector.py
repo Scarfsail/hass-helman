@@ -124,6 +124,7 @@ def test_inspector_day_serializes_frontend_contract():
         },
         "priceUnit": None,
         "layersStored": False,
+        "unrecordedLayerSlots": [],
         "batterySocBounds": [],
     }
 
@@ -505,9 +506,10 @@ def test_inspector_day_applies_current_profile_and_totals():
     assert payload["totals"] == {
         "rawWh": 300.0,
         "correctedWh": 287.5,
-        "profiledWh": 287.5,
-        "snowAwareWh": 287.5,
-        "finalWh": 287.5,
+        # No slot had its layers recorded, so there is nothing to sum them over.
+        "profiledWh": None,
+        "snowAwareWh": None,
+        "finalWh": None,
         "actualWh": 90.0,
         "houseForecastWh": None,
         "houseActualWh": None,
@@ -593,6 +595,7 @@ def test_inspector_past_day_draws_the_recorded_layers():
     assert values("snowAware") == [75.0, 150.0]
     assert values("corrected") == [60.0, 120.0]
     assert payload["layersStored"] is True
+    assert payload["unrecordedLayerSlots"] == []
     totals = payload["totals"]
     assert (totals["rawWh"], totals["profiledWh"], totals["snowAwareWh"], totals["finalWh"]) == (
         200.0,
@@ -625,6 +628,46 @@ def test_inspector_past_day_recomputes_a_slot_without_recorded_layers():
     assert [p["valueWh"] for p in payload["series"]["profiled"]] == [150.0, 200.0]
     assert [p["valueWh"] for p in payload["series"]["corrected"]] == [140.0, 200.0]
     assert payload["layersStored"] is False
+    assert payload["unrecordedLayerSlots"] == ["08:15"]
+
+
+def test_inspector_today_totals_the_layers_over_the_recorded_slots():
+    # Upgraded mid-morning: 08:00 has no layers recorded, 08:15 has all three,
+    # and the slot ahead comes from the snapshot. The layer totals leave 08:00
+    # out of every layer rather than recompute it with today's profile; the
+    # solar forecast still counts it.
+    day = "2026-04-25"
+
+    async def provider(*, reference_time):
+        return {
+            "rawPoints": _slots(day, {"12:00": 100.0}),
+            "profilePoints": _slots(day, {"12:00": 200.0}),
+            "snowAwarePoints": _slots(day, {"12:00": 50.0}),
+            "correctedPoints": _slots(day, {"12:00": 40.0}),
+        }
+
+    payload = _inspect(
+        _profiled_service(provider),
+        {
+            "raw": _slots(day, {"08:00": 100.0, "08:15": 100.0}),
+            "profiled": _slots(day, {"08:15": 150.0}),
+            "snow_aware": _slots(day, {"08:15": 150.0}),
+            "final": _slots(day, {"08:15": 140.0}),
+        },
+        day,
+    )
+
+    totals = payload["totals"]
+    assert payload["layersStored"] is False
+    # Named for the selection panel, which sums its slots the same way.
+    assert payload["unrecordedLayerSlots"] == ["08:00"]
+    assert [totals[key] for key in ("rawWh", "profiledWh", "snowAwareWh", "finalWh")] == [
+        200.0,
+        350.0,
+        200.0,
+        180.0,
+    ]
+    assert totals["correctedWh"] == 200.0 + 140.0 + 40.0
 
 
 def test_inspector_today_takes_the_layers_ahead_from_the_snapshot():

@@ -323,8 +323,8 @@ test.describe("solar inspector aggregate views", () => {
         const wh = (value: string) => Number(value.replace(/[^0-9.,-]/g, "").replace(",", "."));
         // Solar rises with the bucket index in the harness, so this is a real
         // sum rather than one bucket doubled.
-        expect(wh(both["Solar production"]))
-            .toBeCloseTo(wh(first["Solar production"]) + wh(second["Solar production"]), 1);
+        expect(wh(both["Production"]))
+            .toBeCloseTo(wh(first["Production"]) + wh(second["Production"]), 1);
         expect(both["Import cost"]).toBe(`${(40 * 2).toFixed(2)} CZK`);
         expect(both["Export gain"]).toBe(`${(12 * 2).toFixed(2)} CZK`);
         // Two adjacent buckets are one run, so the heading is a range spanning
@@ -721,12 +721,12 @@ test.describe("solar inspector aggregate views", () => {
         await waitForAggregateChart(page);
         await selectColumn(page, 2);
 
-        const meters = ["Solar production", "House", "Grid import", "Grid export", "Battery charge", "Battery discharge"];
-        const money = ["Import cost", "Export gain", "Net cost"];
-        expect(Object.keys(await sectionMetrics(page, 0))).toEqual([...meters, "SoC range", ...money]);
-        // The span totals follow the solar meter with the forecast corrections, marked: the
-        // first bucket predates the layers.
-        expect(Object.keys(await sectionMetrics(page, 1))).toEqual([meters[0], "Forecast corrections*", ...meters.slice(1), ...money]);
+        // Solar, Grid and Home, as the day view's ledger groups them.
+        const solar = ["Production"];
+        const grid = ["Grid import", "Grid export", "Import cost", "Export gain", "Net cost"];
+        const home = ["House", "Battery charge", "Battery discharge"];
+        expect(Object.keys(await sectionMetrics(page, 0))).toEqual([...solar, ...grid, ...home, "SoC range"]);
+        expect(Object.keys(await sectionMetrics(page, 1))).toEqual([...solar, ...grid, ...home]);
     });
 
     test("a bucket with no price and no SoC bounds says so rather than showing zero", async ({ page }) => {
@@ -736,10 +736,10 @@ test.describe("solar inspector aggregate views", () => {
 
         await selectColumn(page, 4);
         const bucket = await sectionMetrics(page, 0);
-        // The panel drops the SoC range entirely and dashes the money, because
+        // The panel drops the SoC range and the money rows entirely, because
         // "unpriced" and "cost nothing" are different statements.
         expect(bucket["SoC range"]).toBeUndefined();
-        expect(bucket["Import cost"]).not.toMatch(/0\.00/);
+        expect(bucket["Import cost"]).toBeUndefined();
     });
 
     test("the hover popup carries the SoC range and the money too", async ({ page }) => {
@@ -801,7 +801,7 @@ test.describe("solar inspector aggregate views", () => {
         expect(aligned).toBe(true);
     });
 
-    test("an unpriceable export side stays an em dash, and takes the net with it", async ({ page }) => {
+    test("an unpriceable export side has no row, and takes the net with it", async ({ page }) => {
         // The backend reserves null for "this side could not be priced" and says
         // so: an export entity with no statistics earns moneyGain: null, because
         // "earned nothing" is a claim the data does not support. Zero-filling it
@@ -825,11 +825,11 @@ test.describe("solar inspector aggregate views", () => {
         ).shadowRoot.querySelector(".metrics-section").textContent as string)
             .replace(/\s+/g, " "));
 
-        // The cost is known; the gain and the net it feeds are not, and say so.
+        // The cost is known; the gain and the net it feeds are not, so they
+        // have no row rather than a 0.00.
         expect(text).toMatch(/Import cost 40\.00 CZK/);
-        expect(text).toMatch(/Export gain \u2014/);
-        expect(text).toMatch(/Net cost \u2014/);
-        expect(text).not.toMatch(/Export gain 0\.00/);
+        expect(text).not.toMatch(/Export gain/);
+        expect(text).not.toMatch(/Net cost/);
     });
 
     test("an out-of-range SoC reading is clamped to the row's own scale", async ({ page }) => {

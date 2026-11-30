@@ -24,7 +24,7 @@ export function inspectorDay(overrides: InspectorDayOverrides = {}): InspectorPa
         series: { raw: [], profiled: [], snowAware: [], corrected: [], actual: [], invalidated: [], factors: [], impact: [], houseForecast: [], houseActual: [], houseActualBreakdown: [], houseForecastBreakdown: [], batterySocForecast: [], batterySocActual: [], gridForecast: [], gridActual: [], batteryForecast: [], batteryActual: [], importPrice: [], exportPrice: [], moneyActual: [], moneyForecast: [], ...series },
         totals: { rawWh: null, profiledWh: null, snowAwareWh: null, finalWh: null, correctedWh: null, actualWh: null, houseForecastWh: null, houseActualWh: null, gridForecastWh: null, gridActualWh: null, batteryForecastWh: null, batteryActualWh: null, moneyActual: null, moneyForecast: null, ...totals },
         availability: { hasProfile: false, ...availability },
-        batterySocBounds: [], priceUnit: null, layersStored: true,
+        batterySocBounds: [], priceUnit: null, layersStored: true, unrecordedLayerSlots: [],
         ...rest,
     };
 }

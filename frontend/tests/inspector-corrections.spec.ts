@@ -6,16 +6,22 @@ import { loadBundle } from "./support/card-page";
 import { clickStop, loadCardBundle, mountInspector as mountAggregateInspector, STOP_MONTH_VIEW } from "./support/inspector-aggregate-harness";
 
 /**
- * The forecast-corrections tile (#806): Raw › Slots › Snow › Live in the
- * inspector's daily totals, the selected-slot panel and the span totals, and the
- * dashed line before each correction it switches on the day chart.
+ * The forecast corrections (#806): Raw › Slots › Snow › Live under the solar
+ * rows of the inspector's ledger -- the daily totals, the selected-slot panel
+ * and the span totals -- and the dashed line before each correction it
+ * switches on the day chart.
  */
 
 type Day = {
-    totals: CorrectionLayersDTO;
+    /** The day's layer totals; null where no slot had them recorded. */
+    totals: { [K in keyof CorrectionLayersDTO]: number | null };
     /** Each slot's Wh after each layer, 08:00 to 16:00. */
     slot: CorrectionLayersDTO;
     layersStored?: boolean;
+    /** The elapsed slots no layers were recorded for. */
+    unrecordedLayerSlots?: string[];
+    /** A flat import price over the day; none by default. */
+    importPrice?: number;
     /** The day shown; a past one by default. */
     date?: string;
     /** A slot the corrected forecast has no value for. */
@@ -32,8 +38,24 @@ const CLEAR_DAY: Day = {
     totals: { rawWh: 10000, profiledWh: 11000, snowAwareWh: 11000, finalWh: 11900 },
     slot: { rawWh: 300, profiledWh: 330, snowAwareWh: 330, finalWh: 357 },
 };
+/** The quarter-hours from `from` up to `to`, "HH:MM". */
+function quarters(from: number, to: number): string[] {
+    const slots: string[] = [];
+    for (let m = from * 60; m < to * 60; m += 15) {
+        slots.push(`${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`);
+    }
+    return slots;
+}
+
 /** A day from before the layers were recorded. */
-const UNSTORED_DAY: Day = { ...SNOW_DAY, layersStored: false };
+const UNSTORED_DAY: Day = {
+    ...SNOW_DAY,
+    totals: { rawWh: 17900, profiledWh: null, snowAwareWh: null, finalWh: null },
+    layersStored: false,
+    unrecordedLayerSlots: quarters(8, 16),
+};
+/** The day the layers shipped: recorded from 10:00, summed over those slots. */
+const PARTIAL_DAY: Day = { ...SNOW_DAY, layersStored: false, unrecordedLayerSlots: quarters(8, 10) };
 
 async function mountDay(page: Page, day: Day): Promise<void> {
     await loadBundle(page, "helman-solar-inspector");
@@ -53,14 +75,20 @@ async function mountDay(page: Page, day: Day): Promise<void> {
                 profiled: series(day.slot.profiledWh),
                 snowAware: series(day.slot.snowAwareWh),
                 corrected: series(day.slot.finalWh).filter((point) => point.slot !== day.gap),
+                importPrice: day.importPrice === undefined ? [] : slots.map((slot) => ({ slot, value: day.importPrice! })),
                 impact: slots.map((slot) => ({
                     slot, rawWh: day.slot.rawWh, correctedWh: day.slot.profiledWh,
                     impactWh: day.slot.profiledWh - day.slot.rawWh, factor: day.slot.profiledWh / day.slot.rawWh,
                 })),
             },
-            totals: { ...day.totals, correctedWh: day.totals.finalWh, actualWh: null },
+            totals: {
+                ...day.totals, correctedWh: day.totals.finalWh, actualWh: null,
+                // A grid and a home group beside the solar one.
+                gridForecastWh: -1000, gridActualWh: -1200, houseForecastWh: 7000, houseActualWh: 6500,
+            },
             availability: { hasProfile: true },
             layersStored: day.layersStored ?? true,
+            unrecordedLayerSlots: day.unrecordedLayerSlots ?? [],
         });
         document.body.innerHTML = "";
         const el = document.createElement("helman-solar-inspector") as any;
@@ -83,6 +111,9 @@ async function mountDay(page: Page, day: Day): Promise<void> {
 const inspector = (page: Page) => page.locator("helman-solar-inspector");
 const totalsTile = (page: Page) => inspector(page).locator(".metrics-section", { hasText: "Daily totals" }).locator("[data-corrections]");
 const cell = (tile: Locator, layer: string) => tile.locator(`helman-correction-layers [data-layer=${layer}]`);
+const selectedTile = (page: Page) => inspector(page).locator(".metrics-section", { hasText: "Selected slot" }).locator("[data-corrections]");
+const select = (page: Page, slot: string, mode = "replace") => page.evaluate(([slot, mode]) =>
+    (document.querySelector("helman-solar-inspector") as any)._selectSlot(slot, mode), [slot, mode]);
 const lines = (page: Page) => inspector(page).locator("helman-solar-day-chart:not([overlay]) [data-correction-line]");
 
 /** A cell's tint depth, %, as its style sets it; 0 for an unshaded cell. */
@@ -147,6 +178,16 @@ test("a day without stored layers says so in every change cell", async ({ page }
     }
 });
 
+test("a day with only some slots recorded shows their figures, marked", async ({ page }) => {
+    await mountDay(page, PARTIAL_DAY);
+    const tile = totalsTile(page);
+    await expect(cell(tile, "snow").locator(".figure")).toHaveText(/^▼\s*−44\s*%$/);
+    await expect(cell(tile, "snow").locator(".sub")).toHaveText("−7.6 kWh");
+    const mark = tile.locator(".metric-label .incomplete-mark");
+    await expect(mark).toHaveCount(1);
+    expect(await mark.getAttribute("title")).toMatch(/no stored layers and are left out/);
+});
+
 test("a change the % rounds away still shows, and one from nothing has no %", async ({ page }) => {
     // 0.4 % of 60 kWh is 240 Wh: a change, not "no effect".
     await mountDay(page, { ...SNOW_DAY, totals: { rawWh: 60000, profiledWh: 60240, snowAwareWh: 60240, finalWh: 60000 } });
@@ -176,16 +217,48 @@ test("a day with a gap in its forecast marks the tile as the solar tile is", asy
 
 test("on the day the layers shipped, a slot ahead of the clock is not called unstored", async ({ page }) => {
     await installFixedClock(page);
-    await mountDay(page, { ...UNSTORED_DAY, date: FIXED_TODAY });
-    const tile = inspector(page).locator(".metrics-section", { hasText: "Selected slot" }).locator("[data-corrections]");
-    const select = (slot: string) => page.evaluate((slot) =>
-        (document.querySelector("helman-solar-inspector") as any)._selectSlot(slot, "replace"), slot);
+    await mountDay(page, { ...UNSTORED_DAY, date: FIXED_TODAY, unrecordedLayerSlots: quarters(8, 12) });
+    const tile = selectedTile(page);
 
     // Noon is now: 14:00 comes from the live forecast.
-    await select("14:00");
+    await select(page, "14:00");
     await expect(cell(tile, "snow").locator(".figure")).toHaveText(/^▼\s*−50\s*%$/);
-    await select("10:00");
+    await select(page, "10:00");
     await expect(cell(tile, "snow").locator(".sub")).toHaveText("not stored");
+});
+
+test("a selection sums the slots it had layers recorded for, as the day totals do", async ({ page }) => {
+    await mountDay(page, PARTIAL_DAY);
+    const tile = selectedTile(page);
+    const mark = tile.locator(".metric-label .incomplete-mark");
+
+    // A recorded slot reads its own figures, whatever the rest of the day lacks.
+    await select(page, "10:00");
+    await expect(cell(tile, "raw").locator(".figure")).toHaveText(/^400\s*Wh$/);
+    await expect(cell(tile, "snow").locator(".figure")).toHaveText(/^▼\s*−50\s*%$/);
+    await expect(mark).toHaveCount(0);
+    // A selection reaching into an unrecorded slot sums the recorded one, marked.
+    await select(page, "09:45");
+    await select(page, "10:00", "extend");
+    await expect(cell(tile, "raw").locator(".figure")).toHaveText(/^400\s*Wh$/);
+    await expect(cell(tile, "snow").locator(".figure")).toHaveText(/^▼\s*−50\s*%$/);
+    await expect(mark).toHaveCount(1);
+    expect(await mark.getAttribute("title")).toMatch(/no stored layers and are left out/);
+    // Only with none of its slots recorded is it not stored.
+    await select(page, "09:45");
+    await expect(cell(tile, "snow").locator(".sub")).toHaveText("not stored");
+    await expect(mark).toHaveCount(0);
+});
+
+test("a group none of whose rows fills the columns has no column titles", async ({ page }) => {
+    await mountDay(page, { ...SNOW_DAY, importPrice: 4.5 });
+    await select(page, "10:00");
+    const panel = inspector(page).locator(".metrics-section", { hasText: "Selected slot" });
+    // The selection's grid group holds only its price.
+    await expect(panel.locator(".ledger-group[data-group=grid] .metric-label", { hasText: "Import price" })).toHaveCount(1);
+    await expect(panel.locator(".ledger-group[data-group=grid] .ledger-column")).toHaveCount(2);
+    for (const column of await panel.locator(".ledger-group[data-group=grid] .ledger-column").all()) await expect(column).toBeHidden();
+    for (const column of await panel.locator(".ledger-group[data-group=solar] .ledger-column").all()) await expect(column).toBeVisible();
 });
 
 test("clicking the tile shows and hides the line before each correction", async ({ page }) => {
@@ -193,6 +266,7 @@ test("clicking the tile shows and hides the line before each correction", async 
     const tile = totalsTile(page);
     await expect(lines(page)).toHaveCount(0);
     await expect(tile).toHaveAttribute("aria-pressed", "false");
+    const outline = await tile.evaluate((el) => getComputedStyle(el).borderTopColor);
 
     await tile.click();
     await expect(lines(page)).toHaveCount(3);
@@ -202,9 +276,8 @@ test("clicking the tile shows and hides the line before each correction", async 
     await expect(inspector(page).locator("helman-solar-day-chart:not([overlay]) .correction-legend"))
         .toHaveText(/Raw forecast.*After slots.*After snow/);
     await expect(tile).toHaveAttribute("aria-pressed", "true");
-    // The active tile is outlined, as a pressed tile.
-    expect(await tile.evaluate((el) => getComputedStyle(el).borderTopColor))
-        .not.toBe(await inspector(page).locator(".metric-card").first().evaluate((el) => getComputedStyle(el).borderTopColor));
+    // Pressed, the strip is outlined.
+    expect(await tile.evaluate((el) => getComputedStyle(el).borderTopColor)).not.toBe(outline);
 
     await tile.click();
     await expect(lines(page)).toHaveCount(0);
@@ -237,57 +310,48 @@ test("the selected-slot panel shows the same cells for the selection", async ({ 
     await expect(panel.locator(".metric-label", { hasText: "Factor" })).toHaveCount(1);
 });
 
-test("on a phone the tile takes the whole row and its cells wrap two by two", async ({ page }) => {
-    await page.setViewportSize({ width: 390, height: 900 });
-    await mountDay(page, SNOW_DAY);
-    const tile = totalsTile(page);
-    const box = async (layer: string) => (await cell(tile, layer).boundingBox())!;
-    const [raw, slots, snow, live] = [await box("raw"), await box("slots"), await box("snow"), await box("live")];
-    expect(slots.y).toBeCloseTo(raw.y, 0);
-    expect(snow.y).toBeGreaterThan(raw.y + raw.height - 1);
-    expect(snow.x).toBeCloseTo(raw.x, 0);
-    expect(live.y).toBeCloseTo(snow.y, 0);
-    await expect(tile.locator("helman-correction-layers .chevron").first()).toBeHidden();
-    // The tile spans the whole row.
-    const grid = (await tile.locator("xpath=..").boundingBox())!;
-    expect((await tile.boundingBox())!.width).toBeCloseTo(grid.width, 0);
-});
+/** The ledger's groups and the value chips in them. */
+const group = (page: Page, key: string) => inspector(page).locator(".metrics-section", { hasText: "Daily totals" }).locator(`.ledger-group[data-group=${key}]`);
 
-test("with room on a wide page the cells sit in one row with chevrons between them", async ({ page }) => {
+test("on a wide card the groups sit side by side, every chip one width", async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 900 });
     await mountDay(page, SNOW_DAY);
+    const boxes = await Promise.all(["solar", "grid", "home"].map(async (key) => (await group(page, key).boundingBox())!));
+    for (const box of boxes) expect(box.y).toBeCloseTo(boxes[0].y, 0);
+    expect(boxes[1].x).toBeGreaterThan(boxes[0].x + boxes[0].width);
+    expect(boxes[2].x).toBeGreaterThan(boxes[1].x + boxes[1].width);
+    // The solar group is the widest, for the corrections beneath its rows.
+    expect(boxes[0].width).toBeGreaterThan(boxes[1].width);
+    const widths = await inspector(page).locator(".metrics-section", { hasText: "Daily totals" }).locator(".metric-chip")
+        .evaluateAll((chips) => chips.map((chip) => Math.round(chip.getBoundingClientRect().width)));
+    expect(widths.length).toBeGreaterThan(3);
+    expect(new Set(widths)).toEqual(new Set([92]));
+    // The column titles share the group's heading row, over their own column.
+    const head = group(page, "grid").locator(".ledger-head");
+    const [name, actual] = [(await head.locator(".ledger-name").boundingBox())!, (await head.locator(".ledger-column").first().boundingBox())!];
+    expect(actual.y + actual.height / 2).toBeCloseTo(name.y + name.height / 2, 0);
+    const chip = (await group(page, "grid").locator(".metric-chip").first().boundingBox())!;
+    expect(chip.x + chip.width).toBeCloseTo(actual.x + actual.width, 0);
+    // The four cells sit in one row under the solar rows.
     const tile = totalsTile(page);
-    // Two grid columns are too narrow for four cells, which then wrap as on a
-    // phone; given the whole row, they sit side by side.
-    await expect(tile.locator("helman-correction-layers .chevron").first()).toBeHidden();
-    await tile.evaluate((el) => { (el as HTMLElement).style.gridColumn = "1 / -1"; });
     const ys = await Promise.all(["raw", "slots", "snow", "live"].map(async (layer) => (await cell(tile, layer).boundingBox())!.y));
     for (const y of ys) expect(y).toBeCloseTo(ys[0], 0);
-    await expect(tile.locator("helman-correction-layers .chevron")).toHaveCount(3);
-    await expect(tile.locator("helman-correction-layers .chevron").first()).toBeVisible();
 });
 
-test("on a wide card the tile spans two rows and the tiles beside it keep their own height", async ({ page }) => {
-    await page.setViewportSize({ width: 900, height: 900 });
+test("on a phone the groups stack, the chips narrow and the cells keep one row", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 900 });
     await mountDay(page, SNOW_DAY);
+    const [solar, grid, home] = await Promise.all(["solar", "grid", "home"].map(async (key) => (await group(page, key).boundingBox())!));
+    expect(grid.y).toBeGreaterThan(solar.y + solar.height - 1);
+    expect(home.y).toBeGreaterThan(grid.y + grid.height - 1);
+    expect(grid.x).toBeCloseTo(solar.x, 0);
+    expect(grid.width).toBeCloseTo(solar.width, 0);
+    expect(Math.round((await group(page, "home").locator(".metric-chip").first().boundingBox())!.width)).toBe(80);
     const tile = totalsTile(page);
-    const metric = (label: string) => inspector(page).locator(".metrics-section", { hasText: "Daily totals" })
-        .locator(".metric-card", { has: page.locator(".metric-label", { hasText: new RegExp(`^${label}$`) }) });
-    const corrections = (await tile.boundingBox())!;
-    const solar = (await metric("Solar production").boundingBox())!;
-    const house = (await metric("House").boundingBox())!;
-    const exportGain = (await metric("Export gain").boundingBox())!;
-    // Two by two in two rows of ordinary tiles: neither stretches the other.
-    expect(await cell(tile, "snow").boundingBox().then((box) => box!.y)).toBeGreaterThan((await cell(tile, "raw").boundingBox())!.y);
-    expect(solar.height).toBeLessThan(55);
-    expect(house.height).toBeCloseTo(solar.height, 0);
-    expect(corrections.height).toBeLessThanOrEqual(2 * solar.height + 6 + 1);
-    // Tiles fill both rows beside it rather than wrapping below it.
-    expect(house.y).toBeCloseTo(corrections.y, 0);
-    expect(exportGain.y).toBeGreaterThan(solar.y + solar.height);
-    expect(exportGain.y + exportGain.height).toBeCloseTo(corrections.y + corrections.height, 0);
-    // The signed energy fits beside the % uncut.
-    expect(await tile.locator("helman-correction-layers .sub").evaluateAll((nodes) =>
+    const ys = await Promise.all(["raw", "slots", "snow", "live"].map(async (layer) => (await cell(tile, layer).boundingBox())!.y));
+    for (const y of ys) expect(y).toBeCloseTo(ys[0], 0);
+    // Their figures still fit uncut.
+    expect(await tile.locator("helman-correction-layers .sub, helman-correction-layers .figure").evaluateAll((nodes) =>
         nodes.filter((node) => node.scrollWidth > node.clientWidth).length)).toBe(0);
 });
 
@@ -337,7 +401,7 @@ async function mountCard(page: Page, config: Record<string, unknown>): Promise<s
     }, config);
     await page.waitForFunction(() => (window as unknown as { __pendingInspector: () => number }).__pendingInspector() === 1);
     await page.evaluate(() => (window as unknown as { __releaseInspector: () => void }).__releaseInspector());
-    await page.locator("helman-solar-inspector-card helman-solar-inspector .metric-card").first().waitFor();
+    await page.locator("helman-solar-inspector-card helman-solar-inspector .metrics-section").first().waitFor();
     return errors;
 }
 
@@ -357,15 +421,17 @@ test("the tile shows whatever chart_series lists, and only hide_corrections hide
 test("a chart_series that still lists raw loads without error", async ({ page }) => {
     const errors = await mountCard(page, { chart_series: ["actual", "corrected", "raw"] });
     await expect(cardTile(page)).toHaveCount(1);
-    await expect(page.locator("helman-solar-inspector-card helman-solar-inspector .metric-label", { hasText: "Solar production" })).toHaveCount(1);
+    await expect(page.locator("helman-solar-inspector-card helman-solar-inspector .metric-label", { hasText: "Production" })).toHaveCount(1);
     expect(errors).toEqual([]);
 });
 
 test("a chart_series of only raw reads as unset, not as no series", async ({ page }) => {
     await mountCard(page, { chart_series: ["raw"] });
     const labels = page.locator("helman-solar-inspector-card helman-solar-inspector .metric-label");
-    await expect(labels.filter({ hasText: "Solar production" })).toHaveCount(1);
-    await expect(labels.filter({ hasText: "House" })).not.toHaveCount(0);
+    await expect(labels.filter({ hasText: "Production" })).toHaveCount(1);
+    expect(await page.evaluate(() => (document.querySelector("helman-solar-inspector-card")?.shadowRoot
+        ?.querySelector("helman-solar-inspector") as unknown as { _isSeriesEnabled: (s: string) => boolean })
+        ._isSeriesEnabled("houseForecast"))).toBe(true);
 });
 
 test("show_bias_ratio: true opens with the lines drawn", async ({ page }) => {

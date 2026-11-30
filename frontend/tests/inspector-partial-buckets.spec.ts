@@ -114,21 +114,18 @@ test.describe("a day with a hole inside one hour", () => {
 
         expect(await houseChipIncomplete(page)).toBe(true);
 
-        // The solar chip's series is untouched, so it must not pick up a mark
-        // just because some other series on the same card did.
-        const solarIncomplete = await page.evaluate(() => {
+        // The other series are untouched, so no other row may pick up a mark
+        // just because one series on the same card did.
+        const marked = await page.evaluate(() => {
             const el = document.querySelector("helman-solar-inspector") as any;
             const sections = [...el.shadowRoot.querySelectorAll(".metrics-section")];
             const totals = sections.find((section: Element) =>
                 section.querySelector("strong")?.textContent?.includes("Daily totals"));
-            for (const card of totals?.querySelectorAll(".metric-card.merged") ?? []) {
-                if (card.querySelector(".metric-label")?.textContent?.includes("Solar")) {
-                    return !!card.querySelector(".incomplete-mark");
-                }
-            }
-            return null;
+            return [...(totals?.querySelectorAll(".metric-card") ?? [])]
+                .filter((card: Element) => card.querySelector(".incomplete-mark"))
+                .map((card: Element) => card.querySelector(".metric-label")?.textContent?.trim());
         });
-        expect(solarIncomplete).toBe(false);
+        expect(marked).toEqual(["House"]);
     });
 });
 

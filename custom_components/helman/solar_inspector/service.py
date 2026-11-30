@@ -864,7 +864,7 @@ class SolarInspector:
         corrected_points: list[dict[str, Any]] = []
         # The profile in force now, which the impact strip explains.
         current_profile_points: list[dict[str, Any]] = []
-        layers_stored = True
+        unrecorded_layer_slots: frozenset[str] = frozenset()
         if need_past:
             # On a statistics day the elapsed half comes from the same one hourly
             # read as every other measured series -- ``solar_forecast_layers_by_slot``,
@@ -895,7 +895,7 @@ class SolarInspector:
                 current_profile_points += adjust(archived_points, self._profile)
             else:
                 current_profile_points += _copy_points(archived_points)
-            recorded_profiled, recorded_snow_aware, recorded_final, layers_stored = (
+            recorded_profiled, recorded_snow_aware, recorded_final, unrecorded_layer_slots = (
                 _recorded_layer_points(current_profile_points, archived_layers)
             )
             profiled_points += recorded_profiled
@@ -958,7 +958,7 @@ class SolarInspector:
             snow_aware_points=snow_aware_points,
             corrected_points=corrected_points,
             current_profile_points=current_profile_points,
-            layers_stored=layers_stored,
+            unrecorded_layer_slots=unrecorded_layer_slots,
             actual_points=actual_points,
             invalidated_points=invalidated_points,
             factors=factors,
@@ -1360,6 +1360,9 @@ class SolarInspector:
             price_unit=price_rails.price_unit,
             data_granularity_minutes=HOUR_MINUTES if meters.reads_statistics else SLOT_MINUTES,
             layers_stored=solar.layers_stored,
+            unrecorded_layer_slots=sorted(
+                timestamp[11:16] for timestamp in solar.unrecorded_layer_slots
+            ),
         )
         return inspector_day_to_payload(day)
 

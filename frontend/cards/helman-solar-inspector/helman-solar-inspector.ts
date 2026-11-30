@@ -301,12 +301,12 @@ export class HelmanSolarInspector extends LitElement {
    * Whether the forecast corrections start shown: the dashed line before each
    * correction on the chart, the correction-impact strip below it, and with them
    * the fitted per-slot factor (the actual-over-forecast bias ratio) and the
-   * training-contribution table in the slot detail. The corrections tile and the
+   * training-contribution table in the slot detail. The forecast corrections and the
    * strip's own switch still hide them again at runtime, so this only seeds the
    * opening state.
    */
   @property({ attribute: false }) biasRatioDefault = false;
-  /** Whether the forecast-corrections tile is dropped entirely. */
+  /** Whether the forecast corrections are dropped entirely. */
   @property({ attribute: false }) hideCorrections = false;
   /**
    * Whether a column short of readings is drawn dimmed. Unlike the properties
@@ -322,7 +322,7 @@ export class HelmanSolarInspector extends LitElement {
   /**
    * The day-chart series this card is allowed to draw, or undefined for all of
    * them. Unlike `biasRatioDefault` this is not an opening state: a series left
-   * out is not drawn, gets no legend tile and no metric tile, and there is no
+   * out is not drawn, gets no legend tile and no metric row, and there is no
    * runtime control that brings it back.
    */
   @property({ attribute: false }) chartSeries?: readonly SeriesKey[];
@@ -330,7 +330,7 @@ export class HelmanSolarInspector extends LitElement {
   @property({ attribute: false }) hideScheduleStrip = false;
   /** Whether the import/export price rails are dropped entirely. */
   @property({ attribute: false }) hidePriceStrip = false;
-  /** Whether the money rails and the money tiles are dropped entirely. */
+  /** Whether the money rails and the money rows are dropped entirely. */
   @property({ attribute: false }) hideMoneyStrip = false;
   /** Whether the "D" and "M" aggregate view stops are dropped entirely. */
   @property({ attribute: false }) hideAggregateViews = false;
@@ -1218,7 +1218,7 @@ export class HelmanSolarInspector extends LitElement {
       this._slotMinutesInitialized = true;
     }
     // Seed the forecast corrections from config. Like the daylight default,
-    // this only fires when the config value changes, so the corrections tile
+    // this only fires when the config value changes, so the forecast corrections
     // and the impact strip's own switch keep the last word at runtime.
     if (changed.has("biasRatioDefault")) {
       this._correctionsShown = this.biasRatioDefault;
@@ -1641,7 +1641,6 @@ export class HelmanSolarInspector extends LitElement {
               slots: this._selectedSlotsIn(view),
               focusSlot: this._selectedSlot,
               slotMinutes: this._slotMinutes,
-              nowMinutes: nowMinutesOnDay(view.date, this._haTimeZone() ?? "UTC", this._nowMs),
               coverage: this._coverage,
               native: payload.series,
               houseFocus: this.houseFocus,
