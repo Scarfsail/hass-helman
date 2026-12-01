@@ -1043,6 +1043,7 @@
         "floor": "SoC floor (%)",
         "projectedMinSoc": "projected minimum SoC (%)",
         "baselineMinSoc": "minimum SoC without the appliance (%)",
+        "maxGridChargeSoc": "grid charge cap (%)",
         "atSlot": "when",
         "deltaSocPct": "end-of-day SoC difference (%)",
         "deltaImportKwh": "extra grid import (kWh)",

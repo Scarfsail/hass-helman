@@ -219,7 +219,7 @@ export function renderOptionalNumberField(
     labelKey: string,
     helperKey?: string,
     helpKey?: string,
-    options: { min?: number; max?: number; suffix?: string; explicitValue?: unknown } = {},
+    options: { min?: number; max?: number; step?: string; suffix?: string; explicitValue?: unknown } = {},
 ): TemplateResult {
     return html`
         <div class="field">
@@ -227,7 +227,7 @@ export function renderOptionalNumberField(
             <div class="number-input-wrap">
                 <input
                     type="number"
-                    step="any"
+                    step=${options.step ?? "any"}
                     min=${options.min ?? nothing}
                     max=${options.max ?? nothing}
                     placeholder=${defaultHint(host, path)}

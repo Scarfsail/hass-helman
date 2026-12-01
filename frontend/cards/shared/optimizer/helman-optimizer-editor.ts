@@ -530,7 +530,7 @@ export class HelmanOptimizerEditor
         labelKey: string,
         helperKey?: string,
         helpKey?: string,
-        options: { min?: number; max?: number; suffix?: string } = {},
+        options: { min?: number; max?: number; step?: string; suffix?: string } = {},
     ): TemplateResult {
         return renderOptionalNumberField(this, path, labelKey, helperKey, helpKey, options);
     }

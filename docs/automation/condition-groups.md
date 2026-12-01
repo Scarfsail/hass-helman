@@ -4,7 +4,7 @@ Conditions say **when** an optimizer may act. They are organised in groups:
 
 - **Within a group, every condition must hold** (AND).
 - **Across groups, one matching group is enough** (OR). Groups are evaluated first to last.
-- **A group can override parameters.** Under *Override settings for this group*, a group can set its own window, target SoC, price limit and so on. The first group that matches decides the parameters.
+- **A group can override parameters.** Under *Override settings for this group*, a group can set its own window, target SoC, price limit, grid-charge cap and so on. The first group that matches decides the parameters.
 
 This is how one optimizer covers several situations. The pool heat pump below has three groups: run when the price is nearly free, run on solar when the pool is cool, and run on any surplus when the pool is cold.
 

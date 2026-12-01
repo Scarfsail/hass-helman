@@ -216,6 +216,11 @@ class BatteryReserveOptimizer:
             )
             if resolved is None:
                 continue
+            # The grid-charge cap (the optimizer's param, or the group's
+            # override of it) lowers only the targets this optimizer writes;
+            # the simulator keeps the inverter's ceiling, so solar can still
+            # fill the battery above it.
+            grid_charge_cap = resolved.params.get("max_grid_charge_soc")
             self._plan_window(
                 snapshot=snapshot,
                 writer=writer,
@@ -228,7 +233,12 @@ class BatteryReserveOptimizer:
                 usable_capacity_kwh=usable_capacity_kwh,
                 charge_efficiency=charge_efficiency,
                 max_charge_power_kw=max_charge_power_kw,
-                upper_target=battery_state.max_soc,
+                upper_target=(
+                    battery_state.max_soc
+                    if grid_charge_cap is None
+                    else min(battery_state.max_soc, grid_charge_cap)
+                ),
+                inverter_max_soc=battery_state.max_soc,
                 lower_target=battery_state.min_soc,
                 live_soc=battery_state.current_soc,
                 simulator=simulator,
@@ -327,6 +337,7 @@ class BatteryReserveOptimizer:
         charge_efficiency: float,
         max_charge_power_kw: float,
         upper_target: float,
+        inverter_max_soc: float,
         lower_target: float,
         live_soc: float | None,
         simulator,
@@ -352,6 +363,8 @@ class BatteryReserveOptimizer:
             else bare_dip_floor + dip_buffer
         )
         group_index = resolved.group.index
+        # The grid-charge cap, only where it binds below the inverter's ceiling.
+        grid_charge_cap = upper_target if upper_target < inverter_max_soc else None
 
         # #274 (P0 of #270): one raw observation per evaluated expensive
         # window, regardless of outcome — the reserve-floor breach classifier
@@ -440,6 +453,7 @@ class BatteryReserveOptimizer:
             expensive_band=expensive_band,
             cheap_slots=cheap_slots,
             upper_target=upper_target,
+            grid_charge_cap=grid_charge_cap,
             lower_target=lower_target,
             live_soc=live_soc,
             window_min_soc=window_min_soc,
@@ -495,6 +509,12 @@ class BatteryReserveOptimizer:
             )
             return
         soc_gap = target - cheap_start_soc
+        if soc_gap <= 0 and grid_charge_cap is not None:
+            # A grid-charge cap below the cheap-band entry SoC still has a
+            # dip to bridge: size it on the uncapped target, so the cheapest
+            # slots get the capped target, which the executor resolves to a
+            # hold, instead of leaving the band to drain.
+            soc_gap = min(raw_target, inverter_max_soc) - cheap_start_soc
         charge_needed_params = {
             "targetSoc": round(target, 1),
             "solarDipFloorSoc": resolved.condition_value("solar_dip_floor_soc"),
@@ -505,6 +525,7 @@ class BatteryReserveOptimizer:
                 "expensive_window_buffer_pct"
             ),
             "cheapStartSoc": round(cheap_start_soc, 1),
+            **({} if grid_charge_cap is None else {"maxGridChargeSoc": grid_charge_cap}),
         }
         required_energy_kwh = (
             max(soc_gap, 0.0) / 100 * usable_capacity_kwh / charge_efficiency
@@ -630,6 +651,7 @@ class BatteryReserveOptimizer:
         expensive_band: "ImportBand",
         cheap_slots: list[str],
         upper_target: float,
+        grid_charge_cap: float | None,
         lower_target: float,
         live_soc: float | None,
         window_min_soc: float,
@@ -967,7 +989,8 @@ class BatteryReserveOptimizer:
             # The fewest latest slots are fixed; now the lowest inverter target
             # that still carries them to the goal.  A higher target never lowers
             # the window minimum, so bisect.
-            low, high = int(lower_target), max_charge_soc
+            # A cap below the battery's min SoC starts the search at the cap.
+            low, high = min(int(lower_target), max_charge_soc), max_charge_soc
             while low < high:
                 middle = (low + high) // 2
                 if reaches(window_slack(compose(all_holds, charge_indices, middle))[1]):
@@ -1009,6 +1032,11 @@ class BatteryReserveOptimizer:
                     "forcedChargeSlots": len(charge_set),
                     "chargeStartMarginSlots": margin,
                     "chargeTargetSoc": charge_soc if charge_set else None,
+                    **(
+                        {}
+                        if grid_charge_cap is None
+                        else {"maxGridChargeSoc": grid_charge_cap}
+                    ),
                 },
                 role="veto",
             ),

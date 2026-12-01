@@ -22,11 +22,11 @@ The import price windows define the bands: the tariff's lowest price is *cheap*,
 3. **Charge just enough.** First hold the battery (no discharging) through the cheap band before the window, then charge the remaining gap in the latest cheap slots. Charging late means the energy sits in the battery for the shortest time.
 4. **Keep the reserve in the cheap band too.** If the battery enters the cheap band below the reserve, its first slot charges back to the reserve and the band holds it there.
 
-If the battery cannot be brought up enough (capacity or charge power), Helman aims for the best achievable and reports the limit.
+If the battery cannot be brought up enough (capacity, charge power or a charge cap), Helman aims for the best achievable and reports the limit.
 
 ## Settings
 
-Reserve settings live in the condition group, so different groups can carry different reserves.
+Reserve settings live in the condition group, so different groups can carry different reserves. The last two are optimizer settings, which a group can change under *Override settings for this group*.
 
 | Setting | Meaning |
 | --- | --- |
@@ -36,12 +36,40 @@ Reserve settings live in the condition group, so different groups can carry diff
 | **Solar dip floor SoC %** | A lower floor allowed inside an expensive window when the forecast says solar refills the battery to the reserve before the window ends. Avoids buying grid energy for a dip the sun will fix |
 | **Solar dip buffer %** | Headroom above the solar dip floor, same idea as the expensive-window buffer |
 | **Charge start margin slots** | Extra 15-minute charge opportunities included, without raising the target (default 2) |
+| **Max grid charge SoC %** | Highest SoC the cheap-window grid charge may target, 1–100. The lower of this and the inverter's Battery Charge Upper SoC applies. It caps only the charge Battery reserve buys: solar can still fill the battery to the inverter's ceiling. Empty (the default) means no cap beyond the inverter's |
 
 !!! example "Reserve 20 %, buffer 10, dip floor 12 %"
     Before an evening expensive window the plan charges so that the forecast minimum is **30 %**. If the forecast is right, the battery still discharges to 20 % in the window, and the 10 points absorb a forecast miss. For a morning window that the sun will refill, the plan only makes sure the battery stays above **12 %**.
 
+!!! example "Away tomorrow: leave the top 10 % for solar"
+    You will be away tomorrow, so the house will use much less than the forecast expects. Tonight's charge, sized for a normal day, could reach 100 %, and tomorrow's sun would find the battery full and export the surplus. Create an `input_boolean.away_tomorrow` helper and give Battery reserve two groups:
+
+    1. **Away.** A custom condition *`input_boolean.away_tomorrow` is on*, and under *Override settings for this group* **Max grid charge SoC 90**.
+    2. **Default.** The same reserve, no override.
+
+    With the inverter's ceiling at 100 %, turning the helper on re-plans at once: a planned 100 % charge becomes 90 %, and the sun fills the last 10 points tomorrow. A charge that only needed 75 % stays at 75 %; the cap never raises a target. Turn the helper off when you are back and the default group plans without a cap again.
+
+    ```yaml
+    - kind: battery_reserve
+      params:
+        charge_start_margin_slots: 2
+      conditions:
+        - name: Away
+          reserve_floor_soc: 20
+          custom:
+            - condition: state
+              entity_id: input_boolean.away_tomorrow
+              state: "on"
+          params:
+            max_grid_charge_soc: 90
+        - name: Default
+          reserve_floor_soc: 20
+    ```
+
 ## Good to know
 
 - **It only adds energy.** Battery reserve writes *Charging* and *No discharging*. It never stops the battery from charging.
+- **The grid charge cap wins over the reserve.** A *Max grid charge SoC* below the *Reserve floor SoC* stops the grid charge from bringing the battery back up to the floor; it charges only to the cap.
+- **Lifting the cap in one group.** A group's override that is left empty inherits the optimizer's own setting. If the optimizer's settings set a cap, enter **100** in the group to lift it there.
 - **Order against the EV hold.** With [Battery hold while EV charges](ev-battery-hold.md) above it in the list, a reserve charge replaces the hold where both act. Below it, the hold replaces the charge.
 - **Detailed behaviour** with worked examples: [how a run plans, example 3](../automation.md#example-3-not-enough-sun).

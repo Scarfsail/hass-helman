@@ -133,6 +133,7 @@ def _make_snapshot(
     day_contexts: dict[date, DayContext] | None = None,
     now: datetime = REFERENCE_TIME,
     battery_max_soc: float = 100.0,
+    condition_met_by_optimizer_id: dict[str, tuple[bool, ...]] | None = None,
 ) -> OptimizationSnapshot:
     battery_state = (
         types.SimpleNamespace(
@@ -165,18 +166,24 @@ def _make_snapshot(
             battery_charge_efficiency=1.0,
             runtime_hours_by_appliance_id_by_local_date={},
             day_contexts=day_contexts or {DAY: _day_context(bands)},
+            condition_met_by_optimizer_id=condition_met_by_optimizer_id,
         ),
     )
 
 
 def _make_config(
-    *, reserve_floor_soc: int = 30, buffer: float | None = None
+    *,
+    reserve_floor_soc: int = 30,
+    buffer: float | None = None,
+    params: dict | None = None,
+    conditions: list[dict] | None = None,
 ) -> OptimizerInstanceConfig:
     return make_optimizer_config(
         id="grid-bridge-charge",
         kind="battery_reserve",
-        params={},
-        conditions=[
+        params=params or {},
+        conditions=conditions
+        or [
             {"reserve_floor_soc": reserve_floor_soc}
             | ({} if buffer is None else {"expensive_window_buffer_pct": buffer})
         ],
@@ -437,6 +444,144 @@ class BatteryReserveOptimizerTests(unittest.TestCase):
                     params={key: 10},
                     conditions=[{"reserve_floor_soc": 30}],
                 )
+
+    def test_max_grid_charge_soc_is_an_optional_whole_percent(self) -> None:
+        def read(params):
+            return make_optimizer_config(
+                id="grid-bridge-charge",
+                kind="battery_reserve",
+                params=params,
+                conditions=[{"reserve_floor_soc": 30}],
+            )
+
+        self.assertNotIn("max_grid_charge_soc", read({}).params)
+        for value in (1, 90, 100):
+            with self.subTest(value=value):
+                self.assertEqual(read({"max_grid_charge_soc": value}).params["max_grid_charge_soc"], value)
+        for value in (0, 101, 90.5, "90"):
+            with self.subTest(value=value), self.assertRaises(AutomationConfigError):
+                read({"max_grid_charge_soc": value})
+        with self.assertRaises(AutomationConfigError):
+            make_optimizer_config(
+                id="grid-bridge-charge",
+                kind="battery_reserve",
+                conditions=[{"reserve_floor_soc": 30, "params": {"max_grid_charge_soc": 0}}],
+            )
+
+    def _rail_targets(
+        self,
+        *,
+        window_soc: float,
+        battery_max_soc: float = 100.0,
+        params: dict | None = None,
+        conditions: list[dict] | None = None,
+        condition_met: tuple[bool, ...] | None = None,
+    ) -> set[int]:
+        """The rail-only path: 55 % entering 08:00, ``window_soc`` at 09:00."""
+        soc = _soc_series({0: 55, 6: 55, 8: 55, 9: window_soc, 10: 60})
+        config = _make_config(reserve_floor_soc=50, params=params, conditions=conditions)
+        result = build_battery_reserve_optimizer(config).optimize(
+            _make_snapshot(
+                soc_series=soc,
+                import_points=_import_points({6: 2.0, 8: 6.0}),
+                bands=_BANDS,
+                battery_max_soc=battery_max_soc,
+                condition_met_by_optimizer_id=(
+                    None if condition_met is None else {config.id: condition_met}
+                ),
+            ),
+            config,
+        )
+        return set(_charge_slots(result).values())
+
+    def test_rail_target_is_capped_by_max_grid_charge_soc(self) -> None:
+        # The dip asks for 55 + 45 = 100 %.
+        self.assertEqual(self._rail_targets(window_soc=5), {100})
+        self.assertEqual(
+            self._rail_targets(window_soc=5, params={"max_grid_charge_soc": 90}), {90}
+        )
+        # The inverter ceiling still wins when it is the lower one.
+        self.assertEqual(
+            self._rail_targets(
+                window_soc=5, battery_max_soc=80, params={"max_grid_charge_soc": 90}
+            ),
+            {80},
+        )
+
+    def test_rail_target_below_max_grid_charge_soc_is_unchanged(self) -> None:
+        # The dip asks for 55 + 20 = 75 %.
+        self.assertEqual(self._rail_targets(window_soc=30), {75})
+        self.assertEqual(
+            self._rail_targets(window_soc=30, params={"max_grid_charge_soc": 90}), {75}
+        )
+
+    def test_rail_cap_shows_in_the_charge_needed_gate(self) -> None:
+        soc = _soc_series({0: 55, 6: 55, 8: 55, 9: 5, 10: 60})
+        config = _make_config(reserve_floor_soc=50, params={"max_grid_charge_soc": 90})
+        _, trace = run_optimizer_with_trace(
+            build_battery_reserve_optimizer(config),
+            _make_snapshot(
+                soc_series=soc,
+                import_points=_import_points({6: 2.0, 8: 6.0}),
+                bands=_BANDS,
+            ),
+            config,
+            reference_time=REFERENCE_TIME,
+        )
+        params = _gate(_slots_by_id(trace)[_slot_id(7, 45)], "charge_needed")["params"]
+        self.assertEqual(params["targetSoc"], 90)
+        self.assertEqual(params["maxGridChargeSoc"], 90)
+        (observation,) = trace.reserve_floor_observations
+        self.assertEqual(observation.limit, "cap")
+
+    def test_rail_gate_omits_a_grid_charge_cap_that_does_not_bind(self) -> None:
+        soc = _soc_series({0: 55, 6: 55, 8: 55, 9: 5, 10: 60})
+        for battery_max_soc, params in ((100.0, {}), (80.0, {"max_grid_charge_soc": 90})):
+            with self.subTest(battery_max_soc=battery_max_soc, params=params):
+                config = _make_config(reserve_floor_soc=50, params=params)
+                _, trace = run_optimizer_with_trace(
+                    build_battery_reserve_optimizer(config),
+                    _make_snapshot(
+                        soc_series=soc,
+                        import_points=_import_points({6: 2.0, 8: 6.0}),
+                        bands=_BANDS,
+                        battery_max_soc=battery_max_soc,
+                    ),
+                    config,
+                    reference_time=REFERENCE_TIME,
+                )
+                gate = _gate(_slots_by_id(trace)[_slot_id(7, 45)], "charge_needed")
+                self.assertNotIn("maxGridChargeSoc", gate["params"])
+
+    def test_rail_grid_charge_cap_below_cheap_entry_still_protects_the_band(self) -> None:
+        # The band is entered at 55 %, the dip asks for 100 % and the cap is
+        # 50 %: the cheapest slots still get the capped target (a hold on the
+        # inverter) instead of nothing.
+        self.assertEqual(
+            self._rail_targets(window_soc=5, params={"max_grid_charge_soc": 50}), {50}
+        )
+
+    def test_max_grid_charge_soc_applies_only_while_its_group_holds(self) -> None:
+        # "Away tomorrow": a custom-condition group caps at 90 %, the default
+        # group below it does not.
+        conditions = [
+            {
+                "reserve_floor_soc": 50,
+                "custom": [
+                    {"condition": "state", "entity_id": "input_boolean.away_tomorrow", "state": "on"}
+                ],
+                "params": {"max_grid_charge_soc": 90},
+            },
+            {"reserve_floor_soc": 50},
+        ]
+        self.assertEqual(
+            self._rail_targets(window_soc=5, conditions=conditions, condition_met=(False, True)),
+            {100},
+        )
+        self.assertEqual(
+            self._rail_targets(window_soc=5, conditions=conditions, condition_met=(True, True)),
+            {90},
+        )
 
     def test_simulated_preservation_uses_latest_hold_cutoff_without_charging(self) -> None:
         # Four late holds are enough; a simulator-backed plan must not buy
@@ -768,7 +913,30 @@ class BatteryReserveOptimizerTests(unittest.TestCase):
 
         self.assertEqual(_charge_slots(result), {_slot_id(5): 100})
 
-    def _run_with_real_simulator(self, *, battery_max_soc: float):
+    def test_real_simulation_target_below_max_grid_charge_soc_is_unchanged(self) -> None:
+        result, trace = self._run_with_real_simulator(
+            battery_max_soc=100.0, params={"max_grid_charge_soc": 90}
+        )
+        self.assertEqual(set(_charge_slots(result).values()), {78})
+        (observation,) = trace.reserve_floor_observations
+        self.assertIsNone(observation.limit)
+
+    def test_real_simulation_is_capped_by_max_grid_charge_soc(self) -> None:
+        # The same gap as the 50 % battery cap above, with a 100 % inverter
+        # ceiling and a 50 % grid-charge cap: the grid charge stops at 50 %.
+        result, trace = self._run_with_real_simulator(
+            battery_max_soc=100.0, params={"max_grid_charge_soc": 50}
+        )
+        self.assertEqual(set(_charge_slots(result).values()), {50})
+        params = _gate(_slots_by_id(trace)[_slot_id(7, 45)], "charge_needed")["params"]
+        self.assertEqual(params["chargeTargetSoc"], 50)
+        self.assertEqual(params["maxGridChargeSoc"], 50)
+        (observation,) = trace.reserve_floor_observations
+        self.assertEqual(observation.limit, "cap")
+
+    def _run_with_real_simulator(
+        self, *, battery_max_soc: float, params: dict | None = None
+    ):
         """Cheap 06-08, normal 08-12, expensive 12-14 on the real simulator.
 
         The house draws 0.2 kWh per 15 min (2 % of a lossless 10 kWh battery)
@@ -796,7 +964,7 @@ class BatteryReserveOptimizerTests(unittest.TestCase):
             soc_series=series, import_points=prices, bands=bands
         )
         snapshot = _with_real_battery(snapshot, soc=50.0, battery_max_soc=battery_max_soc)
-        config = _make_config()
+        config = _make_config(params=params)
         return run_optimizer_with_trace(
             build_battery_reserve_optimizer(config),
             snapshot,
@@ -1160,6 +1328,66 @@ class BatteryReserveCheapWindowFloorTests(unittest.TestCase):
         (observation,) = trace.reserve_floor_observations
         self.assertEqual(observation.limit, "cap")
 
+    def test_max_grid_charge_soc_caps_the_top_up_but_not_the_floor(self) -> None:
+        # Row A with a 25 % grid-charge cap: the floor charge back to 20 %
+        # stays, the top-up stops at 25 % instead of 28 %.
+        result, trace = self._run_overnight(
+            soc=19.0, solar=_sunny, params={"max_grid_charge_soc": 25}
+        )
+        charged = _charge_slots(result)
+        self.assertEqual(charged.pop(_id(_at(22))), 20)
+        self.assertEqual(set(charged.values()), {25})
+        (observation,) = trace.reserve_floor_observations
+        self.assertEqual(observation.limit, "cap")
+
+    def test_max_grid_charge_soc_caps_the_cheap_band_floor_charge(self) -> None:
+        # A cap below the floor bounds the recovery charge too.
+        result, _ = self._run_overnight(soc=14.0, params={"max_grid_charge_soc": 15})
+        self.assertEqual(set(_charge_slots(result).values()), {15})
+
+    def test_max_grid_charge_soc_below_min_soc_bounds_the_bridge_target(self) -> None:
+        # A cap under the battery's 10 % min SoC: the bisect for the lowest
+        # sufficient target starts at the cap, so no written target exceeds it.
+        result, _ = self._run_overnight(soc=60.0, params={"max_grid_charge_soc": 5})
+        self.assertTrue(_charge_slots(result))
+        self.assertLessEqual(max(_charge_slots(result).values()), 5)
+
+    def test_live_soc_above_max_grid_charge_soc_plans_within_the_cap(self) -> None:
+        # Live 95 % with a 90 % cap under a 100 % inverter ceiling: the plan is
+        # valid and nothing it writes in the cheap band targets above 90 %.
+        result, _ = self._run_overnight(
+            soc=95.0, house=lambda _at: 0.3, params={"max_grid_charge_soc": 90}
+        )
+        targets = _charge_slots(result).values()
+        self.assertTrue(targets)
+        self.assertLessEqual(max(targets), 90)
+
+    def test_solar_still_charges_above_max_grid_charge_soc(self) -> None:
+        # Row A capped at 25 %: the grid stops there, but tomorrow's sun fills
+        # the battery past 90 % in the forecast of the written plan.
+        from custom_components.helman.automation.optimizers.self_sustainability import (
+            build_horizon_simulator,
+        )
+        from custom_components.helman.scheduling.schedule import parse_slot_id
+
+        snapshot = self._overnight_snapshot(soc=19.0, solar=_sunny)
+        config = make_optimizer_config(
+            id="grid-bridge-charge",
+            kind="battery_reserve",
+            params={"max_grid_charge_soc": 25},
+            conditions=[{"reserve_floor_soc": 20}],
+        )
+        result = build_battery_reserve_optimizer(config).optimize(snapshot, config)
+        self.assertEqual(max(_charge_slots(result).values()), 25)
+        trajectory = build_horizon_simulator(snapshot, appliance_id=config.id).simulate(
+            {},
+            action_overrides={
+                parse_slot_id(slot_id): inverter_action(actions)
+                for slot_id, actions in result.slots.items()
+            },
+        ).soc_by_bucket
+        self.assertGreater(max(trajectory.values()), 90)
+
     def test_c_sizes_the_hold_on_the_window_minimum_not_the_pinned_rail(self) -> None:
         # Entered at 92 %, no sun: the rail enters 06:00 at 60 % and pins at
         # 10 % by 18:30, so `entry + dip` would be 70 %.  Keeping 20 % at
@@ -1382,10 +1610,41 @@ class BatteryReserveCheapWindowFloorTests(unittest.TestCase):
         battery_max_soc: float = 100.0,
         bands: tuple[ImportBand, ...] = _OVERNIGHT_BANDS,
         conditions: dict | None = None,
+        params: dict | None = None,
     ):
-        """The overnight bands on the real simulator, starting at ``soc``.
+        """The overnight bands on the real simulator, starting at ``soc``."""
+        snapshot = self._overnight_snapshot(
+            soc=soc,
+            solar=solar,
+            house=house,
+            now=now,
+            battery_max_soc=battery_max_soc,
+            bands=bands,
+        )
+        config = make_optimizer_config(
+            id="grid-bridge-charge",
+            kind="battery_reserve",
+            params=params or {},
+            conditions=[{"reserve_floor_soc": 20} | (conditions or {})],
+        )
+        return run_optimizer_with_trace(
+            build_battery_reserve_optimizer(config),
+            snapshot,
+            config,
+            reference_time=now,
+        )
 
-        ``solar`` and ``house`` give kWh per 15-min bucket.  The rail is the
+    @staticmethod
+    def _overnight_snapshot(
+        *,
+        soc: float,
+        solar=lambda _at: 0.0,
+        house=lambda _at: 0.1,
+        now: datetime = _at(21),
+        battery_max_soc: float = 100.0,
+        bands: tuple[ImportBand, ...] = _OVERNIGHT_BANDS,
+    ) -> OptimizationSnapshot:
+        """``solar`` and ``house`` give kWh per 15-min bucket.  The rail is the
         same walk without any action, clamped to the battery's SoC range.
         """
         series = []
@@ -1404,7 +1663,7 @@ class BatteryReserveCheapWindowFloorTests(unittest.TestCase):
                 "baselineHouseKwh": house(at),
                 "socPct": energy * 10,
             })
-        snapshot = _with_real_battery(
+        return _with_real_battery(
             _make_snapshot(
                 soc_series=series,
                 import_points=_import_points({}),
@@ -1413,17 +1672,6 @@ class BatteryReserveCheapWindowFloorTests(unittest.TestCase):
             ),
             soc=soc,
             battery_max_soc=battery_max_soc,
-        )
-        config = make_optimizer_config(
-            id="grid-bridge-charge",
-            kind="battery_reserve",
-            conditions=[{"reserve_floor_soc": 20} | (conditions or {})],
-        )
-        return run_optimizer_with_trace(
-            build_battery_reserve_optimizer(config),
-            snapshot,
-            config,
-            reference_time=now,
         )
 
 
