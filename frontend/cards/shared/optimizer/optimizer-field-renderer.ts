@@ -128,11 +128,12 @@ export function renderSchemaField(
             isOverride: inheritFrom !== undefined,
         });
     }
-    // number | integer
-    if (inheritFrom !== undefined) {
+    // number | integer. An override, or an optional param, clears to absent.
+    if (inheritFrom !== undefined || field.required === false) {
         return host.renderOptionalNumberField(path, labelKey, undefined, helpKey, {
             min: field.minimum,
             max: field.maximum,
+            step: field.type === "integer" ? "1" : "any",
         });
     }
     return host.renderRequiredNumberField(

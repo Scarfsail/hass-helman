@@ -1070,6 +1070,7 @@
         "floor": "podlaha SoC (%)",
         "projectedMinSoc": "projektované minimum SoC (%)",
         "baselineMinSoc": "minimum SoC bez spotřebiče (%)",
+        "maxGridChargeSoc": "strop nabíjení ze sítě (%)",
         "atSlot": "kdy",
         "deltaSocPct": "rozdíl SoC na konci dne (%)",
         "deltaImportKwh": "nákup ze sítě navíc (kWh)",

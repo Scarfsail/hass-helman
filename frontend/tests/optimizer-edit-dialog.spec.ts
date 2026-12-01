@@ -1337,7 +1337,10 @@ test("optimizer editing is frozen while a save is pending", async ({ page }) => 
 
 
 const RESERVE_SCHEMA = { version: 2, kinds: [{ ...SCHEMA.kinds[0], kind: "battery_reserve",
-    params: [{ key: "charge_start_margin_slots", type: "integer", default: 2 }],
+    params: [
+        { key: "charge_start_margin_slots", type: "integer", default: 2 },
+        { key: "max_grid_charge_soc", type: "integer", minimum: 1, maximum: 100, required: false },
+    ],
     conditionTypes: [
         { key: "reserve_floor_soc", scope: "run", field: { key: "reserve_floor_soc", type: "number" } },
         { key: "expensive_window_buffer_pct", scope: "run",
@@ -1354,13 +1357,18 @@ const RESERVE_SCHEMA = { version: 2, kinds: [{ ...SCHEMA.kinds[0], kind: "batter
         { key: "solar_dip", conditionTypes: ["solar_dip_floor_soc", "solar_dip_buffer_pct"] },
     ] }] };
 
-function mountReserve(page: Page, group: Record<string, unknown>, schema: object = RESERVE_SCHEMA) {
+function mountReserve(
+    page: Page,
+    group: Record<string, unknown>,
+    schema: object = RESERVE_SCHEMA,
+    params: Record<string, unknown> = { charge_start_margin_slots: 2 },
+) {
     return mountPanel(page, {
         payload: { ...PAYLOAD, optimizers: [{ ...PAYLOAD.optimizers[0], kind: "battery_reserve" }] },
         schema,
         config: { ...CONFIG, automation: { ...CONFIG.automation,
             system_optimizers: [{ ...CONFIG.automation.system_optimizers[1], kind: "battery_reserve",
-                params: { charge_start_margin_slots: 2 }, conditions: [group] }] } },
+                params, conditions: [group] }] } },
     });
 }
 
@@ -1492,4 +1500,59 @@ test("battery reserve expensive-window buffer saves as a group key and clearing 
     optimizer = await savedReserveGroup(page);
     expect(optimizer.conditions[0]).toEqual({ reserve_floor_soc: 20 });
     expect("expensive_window_buffer_pct" in optimizer.conditions[0]).toBe(false);
+});
+
+/** The grid-charge cap's input in the master settings, or in the first group's override form. */
+function gridChargeCap(page: Page, where: "master" | "override") {
+    const scope = where === "master"
+        ? dialog(page).locator(".appliance-body > .field-grid")
+        : dialog(page).locator(".condition-group").first().locator(".param-override");
+    return scope.locator(".field").filter({ hasText: "Max grid charge SoC %" }).locator('input[type="number"]');
+}
+
+test("battery reserve grid-charge cap is optional in the master settings: set saves it, clear deletes it", async ({ page }) => {
+    await mountReserve(page, { reserve_floor_soc: 20 });
+    await openDialog(page);
+    let input = gridChargeCap(page, "master");
+    await expect(input).toHaveValue("");
+    await expect(input).toHaveAttribute("min", "1");
+    await expect(input).toHaveAttribute("max", "100");
+    await expect(input).toHaveAttribute("step", "1");
+    await input.fill("90");
+    await input.blur();
+    let optimizer = await savedReserveGroup(page);
+    expect(optimizer.params).toEqual({ charge_start_margin_slots: 2, max_grid_charge_soc: 90 });
+
+    await mountReserve(page, { reserve_floor_soc: 20 }, RESERVE_SCHEMA,
+        { charge_start_margin_slots: 2, max_grid_charge_soc: 90 });
+    await openDialog(page);
+    input = gridChargeCap(page, "master");
+    await expect(input).toHaveValue("90");
+    await input.fill("");
+    await input.blur();
+    optimizer = await savedReserveGroup(page);
+    expect(optimizer.params).toEqual({ charge_start_margin_slots: 2 });
+    expect("max_grid_charge_soc" in optimizer.params).toBe(false);
+});
+
+test("battery reserve grid-charge cap is overridable per group: set saves it, clear deletes it", async ({ page }) => {
+    await mountReserve(page, { reserve_floor_soc: 20 });
+    await openDialog(page);
+    await dialog(page).locator(".condition-group").first().locator(".param-override > summary").click();
+    let input = gridChargeCap(page, "override");
+    await input.fill("90");
+    await input.blur();
+    let optimizer = await savedReserveGroup(page);
+    expect(optimizer.conditions[0]).toEqual({ reserve_floor_soc: 20, params: { max_grid_charge_soc: 90 } });
+    expect(optimizer.params).toEqual({ charge_start_margin_slots: 2 });
+
+    await mountReserve(page, { reserve_floor_soc: 20, params: { max_grid_charge_soc: 90 } });
+    await openDialog(page);
+    input = gridChargeCap(page, "override");
+    await expect(input).toHaveValue("90");
+    await input.fill("");
+    await input.blur();
+    optimizer = await savedReserveGroup(page);
+    expect((optimizer.conditions[0].params as Record<string, unknown> | undefined)?.max_grid_charge_soc).toBeUndefined();
+    expect(optimizer.params).toEqual({ charge_start_margin_slots: 2 });
 });

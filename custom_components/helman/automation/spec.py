@@ -355,6 +355,16 @@ OPTIMIZER_SPECS: dict[str, OptimizerSpec] = {
             target=_INVERTER_TARGET,
             params=(
                 F.non_negative_int("charge_start_margin_slots", default=2),
+                # A grid-charge ceiling below the inverter's own, so a group can
+                # leave the top of the battery free for tomorrow's solar.
+                # Absent = no cap beyond the inverter's Battery Charge Upper SoC.
+                Field(
+                    key="max_grid_charge_soc",
+                    type="integer",
+                    minimum=1,
+                    maximum=100,
+                    required=False,
+                ),
             ),
             condition_types=(
                 "reserve_floor_soc",

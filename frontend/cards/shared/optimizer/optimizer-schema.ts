@@ -160,7 +160,7 @@ export interface OptimizerEditorHost {
         labelKey: string,
         helperKey?: string,
         helpKey?: string,
-        options?: { min?: number; max?: number; suffix?: string },
+        options?: { min?: number; max?: number; step?: string; suffix?: string },
     ): TemplateResult;
     /** A ``choices`` field. The blank option unsets it, which is what an
      * optional condition's "absent means unconstrained" needs. */
