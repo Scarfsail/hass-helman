@@ -1346,11 +1346,13 @@ class BatteryReserveCheapWindowFloorTests(unittest.TestCase):
         self.assertEqual(set(_charge_slots(result).values()), {15})
 
     def test_max_grid_charge_soc_below_min_soc_bounds_the_bridge_target(self) -> None:
-        # A cap under the battery's 10 % min SoC: the bisect for the lowest
-        # sufficient target starts at the cap, so no written target exceeds it.
+        # A cap under the battery's 10 % min SoC acts as a cap at the minimum:
+        # schedule validation rejects targets below it.
         result, _ = self._run_overnight(soc=60.0, params={"max_grid_charge_soc": 5})
-        self.assertTrue(_charge_slots(result))
-        self.assertLessEqual(max(_charge_slots(result).values()), 5)
+        targets = _charge_slots(result).values()
+        self.assertTrue(targets)
+        self.assertGreaterEqual(min(targets), 10)
+        self.assertLessEqual(max(targets), 10)
 
     def test_live_soc_above_max_grid_charge_soc_plans_within_the_cap(self) -> None:
         # Live 95 % with a 90 % cap under a 100 % inverter ceiling: the plan is

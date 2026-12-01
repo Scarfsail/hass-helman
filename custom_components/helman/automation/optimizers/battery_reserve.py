@@ -219,7 +219,9 @@ class BatteryReserveOptimizer:
             # The grid-charge cap (the optimizer's param, or the group's
             # override of it) lowers only the targets this optimizer writes;
             # the simulator keeps the inverter's ceiling, so solar can still
-            # fill the battery above it.
+            # fill the battery above it.  A cap under the battery's minimum
+            # SoC acts as a cap at the minimum: schedule validation rejects
+            # targets below it.
             grid_charge_cap = resolved.params.get("max_grid_charge_soc")
             self._plan_window(
                 snapshot=snapshot,
@@ -236,7 +238,10 @@ class BatteryReserveOptimizer:
                 upper_target=(
                     battery_state.max_soc
                     if grid_charge_cap is None
-                    else min(battery_state.max_soc, grid_charge_cap)
+                    else max(
+                        battery_state.min_soc,
+                        min(battery_state.max_soc, grid_charge_cap),
+                    )
                 ),
                 inverter_max_soc=battery_state.max_soc,
                 lower_target=battery_state.min_soc,
