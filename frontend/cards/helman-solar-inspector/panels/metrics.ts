@@ -1,6 +1,7 @@
 import { html, type TemplateResult } from "lit";
 import "../../shared/correction-layers";
 import type { CorrectionLayerTotals } from "../../shared/correction-layers";
+import { chipFill } from "../../shared/ledger-row";
 import type { HomeAssistant } from "../../../types/ha";
 import { GRID_EXPORT_COLOR, GRID_IMPORT_COLOR, NEUTRAL_COLOR } from "../../color-utils";
 import { CHART_COLORS } from "../chart-colors";
@@ -40,8 +41,9 @@ export interface PanelContext {
   /** Hide or show a merged row's series together, driven off its shown state. */
   toggleSeriesGroup(series: SeriesKey[], visible: boolean): void;
   /**
-   * Whether the forecast corrections are shown: the dashed line before each
-   * correction on the chart, the impact strip and the slot diagnostics.
+   * Whether the forecast corrections are open: their layer rows, and with them
+   * the dashed line before each correction on the chart, the impact strip and
+   * the slot diagnostics.
    */
   correctionsShown: boolean;
   toggleCorrections(): void;
@@ -71,24 +73,41 @@ const LEDGER_GROUP_COLORS: Record<LedgerGroupKey, string> = {
  *
  * `forecast: false` drops the forecast column, for the span views, whose
  * figures are all measured.
+ *
+ * `corrections` leads the Solar group with the forecast corrections: its head
+ * then titles their correction and forecast columns, and a sub-head the
+ * actual and forecast of the rows after them, so the forecast column reads
+ * from the raw forecast down to the production's.
  */
 export function renderLedger(
   ctx: PanelContext,
   groups: Record<LedgerGroupKey, LedgerRow[]>,
-  options: { forecast: boolean } = { forecast: true },
+  options: { forecast: boolean; corrections?: LedgerRow } = { forecast: true },
 ) {
+  const forecastColumn = html`<span class="ledger-column">${ctx.t("bias_correction.inspector.column_forecast")}</span>`;
+  const columns = html`
+    <span class="ledger-column">${ctx.t("bias_correction.inspector.column_actual")}</span>
+    ${options.forecast ? forecastColumn : ""}
+  `;
   const shown = (Object.keys(groups) as LedgerGroupKey[])
-    .map((key) => ({ key, rows: groups[key].filter((row) => row !== "") }))
-    .filter((group) => group.rows.length > 0);
+    .map((key) => ({
+      key,
+      lead: key === "solar" ? options.corrections ?? "" : "",
+      rows: groups[key].filter((row) => row !== ""),
+    }))
+    .filter((group) => group.lead !== "" || group.rows.length > 0);
   return html`
     <div class="ledger ${options.forecast ? "" : "actual-only"}">
-      ${shown.map(({ key, rows }) => html`
+      ${shown.map(({ key, lead, rows }) => html`
         <div class="ledger-group" data-group=${key}>
-          <div class="ledger-head">
+          <div class="ledger-head ${lead ? "lead" : ""}">
             <span class="ledger-name"><span class="ledger-swatch" style=${`background: ${LEDGER_GROUP_COLORS[key]}`}></span>${ctx.t(`bias_correction.inspector.ledger.${key}`)}</span>
-            <span class="ledger-column">${ctx.t("bias_correction.inspector.column_actual")}</span>
-            ${options.forecast ? html`<span class="ledger-column">${ctx.t("bias_correction.inspector.column_forecast")}</span>` : ""}
+            ${lead
+              ? html`<span class="ledger-column correction">${ctx.t("node_detail.shared.correction_layers.correction")}</span>${forecastColumn}`
+              : columns}
           </div>
+          ${lead}
+          ${lead && rows.length ? html`<div class="ledger-head sub"><span></span>${columns}</div>` : ""}
           ${rows}
         </div>
       `)}
@@ -157,13 +176,6 @@ function mergedPart(value: number | null, formatted: string, title: string, inco
     title,
     incomplete,
   };
-}
-
-/** The tinted fill that marks a value chip as forecast (hatched) or actual (flat). */
-function chipFill(color: string, forecast: boolean): string {
-  return forecast
-    ? `repeating-linear-gradient(-45deg, color-mix(in srgb, ${color} 42%, transparent) 0px, color-mix(in srgb, ${color} 42%, transparent) 3px, transparent 3px, transparent 7px)`
-    : `color-mix(in srgb, ${color} 34%, transparent)`;
 }
 
 /**
@@ -348,37 +360,29 @@ export function renderHouseForecastErrorMetric(
 }
 
 /**
- * The forecast corrections strip under the solar rows: Raw › Slots › Snow ›
- * Live over the day, a selection or a span.
+ * The forecast corrections that lead the Solar group: the raw forecast, and
+ * opened Slots, Snow and Live, over the day, a selection or a span.
  *
- * `toggle` makes it the switch for the correction lines: clicking it shows or
- * hides them, and its outline says which. The span views pass false, since
- * their chart has no slot lines to switch. `incomplete` marks a sum some slots
- * or columns are left out of.
+ * Opening them is the switch for the correction lines, so the day view draws
+ * the lines, the impact strip and the slot diagnostics while they are open;
+ * the span views' chart has no lines, so there it only opens them.
+ * `incomplete` marks a sum some slots or columns are left out of.
  */
 export function renderCorrectionsStrip(
   ctx: PanelContext,
   layers: CorrectionLayerTotals,
-  options: { stored: boolean; toggle: boolean; incomplete?: string | null },
+  options: { stored: boolean; incomplete?: string | null },
 ): LedgerRow {
   if (ctx.hideCorrections) return "";
-  const label = html`<span class="metric-label">${ctx.t("node_detail.shared.correction_layers.title")}${options.incomplete
-    ? html`<sup class="incomplete-mark" title=${options.incomplete}>*</sup>`
-    : ""}</span>`;
-  const cells = html`<helman-correction-layers .layers=${layers} .stored=${options.stored} .localize=${ctx.t}></helman-correction-layers>`;
-  if (!options.toggle) {
-    return html`<div class="corrections" data-corrections>${label}${cells}</div>`;
-  }
-  const shown = ctx.correctionsShown;
-  return html`
-    <button
-      class="corrections ${shown ? "active" : ""}"
-      data-corrections
-      type="button"
-      aria-pressed=${shown ? "true" : "false"}
-      @click=${() => ctx.toggleCorrections()}
-    >${label}${cells}</button>
-  `;
+  return html`<helman-correction-layers
+    data-corrections
+    .layers=${layers}
+    .stored=${options.stored}
+    .incomplete=${options.incomplete ?? null}
+    .open=${ctx.correctionsShown}
+    .localize=${ctx.t}
+    @corrections-toggle=${() => ctx.toggleCorrections()}
+  ></helman-correction-layers>`;
 }
 
 /**

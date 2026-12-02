@@ -19,6 +19,7 @@ import { helmanColorVars } from "../color-vars";
 import { addDaysToDayKey } from "../shared/schedule/model/schedule-time";
 import "../shared/day-line-chart";
 import "../shared/correction-layers";
+import { ledgerRowStyles } from "../shared/ledger-row";
 import type { DayLineSeries } from "../shared/day-line-chart";
 import { IDLE_W, NodeDetailContentBase } from "./node-detail-base";
 import { readEnergyKWh } from "./node-detail-readings";
@@ -88,7 +89,18 @@ interface ForecastModel {
  */
 @customElement("node-detail-solar-content")
 export class NodeDetailSolarContent extends NodeDetailContentBase<SolarDetailPayload> {
-    static styles = [helmanColorVars, nodeDetailSharedStyles, nodeDetailQuestionStyles, nodeDetailPictureStyles, css`
+    static styles = [helmanColorVars, nodeDetailSharedStyles, nodeDetailQuestionStyles, nodeDetailPictureStyles, ledgerRowStyles, css`
+        /* The corrections' title line, with their column titles over the rows. */
+        .section-title.corrections-head {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) auto auto;
+            align-items: end;
+            gap: 8px;
+        }
+        .corrections-head .ledger-column {
+            font-weight: 400;
+            letter-spacing: normal;
+        }
         .curve-head {
             display: flex;
             justify-content: space-between;
@@ -295,6 +307,8 @@ export class NodeDetailSolarContent extends NodeDetailContentBase<SolarDetailPay
     /** A snow button press is on its way. */
     @state() private _snowPressing = false;
     @state() private _snowError: string | null = null;
+    /** Whether the forecast corrections show their layer rows; closed on every open. */
+    @state() private _correctionsOpen = false;
     private _powerChart?: { payload: SolarPowerSectionPayload; series: DayLineSeries[] };
 
     protected _start(): void {
@@ -483,10 +497,14 @@ export class NodeDetailSolarContent extends NodeDetailContentBase<SolarDetailPay
                 formatValue: (value) => formatPower(value * 1000).display,
             })}
             ${bias?.correctionLayers ? html`
-                <div class="section-title">${this.localize("node_detail.shared.correction_layers.title")}</div>
-                <div class="tile" data-corrections>
-                    <helman-correction-layers .layers=${bias.correctionLayers} .localize=${this.localize}></helman-correction-layers>
-                </div>` : nothing}
+                <div class="section-title corrections-head">
+                    <span>${this.localize("node_detail.shared.correction_layers.title")}</span>
+                    <span class="ledger-column correction">${this.localize("node_detail.shared.correction_layers.correction")}</span>
+                    <span class="ledger-column">${this.localize("bias_correction.inspector.column_forecast")}</span>
+                </div>
+                <helman-correction-layers data-corrections .layers=${bias.correctionLayers} .localize=${this.localize}
+                    .open=${this._correctionsOpen} .result=${true}
+                    @corrections-toggle=${() => { this._correctionsOpen = !this._correctionsOpen; }}></helman-correction-layers>` : nothing}
             <div class="rows">
                 ${soFar !== null ? row("total", forecast("solar_total"), html`≈ ${formatKwh(soFar + model.remainingKwh)} kWh <span class="label">${fillTemplate(forecast("solar_total_parts"), {
                     so_far: formatKwh(soFar), to_come: formatKwh(model.remainingKwh) })}</span>`) : nothing}

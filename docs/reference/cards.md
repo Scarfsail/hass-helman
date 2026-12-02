@@ -31,8 +31,8 @@ hide_money_strip: false
 | `slot_minutes` | by width | Slot width at open: `15`, `30` or `60`. A phone opens at 60, a laptop at 30 |
 | `daylight_only_default` | `true` | Open cropped to the hours with sun. Today then starts an hour before now and follows the clock |
 | `daylight_threshold_w` | 100 | Solar power from which a slot counts as having sun |
-| `show_bias_ratio` | `false` | Open with the solar-correction diagnostics on: the forecast before each correction as dashed lines, the correction strip, per-slot factors. Clicking the Forecast corrections switches them at runtime |
-| `hide_corrections` | `false` | Hide the [Forecast corrections](../using/node-details.md#forecast-corrections) under the inspector's solar rows. They show otherwise, whatever `chart_series` lists |
+| `show_bias_ratio` | `false` | Open with the solar-correction diagnostics on: the forecast before each correction as dashed lines, the correction strip, per-slot factors, with the forecast corrections open. Clicking their raw forecast row switches them at runtime |
+| `hide_corrections` | `false` | Hide the [Forecast corrections](../using/node-details.md#forecast-corrections) that lead the inspector's Solar group. They show otherwise, whatever `chart_series` lists |
 | `dim_incomplete_slots` | `true` | Dim chart columns whose data is incomplete |
 | `hide_schedule_strip` | `false` | Hide the scheduled actions |
 | `hide_price_strip` | `false` | Hide the price rows |

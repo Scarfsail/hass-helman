@@ -251,8 +251,14 @@ test("the solar-only config leaves no tile for a series it dropped", async ({ pa
 
     // What the diagnostic is for is still there.
     expect(labels).toContain("Production");
-    // Marked incomplete as the solar forecast is, where the seeded day has gaps.
-    expect(labels.some((label) => label.replace(/\*$/, "") === "Forecast corrections")).toBe(true);
+    // The corrections lead the Solar group as ledger rows (their own shadow root, so not among the labels), marked incomplete as the solar forecast is where the seeded day has gaps.
+    const raw = await page.evaluate(() => {
+        const root = (window as unknown as {
+            __inspectorRoot: () => ShadowRoot | null | undefined;
+        }).__inspectorRoot();
+        return root?.querySelector("[data-corrections]")?.shadowRoot?.querySelector("[data-layer=raw] .metric-label")?.textContent?.trim() ?? "";
+    });
+    expect(raw.replace(/\*$/, "")).toBe("Raw forecast");
 });
 
 test("the solar-only config draws the three solar series and nothing else", async ({ page }) => {

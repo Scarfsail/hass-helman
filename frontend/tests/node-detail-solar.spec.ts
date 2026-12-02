@@ -1,7 +1,7 @@
 import { prepareNodeDetailPage, mountSimpleCard, liveFigures, onDashboard, expectShowMore } from "./support/node-detail-harness";
 import { cardTree, forecastPayload, scheduleSlots } from "./support/payload-builders";
 import type { ForecastPayload, ForecastStatus, ScheduleActionDTO, SchedulePayload, ScheduleSlotDTO, SnowCoverDTO, CorrectionLayersDTO } from "../cards/helman-api";
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Locator, type Page } from "@playwright/test";
 import { formatKwh } from "../cards/shared/format";
 
 /**
@@ -529,7 +529,7 @@ async function openForecast(page: Page, variant: Variant) {
     return section;
 }
 
-test("solar Forecast shows today's forecast corrections between the chart and the summary rows", async ({ page }) => {
+test("solar Forecast shows today's forecast corrections as rows between the chart and the summary rows", async ({ page }) => {
     const section = await openForecast(page, { correctionLayers: true });
     const block = section.locator("[data-corrections]");
     await expect(block).toHaveCount(1);
@@ -537,29 +537,54 @@ test("solar Forecast shows today's forecast corrections between the chart and th
         const order = [...el.querySelectorAll("helman-day-line-chart, [data-corrections], [data-row=total]")];
         return order.map((node) => node.matches("[data-corrections]") ? "corrections" : node.matches("[data-row]") ? "rows" : "chart");
     })).toEqual(["chart", "corrections", "rows"]);
-    await expect(section.locator(".section-title", { hasText: "Forecast corrections" })).toHaveCount(1);
-    const cells = block.locator("helman-correction-layers");
-    await expect(cells.locator("[data-layer=raw] .figure")).toHaveText(/^17\.9\s*kWh$/);
-    await expect(cells.locator("[data-layer=slots] .figure")).toHaveText(/^▼\s*−4\s*%$/);
-    await expect(cells.locator("[data-layer=snow] .figure")).toHaveText(/^▼\s*−44\s*%$/);
-    await expect(cells.locator("[data-layer=snow] .sub")).toHaveText("−7.6 kWh");
-    await expect(cells.locator("[data-layer=live] .figure")).toHaveText(/^▼\s*−12\s*%$/);
-    // No toggle in the dialog, and the gauge is gone.
-    await expect(block.locator("button")).toHaveCount(0);
+    // The title line carries the column titles.
+    const head = section.locator(".section-title", { hasText: "Forecast corrections" });
+    await expect(head).toHaveCount(1);
+    await expect(head.locator(".ledger-column")).toHaveText(["correction", "Forecast"]);
+    // Collapsed: the raw forecast with the total correction, then the corrected forecast.
+    const raw = block.locator("[data-layer=raw]");
+    await expect(raw).toHaveAttribute("aria-expanded", "false");
+    await expect(raw.locator(".correction")).toHaveText(/^−9\.4 kWh\s*−53 %$/);
+    await expect(raw.locator(".metric-chip")).toHaveText("17.9 kWh");
+    await expect(block.locator("[data-layer=slots], [data-layer=snow], [data-layer=live]")).toHaveCount(0);
+    await expect(block.locator("[data-layer=result] .metric-label")).toHaveText("Corrected forecast");
+    const corrected = (await block.locator("[data-layer=result] .metric-chip").textContent())!.trim();
+    // A click opens a row per layer, the corrected forecast still closing them.
+    await raw.click();
+    await expect(raw).toHaveAttribute("aria-expanded", "true");
+    await expect(block.locator("[data-layer=slots] .correction")).toHaveText(/^−700 Wh\s*−4 %$/);
+    await expect(block.locator("[data-layer=snow] .correction")).toHaveText(/^−7\.6 kWh\s*−44 %$/);
+    await expect(block.locator("[data-layer=snow] .metric-chip")).toHaveText("9.6 kWh");
+    await expect(block.locator("[data-layer=live] .correction")).toHaveText(/−12 %$/);
+    await expect(block.locator("[data-layer=live] .metric-chip")).toHaveText(corrected);
+    expect(await block.locator(".row").evaluateAll((rows) => rows.map((row) => row.getAttribute("data-layer"))))
+        .toEqual(["raw", "slots", "snow", "live", "result"]);
     await expect(section.locator("[data-today-gauge]")).toHaveCount(0);
 });
 
-test("solar Forecast keeps the corrections in one row in a narrow dialog", async ({ page }) => {
+test("solar Forecast's corrections start collapsed on every open", async ({ page }) => {
+    let section = await openForecast(page, { correctionLayers: true });
+    await section.locator("[data-corrections] [data-layer=raw]").click();
+    await expect(section.locator("[data-corrections] [data-layer=live]")).toHaveCount(1);
+    section = await openForecast(page, { correctionLayers: true });
+    await expect(section.locator("[data-corrections] [data-layer=raw]")).toHaveAttribute("aria-expanded", "false");
+    await expect(section.locator("[data-corrections] [data-layer=live]")).toHaveCount(0);
+});
+
+test("solar Forecast fits the correction rows in a narrow dialog, lined up under their titles", async ({ page }) => {
     for (const width of [490, 360]) {
         await page.setViewportSize({ width, height: 900 });
         const section = await openForecast(page, { correctionLayers: true });
-        const cells = section.locator("[data-corrections] helman-correction-layers");
-        const ys = await Promise.all(["raw", "slots", "snow", "live"].map(async (layer) => (await cells.locator(`[data-layer=${layer}]`).boundingBox())!.y));
-        for (const y of ys) expect(y).toBeCloseTo(ys[0], 0);
-        // As in the inspector: no chevrons, and the figures fit uncut.
-        await expect(cells.locator(".chevron")).toHaveCount(0);
-        expect(await cells.locator(".figure, .sub").evaluateAll((nodes) =>
-            nodes.filter((node) => node.scrollWidth > node.clientWidth).length)).toBe(0);
+        const block = section.locator("[data-corrections]");
+        await block.locator("[data-layer=raw]").click();
+        expect(await block.locator(".row").evaluateAll((rows) => rows.filter((row) => row.scrollWidth > row.clientWidth).length)).toBe(0);
+        const right = async (locator: Locator) => { const box = (await locator.boundingBox())!; return box.x + box.width; };
+        const [correctionTitle, forecastTitle] = await Promise.all(
+            [0, 1].map((index) => right(section.locator(".corrections-head .ledger-column").nth(index))));
+        for (const layer of ["raw", "slots", "snow", "live"]) {
+            expect(await right(block.locator(`[data-layer=${layer}] .correction`))).toBeCloseTo(correctionTitle, 0);
+            expect(await right(block.locator(`[data-layer=${layer}] .metric-chip`))).toBeCloseTo(forecastTitle, 0);
+        }
     }
 });
 

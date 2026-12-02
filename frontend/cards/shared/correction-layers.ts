@@ -1,20 +1,18 @@
-import { LitElement, css, html } from "lit";
+import { LitElement, css, html, nothing } from "lit";
 import { customElement, property } from "lit/decorators.js";
 import type { CorrectionLayersDTO } from "../helman-api";
 import { CHART_COLORS, CORRECTION_LIGHT_INK } from "../helman-solar-inspector/chart-colors";
 import type { LocalizeFunction } from "../localize/localize";
 import { formatEnergyWh } from "./format";
+import { chipFill, ledgerRowStyles } from "./ledger-row";
 
 const KEY = "node_detail.shared.correction_layers";
 
 /** The forecast after each correction layer, in Wh; null where it is not known. */
 export type CorrectionLayerTotals = { [K in keyof CorrectionLayersDTO]: number | null };
 
-/** The change past which a cell reads at full strength: the bar's end and the deepest tint. */
-const FULL_SCALE_PCT = 50;
-
-/** Each layer after raw: the value it produced, the one before it, and its colour. */
-const CHANGES = [
+/** Each layer after raw: the value it produced and the one before it. */
+const LAYERS = [
     { layer: "slots", value: "profiledWh", before: "rawWh" },
     { layer: "snow", value: "snowAwareWh", before: "profiledWh" },
     { layer: "live", value: "finalWh", before: "snowAwareWh" },
@@ -24,114 +22,129 @@ const CHANGES = [
 const signed = (magnitude: string, negative: boolean): string => (negative ? "−" : "+") + magnitude.replace(/^[-+]/, "");
 
 /**
- * The solar forecast's corrections, Raw › Slots › Snow › Live.
+ * The change from `before` to `after`: its signed energy, and its % of
+ * `before`, or null where it has none. Null where either is unknown.
+ */
+function change(after: number | null, before: number | null): { energy: string; pct: string | null } | null {
+    if (after == null || before == null) return null;
+    // "No effect" is a change the energy figure rounds away, not one the %
+    // does: 0.4 % of a big day is still hundreds of Wh.
+    const shown = formatEnergyWh(after - before, { signed: true });
+    if (Number(shown.value) === 0) return { energy: "±0", pct: null };
+    const down = after < before;
+    const energy = `${signed(shown.value, down)} ${shown.unit}`;
+    // No % of a zero base: the change has no size relative to it.
+    if (before <= 0) return { energy, pct: null };
+    const rounded = Math.round(Math.abs((after / before - 1) * 100));
+    return { energy, pct: rounded === 0 ? "<1 %" : `${signed(String(rounded), down)} %` };
+}
+
+/**
+ * The solar forecast's corrections as ledger rows: the raw forecast, then
+ * Slots, Snow and Live, each the forecast after it.
  *
- * Helman corrects the forecast in three layers, each scaling the one before it.
- * Raw is the forecast before any of them, its energy large. Each later cell is
- * what that layer did to the one before it: the change in % large, with ▼ or ▲
- * in the layer's colour, the signed energy small beneath it, and a split bar
- * (left of centre a cut, right a raise) as long as the change, full at 50 %.
- * The cell's tint deepens with the change; one under 1 % reads "<1 %", and one
- * from a zero base a dash for its %. A layer whose change rounds to nothing in
- * the energy shown reads "±0 · no effect" and stays unshaded; a day whose layers were not recorded
- * reads "– · not stored".
+ * Helman corrects the forecast in three layers, each scaling the one before
+ * it. The raw row leads: its correction is all three together (final − raw,
+ * and its % of raw), its forecast the raw one. Clicking it fires
+ * `corrections-toggle`; the host flips `open`, which adds a row per layer,
+ * its change against the layer before and the forecast after it, so the
+ * forecast column reads down the chain to the corrected forecast. `result`
+ * closes the rows with that corrected forecast, for a host with no
+ * production row to end on.
+ *
+ * A change the energy shown rounds away reads "±0"; one under 1 % "<1 %";
+ * one from a zero base has no %. A day whose layers were not recorded reads
+ * "–" on the raw row and "not stored" on each layer's.
  *
  * Shared by the solar inspector's ledger and the solar dialog, so the same day
- * reads the same everywhere. The four cells stay in one row at any width; the
- * figures shrink with the element's own width instead.
+ * reads the same everywhere. The host draws the column titles; the columns
+ * take their widths from `--cw` and `--correction-cw`, so the rows line up
+ * with the host's own.
  */
 @customElement("helman-correction-layers")
 export class HelmanCorrectionLayers extends LitElement {
-    static styles = css`
-        :host { display: block; min-width: 0; container-type: inline-size; }
-        .cells { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); align-items: stretch; gap: 5px; }
-        .cell { min-width: 0; padding: 7px 8px 8px; border-radius: 6px; border: 1px solid var(--divider-color);
-            background: color-mix(in srgb, var(--tone) var(--depth, 0%), transparent); display: flex; flex-direction: column; gap: 2px; }
-        .cell[data-direction="down"], .cell[data-direction="up"] { border-color: color-mix(in srgb, var(--tone) 45%, var(--divider-color)); }
-        .name { display: flex; align-items: center; gap: 5px; font-size: 0.72rem; color: var(--secondary-text-color); white-space: nowrap; }
-        .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--tone); flex: none; }
-        .figure { display: flex; align-items: baseline; gap: 2px; white-space: nowrap; color: var(--primary-text-color); }
-        .num { font-size: 1.3rem; font-weight: 700; line-height: 1.15; font-variant-numeric: tabular-nums; }
-        .unit { font-size: 0.72rem; color: var(--secondary-text-color); }
-        .arrow { color: var(--ink); font-size: 0.8rem; margin-right: 1px; }
-        .sub { min-height: 1.2em; font-size: 0.72rem; color: var(--secondary-text-color); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-        .bar { position: relative; height: 4px; margin-top: auto; border-radius: 2px;
-            background: color-mix(in srgb, var(--secondary-text-color) 22%, transparent); }
-        .bar::after { content: ""; position: absolute; left: 50%; top: -2px; bottom: -2px; width: 1px; background: var(--secondary-text-color); }
-        .fill { position: absolute; top: 0; bottom: 0; background: var(--ink); }
-        .fill.down { right: 50%; border-radius: 2px 0 0 2px; }
-        .fill.up { left: 50%; border-radius: 0 2px 2px 0; }
-        /* Smaller figures as the four cells get narrow: the inspector's solar
-           group, then a phone. */
-        @container (max-width: 439px) {
-            .num { font-size: 1.05rem; }
-        }
-        @container (max-width: 359px) {
-            .cells { gap: 4px; }
-            .cell { padding: 5px 5px 6px; }
-            .num { font-size: 0.95rem; }
-            .unit { font-size: 0.64rem; }
-            .name, .sub { font-size: 0.66rem; }
-        }
-    `;
+    static styles = [ledgerRowStyles, css`
+        :host { display: block; min-width: 0; }
+        .row { display: grid; grid-template-columns: minmax(0, 1fr) auto var(--cw, 92px); align-items: center; gap: 8px;
+            box-sizing: border-box; width: 100%; margin: 0; padding: 5px 0; border: 0;
+            border-top: 1px solid color-mix(in srgb, var(--divider-color) 70%, transparent);
+            background: none; color: inherit; font: inherit; text-align: left; }
+        .row:first-child { border-top-color: transparent; }
+        button.row { cursor: pointer; }
+        button.row:focus-visible { outline: 2px solid var(--primary-color, #2563eb); outline-offset: 1px; }
+        .row.layer .metric-label { padding-left: 12px; }
+        .chevron { flex: none; width: 0; height: 0; margin-right: -1px; border-left: 5px solid var(--secondary-text-color);
+            border-top: 4px solid transparent; border-bottom: 4px solid transparent; transition: transform 0.15s; }
+        [aria-expanded="true"] .chevron { transform: rotate(90deg); }
+        .correction { box-sizing: border-box; min-width: var(--correction-cw, 118px); padding-right: 7px;
+            display: flex; justify-content: flex-end; align-items: baseline; gap: 5px; white-space: nowrap; }
+        .pct { font-size: 0.72rem; font-weight: 600; color: var(--ink, var(--secondary-text-color)); font-variant-numeric: tabular-nums; }
+        .muted { font-size: 0.78rem; color: var(--secondary-text-color); }
+    `];
 
     @property({ attribute: false }) public layers!: CorrectionLayerTotals;
-    /** False for a day whose layers were not recorded: the change cells say so instead of a number. */
+    /** False for a day whose layers were not recorded: the rows say so instead of a number. */
     @property({ type: Boolean }) public stored = true;
     @property({ attribute: false }) public localize!: LocalizeFunction;
+    /** Whether the layer rows are shown; the host flips it on `corrections-toggle`. */
+    @property({ type: Boolean }) public open = false;
+    /** Whether a closing row gives the corrected forecast. */
+    @property({ type: Boolean }) public result = false;
+    /** What the sums are short by, marked on the raw row; null when they are whole. */
+    @property({ attribute: false }) public incomplete: string | null = null;
 
     private _t(key: string): string {
         return this.localize(`${KEY}.${key}`);
     }
 
     protected render() {
-        const raw = this.layers.rawWh;
-        const rawFigure = raw == null ? null : formatEnergyWh(raw);
-        return html`<div class="cells">
-            <div class="cell" data-layer="raw" style="--tone: ${CHART_COLORS.raw}" title=${this._t("help_raw")}>
-                <div class="name"><span class="dot"></span>${this._t("raw")}</div>
-                <div class="figure">${rawFigure
-                    ? html`<span class="num">${rawFigure.value}</span><span class="unit">${rawFigure.unit}</span>`
-                    : html`<span class="num">–</span>`}</div>
-                <div class="sub">${this._t("forecast")}</div>
-            </div>
-            ${CHANGES.map((change) => this._renderChange(change))}
-        </div>`;
+        const { rawWh, finalWh } = this.layers;
+        return html`
+            <button class="row" data-layer="raw" type="button" aria-expanded=${this.open ? "true" : "false"}
+                style="--rail: ${CHART_COLORS.raw}" @click=${() => this.dispatchEvent(new CustomEvent("corrections-toggle"))}>
+                <span class="metric-label" title=${this._t("help_raw")}><span class="chevron" role="img"
+                    aria-label=${this._t(this.open ? "collapse" : "expand")}></span>${this.localize("bias_correction.inspector.raw_forecast")}${this.incomplete
+                    ? html`<sup class="incomplete-mark" title=${this.incomplete}>*</sup>` : nothing}</span>
+                ${this._correction(this.stored ? change(finalWh, rawWh) : null)}
+                ${this._chip(rawWh, CHART_COLORS.raw)}
+            </button>
+            ${this.open ? LAYERS.map((layer) => this._renderLayer(layer)) : nothing}
+            ${this.result ? html`
+                <div class="row" data-layer="result" style="--rail: ${CHART_COLORS.corrected}">
+                    <span class="metric-label">${this.localize("bias_correction.inspector.corrected_forecast")}</span>
+                    <span></span>
+                    ${this._chip(finalWh, CHART_COLORS.corrected)}
+                </div>` : nothing}
+        `;
     }
 
-    private _renderChange({ layer, value, before }: typeof CHANGES[number]) {
+    private _renderLayer({ layer, value, before }: typeof LAYERS[number]) {
         const after = this.layers[value];
-        const previous = this.layers[before];
-        const known = this.stored && after != null && previous != null;
-        // "No effect" is a change the energy figure rounds away, not one the %
-        // does: 0.4 % of a big day is still hundreds of Wh.
-        const shown = known ? formatEnergyWh(after - previous, { signed: true }) : null;
-        const changed = shown !== null && Number(shown.value) !== 0;
-        const delta = changed ? shown : null;
-        const down = changed && after! < previous!;
-        const direction = !known ? "unknown" : !changed ? "none" : down ? "down" : "up";
-        // No % of a zero base: the change has no size relative to it, so it reads
-        // at full strength and its figure is a dash.
-        const pct = changed && previous! > 0 ? (after! / previous! - 1) * 100 : null;
-        const strength = pct === null ? 1 : Math.min(Math.abs(pct), FULL_SCALE_PCT) / FULL_SCALE_PCT;
-        const rounded = pct === null ? null : Math.round(Math.abs(pct));
-        // The arrow and bar take the darker ink on a light theme (Home Assistant
-        // sets the page's color-scheme), the layer's own colour on a dark one.
-        const style = `--tone: ${CHART_COLORS[layer]}; --ink: light-dark(${CORRECTION_LIGHT_INK[layer]}, ${CHART_COLORS[layer]})${changed ? `; --depth: ${(6 + strength * 30).toFixed(0)}%` : ""}`;
-        return html`<div class="cell" data-layer=${layer} data-direction=${direction} style=${style} title=${this._t(`help_${layer}`)}>
-            <div class="name"><span class="dot"></span>${this._t(layer)}</div>
-            <div class="figure">${changed
-                ? html`<span class="arrow">${down ? "▼" : "▲"}</span>${rounded === null
-                    ? html`<span class="num">–</span>`
-                    : html`<span class="num">${rounded === 0 ? "<1" : signed(String(rounded), down)}</span><span class="unit">%</span>`}`
-                : html`<span class="num">${known ? "±0" : "–"}</span>`}</div>
-            <div class="sub">${delta
-                ? `${signed(delta.value, down)} ${delta.unit}`
-                : known ? this._t("no_effect") : this.stored ? "" : this._t("not_stored")}</div>
-            <div class="bar">${changed
-                ? html`<span class="fill ${direction}" style="width: ${(strength * 50).toFixed(1)}%"></span>`
-                : ""}</div>
-        </div>`;
+        // The pale layers take a darker ink on a light theme (Home Assistant
+        // sets the page's color-scheme), their own colour on a dark one.
+        const style = `--rail: ${CHART_COLORS[layer]}; --ink: light-dark(${CORRECTION_LIGHT_INK[layer]}, ${CHART_COLORS[layer]})`;
+        return html`
+            <div class="row layer" data-layer=${layer} style=${style}>
+                <span class="metric-label" title=${this._t(`help_${layer}`)}>${this._t(layer)}</span>
+                ${this.stored
+                    ? html`${this._correction(change(after, this.layers[before]))}${this._chip(after, CHART_COLORS[layer])}`
+                    : html`<span class="correction muted">${this._t("not_stored")}</span><span></span>`}
+            </div>
+        `;
+    }
+
+    /** A change: its energy, then its % smaller; a dash where it is unknown. */
+    private _correction(shown: ReturnType<typeof change>) {
+        return html`<span class="correction">${shown
+            ? html`<span class="metric-value">${shown.energy}</span>${shown.pct ? html`<span class="pct">${shown.pct}</span>` : nothing}`
+            : html`<span class="muted">–</span>`}</span>`;
+    }
+
+    /** A forecast as a hatched chip in its colour; an empty cell where it is unknown. */
+    private _chip(wh: number | null, color: string) {
+        return wh == null
+            ? html`<span></span>`
+            : html`<span class="metric-value metric-chip" style="background: ${chipFill(color, true)}">${formatEnergyWh(wh).display}</span>`;
     }
 }
 

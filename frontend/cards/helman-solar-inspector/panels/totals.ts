@@ -15,8 +15,8 @@ import {
  *
  * Read off `payload.totals`, never summed from the series: the backend counts
  * the slot in progress in them, deliberately, and a sum of the drawn series
- * would not. The forecast corrections sit under the solar production, whose
- * forecast is their last layer.
+ * would not. The forecast corrections lead the solar group, above the
+ * production whose forecast is their last layer.
  */
 export function renderTotals(
   ctx: PanelContext,
@@ -42,7 +42,7 @@ export function renderTotals(
   const notes = (...all: (string | null)[]) => all.filter((note) => note !== null).join(" · ") || null;
   // The layers are summed over the slots they were recorded for: with some
   // left out they are this day's figures so far, marked; with none recorded
-  // the change cells say so. A day with no forecast at all has nothing to miss.
+  // the layer rows say so. A day with no forecast at all has nothing to miss.
   const layersRecorded = totals.finalWh !== null;
   return html`
     <div class="metrics-section">
@@ -50,14 +50,6 @@ export function renderTotals(
       ${renderLedger(ctx, {
         solar: [
           renderFamilyRow(ctx, "solar", totals.correctedWh, totals.actualWh, incomplete),
-          renderCorrectionsStrip(ctx, totals, {
-            stored: layersRecorded || totals.rawWh === null,
-            toggle: true,
-            incomplete: notes(
-              incomplete("corrected"),
-              layersRecorded && !payload.layersStored ? t("node_detail.shared.correction_layers.partial_day") : null,
-            ),
-          }),
         ],
         grid: [
           renderFamilyRow(ctx, "grid", totals.gridForecastWh, totals.gridActualWh, incomplete),
@@ -75,6 +67,15 @@ export function renderTotals(
             : "",
           renderFamilyRow(ctx, "battery", totals.batteryForecastWh, totals.batteryActualWh, incomplete),
         ],
+      }, {
+        forecast: true,
+        corrections: renderCorrectionsStrip(ctx, totals, {
+          stored: layersRecorded || totals.rawWh === null,
+          incomplete: notes(
+            incomplete("corrected"),
+            layersRecorded && !payload.layersStored ? t("node_detail.shared.correction_layers.partial_day") : null,
+          ),
+        }),
       })}
     </div>
   `;

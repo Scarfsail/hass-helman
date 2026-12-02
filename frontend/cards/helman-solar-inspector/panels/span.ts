@@ -56,14 +56,14 @@ export function renderSpanTotals(ctx: PanelContext, rows: readonly SpanAggregate
 }
 
 /**
- * The forecast corrections summed over the span, display only: the aggregate
- * chart has no slot lines to switch on.
+ * The forecast corrections summed over the span. Opening them draws nothing
+ * here: the aggregate chart has no slot lines.
  *
  * Summed over the buckets that recorded all four layers, each over the hours it
- * recorded all four for, so every cell compares the same hours. A bucket with a
+ * recorded all four for, so every row compares the same hours. A bucket with a
  * raw forecast and no layers -- one from before they were recorded -- is left
- * out, and the strip counts it with the buckets that left some hours out. With
- * none recorded at all, the change cells read "not stored".
+ * out, and the rows count it with the buckets that left some hours out. With
+ * none recorded at all, the layer rows read "not stored".
  */
 function renderSpanCorrections(ctx: PanelContext, rows: readonly SpanAggregateRow[]) {
   const forecast = rows.filter((row) => row.rawWh !== null);
@@ -79,7 +79,6 @@ function renderSpanCorrections(ctx: PanelContext, rows: readonly SpanAggregateRo
     finalWh: sum((row) => row.finalWh),
   }, {
     stored: recorded.length > 0 || forecast.length === 0,
-    toggle: false,
     incomplete: missing > 0 && recorded.length > 0
       ? formatIncompleteNote(ctx.t, "node_detail.shared.correction_layers.partial", missing, forecast.length)
       : null,
@@ -91,7 +90,7 @@ function renderSpanCorrections(ctx: PanelContext, rows: readonly SpanAggregateRo
  * in the actual column alone. `socRange` adds the battery's range after its
  * two flows; a bucket the battery reported no bounds for drops the row rather
  * than claiming one, as a meter no bucket measured drops its own.
- * `corrections` is the strip under the solar meter, as in the daily totals.
+ * `corrections` leads the solar group, as in the daily totals.
  */
 function renderSpanMetrics(
   ctx: PanelContext,
@@ -118,7 +117,6 @@ function renderSpanMetrics(
   return renderLedger(ctx, {
     solar: [
       metric("ledger.production", sum((row) => row.solarWh), CHART_COLORS.corrected),
-      options.corrections ?? "",
     ],
     grid: [
       metric("grid_import", kwhSum((row) => row.gridImportKwh), CHART_COLORS.gridImport),
@@ -133,7 +131,7 @@ function renderSpanMetrics(
       metric("battery_discharge", sum((row) => row.batteryDischargeWh), CHART_COLORS.battery),
       metric("soc_range", socRange, CHART_COLORS.battery),
     ],
-  }, { forecast: false });
+  }, { forecast: false, corrections: options.corrections });
 }
 
 /**
