@@ -140,6 +140,7 @@ import {
 import { isNarrowViewport } from "../shared/viewport";
 import { formatWh } from "./inspector-format";
 import { chartFrameStyles, panelStyles } from "./inspector-styles";
+import { ledgerRowStyles } from "../shared/ledger-row";
 import type { PanelContext } from "./panels/metrics";
 import { renderSelectedSlotDetails } from "./panels/selection";
 import { renderTotals } from "./panels/totals";
@@ -643,7 +644,7 @@ export class HelmanSolarInspector extends LitElement {
   private _scheduleOwner?: SharedScheduleOwner;
   private _unsubscribeScheduleOwner?: () => void;
 
-  static styles = [helmanColorVars, schedulingSharedStyles, hoverTooltipStyles, chartFrameStyles, panelStyles, css`
+  static styles = [helmanColorVars, schedulingSharedStyles, hoverTooltipStyles, chartFrameStyles, ledgerRowStyles, panelStyles, css`
     :host {
       display: block;
       width: 100%;

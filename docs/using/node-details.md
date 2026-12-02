@@ -31,18 +31,19 @@ Tap any icon on the flow card, or any device in the inspector or a report, and i
 
 ## Forecast corrections
 
-Helman corrects your provider's solar forecast in three layers, each scaling the one before it: the learned **slot profile**, **snow** on the panels and the **live day ratio** (see [Solar forecast](../concepts/forecasts.md#solar-your-providers-forecast-corrected-for-your-roof)). The solar detail's Forecast section shows what each layer did to today's forecast, between the production chart and the summary rows. The [inspector](inspector.md) shows the same cells for any day, slot selection or period. Use them to see which layer moves your forecast, and by how much, when you tune the [correction settings](../learning/index.md#solar-forecast-correction).
+Helman corrects your provider's solar forecast in three layers, each scaling the one before it: the learned **slot profile**, **snow** on the panels and the **live day ratio** (see [Solar forecast](../concepts/forecasts.md#solar-your-providers-forecast-corrected-for-your-roof)). The solar detail's Forecast section shows what each layer did to today's forecast, as rows between the production chart and the summary rows. The [inspector](inspector.md) shows the same rows for any day, slot selection or period. Use them to see which layer moves your forecast, and by how much, when you tune the [correction settings](../learning/index.md#solar-forecast-correction).
 
-Read the cells left to right, **Raw › Slots › Snow › Live**:
+Each row has two columns: **correction**, the change in energy followed by the same change in % in smaller type, and **forecast**, the forecast after it as a striped chip.
 
-- **Raw** is the forecast from your provider before any correction, in kWh.
-- **Slots**, **Snow** and **Live** each give, in large type, the % that layer changed the layer before it, with the change in energy beneath it. *Snow −44 %, −7.6 kWh* means snow took 44 % off the forecast after the slot profile.
-- **▼ and a bar left of centre** mean the layer cut the forecast, **▲ and a bar right of centre** that it raised it. The bar's length is the size of the change, full at 50 %, and the cell's shade deepens with it.
-- **<1 %** is a change too small for a whole %, still with its energy beneath it, and **▲ –** a raise from a layer that was 0, which has no %.
-- **±0 · no effect** is a layer whose change rounds to nothing in the energy shown, for example Snow on a day without snow, or Live before the first measured slot of the day.
-- **– · not stored** marks a day none of whose slots had every layer recorded, such as a day from before Helman recorded them: only the raw forecast and the final one were kept then. A day only partly recorded, such as the day you upgrade, shows the figures of the slots that were recorded and of those still ahead of the clock, marked with an asterisk; the other slots are left out.
+- **Raw forecast** leads, collapsed. Its forecast is your provider's before any correction, and its correction is all three layers together: the corrected forecast minus the raw one, and its % of raw. *Raw forecast −9.4 kWh −53 %, 17.9 kWh* means the layers took 9.4 kWh, 53 %, off a raw forecast of 17.9 kWh.
+- **Click the raw forecast** to open a row per layer, **Slots**, **Snow** and **Live**, slightly indented, each in its layer's colour. A row's correction is what that layer changed the layer before it, and its forecast is the forecast after it, so the forecast column reads down the chain: *17.9 › 17.2 › 9.6 › 8.4 kWh*. Click again to close them. The solar detail starts closed every time you open it.
+- **Corrected forecast** closes the rows in the solar detail: the forecast Helman plans with, which is Live's forecast. In the inspector the **Production** row below the corrections does that job.
+- **The sign** says the direction: **−** the layer cut the forecast, **+** it raised it.
+- **&lt;1 %** is a change too small for a whole %, and a raise from a layer that was 0 has no %.
+- **±0** is a layer whose change rounds to nothing in the energy shown, for example Snow on a day without snow, or Live before the first measured slot of the day.
+- **– and *not stored*** mark a day none of whose slots had every layer recorded, such as a day from before Helman recorded them: only the raw forecast and the final one were kept then, so the raw row has no correction and the layer rows say *not stored*. A day only partly recorded, such as the day you upgrade, shows the figures of the slots that were recorded and of those still ahead of the clock, with an asterisk on the raw forecast; the other slots are left out.
 
-Each % is against the layer before it, not against raw, so the layers multiply: raw × (1 − 4 %) × (1 − 44 %) × (1 − 12 %) is the forecast Helman plans with, the forecast in the inspector's Production row. On a day only partly recorded the cells leave out the slots without recorded layers, which the Production row still counts, so the two differ there. For today, elapsed slots count as their layers were recorded, and the rest of today as forecast now.
+Each % is against the layer before it, not against raw, so the layers multiply: raw × (1 − 4 %) × (1 − 44 %) × (1 − 12 %) is the forecast Helman plans with. Each row is rounded on its own, so the layers' changes can differ from the raw row's total in the last digit. On a day only partly recorded the rows leave out the slots without recorded layers, which the Production row still counts, so the two differ there. For today, elapsed slots count as their layers were recorded, and the rest of today as forecast now.
 
 ## Snow on the panels
 

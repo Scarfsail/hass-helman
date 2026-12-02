@@ -24,7 +24,7 @@ Learns how your forecast provider is wrong for your array, per 15-minute time of
 
 The diagnostics show the factors, how many slots were omitted or invalidated, and the inspector with the correction lines on.
 
-When you tune these settings, the [forecast corrections](../using/node-details.md#forecast-corrections) in the diagnostics' inspector and in the solar detail show each layer's effect: **Slots** for the learned profile, **Snow** for the snow cover, **Live** for the live day ratio.
+When you tune these settings, the [forecast corrections](../using/node-details.md#forecast-corrections) in the diagnostics' inspector and in the solar detail show each layer's effect in its own row: **Slots** for the learned profile, **Snow** for the snow cover, **Live** for the live day ratio.
 
 ### Snow cover
 

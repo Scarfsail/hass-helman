@@ -104,7 +104,7 @@ export function renderSelectedSlotDetails(
   }
   // The layers are summed over the selection's slots they were recorded for,
   // as the day totals are: with some left out the figures are marked, with
-  // none recorded the change cells say so. Only an elapsed slot can lack them;
+  // none recorded the layer rows say so. Only an elapsed slot can lack them;
   // a slot ahead of the clock comes from the live forecast. Read off the native
   // series at the payload's own grain, since a wider bucket can be only partly
   // recorded and an hourly day has no quarter-hours to count.
@@ -152,18 +152,6 @@ export function renderSelectedSlotDetails(
           showDiagnostics
             ? renderMetric(t("bias_correction.inspector.factor"), formatFactor(impact?.factor ?? trainingSlot?.factor ?? null), impactColor)
             : "",
-          renderCorrectionsStrip(ctx, {
-            rawWh: sumWhOverSlots(options.native.raw, layerSlots),
-            profiledWh: sumWhOverSlots(options.native.profiled, layerSlots),
-            snowAwareWh: sumWhOverSlots(options.native.snowAware, layerSlots),
-            finalWh: sumWhOverSlots(options.native.corrected, layerSlots),
-          }, {
-            stored: layersRecorded,
-            toggle: true,
-            incomplete: layersRecorded && recordedSlots.length < nativeSlots.length
-              ? t("node_detail.shared.correction_layers.partial_day")
-              : null,
-          }),
         ],
         grid: [
           renderFamilyRow(
@@ -202,6 +190,19 @@ export function renderSelectedSlotDetails(
           ),
           renderFamilyRow(ctx, "batterySoc", batterySocFc?.pct ?? null, batterySocAc?.pct ?? null),
         ],
+      }, {
+        forecast: true,
+        corrections: renderCorrectionsStrip(ctx, {
+          rawWh: sumWhOverSlots(options.native.raw, layerSlots),
+          profiledWh: sumWhOverSlots(options.native.profiled, layerSlots),
+          snowAwareWh: sumWhOverSlots(options.native.snowAware, layerSlots),
+          finalWh: sumWhOverSlots(options.native.corrected, layerSlots),
+        }, {
+          stored: layersRecorded,
+          incomplete: layersRecorded && recordedSlots.length < nativeSlots.length
+            ? t("node_detail.shared.correction_layers.partial_day")
+            : null,
+        }),
       })}
     </div>
     ${ctx.isSeriesEnabled("houseActual")
