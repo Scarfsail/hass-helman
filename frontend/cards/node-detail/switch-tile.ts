@@ -37,6 +37,8 @@ export class HelmanSwitchTile extends LitElement {
     @property() public fallbackIcon = "mdi:power-plug";
     @property() public kind: "switch" | "climate" | "cover" = "switch";
     @property({ attribute: false }) public localize!: LocalizeFunction;
+    /** While the plan sets the device: a tap would be undone at the next slot. */
+    @property({ attribute: false }) public disabled = false;
     private _holdTimer?: ReturnType<typeof setTimeout>;
     private _held = false;
     connectedCallback(): void { super.connectedCallback(); void loadHaEntityToggle().then(() => this.requestUpdate()); }
@@ -98,7 +100,7 @@ export class HelmanSwitchTile extends LitElement {
         const on = this.kind === "cover" ? state?.state === "open" || state?.state === "opening"
             : this.kind === "climate" ? isReadableState(state?.state) && state.state !== "off"
             : isSwitchOn(state?.state);
-        return html`<button type="button" class=${`headline-tile ${on ? "on" : ""}`} aria-pressed=${String(on)}
+        return html`<button type="button" class=${`headline-tile ${on ? "on" : ""}`} aria-pressed=${String(on)} ?disabled=${this.disabled}
             @pointerdown=${this._down} @pointerup=${this._up} @pointercancel=${this._up}
             @contextmenu=${(event: Event) => event.preventDefault()} @click=${this._activate}>
             ${state && customElements.get("ha-state-icon") ? html`<ha-state-icon .hass=${this.hass} .stateObj=${state}></ha-state-icon>`

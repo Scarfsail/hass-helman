@@ -471,7 +471,9 @@
         "ledger_error_attribution_failed": "the house mix could not be read"
       },
       "hold": "A tap acts now and holds until the next planned change at {time}.",
-      "hold_no_time": "A tap acts now and holds until the next planned change."
+      "hold_no_time": "A tap acts now and holds until the next planned change.",
+      "locked": "Set by the plan until {time}. To change it, use the Schedule section below.",
+      "locked_open": "Set by the plan. To change it, use the Schedule section below."
     },
     "control": {
       "tab": {

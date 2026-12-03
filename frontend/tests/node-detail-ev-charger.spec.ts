@@ -721,29 +721,41 @@ test("charger mode control shows the eco gears only in ECO, and a click sets the
     ]);
 });
 
-test("a mode pick during a planned window is not locked, and says until when it holds", async ({ page }) => {
+test("a planned window that sets the mode locks the switch and the mode tiles until it ends", async ({ page }) => {
     await mount(page);
     await openDevice(page, "Garage EV");
     const useModes = modeControl(page).locator("[data-ev-mode-row=use_mode] button");
     await expect(useModes).toHaveCount(2);
     // Two modes: one row of tiles, on one line.
     expect(new Set(await useModes.evaluateAll((buttons) => buttons.map((b) => b.getBoundingClientRect().top))).size).toBe(1);
+    for (const button of await useModes.all()) await expect(button).toBeDisabled();
+    await expect(content(page).locator("helman-switch-tile button")).toBeDisabled();
+    await expect(content(page).locator("[data-hold]")).toHaveText("Set by the plan until 14:00. To change it, use the Schedule section below.");
+});
+
+test("outside a planned window a mode pick acts and says until when it holds", async ({ page }) => {
+    await mount(page, { windows: [{ from: 15, to: 16, vehicleId: "kona", useMode: "ECO" }] });
+    await openDevice(page, "Garage EV");
+    const useModes = modeControl(page).locator("[data-ev-mode-row=use_mode] button");
     for (const button of await useModes.all()) await expect(button).toBeEnabled();
-    await expect(content(page).locator("[data-hold]")).toHaveText("A tap acts now and holds until the next planned change at 14:00.");
+    await expect(content(page).locator("helman-switch-tile button")).toBeEnabled();
+    await expect(content(page).locator("[data-hold]")).toHaveText("A tap acts now and holds until the next planned change at 15:00.");
     await useModes.filter({ hasText: "ECO" }).click();
     await expect.poll(() => serviceCalls(page)).toEqual([
         { type: "call_service", domain: "select", service: "select_option", service_data: { entity_id: "select.ev_use_mode", option: "ECO" } },
     ]);
 });
 
-test("back-to-back windows that change only the mode hold a pick until the first of them ends", async ({ page }) => {
-    await mount(page, { windows: [
+test("back-to-back windows that set the mode lock it until the last of them ends", async ({ page }) => {
+    await mount(page, { useMode: "ECO", windows: [
         { from: 11.75, to: 14, vehicleId: "kona", useMode: "ECO" },
         { from: 14, to: 16, vehicleId: "kona", useMode: "Fast" },
     ] });
     await openDevice(page, "Garage EV");
-    for (const button of await modeControl(page).locator("[data-ev-mode-row=use_mode] button").all()) await expect(button).toBeEnabled();
-    await expect(content(page).locator("[data-hold]")).toHaveText("A tap acts now and holds until the next planned change at 14:00.");
+    for (const button of await modeControl(page).locator("[data-ev-mode-row=use_mode] button").all()) await expect(button).toBeDisabled();
+    await expect(modeControl(page).locator("[data-ev-mode-row=eco_gear] button")).toHaveCount(2);
+    for (const button of await modeControl(page).locator("[data-ev-mode-row=eco_gear] button").all()) await expect(button).toBeDisabled();
+    await expect(content(page).locator("[data-hold]")).toHaveText("Set by the plan until 16:00. To change it, use the Schedule section below.");
 });
 
 test("charger mode control shows the error when the charger rejects a mode, and skips the mode already set", async ({ page }) => {

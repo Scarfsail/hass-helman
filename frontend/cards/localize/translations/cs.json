@@ -352,7 +352,9 @@
         "ledger_error_attribution_failed": "směs domu nešlo přečíst"
       },
       "hold": "Klepnutí platí hned a vydrží do příští plánované změny v {time}.",
-      "hold_no_time": "Klepnutí platí hned a vydrží do příští plánované změny."
+      "hold_no_time": "Klepnutí platí hned a vydrží do příští plánované změny.",
+      "locked": "Nastavuje plán do {time}. Změnit to můžete v sekci Plán níže.",
+      "locked_open": "Nastavuje plán. Změnit to můžete v sekci Plán níže."
     },
     "control": {
       "tab": {

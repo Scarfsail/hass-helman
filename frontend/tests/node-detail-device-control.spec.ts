@@ -308,10 +308,47 @@ test.describe("a schedulable device", () => {
         for (const text of ["Who decides", "Planned now", "Override"]) await expect(overview).not.toContainText(text);
     });
 
-    test("the hold caption names the next planned change", async ({ page }) => {
-        await mount(page, plan([["12:00", "13:00", { boiler: auto({ on: true }) }]]));
+    test("the hold caption names the next planned change, and the tile acts outside a run", async ({ page }) => {
+        await mount(page, plan([["13:00", "14:00", { boiler: auto({ on: true }) }]]));
         await openDevice(page, "Boiler");
         await expect(hold(page)).toHaveText(/^A tap acts now and holds until the next planned change at \d{1,2}[:.]\d{2}\.$/);
+        await switchTile(page).locator("button").click();
+        await expect.poll(() => serviceCalls(page)).toEqual([
+            { type: "call_service", domain: "switch", service: "turn_on", service_data: { entity_id: "switch.boiler" } },
+        ]);
+    });
+
+    test("a run of yours in progress locks the tile until it ends, pointing to the Schedule section", async ({ page }) => {
+        await mount(page, plan([["12:00", "13:00", { boiler: user({ on: true }) }]]));
+        await openDevice(page, "Boiler");
+        await expect(switchTile(page).locator("button")).toBeDisabled();
+        await expect(hold(page)).toHaveText(/^Set by the plan until \d{1,2}[:.]\d{2}\. To change it, use the Schedule section below\.$/);
+    });
+
+    test("a planned climate run locks the tile and the mode tiles", async ({ page }) => {
+        await mount(page, plan([["12:00", "13:00", { klima: auto({ mode: "heat" }) }]]));
+        await openDevice(page, "Klima");
+        await expect(switchTile(page).locator("button")).toBeDisabled();
+        const modes = page.locator("node-detail-device-content [data-climate-modes] button");
+        await expect(modes).toHaveCount(2);
+        for (const button of await modes.all()) await expect(button).toBeDisabled();
+        await expect(hold(page)).toHaveAttribute("data-locked", "");
+    });
+
+    test("an unmet climate candidate in progress locks nothing", async ({ page }) => {
+        await mount(page, plan([["12:00", "13:00", { klima: auto({ mode: "heat", conditionMet: false }) }]]));
+        await openDevice(page, "Klima");
+        const modes = page.locator("node-detail-device-content [data-climate-modes] button");
+        await expect(modes).toHaveCount(2);
+        await expect(switchTile(page).locator("button")).toBeEnabled();
+        for (const button of await modes.all()) await expect(button).toBeEnabled();
+        await expect(hold(page)).not.toHaveAttribute("data-locked");
+    });
+
+    test("a breaker whose subdevices run by the plan stays switchable", async ({ page }) => {
+        await mount(page, plan([["12:00", "13:00", { "pump-a": auto({ on: true }) }]]));
+        await openDevice(page, "Pumps");
+        await expect(switchTile(page).locator("button")).toBeEnabled();
     });
 
     test("the hold caption omits the time when no change is planned", async ({ page }) => {
@@ -545,6 +582,13 @@ test.describe("direct control tiles", () => {
         await expect.poll(() => serviceCalls(page)).toEqual([
             { type: "call_service", domain: "climate", service: "set_hvac_mode", service_data: { entity_id: "climate.kona", hvac_mode: "off" } },
         ]);
+    });
+
+    test("the header button of a device with a switch and a thermostat opens the thermostat, where its temperature is", async ({ page }) => {
+        await mount(page);
+        await openDevice(page, "Heater");
+        await page.locator("node-detail-dialog [data-more-info]").click();
+        expect(await page.evaluate(() => window.__moreInfo)).toEqual(["climate.heater"]);
     });
 
     test("a device with switch and climate controls has the switch as its tile and the modes as its row", async ({ page }) => {

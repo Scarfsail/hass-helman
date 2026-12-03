@@ -4,7 +4,7 @@ Tap any icon on the flow card, or any device in the inspector or a report, and i
 
 1. **Headline**: the live value in large type, and what it means in words (*charging 3.1 kW · used between 10 and 100 %*).
 2. **Coming from · now**: which sources feed it at this moment. For a device this is the house's current mix, marked as estimated.
-3. **Controls**: what you can do here. Switch a device from its headline tile and pick a mode from the tiles under it (see [Switching by hand](#switching-by-hand)). The ↗ button in the dialog header opens the device's own entity in Home Assistant.
+3. **Controls**: what you can do here. Switch a device from its headline tile and pick a mode from the tiles under it (see [Switching by hand](#switching-by-hand)). The ↗ button in the dialog header opens the device's own entity in Home Assistant: its thermostat for a device that has one, where you set the temperature.
 4. **Sections** that open on tap, each with a one-line summary so you rarely need to open them: **Schedule**, **Forecast**, **History & statistics**, **Technical details**.
 
 <div class="shots" markdown>
@@ -70,7 +70,8 @@ At the top, under the headline:
 
 - **The headline tile** switches the device right away: a switch turns on or off, a climate device toggles between off and the last heat or cool mode it was seen in since the page loaded, a cover opens, closes or stops while it moves. When the state doesn't tell what a tap should do (a climate device with no known mode to turn on in or no off mode, a cover in an unknown position), the tap opens the entity in Home Assistant instead. Hold it to open the entity in Home Assistant. A device with both a switch and a cover shows a second tile for the cover.
 - **Mode tiles** pick a mode at once: the inverter's modes, the EV charger's use mode (and its eco gear while in ECO), a climate device's heat and cool. A pick while the device is off turns it on too. When the charger's use mode is one Helman doesn't schedule, no tile is lit and a line under the tiles names it. The tiles wrap onto a second row when they don't fit.
-- While Helman executes the schedule, a line under the tiles says how long a tap holds: *A tap acts now and holds until the next planned change at 14:00.* Then the plan takes over again. A tap is never locked, also not during a planned window.
+- While Helman executes the schedule, a line under the tiles says how long a tap holds: *A tap acts now and holds until the next planned change at 14:00.* Then the plan takes over again.
+- While a planned run is in progress for the device, whoever set it, the controls it sets are disabled and the line says *Set by the plan until 14:00. To change it, use the Schedule section below.* Helman applies the run again every 15 minutes, so a tap would not hold. For the EV charger that is the charge tile always, and the use mode and eco gear tiles when the window sets them. Change the run in the Schedule section: **Return to plan** or **×** for yours, or **+ Schedule…** to set your own. The inverter's mode tiles are never locked: a pick holds until the next planned mode.
 
 The **Schedule** section's summary says what runs now and next (*Now: Charging, you · Next: Idle at 22:00*). Open it for the plan:
 

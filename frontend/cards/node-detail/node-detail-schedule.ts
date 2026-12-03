@@ -246,10 +246,42 @@ export function renderInverterModeTiles(hass: HomeAssistant, localize: LocalizeF
 }
 
 /**
+ * Until when the plan sets what `sets` picks out of the appliance lanes'
+ * actions, while a run in progress does: the appliance executor applies the
+ * slot's action again at every slot, whoever set it, so a pick against it
+ * lasts only to the next slot. Back-to-back runs that set it hold it to the
+ * last one's end, `null` when that is the plan's end. `null` as a whole
+ * while execution is off or no run in progress sets it. An unmet candidate
+ * is not executed, and the inverter keeps a pick until its next window, so
+ * neither holds anything.
+ */
+export function plannedHold(
+    schedule: SchedulePayload | null,
+    controllableIds: readonly string[],
+    now: number,
+    sets: (action: ScheduleControllableActionDTO) => boolean = () => true,
+): { endMs: number | null } | null {
+    if (!schedule?.executionEnabled) return null;
+    const held = (action: ScheduleControllableActionDTO) => !isScheduleInverterAction(action) && action.conditionMet !== false && sets(action);
+    const ends: Array<number | null> = [];
+    for (const id of controllableIds) {
+        const runs = laneRuns(schedule, id, now);
+        let index = runs.findIndex((run) => run.startMs <= now && (run.endMs === null || now < run.endMs));
+        if (index < 0 || !held(runs[index].action)) continue;
+        while (index + 1 < runs.length && held(runs[index + 1].action)) index += 1;
+        ends.push(index === runs.length - 1 ? null : runs[index].endMs);
+    }
+    if (ends.length === 0) return null;
+    return { endMs: ends.includes(null) ? null : Math.max(...ends as number[]) };
+}
+
+/**
  * What a pick or a tap at the top of a detail does to the plan: it acts now
  * and holds until the lanes' next planned change, said with its time when
- * that is today or tomorrow. None before the plan is read, or while
- * execution is off, when nothing takes it back.
+ * that is today or tomorrow. While `locked`, the plan sets the controls
+ * until its end instead, and the Schedule section is where to change it.
+ * None before the plan is read, or while execution is off, when nothing
+ * takes it back.
  */
 export function renderHoldCaption(
     schedule: SchedulePayload | null,
@@ -257,8 +289,13 @@ export function renderHoldCaption(
     localize: LocalizeFunction,
     locale: string,
     timeZone: string,
+    locked: { endMs: number | null } | null = null,
 ) {
     if (!schedule?.executionEnabled || controllableIds.length === 0) return nothing;
+    if (locked) {
+        return html`<p class="hold-caption" data-hold data-locked>${locked.endMs === null ? localize("node_detail.shared.locked_open")
+            : fillTemplate(localize("node_detail.shared.locked"), { time: formatScheduleTime(locked.endMs, locale, timeZone) })}</p>`;
+    }
     const now = Date.now();
     const next = controllableIds.map((id) => nextLaneChange(laneRuns(schedule, id, now), now, timeZone))
         .filter((run) => run !== null).sort((a, b) => a!.startMs - b!.startMs)[0];

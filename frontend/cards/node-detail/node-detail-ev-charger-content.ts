@@ -30,7 +30,7 @@ import { staleToday } from "./section-resource";
 import { readEnergyKWh, readingNumber } from "./node-detail-readings";
 import { dispatchWatchedEntities } from "../shared/hass-change";
 import { isReadableState, powerUnitFactor } from "../shared/power-reading";
-import { renderHoldCaption, runtimeText, laneActionLabel, mergeRuns, runtimeFor, withinTodayTomorrow } from "./node-detail-schedule";
+import { plannedHold, renderHoldCaption, runtimeText, laneActionLabel, mergeRuns, runtimeFor, withinTodayTomorrow } from "./node-detail-schedule";
 import { nodeDetailPictureStyles, nodeDetailQuestionStyles, nodeDetailSharedStyles } from "./node-detail-shared-styles";
 import type { DeviceDetailParams } from "./node-detail-types";
 import { deviceDirectControls, evCharging, evModeLabel } from "./node-detail-utils";
@@ -285,17 +285,18 @@ export class NodeDetailEvChargerContent extends NodeDetailContentBase<EvChargerD
         const caption = [direct?.switchEntityId && this.hass.states[direct.switchEntityId]?.state === "off"
             ? this.localize("node_detail.shared.ev_off") : charging ? this._manualRunLabel() ?? this.localize("node_detail.shared.ev_charging") : this._waitingPreview(overview, selection)];
         if (session !== null) caption.push(fillTemplate(this.localize("node_detail.shared.ev_session_total"), { kwh: formatKwh(session) }));
+        const locked = plannedHold(this._plan.schedule, [this.deviceId], Date.now());
         return html`
             <div class="content" data-overview>
                 ${this._fault(overview) ? this._exceptionBanner(fillTemplate(this._t("exception.fault"), { fault: this._fault(overview)! })) : nothing}
                 <helman-detail-headline .value=${power === null ? "—" : formatPower(power).display}
                     .entityId=${overview.entities.power ?? this.params.item.powerSensorId ?? null} .controlEntityId=${direct?.switchEntityId ?? null} .caption=${caption}>
                     ${direct?.switchEntityId ? html`<helman-switch-tile slot="icon" .hass=${this.hass} .localize=${this.localize}
-                        .entityId=${direct.switchEntityId} fallbackIcon="mdi:car-electric"></helman-switch-tile>`
+                        .entityId=${direct.switchEntityId} .disabled=${locked !== null} fallbackIcon="mdi:car-electric"></helman-switch-tile>`
                         : html`<ha-icon slot="icon" icon="mdi:car-electric"></ha-icon>`}
                 </helman-detail-headline>
                 ${this._renderModeTiles(overview)}
-                ${direct?.switchEntityId || overview.entities.use_mode ? renderHoldCaption(this._plan.schedule, [this.deviceId], this.localize, this._locale, this._timeZone) : nothing}
+                ${direct?.switchEntityId || overview.entities.use_mode ? renderHoldCaption(this._plan.schedule, [this.deviceId], this.localize, this._locale, this._timeZone, locked) : nothing}
                 <helman-flow-gauge of="house" direction="from" .items=${estimatedConsumerMix(this.params.flows, power)} .estimated=${true} .localize=${this.localize}></helman-flow-gauge>
                 ${this._renderCarTile(overview, selection)}
             </div>
@@ -305,8 +306,9 @@ export class NodeDetailEvChargerContent extends NodeDetailContentBase<EvChargerD
     /**
      * The charger's use modes and, while it charges by surplus (ECO), its eco
      * gears, each a row of mode tiles that sets the charger's select now; a
-     * pick while charging is off turns it on. None without a use mode entity
-     * or modes to offer.
+     * pick while charging is off turns it on. A row is disabled while a
+     * planned window sets what it picks, which the executor would set back at
+     * the next slot. None without a use mode entity or modes to offer.
      */
     private _renderModeTiles(overview: EvChargerDetailPayload) {
         const capabilities = this._appliance.payload?.metadata.scheduleCapabilities;
@@ -315,17 +317,19 @@ export class NodeDetailEvChargerContent extends NodeDetailContentBase<EvChargerD
         const switchEntityId = deviceDirectControls(this.params.item)?.switchEntityId ?? null;
         const gearEntityId = overview.entities.eco_gear ?? null;
         const useMode = this.hass.states[useModeEntityId]?.state;
+        const setBy = (key: "useMode" | "ecoGear") => plannedHold(this._plan.schedule, [this.deviceId], Date.now(),
+            (action) => key in action && !!(action as ScheduleEvChargerActionDTO)[key]) !== null;
         const showGears = useMode === "ECO" && !!gearEntityId && capabilities.ecoGears.length > 0;
         // A mode set outside Helman's list lights no tile: say which one the charger is in.
         const offScale = isReadableState(useMode) && !capabilities.useModes.some((mode) => mode === useMode) ? evModeLabel(this.localize, useMode, null) ?? useMode : null;
         return html`
             <helman-mode-tiles data-ev-mode-row="use_mode" .hass=${this.hass} .entityId=${useModeEntityId} .options=${capabilities.useModes}
                 .optionLabel=${(mode: string) => evModeLabel(this.localize, mode, null) ?? mode} .name=${this.localize("scheduling.dialog.appliance.mode")}
-                .switchEntityId=${switchEntityId}></helman-mode-tiles>
+                .switchEntityId=${switchEntityId} .disabled=${setBy("useMode")}></helman-mode-tiles>
             ${offScale ? html`<p class="hold-caption" data-ev-mode-off-scale>${this.localize("node_detail.ev_charger.mode.title")} · ${offScale}</p>` : nothing}
             ${showGears ? html`<helman-mode-tiles data-ev-mode-row="eco_gear" .hass=${this.hass} .entityId=${gearEntityId} .options=${capabilities.ecoGears}
                 .name=${this.localize("scheduling.dialog.appliance.eco_gear")} .heading=${this.localize("scheduling.dialog.appliance.eco_gear")}
-                .switchEntityId=${switchEntityId}></helman-mode-tiles>` : nothing}
+                .switchEntityId=${switchEntityId} .disabled=${setBy("ecoGear")}></helman-mode-tiles>` : nothing}
         `;
     }
 
