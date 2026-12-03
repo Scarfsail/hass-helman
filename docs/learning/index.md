@@ -36,7 +36,7 @@ Shown once a weather entity is set under **Energy nodes → Solar → Forecast**
 | Snow temperature | 1 °C | Precipitation at or below this counts as snow, as does any *snowy* or *snowy-rainy* hour |
 | Snowfall for full cover | 1 mm | The snowfall, in mm of water, that covers the panels fully |
 | Melt per degree-hour | 0.004 | Cover melted per degree above freezing per hour |
-| Clearing per sun-hour | 0.25 | Cover cleared per hour of full sun: the raw forecast at the inverter's rated power, or at the solar max power without a rating |
+| Clearing per sun-hour | 0.25 | Cover cleared per hour of full sun: the raw forecast at the inverter's rated power, or at the solar max power without a rating. While snow lies, a measured slot where no string makes half its forecast credits no sun, since the forecast sun may be behind a cloud |
 
 The four constants were calibrated on three snow events on one roof, so the predicted clearing can be a day off. In daylight the measured production corrects the cover within the hour.
 

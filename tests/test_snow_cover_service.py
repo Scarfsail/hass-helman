@@ -14,6 +14,7 @@ from homeassistant.util import dt as dt_util
 from custom_components.helman.snow_cover import service as service_mod
 from custom_components.helman.snow_cover.model import TOTAL, SnowCoverConfig
 from custom_components.helman.solar_bias_correction import models
+from custom_components.helman.vendors import INVERTER_TELEMETRY_KEY
 
 
 def _at(text: str) -> datetime:
@@ -42,7 +43,7 @@ class _Hass(SimpleNamespace):
     __hash__ = object.__hash__  # the registry lookup caches on the hass
 
 
-def _service(forecast, *, max_power=10000):
+def _service(forecast, *, max_power=10000, solar_entities=None, strings=None):
     hass = _Hass(
         data={er.DATA_REGISTRY: SimpleNamespace(async_get_entity_id=lambda *args: None)},
         config_entries=SimpleNamespace(
@@ -67,8 +68,14 @@ def _service(forecast, *, max_power=10000):
         _Store(),
         SnowCoverConfig(weather_entity_id="weather.home"),
         bias_cfg,
-        read_config=lambda: {"energy_nodes": {"solar": {"max_power": max_power}}},
-        read_telemetry=dict,
+        read_config=lambda: {
+            "energy_nodes": {
+                "solar": {"max_power": max_power, "entities": solar_entities or {}}
+            }
+        },
+        read_telemetry=lambda: (
+            {INVERTER_TELEMETRY_KEY: SimpleNamespace(entities=strings)} if strings else {}
+        ),
     )
     asyncio.run(service.async_setup())
     return service
@@ -140,6 +147,78 @@ def test_the_total_string_is_observed_against_todays_actuals():
     # 10:00-10:15 produced 9 % of the forecast.
     _update(service, start + timedelta(minutes=15), raw, _points(start, [45.0]))
 
+    assert service.state.cover[TOTAL] == pytest.approx(0.91, abs=0.01)
+
+
+_PV = {"pv_power_1": "sensor.pv1", "pv_power_2": "sensor.pv2"}
+
+
+@pytest.mark.parametrize(
+    ("solar_entities", "strings", "silent", "read"),
+    [
+        # The solar power sensor first, over the strings and the energy meter.
+        ({"power": "sensor.solar_power"}, _PV, set(), [["sensor.solar_power"]]),
+        # Else the strings' sum.
+        ({}, _PV, set(), [["sensor.pv1", "sensor.pv2"]]),
+        # Else today's energy meter.
+        ({}, {}, set(), []),
+        # A source that yields no slot falls through to the next.
+        (
+            {"power": "sensor.solar_power"},
+            _PV,
+            {"sensor.solar_power"},
+            [["sensor.solar_power"], ["sensor.pv1", "sensor.pv2"]],
+        ),
+        ({}, _PV, {"sensor.pv2"}, [["sensor.pv1", "sensor.pv2"]]),
+    ],
+    ids=["solar-power", "summed-strings", "energy-meter", "silent-power", "silent-string"],
+)
+def test_the_whole_array_reads_power_means_before_the_energy_meter(
+    monkeypatch, solar_entities, strings, silent, read
+):
+    start = _at("27T10:00")
+    watts = {"sensor.solar_power": 180.0, "sensor.pv1": 80.0, "sensor.pv2": 100.0}
+    calls = []
+
+    async def day_stats(hass, entity_ids, *, start, end, now):
+        calls.append(list(entity_ids))
+        return {
+            entity_id: {
+                "unit": "W",
+                "points": [
+                    {
+                        "start": (start + timedelta(minutes=5 * i)).isoformat(),
+                        "mean": watts[entity_id],
+                        "min": watts[entity_id],
+                        "max": watts[entity_id],
+                        "coverage": 1.0,
+                    }
+                    for i in range(3)
+                ],
+            }
+            for entity_id in entity_ids
+            if entity_id not in silent
+        }
+
+    async def whole_array(strings, now):
+        return {TOTAL: 1.0}
+
+    monkeypatch.setattr(service_mod, "async_day_stats", day_stats)
+    raw = _points(start, [500.0] * 8)  # 2 kW
+    service = _service([], solar_entities=solar_entities, strings=strings)
+    monkeypatch.setattr(service, "_async_baseline_shares", whole_array)
+    asyncio.run(service.async_set(start - timedelta(minutes=15)))
+    _update(service, start, raw)
+
+    # 10:00-10:15 made 180 W, 9 % of the forecast: 45 Wh. The energy meter
+    # reads 500 Wh where a power source should win over it.
+    meter_read = not read or silent & set(read[-1])
+    meter = _points(start, [45.0 if meter_read else 500.0])
+    _update(service, start + timedelta(minutes=15), raw, meter)
+
+    # Each update with an elapsed slot reads the same sources in turn.
+    assert calls == read * (len(calls) // len(read)) if read else calls == []
+    assert len(calls) >= len(read)
     assert service.state.cover[TOTAL] == pytest.approx(0.91, abs=0.01)
 
 
