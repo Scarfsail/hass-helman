@@ -58,7 +58,7 @@ test.describe("EnergyCardHost", () => {
 
             await expect(content.locator("helman-detail-headline")).toBeVisible();
             await expect(content.locator("helman-flow-gauge")).toHaveCount(2);
-            await expect(content.locator("helman-control-tile [data-inverter-reports]")).toBeVisible();
+            await expect(content.locator("[data-inverter-reports]")).toBeVisible();
         });
     }
 

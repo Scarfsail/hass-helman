@@ -6,6 +6,7 @@ import { nothing, TemplateResult } from "lit-html";
 import type { HomeAssistant } from "../../types/ha";
 import type { LocalizeFunction } from "../localize/localize";
 import {
+    HEADLINE_ENTITY_EVENT,
     LANE_HISTORY_EVENT,
     NO_LANE_HISTORY,
     NODE_DETAIL_REQUEST_EVENT,
@@ -18,7 +19,7 @@ import { INVERTER_CONTROLLABLE_ID } from "../shared/schedule/schedule-types";
 import { getSharedScheduleOwner } from "../shared/schedule/schedule-owner";
 import type { SchedulePayload } from "../helman-api";
 import { formatScheduleTime } from "../shared/schedule/model/schedule-time";
-import { laneActionLabel, laneRuns, nextLaneChange, nextLaneStart } from "./node-detail-schedule";
+import { laneActionLabel, laneNowAndNext, laneRuns, nextLaneStart } from "./node-detail-schedule";
 import { houseControlLanes } from "./node-control-rollup";
 import { boldTemplate } from "./detail-section";
 import "./detail-section";
@@ -36,11 +37,14 @@ import type { HelmanDeviceEditDialog } from "../shared/devices/helman-device-edi
 import "../shared/devices/helman-device-edit-dialog";
 import { deviceControllableIds, evChargerId } from "./node-detail-utils";
 import { SHOW_HISTORY_EVENT } from "./node-detail-history";
+import { openMoreInfo } from "./node-detail-readings";
 
 /**
  * A node's detail in Home Assistant's dialog. A node with controls has a
  * collapsible Schedule section; requests can open that section immediately.
- * Jumping to another node steps through history with browser Back.
+ * Jumping to another node steps through history with browser Back. The
+ * header's button opens Home Assistant's more-info for the entity the
+ * detail's headline reads.
  */
 @customElement("node-detail-dialog")
 export class NodeDetailDialog extends LitElement {
@@ -50,6 +54,29 @@ export class NodeDetailDialog extends LitElement {
         .header-title { display: inline-flex; align-items: center; }
         .settings-button {
             margin-inline-end: auto;
+        }
+        .more-info {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            box-sizing: border-box;
+            width: 40px;
+            height: 40px;
+            margin-inline-end: 4px;
+            padding: 0;
+            border: 1px solid var(--divider-color);
+            border-radius: 50%;
+            background: none;
+            color: var(--primary-text-color);
+            cursor: pointer;
+            --mdc-icon-size: 20px;
+        }
+        .more-info:hover {
+            background: var(--secondary-background-color);
+        }
+        .more-info:focus-visible {
+            outline: 2px solid var(--primary-color);
+            outline-offset: 2px;
         }
     `;
 
@@ -91,6 +118,8 @@ export class NodeDetailDialog extends LitElement {
     @state() private _schedule: SchedulePayload | null = null;
     /** What the node's lane did today, as its detail reports it for the Schedule strip. */
     @state() private _laneHistory: LaneHistory = NO_LANE_HISTORY;
+    /** The entity the detail's headline reads, as it reports it; `null` while it names none. */
+    @state() private _headlineEntityId: string | null = null;
     private _scheduleUnsubscribe?: () => void;
     private _sectionTarget: string | null = null;
     private _sectionRequest: NodeDetailSectionRequest | null = null;
@@ -107,6 +136,7 @@ export class NodeDetailDialog extends LitElement {
         super.firstUpdated(changed);
         this.renderRoot.addEventListener(LANE_HISTORY_EVENT, this._onLaneHistory as EventListener);
         this.renderRoot.addEventListener(SHOW_HISTORY_EVENT, this._onShowHistory as EventListener);
+        this.renderRoot.addEventListener(HEADLINE_ENTITY_EVENT, this._onHeadlineEntity as EventListener);
     }
 
     disconnectedCallback(): void { super.disconnectedCallback(); this._scheduleUnsubscribe?.(); this._scheduleUnsubscribe = undefined; }
@@ -127,6 +157,7 @@ export class NodeDetailDialog extends LitElement {
             if (target !== this._sectionTarget) {
                 this._settingsOpen = false;
                 this._laneHistory = NO_LANE_HISTORY;
+                this._headlineEntityId = null;
             }
             this._sectionTarget = target;
             this._sectionRequest = request;
@@ -191,6 +222,11 @@ export class NodeDetailDialog extends LitElement {
                 <span id="node-detail-dialog-title" slot="headerTitle" class="header-title">
                     ${title}
                 </span>
+                ${this._headlineEntityId ? html`
+                    <button type="button" class="more-info" slot="headerActionItems" data-more-info
+                        aria-label=${this.localize("node_detail.open_in_ha")} title=${this.localize("node_detail.open_in_ha")}
+                        @click=${() => openMoreInfo(this, this._headlineEntityId!)}><ha-icon icon="mdi:open-in-new"></ha-icon></button>
+                ` : nothing}
                 ${this.params.nodeType === "device" ? html`
                     <helman-node-breadcrumb .hass=${this.hass} .localize=${this.localize} .ancestors=${this.params.ancestors}></helman-node-breadcrumb>
                 ` : nothing}
@@ -250,7 +286,11 @@ export class NodeDetailDialog extends LitElement {
         `);
     }
 
-    /** The Schedule header's summary, its values in bold. */
+    /**
+     * The Schedule header's summary, its values in bold: what the node's lanes
+     * do now, and yours when you set it, then their next change, from the same
+     * reading as the section's list.
+     */
     private _scheduleSummary(): TemplateResult | string {
         const schedule = this._schedule;
         if (!schedule) return this.localize("node_detail.shared.schedule.none");
@@ -268,12 +308,20 @@ export class NodeDetailDialog extends LitElement {
                 time: formatScheduleTime(first.run.startMs, locale, zone),
             }) : this.localize("node_detail.shared.schedule.none");
         }
-        const changes = this._controllableIds().map((id) => nextLaneChange(laneRuns(schedule, id, now), now, zone))
-            .filter((run) => run !== null).sort((a, b) => a!.startMs - b!.startMs);
-        const first = changes[0];
-        return first ? boldTemplate(this.localize("node_detail.shared.schedule.next"), {
-            action: laneActionLabel(first.action, this.localize, this.params.nodeType === "device" ? this.params.item.applianceKind : null), time: formatScheduleTime(first.startMs, locale, zone),
-        }) : this.localize("node_detail.shared.schedule.none");
+        const lanes = this._controllableIds().map((id) => laneNowAndNext(schedule, id, now, zone));
+        const kind = this.params.nodeType === "device" ? this.params.item.applianceKind : null;
+        const current = lanes.find((lane) => lane.now !== null)?.now;
+        const next = lanes.map((lane) => lane.next).filter((run) => run !== null).sort((a, b) => a!.startMs - b!.startMs)[0];
+        const parts = [
+            ...(current ? [boldTemplate(this.localize(`node_detail.shared.schedule.${current.action.setBy === "user" ? "now_you" : "now"}`), {
+                action: laneActionLabel(current.action, this.localize, kind),
+            })] : []),
+            ...(next ? [boldTemplate(this.localize("node_detail.shared.schedule.next"), {
+                action: laneActionLabel(next.action, this.localize, kind), time: formatScheduleTime(next.startMs, locale, zone),
+            })] : []),
+        ];
+        return parts.length === 0 ? this.localize("node_detail.shared.schedule.none")
+            : html`${parts.map((part, index) => html`${index > 0 ? " · " : ""}${part}`)}`;
     }
 
     /**
@@ -309,6 +357,11 @@ export class NodeDetailDialog extends LitElement {
             `)}
         `;
     }
+
+    private _onHeadlineEntity = (event: CustomEvent<string | null>): void => {
+        event.stopPropagation();
+        this._headlineEntityId = event.detail;
+    };
 
     private _onLaneHistory = (event: CustomEvent<LaneHistory>): void => {
         event.stopPropagation();

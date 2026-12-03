@@ -788,6 +788,44 @@ test.describe("entity day editor", () => {
         await expect(page.locator(".edit-panel .replaced-run")).toHaveCount(1);
     });
 
+    test("Until price changes ends the block where the import price next changes, across midnight", async ({ page }) => {
+        await loadCardBundle(page);
+        await mountEditor(page);
+        // Hourly prices: 3 from 13:00 to 06:00 next morning, 1 around it; the
+        // same price repeated at every hour is no change.
+        await page.evaluate(({ dayOne }) => {
+            const el = document.querySelector("scheduling-entity-day-editor") as any;
+            const start = Date.parse(dayOne + "T00:00:00Z");
+            el.importPricePoints = Array.from({ length: 48 }, (_unused, hour) => ({
+                timestamp: new Date(start + hour * 3_600_000).toISOString(),
+                value: hour >= 13 && hour < 30 ? 3 : 1,
+            }));
+        }, { dayOne: DAY_ONE });
+
+        await tapAt(page, at("18:00"));
+        await expect(page.locator('.edit-panel [data-pick="price_change"]')).toHaveCount(1);
+        await page.locator('.edit-panel [data-pick="price_change"]').click();
+        expect(await editingRange(page)).toBe(`${at("17:00")}|${at("06:00", DAY_TWO)}`);
+    });
+
+    test("Until price changes is no pick of its own when another pick ends at the same time", async ({ page }) => {
+        await loadCardBundle(page);
+        await mountEditor(page);
+        // The price changes at 18:00, an hour after the block's start: +1 h already ends there.
+        await page.evaluate(({ dayOne }) => {
+            const el = document.querySelector("scheduling-entity-day-editor") as any;
+            const start = Date.parse(dayOne + "T00:00:00Z");
+            el.importPricePoints = Array.from({ length: 48 }, (_unused, hour) => ({
+                timestamp: new Date(start + hour * 3_600_000).toISOString(),
+                value: hour >= 18 ? 3 : 1,
+            }));
+        }, { dayOne: DAY_ONE });
+
+        await tapAt(page, at("18:00"));
+        await expect(page.locator('.edit-panel [data-pick="plus_1h"]')).toHaveCount(1);
+        await expect(page.locator('.edit-panel [data-pick="price_change"]')).toHaveCount(0);
+    });
+
     test("Replaces lists only runs the draft changes inside the block", async ({ page }) => {
         await loadCardBundle(page);
         await mountEditor(page);

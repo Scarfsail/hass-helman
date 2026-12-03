@@ -347,64 +347,67 @@ test("a pill that shows a watt never reads 0 % or an empty fill", async ({ page 
     expect(fill).toBeGreaterThan(0);
 });
 
-/** A select entity's picker, its writes collected in `__picks`. */
-async function mountPicker(page: import("@playwright/test").Page, options: string[], state: string): Promise<void> {
-    await page.evaluate(({ options, state }) => {
+/** A mode row for an entity, its writes collected in `__picks`. */
+async function mountTiles(page: import("@playwright/test").Page, options: string[], state: string, entityId = "select.mode", switchState?: string): Promise<void> {
+    await page.evaluate(({ options, state, entityId, switchState }) => {
         (window as any).__picks = [];
-        const picker = document.createElement("helman-option-segments") as any;
-        picker.hass = {
-            states: { "select.mode": { entity_id: "select.mode", state, attributes: {} } },
+        const tiles = document.createElement("helman-mode-tiles") as any;
+        tiles.hass = {
+            states: {
+                [entityId]: { entity_id: entityId, state, attributes: {} },
+                ...(switchState ? { "switch.device": { entity_id: "switch.device", state: switchState, attributes: {} } } : {}),
+            },
             callWS: async (request: unknown) => { (window as any).__picks.push(request); },
         };
-        picker.entityId = "select.mode";
-        picker.options = options;
-        picker.name = "Mode";
-        picker.label = (option: string) => option.toUpperCase();
-        document.getElementById("mount")!.append(picker);
-    }, { options, state });
+        tiles.entityId = entityId;
+        tiles.options = options;
+        tiles.name = "Mode";
+        tiles.optionLabel = (option: string) => option.toUpperCase();
+        if (switchState) tiles.switchEntityId = "switch.device";
+        document.getElementById("mount")!.append(tiles);
+    }, { options, state, entityId, switchState });
 }
 
-test("a picker of up to three options is one segmented bar on one line, its live option pressed", async ({ page }) => {
-    await mountPicker(page, ["fast", "eco", "stop"], "eco");
-    const picker = page.locator("helman-option-segments");
-    await expect(picker.locator("ha-select")).toHaveCount(0);
-    const buttons = picker.locator(".segments button");
+test("mode tiles show every option, the live one lit, and a pick sets a select's option", async ({ page }) => {
+    await mountTiles(page, ["fast", "eco", "stop"], "eco");
+    const tiles = page.locator("helman-mode-tiles");
+    const buttons = tiles.locator("button");
     await expect(buttons).toHaveText(["FAST", "ECO", "STOP"]);
-    await expect(picker.locator("[aria-pressed=true]")).toHaveText("ECO");
-    expect(new Set(await buttons.evaluateAll((all) => all.map((button) => button.getBoundingClientRect().top))).size).toBe(1);
+    await expect(tiles.locator("[aria-pressed=true]")).toHaveText("ECO");
+    await expect(tiles.locator("[role=group]")).toHaveAttribute("aria-label", "Mode");
     await buttons.first().click();
+    // The live option again is no write.
+    await buttons.nth(1).click();
     await expect.poll(() => page.evaluate(() => (window as any).__picks)).toEqual([
         { type: "call_service", domain: "select", service: "select_option", service_data: { entity_id: "select.mode", option: "fast" } },
     ]);
 });
 
-test("a picker of more than three options is Home Assistant's select, named, its live option picked", async ({ page }) => {
-    await mountPicker(page, ["a", "b", "c", "d"], "c");
-    const picker = page.locator("helman-option-segments");
-    await expect(picker.locator(".segments")).toHaveCount(0);
-    const select = picker.locator("ha-select");
-    await expect(select.locator("[data-label]")).toHaveText("Mode");
-    await expect(select.locator("[data-item]")).toHaveText(["A", "B", "C", "D"]);
-    await expect(select.locator("[data-value]")).toHaveText("C");
-    await select.locator("[data-item=d]").click();
+test("mode tiles wrap rather than scroll when they don't fit", async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 600 });
+    await mountTiles(page, ["one", "two", "three", "four", "five", "six"], "one");
+    const tiles = page.locator("helman-mode-tiles");
+    expect(new Set(await tiles.locator("button").evaluateAll((all) => all.map((button) => button.getBoundingClientRect().top))).size).toBeGreaterThan(1);
+    expect(Math.max(...await tiles.locator("button").evaluateAll((all) => all.map((button) => button.getBoundingClientRect().right)))).toBeLessThanOrEqual(320);
+});
+
+test("a climate entity's mode tile sets its HVAC mode", async ({ page }) => {
+    await mountTiles(page, ["heat", "cool"], "off", "climate.ac");
+    await page.locator("helman-mode-tiles button").last().click();
     await expect.poll(() => page.evaluate(() => (window as any).__picks)).toEqual([
-        { type: "call_service", domain: "select", service: "select_option", service_data: { entity_id: "select.mode", option: "d" } },
+        { type: "call_service", domain: "climate", service: "set_hvac_mode", service_data: { entity_id: "climate.ac", hvac_mode: "cool" } },
     ]);
 });
 
-test("a picker is disabled while its entity is unreadable, as a bar and as a dropdown", async ({ page }) => {
-    await mountPicker(page, ["a", "b"], "unavailable");
-    await mountPicker(page, ["a", "b", "c", "d"], "unavailable");
-    const pickers = page.locator("helman-option-segments");
-    for (const button of await pickers.nth(0).locator("button").all()) await expect(button).toBeDisabled();
-    await expect(pickers.nth(1).locator("ha-select")).toHaveJSProperty("disabled", true);
+test("a pick while the device's switch is off turns it on too, even on the live mode", async ({ page }) => {
+    await mountTiles(page, ["fast", "eco"], "eco", "select.mode", "off");
+    await page.locator("helman-mode-tiles button").last().click();
+    await expect.poll(() => page.evaluate(() => (window as any).__picks)).toEqual([
+        { type: "call_service", domain: "switch", service: "turn_on", service_data: { entity_id: "switch.device" } },
+    ]);
 });
 
-test("a dropdown whose live value is no option shows the placeholder, never the first option", async ({ page }) => {
-    await mountPicker(page, ["a", "b", "c", "d"], "unknown_mode");
-    await mountPicker(page, ["a", "b", "c", "d"], "unavailable");
-    for (const select of await page.locator("helman-option-segments ha-select").all()) {
-        await expect(select).toHaveJSProperty("value", "—");
-        await expect(select.locator("[data-value]")).toHaveText("—");
-    }
+test("mode tiles are disabled while their entity is unreadable", async ({ page }) => {
+    await mountTiles(page, ["a", "b"], "unavailable");
+    for (const button of await page.locator("helman-mode-tiles button").all()) await expect(button).toBeDisabled();
 });

@@ -7,12 +7,13 @@ import type { SchedulePayload, TreeItemDTO } from "../cards/helman-api";
  * The Schedule tab of a device's detail, opened from the device's name on the
  * power card, against a fake backend.
  *
- * What is pinned: a schedulable device gets one shared control block per
+ * What is pinned: a schedulable device gets one Schedule block per
  * controllable it is, each writing its own lane and keeping every other
- * lane's user action; a lane whose actions cannot be authored is shown with
- * why and offers no override; a device Helman does not schedule gets Home
- * Assistant's own switch toggle and climate more-info instead, never a plan;
- * and a passive meter has no tabs at all.
+ * lane's user action, and a summary of what runs now and next; a lane whose
+ * actions cannot be authored is shown with why and offers no "+ Schedule…";
+ * the headline tile switches the device (a switch, a climate entity's modes,
+ * a cover), with a climate's modes as a row of tiles; and a passive meter has
+ * no tabs at all.
  */
 
 declare global {
@@ -76,6 +77,9 @@ const TREE = treePayload({
             device("Broken Cover", { coverEntityId: "cover.broken" }),
             device("Partial Cover", { coverEntityId: "cover.partial" }),
             device("Bedroom AC", { climateEntityId: "climate.bedroom" }),
+            // Turned on in a mode Helman does not schedule.
+            device("Kona AC", { climateEntityId: "climate.kona" }),
+            device("Gate", { switchEntityId: "switch.gate_power", coverEntityId: "cover.gate" }),
             device("Heater", { switchEntityId: "switch.heater_breaker", climateEntityId: "climate.heater" }),
             // A meterless air conditioner: its running signal is its climate entity.
             treeNode({ id: "sensor.helman_share_energy_office_ac", energyEntityId: "sensor.helman_share_energy_office_ac", displayName: "Office AC", isEstimated: true, switchEntityId: "climate.office", climateEntityId: "climate.office" }),
@@ -146,7 +150,7 @@ async function mount(page: Page, schedule: SchedulePayload = plan()): Promise<vo
         const states: Record<string, any> = {
             "sensor.solar": s("4200", "W"), "sensor.house": s("1200", "W"),
             "sensor.lamp_power": s("75", "W"), "sensor.boiler_power": s("100", "W"),
-            "switch.boiler": s("off", undefined, { icon: "mdi:radiator" }), "climate.klima": s("off", undefined, { friendly_name: "Klima thermostat" }), "switch.pumps_breaker": s("on"), "switch.pump-a": s("off"), "switch.pump-b": s("off"),
+            "switch.boiler": s("off", undefined, { icon: "mdi:radiator" }), "climate.klima": s("off", undefined, { friendly_name: "Klima thermostat", hvac_modes: ["off", "heat", "cool"] }), "switch.pumps_breaker": s("on"), "switch.pump-a": s("off"), "switch.pump-b": s("off"),
             "switch.lamp": s("on", undefined, { friendly_name: "Lamp switch", icon: "mdi:lightbulb" }),
             "light.living_room": s("off", undefined, { friendly_name: "Living room light" }),
             "media_player.tv": s("playing", undefined, { friendly_name: "Living room TV" }),
@@ -155,16 +159,19 @@ async function mount(page: Page, schedule: SchedulePayload = plan()): Promise<vo
             "cover.awning": s("unknown", undefined, { friendly_name: "Awning", supported_features: 11 }),
             "cover.broken": s("unavailable", undefined, { friendly_name: "Broken cover", supported_features: 11 }),
             "cover.partial": s("open", undefined, { friendly_name: "Partial cover", supported_features: 1 }),
-            "climate.bedroom": s("cool", undefined, { friendly_name: "Bedroom thermostat" }),
+            "climate.bedroom": s("cool", undefined, { friendly_name: "Bedroom thermostat", hvac_modes: ["off", "cool", "heat", "dry"] }),
             "switch.heater_breaker": s("off", undefined, { friendly_name: "Heater breaker" }),
-            "climate.heater": s("heat", undefined, { friendly_name: "Heater thermostat" }),
+            "climate.heater": s("heat", undefined, { friendly_name: "Heater thermostat", hvac_modes: ["off", "heat"] }),
             "climate.office": s("off", undefined, { friendly_name: "Office thermostat" }),
+            "climate.kona": s("off", undefined, { friendly_name: "Kona thermostat", hvac_modes: ["off", "auto"] }),
+            "switch.gate_power": s("on", undefined, { friendly_name: "Gate power" }),
+            "cover.gate": s("closed", undefined, { friendly_name: "Gate", supported_features: 11 }),
         };
         for (const [id, state] of Object.entries(states)) state.entity_id = id;
         (window as any).__schedule = schedule;
         window.__configureNodeDetail({
             tree, states, schedule,
-            hass: { user: { is_admin: false }, callService: async (domain: string, service: string, data: Record<string, unknown>) => {
+            hass: { user: { is_admin: false }, formatEntityState: (stateObj: any) => `HA ${stateObj.state}`, callService: async (domain: string, service: string, data: Record<string, unknown>) => {
                 window.__serviceCalls.push([domain, service, data]);
             } },
             replies: {
@@ -194,12 +201,12 @@ async function openDevice(page: Page, name: string): Promise<void> {
 
 const scheduleButton = (page: Page) => page.locator("node-detail-dialog helman-detail-section[data-schedule] button").first();
 const controls = (page: Page) => page.locator("helman-node-control");
-/** The Overview's control tiles, one per lane. */
-const tiles = (page: Page) => page.locator("node-detail-device-content helman-control-tile");
-/** Who decides a tile's lane. */
-const who = (tile: ReturnType<typeof tiles>) => tile.locator("[data-who] > span:last-child");
+const summary = (page: Page) => page.locator("node-detail-dialog helman-detail-section[data-schedule] [slot=summary]");
+/** Until when a tap at the top holds, under the headline. */
+const hold = (page: Page) => page.locator("node-detail-device-content [data-hold]");
+const serviceCalls = (page: Page) => page.evaluate(() => window.__NodeDetailRequests.filter((r) => r.type === "call_service"));
 const switchTile = (page: Page) => page.locator("node-detail-device-content helman-switch-tile");
-/** The card's day editor, as Override opens it over the detail. */
+/** The card's day editor, as "+ Schedule…" opens it over the detail. */
 const editor = (page: Page) => page.locator("scheduling-entity-day-editor");
 /** Whether the card's day editor is open, the lane it selected, and whether on that lane alone. */
 const dayEditor = (page: Page) => page.evaluate(async () => {
@@ -215,9 +222,9 @@ async function openControl(page: Page, name: string): Promise<void> {
     await scheduleButton(page).click();
 }
 
-/** Override a control tile's lane from now for an hour with the editor option `mode`. */
-async function override(page: Page, tile: ReturnType<typeof tiles>, mode: string): Promise<void> {
-    await tile.locator("[data-override]").click();
+/** From a lane's "+ Schedule…", a manual block from now for an hour with the editor option `mode`. */
+async function override(page: Page, control: ReturnType<typeof controls>, mode: string): Promise<void> {
+    await control.locator("[data-add]").click();
     await editor(page).locator('.edit-panel [data-start-pick="plus_1h"]').click();
     // The option's radio is visually hidden: a reader presses its chip.
     await editor(page).locator(`.edit-panel label:has(input[value="${mode}"])`).click();
@@ -228,14 +235,13 @@ async function override(page: Page, tile: ReturnType<typeof tiles>, mode: string
 const hour = (lanes: Record<string, object>) => ["12:00", "12:15", "12:30", "12:45"].map((time) => ({ id: `${DAY}T${time}:00+00:00`, controllables: lanes }));
 
 test.describe("a schedulable device", () => {
-    test("Overview shows an unmet candidate as off; its Override opens the editor on the device alone and Back returns to the detail", async ({ page }) => {
+    test("an unmet candidate runs nothing; + Schedule… opens the editor on the device alone and Back returns to the detail", async ({ page }) => {
         await mount(page, plan([["12:00", "13:00", { boiler: auto({ on: true, conditionMet: false }) }]]));
-        await openDevice(page, "Boiler");
-        const overview = tiles(page);
-        await expect(overview.locator("[data-planned] > span").last()).toContainText("off until");
-        // One lane: the tile is not titled.
-        await expect(overview.locator("[data-lane-name]")).toHaveCount(0);
-        await overview.locator("[data-override]").click();
+        await openControl(page, "Boiler");
+        await expect(summary(page)).toHaveText("Nothing planned");
+        // One lane: the section is not titled.
+        await expect(controls(page).locator("[data-lane-name]")).toHaveCount(0);
+        await controls(page).locator("[data-add]").click();
         await expect.poll(() => dayEditor(page)).toEqual({ open: true, selected: "boiler", single: true });
         await expect.poll(() => editor(page).locator("ha-dialog").evaluate((dialog: any) => dialog.heading)).toBe("Schedule · Boiler");
         await expect(editor(page).locator("scheduling-entity-day-band .lane")).toHaveCount(1);
@@ -247,25 +253,39 @@ test.describe("a schedulable device", () => {
         await expect(page.locator("node-detail-device-content")).toBeVisible();
     });
 
-    test("Planned now ends where the author changes and the summary skips that boundary", async ({ page }) => {
+    test("the summary says your run now and skips the boundary where only the author changes", async ({ page }) => {
         await mount(page, plan([
             ["12:00", "14:00", { boiler: user({ on: true }) }],
             ["14:00", "17:00", { boiler: auto({ on: true }) }],
             ["17:00", "18:00", { boiler: auto({ on: false }) }],
         ]));
         await openDevice(page, "Boiler");
-        const overview = tiles(page);
-        await expect(overview.locator("[data-planned] > span").last()).toHaveText("on until 14:00 · You");
-        await expect(page.locator("node-detail-dialog helman-detail-section[data-schedule] [slot=summary]")).toContainText("Next: off at 17:00");
+        await expect(summary(page)).toHaveText("Now: on, you · Next: off at 17:00");
     });
 
-    test("Planned now names the optimizer that placed the run in progress", async ({ page }) => {
+    test("an Off block of yours is your run now, and a future one is its own row you can remove", async ({ page }) => {
+        await mount(page, plan([
+            ["12:00", "13:00", { boiler: user({ on: false }) }],
+            ["13:00", "14:00", { boiler: auto({ on: true }) }],
+            ["16:00", "17:00", { boiler: user({ on: false }) }],
+        ]));
+        await openControl(page, "Boiler");
+        await expect(summary(page)).toHaveText("Now: off, you · Next: on at 13:00");
+        await expect(controls(page).locator("[data-change-row]").filter({ hasText: "16:00" })).toHaveText(/16:00\s+off You\s+×/);
+    });
+
+    test("the summary says the automation's run now without you", async ({ page }) => {
         await mount(page, plan([["12:00", "14:00", { boiler: auto({ on: true, optimizer: "appliance_runtime" }) }]]));
         await openDevice(page, "Boiler");
-        const overview = tiles(page);
-        await expect(overview.locator("[data-planned] > span").last()).toHaveText("on until 14:00 · Appliance runtime");
-        // Who controls the lane stays Helman's schedule.
-        await expect(who(overview)).toHaveText("Helman's schedule");
+        await expect(summary(page)).toHaveText("Now: on · Next: off at 14:00");
+    });
+
+    test("a future run of yours is the summary's next change, never nothing planned", async ({ page }) => {
+        await mount(page, plan([["16:00", "18:00", { boiler: user({ on: true }) }]]));
+        await openControl(page, "Boiler");
+        await expect(summary(page)).toHaveText("Next: on at 16:00");
+        await expect(controls(page).locator("[data-change-row]").first()).toHaveText(/16:00\s+on You\s+×/);
+        await expect(page.locator("node-detail-device-content [data-overview]")).not.toContainText("Nothing planned");
     });
 
     test("a climate lane's changes name its modes in words", async ({ page }) => {
@@ -274,26 +294,37 @@ test.describe("a schedulable device", () => {
         expect(await controls(page).locator("[data-change-row]").allInnerTexts()).toEqual(["13:00 Heat\nHelman's schedule", "14:00 Off\ndefault"]);
     });
 
-    test("Planned now says nothing is planned in the house roll-up's words", async ({ page }) => {
+    test("the summary says nothing is planned in the house roll-up's words", async ({ page }) => {
         await mount(page, plan());
         await openDevice(page, "Boiler");
-        await expect(tiles(page).locator("[data-planned] > span").last()).toHaveText("Nothing planned");
+        await expect(summary(page)).toHaveText("Nothing planned");
     });
 
-    test("the switch help names the next planned change", async ({ page }) => {
+    test("no top tile says who decides, what is planned now or Override", async ({ page }) => {
+        await mount(page, plan([["12:00", "13:00", { boiler: user({ on: true }) }]]));
+        await openDevice(page, "Boiler");
+        const overview = page.locator("node-detail-device-content [data-overview]");
+        await expect(overview).toBeVisible();
+        for (const text of ["Who decides", "Planned now", "Override"]) await expect(overview).not.toContainText(text);
+    });
+
+    test("the hold caption names the next planned change", async ({ page }) => {
         await mount(page, plan([["12:00", "13:00", { boiler: auto({ on: true }) }]]));
         await openDevice(page, "Boiler");
-        const tip = tiles(page).locator("[data-who] helman-help-tip");
-        await expect.poll(() => tip.evaluate((el: any) => el.explanation)).toMatch(/next planned change at \d{1,2}[:.]\d{2}/);
-        expect(await tip.evaluate((el: any) => el.explanation)).not.toContain("—");
+        await expect(hold(page)).toHaveText(/^A tap acts now and holds until the next planned change at \d{1,2}[:.]\d{2}\.$/);
     });
 
-    test("the switch help omits the time when no change is planned", async ({ page }) => {
+    test("the hold caption omits the time when no change is planned", async ({ page }) => {
         await mount(page, plan());
         await openDevice(page, "Boiler");
-        const tip = tiles(page).locator("[data-who] helman-help-tip");
-        await expect.poll(() => tip.evaluate((el: any) => el.explanation)).toContain("next planned change, then");
-        expect(await tip.evaluate((el: any) => el.explanation)).not.toContain("—");
+        await expect(hold(page)).toHaveText("A tap acts now and holds until the next planned change.");
+    });
+
+    test("the header button opens the device's control entity in Home Assistant", async ({ page }) => {
+        await mount(page);
+        await openDevice(page, "Boiler");
+        await page.locator("node-detail-dialog [data-more-info]").click();
+        expect(await page.evaluate(() => window.__moreInfo)).toEqual(["switch.boiler"]);
     });
 
     test("the dialog is named by its visible slotted title", async ({ page }) => {
@@ -312,9 +343,8 @@ test.describe("a schedulable device", () => {
         await scheduleButton(page).click();
         await expect(controls(page)).toHaveCount(1);
         await expect(controls(page).locator("[data-control]")).toHaveAttribute("data-control", "boiler");
-        await expect(who(tiles(page))).toHaveText("Helman's schedule");
 
-        await override(page, tiles(page), "on");
+        await override(page, controls(page), "on");
         expect(await writes(page)).toEqual([hour({ boiler: { on: true }, klima: { mode: "cool" } })]);
     });
 
@@ -322,20 +352,29 @@ test.describe("a schedulable device", () => {
         await mount(page, plan([["12:00", "12:30", { boiler: user({ on: true }) }]]));
         await openControl(page, "Klima");
         await expect(controls(page).locator("[data-control]")).toHaveAttribute("data-control", "klima");
-        await override(page, tiles(page), "heat");
+        await override(page, controls(page), "heat");
         expect(await writes(page)).toEqual([[
             ...hour({ boiler: { on: true }, klima: { mode: "heat" } }).slice(0, 2),
             ...hour({ klima: { mode: "heat" } }).slice(2),
         ]]);
     });
 
-    test("a schedulable climate device offers climate more-info on Overview, with no toggle", async ({ page }) => {
+    test("a schedulable climate device switches on into a mode from its tile, its modes as a row", async ({ page }) => {
         await mount(page);
         await openDevice(page, "Klima");
         await expect(switchTile(page)).toHaveCount(1);
         await expect(switchTile(page).locator("button")).toContainText("off");
+        const modes = page.locator("node-detail-device-content [data-climate-modes]");
+        await expect(modes.locator("button")).toHaveText(["Heat", "Cool"]);
+        // Never seen in a mode: a tap does not guess one, it opens Home Assistant's details.
         await switchTile(page).locator("button").click();
         expect(await page.evaluate(() => window.__moreInfo)).toEqual(["climate.klima"]);
+        await modes.locator("button[data-option=cool]").click();
+        await expect.poll(() => serviceCalls(page)).toEqual([
+            { type: "call_service", domain: "climate", service: "set_hvac_mode", service_data: { entity_id: "climate.klima", hvac_mode: "cool" } },
+        ]);
+        await page.locator("node-detail-dialog [data-more-info]").click();
+        expect(await page.evaluate(() => window.__moreInfo)).toEqual(["climate.klima", "climate.klima"]);
     });
 
     test("a meter shared by two controllables has two independent controls in tree order", async ({ page }) => {
@@ -344,23 +383,19 @@ test.describe("a schedulable device", () => {
         await expect(controls(page)).toHaveCount(2);
         // The breaker's switch is on Overview, separate from its lanes.
         await expect(controls(page).locator("[data-lane-name]")).toHaveText(["Pump A", "Pump B"]);
-        // One titled control tile per lane on the Overview.
-        await expect(tiles(page)).toHaveCount(2);
-        await expect(tiles(page).locator("[data-lane-name]")).toHaveText(["Pump A", "Pump B"]);
-        await expect(who(tiles(page).nth(0))).toHaveText("You, until Today 13:00");
-        await expect(who(tiles(page).nth(1))).toHaveText("Not automated");
-        await expect(tiles(page).nth(0).locator("[data-return]")).toBeVisible();
-        await expect(tiles(page).nth(1).locator("[data-return]")).toHaveCount(0);
+        await expect(controls(page).nth(0).locator("[data-manual-now] .when")).toHaveText("until 13:00");
+        await expect(controls(page).nth(0).locator("[data-return]")).toBeVisible();
+        await expect(controls(page).nth(1).locator("[data-return]")).toHaveCount(0);
 
-        await override(page, tiles(page).nth(1), "off");
+        await override(page, controls(page).nth(1), "off");
         expect(await writes(page)).toEqual([hour({ "pump-a": { on: true }, "pump-b": { on: false } })]);
     });
 
-    test("each lane's control tile opens the day editor on its own lane", async ({ page }) => {
+    test("each lane's + Schedule… opens the day editor on its own lane", async ({ page }) => {
         await mount(page, plan());
-        await openDevice(page, "Pumps");
+        await openControl(page, "Pumps");
         for (const [index, lane] of [[0, "pump-a"], [1, "pump-b"]] as const) {
-            await tiles(page).nth(index).locator("[data-override]").click();
+            await controls(page).nth(index).locator("[data-add]").click();
             await expect.poll(() => dayEditor(page)).toEqual({ open: true, selected: lane, single: true });
             await page.evaluate(() => window.history.back());
             await expect.poll(() => dayEditor(page).then((state) => state.open)).toBe(false);
@@ -371,9 +406,8 @@ test.describe("a schedulable device", () => {
         await mount(page);
         await openControl(page, "Legacy");
         await expect(controls(page).locator("[data-control]")).toHaveAttribute("data-control", "legacy");
-        await expect(who(tiles(page))).toHaveText("Not automated");
         await expect(controls(page).locator("[data-unsupported]")).toBeVisible();
-        await expect(tiles(page).locator("[data-override]")).toBeDisabled();
+        await expect(controls(page).locator("[data-add]")).toBeDisabled();
     });
 });
 
@@ -442,10 +476,18 @@ test.describe("direct control tiles", () => {
         ]);
     });
 
-    test("climate tile opens more-info and a passive meter has no Schedule", async ({ page }) => {
+    test("climate tile switches to its stop mode, opens more-info on hold, and a passive meter has no Schedule", async ({ page }) => {
         await mount(page);
         await openDevice(page, "Bedroom AC");
-        await switchTile(page).locator("button").click();
+        const tile = switchTile(page).locator("button");
+        await tile.click();
+        await expect.poll(() => serviceCalls(page)).toEqual([
+            { type: "call_service", domain: "climate", service: "set_hvac_mode", service_data: { entity_id: "climate.bedroom", hvac_mode: "off" } },
+        ]);
+        await tile.hover();
+        await page.mouse.down();
+        await page.waitForTimeout(550);
+        await page.mouse.up();
         expect(await page.evaluate(() => window.__moreInfo)).toContain("climate.bedroom");
         await openDevice(page, "Meter");
         await expect(scheduleButton(page)).toHaveCount(0);
@@ -455,7 +497,7 @@ test.describe("direct control tiles", () => {
         await mount(page);
         await openDevice(page, "Bedroom AC");
         const tile = switchTile(page).locator("button");
-        await expect(tile).toContainText("cool");
+        await expect(tile).toContainText("HA cool");
         await page.evaluate(() => {
             const card = document.querySelector("helman-card") as any;
             card.hass = { ...window.__NodeDetailHass, states: {
@@ -463,10 +505,49 @@ test.describe("direct control tiles", () => {
                 "climate.bedroom": { ...window.__NodeDetailHass.states["climate.bedroom"], state: "heat" },
             } };
         });
-        await expect(tile).toContainText("heat");
+        await expect(tile).toContainText("HA heat");
     });
 
-    test("a device with switch and climate controls opens the thermostat separately", async ({ page }) => {
+    const setState = (page: Page, entityId: string, state: string) => page.evaluate(({ entityId, state }) => {
+        const card = document.querySelector("helman-card") as any;
+        window.__NodeDetailHass = { ...window.__NodeDetailHass, states: {
+            ...window.__NodeDetailHass.states,
+            [entityId]: { ...window.__NodeDetailHass.states[entityId], state },
+        } };
+        card.hass = window.__NodeDetailHass;
+    }, { entityId, state });
+
+    test("a climate tile turned off turns on again in the mode it was last seen in, and reads off as a state", async ({ page }) => {
+        await mount(page);
+        await openDevice(page, "Bedroom AC");
+        const tile = switchTile(page).locator("button");
+        await expect(tile).toHaveAttribute("aria-pressed", "true");
+        await setState(page, "climate.bedroom", "off");
+        await expect(tile).toHaveText("off");
+        await expect(tile).toHaveAttribute("aria-pressed", "false");
+        await tile.click();
+        await expect.poll(() => serviceCalls(page)).toEqual([
+            { type: "call_service", domain: "climate", service: "set_hvac_mode", service_data: { entity_id: "climate.bedroom", hvac_mode: "cool" } },
+        ]);
+    });
+
+    test("a climate in a mode Helman does not schedule is lit, named by Home Assistant, and a tap while off opens its details", async ({ page }) => {
+        await mount(page);
+        await openDevice(page, "Kona AC");
+        const tile = switchTile(page).locator("button");
+        await expect(tile).toHaveAttribute("aria-pressed", "false");
+        await tile.click();
+        expect(await page.evaluate(() => window.__moreInfo)).toEqual(["climate.kona"]);
+        await setState(page, "climate.kona", "auto");
+        await expect(tile).toHaveText("HA auto");
+        await expect(tile).toHaveAttribute("aria-pressed", "true");
+        await tile.click();
+        await expect.poll(() => serviceCalls(page)).toEqual([
+            { type: "call_service", domain: "climate", service: "set_hvac_mode", service_data: { entity_id: "climate.kona", hvac_mode: "off" } },
+        ]);
+    });
+
+    test("a device with switch and climate controls has the switch as its tile and the modes as its row", async ({ page }) => {
         await mount(page);
         await openDevice(page, "Heater");
         await expect(switchTile(page)).toHaveCount(1);
@@ -475,8 +556,11 @@ test.describe("direct control tiles", () => {
             const watched = (document.querySelector("helman-card") as any)._host.watchedEntityIds;
             return watched.has("switch.heater_breaker") && watched.has("climate.heater");
         })).toBe(true);
-        await page.locator("node-detail-device-content button.climate-control").click();
-        expect(await page.evaluate(() => window.__moreInfo)).toEqual(["climate.heater"]);
+        // The breaker is off: a mode pick sets the mode and turns the device on.
+        await page.locator("node-detail-device-content [data-climate-modes] button[data-option=heat]").click();
+        await expect.poll(() => serviceCalls(page)).toEqual([
+            { type: "call_service", domain: "switch", service: "turn_on", service_data: { entity_id: "switch.heater_breaker" } },
+        ]);
     });
 
     test("fan control uses the fan domain for both toggle directions", async ({ page }) => {
@@ -502,94 +586,80 @@ test.describe("direct control tiles", () => {
         ]);
     });
 
-    test("cover control displays status, feature-gated buttons, and invokes cover services", async ({ page }) => {
+    const coverTile = (page: Page) => switchTile(page).locator("button");
+    const setCover = (page: Page, entityId: string, state: string) => page.evaluate(({ entityId, state }) => {
+        const card = document.querySelector("helman-card") as any;
+        card.hass = { ...window.__NodeDetailHass, states: {
+            ...window.__NodeDetailHass.states,
+            [entityId]: { ...window.__NodeDetailHass.states[entityId], state },
+        } };
+    }, { entityId, state });
+
+    test("a cover's tile opens it, stops it while it moves and closes it when open", async ({ page }) => {
         await mount(page);
         await openDevice(page, "Garage Gate");
-        const control = page.locator("helman-cover-control");
-        await expect(control.locator("[data-cover-state]")).toHaveAttribute("data-cover-state", "closed");
-        await expect(control.locator("button[data-action]")).toHaveCount(3);
+        await expect(coverTile(page)).toContainText("closed");
+        await expect(page.locator("node-detail-device-content [data-hold]")).toHaveCount(0);
+        await coverTile(page).click();
+        await setCover(page, "cover.garage_gate", "opening");
+        await expect(coverTile(page)).toContainText("opening");
+        await coverTile(page).click();
+        await setCover(page, "cover.garage_gate", "open");
+        await expect(coverTile(page)).toHaveAttribute("aria-pressed", "true");
+        await coverTile(page).click();
+        await expect.poll(() => serviceCalls(page).then((calls) => calls.map((call) => call.service))).toEqual(["open_cover", "stop_cover", "close_cover"]);
+    });
 
-        await control.locator("button[data-action='open']").click();
-        await control.locator("button[data-action='stop']").click();
-        await control.locator("button[data-action='close']").click();
+    test("a cover's tile does only what its features support", async ({ page }) => {
+        await mount(page);
+        await openDevice(page, "Partial Cover");
+        // Open, and it cannot close.
+        await coverTile(page).click();
+        await page.waitForTimeout(200);
+        expect(await serviceCalls(page)).toEqual([]);
+    });
 
-        await expect.poll(() => page.evaluate(() => window.__NodeDetailRequests.filter((r) => r.type === "call_service"))).toEqual([
-            { type: "call_service", domain: "cover", service: "open_cover", service_data: { entity_id: "cover.garage_gate" } },
-            { type: "call_service", domain: "cover", service: "stop_cover", service_data: { entity_id: "cover.garage_gate" } },
-            { type: "call_service", domain: "cover", service: "close_cover", service_data: { entity_id: "cover.garage_gate" } },
+    test("an unknown cover state opens Home Assistant's details rather than guess a direction", async ({ page }) => {
+        await mount(page);
+        await openDevice(page, "Awning");
+        await expect(coverTile(page)).toContainText("unknown");
+        await coverTile(page).click();
+        expect(await page.evaluate(() => window.__moreInfo)).toEqual(["cover.awning"]);
+        expect(await serviceCalls(page)).toEqual([]);
+    });
+
+    test("a device with a switch and a cover keeps a tile for each", async ({ page }) => {
+        await mount(page);
+        await openDevice(page, "Gate");
+        await expect(switchTile(page)).toHaveCount(2);
+        const cover = page.locator("node-detail-device-content helman-switch-tile[data-cover-tile] button");
+        await expect(cover).toContainText("closed");
+        await cover.click();
+        await expect.poll(() => serviceCalls(page)).toEqual([
+            { type: "call_service", domain: "cover", service: "open_cover", service_data: { entity_id: "cover.gate" } },
         ]);
     });
 
-    test("cover control gates buttons by supported_features", async ({ page }) => {
-        await mount(page);
-        await openDevice(page, "Partial Cover");
-        const control = page.locator("helman-cover-control");
-        await expect(control.locator("button[data-action='open']")).toHaveCount(1);
-        await expect(control.locator("button[data-action='stop']")).toHaveCount(0);
-        await expect(control.locator("button[data-action='close']")).toHaveCount(0);
-    });
-
-    test("unknown cover state is visibly unknown but permits supported commands", async ({ page }) => {
-        await mount(page);
-        await openDevice(page, "Awning");
-        const control = page.locator("helman-cover-control");
-        await expect(control.locator("[data-cover-state]")).toHaveAttribute("data-cover-state", "unknown");
-        const openBtn = control.locator("button[data-action='open']");
-        await expect(openBtn).toBeEnabled();
-        await openBtn.click();
-        await expect.poll(() => page.evaluate(() => window.__NodeDetailRequests.filter((r) => r.type === "call_service" && r.service === "open_cover").length)).toBe(1);
-    });
-
-    test("unavailable cover cannot be commanded", async ({ page }) => {
+    test("an unavailable cover cannot be commanded", async ({ page }) => {
         await mount(page);
         await openDevice(page, "Broken Cover");
-        const control = page.locator("helman-cover-control");
-        await expect(control.locator("[data-cover-state]")).toHaveAttribute("data-cover-state", "unavailable");
-        await expect(control.locator("button[data-action='open']")).toBeDisabled();
-        await expect(control.locator("button[data-action='stop']")).toBeDisabled();
-        await expect(control.locator("button[data-action='close']")).toBeDisabled();
+        await coverTile(page).click();
+        await page.waitForTimeout(200);
+        expect(await serviceCalls(page)).toEqual([]);
     });
 
-    test("cover state updates reach the open detail", async ({ page }) => {
+    test("a refused tap says why", async ({ page }) => {
         await mount(page);
         await openDevice(page, "Garage Gate");
-        const control = page.locator("helman-cover-control");
-        await expect(control.locator("[data-cover-state]")).toHaveAttribute("data-cover-state", "closed");
         await page.evaluate(() => {
-            const card = document.querySelector("helman-card") as any;
-            card.hass = { ...window.__NodeDetailHass, states: {
-                ...window.__NodeDetailHass.states,
-                "cover.garage_gate": { ...window.__NodeDetailHass.states["cover.garage_gate"], state: "opening" },
-            } };
-        });
-        await expect(control.locator("[data-cover-state]")).toHaveAttribute("data-cover-state", "opening");
-        await page.evaluate(() => {
-            const card = document.querySelector("helman-card") as any;
-            card.hass = { ...window.__NodeDetailHass, states: {
-                ...window.__NodeDetailHass.states,
-                "cover.garage_gate": { ...window.__NodeDetailHass.states["cover.garage_gate"], state: "open" },
-            } };
-        });
-        await expect(control.locator("[data-cover-state]")).toHaveAttribute("data-cover-state", "open");
-    });
-
-    test("cover service failure displays an error message", async ({ page }) => {
-        await mount(page);
-        await openDevice(page, "Garage Gate");
-        const control = page.locator("helman-cover-control");
-        await page.evaluate(() => {
+            (window as any).__notifications = [];
+            window.addEventListener("hass-notification", (event) => (window as any).__notifications.push((event as CustomEvent).detail.message));
             const hass = window.__NodeDetailHass;
             const orig = hass.callWS;
-            hass.callWS = (req: any) => {
-                if (req.type === "call_service" && req.domain === "cover") {
-                    return Promise.reject(new Error("Cover jammed"));
-                }
-                return orig(req);
-            };
-            const card = document.querySelector("helman-card") as any;
-            if (card) card.hass = { ...hass };
+            hass.callWS = (req: any) => req.type === "call_service" && req.domain === "cover" ? Promise.reject(new Error("Cover jammed")) : orig(req);
+            (document.querySelector("helman-card") as any).hass = { ...hass };
         });
-        await control.locator("button[data-action='open']").click();
-        await expect(control.locator("[data-error]")).toContainText("Cover jammed");
+        await coverTile(page).click();
+        await expect.poll(() => page.evaluate(() => (window as any).__notifications)).toEqual(["Cover jammed"]);
     });
 });

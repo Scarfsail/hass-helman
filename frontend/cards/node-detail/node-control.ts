@@ -5,6 +5,7 @@ import type { HomeAssistant } from "../../types/ha";
 import type { ScheduleControllableActionDTO } from "../helman-api";
 import { fillTemplate, getLocalizeFunction, type LocalizeFunction } from "../localize/localize";
 import { DialogHistoryController } from "../shared/dialog-history-controller";
+import { showToast } from "../shared/fire-event";
 import { asJsonObject, getValueAtPath, setValueAtPath } from "../shared/config/config-document";
 import { booleanValue, stringValue } from "../shared/config/form-fields";
 import "../shared/mode-strip";
@@ -20,11 +21,14 @@ import {
     type ScheduleControllable,
 } from "../shared/schedule/model/schedule-appliance-metadata";
 import { formatScheduleTime } from "../shared/schedule/model/schedule-time";
+import { openScheduleEditorOnLane } from "../shared/schedule/dialogs/scheduling-day-editor-host";
+import { buildEntityScheduleLanePatches } from "../shared/schedule/model/entity-day-schedule-model";
+import { getSharedScheduleOwner } from "../shared/schedule/schedule-owner";
 import { INVERTER_CONTROLLABLE_ID, isScheduleApplianceActionEnabled, isScheduleInverterAction } from "../shared/schedule/schedule-types";
 import { schedulingSharedStyles } from "../shared/schedule/styles/scheduling-shared-styles";
 import { AdminConfigController } from "./admin-config-controller";
-import { LaneOwnershipController } from "./lane-ownership";
-import { effectiveLaneAction, inverterModeLabel, laneActionLabel, laneRuns, optimizerName, scheduleReason, upcomingLaneChanges, type LaneChange } from "./node-detail-schedule";
+import { currentManualRun, LaneOwnershipController } from "./lane-ownership";
+import { effectiveLaneAction, inverterModeLabel, laneActionLabel, laneNowAndNext, laneRuns, optimizerName, scheduleReason, upcomingLaneChanges, type LaneChange } from "./node-detail-schedule";
 import { NO_LANE_HISTORY, type LaneHistory } from "./node-detail-types";
 import { nodeDetailQuestionStyles, nodeDetailSharedStyles } from "./node-detail-shared-styles";
 import "../shared/optimizer/helman-optimizer-edit-dialog";
@@ -41,7 +45,9 @@ type NestedDialog = { kind: "optimizer"; optimizerId: string };
 /**
  * The Schedule section of a lane: the plan from today to noon tomorrow as a
  * strip, the changes coming today and tomorrow and the automations that
- * drive it. Who owns the lane and Override are the Overview's control tile.
+ * drive it. Your runs are tagged: a future one can be removed, the one in
+ * progress handed back to the plan with Return to plan, and "+ Schedule…"
+ * opens the card's day editor on this lane alone to add one.
  *
  * The plan, the coverage and the roster are the shared ones, followed while
  * the section is in the page. What happened before now is the host's:
@@ -71,6 +77,48 @@ export class HelmanNodeControl extends LitElement {
         .changes .why {
             color: var(--secondary-text-color);
             text-align: end;
+        }
+        .changes .row {
+            align-items: center;
+            min-height: 32px;
+        }
+        .changes .authorship-badge {
+            padding: 1px 6px;
+            letter-spacing: normal;
+            text-transform: none;
+        }
+        .changes .remove {
+            flex: none;
+            width: 36px;
+            height: 36px;
+            border: 0;
+            border-radius: 50%;
+            background: none;
+            color: var(--secondary-text-color);
+            font: inherit;
+            font-size: 18px;
+            cursor: pointer;
+        }
+        .changes .remove:hover:not(:disabled) {
+            background: var(--secondary-background-color);
+            color: var(--primary-text-color);
+        }
+        .changes .remove:disabled {
+            cursor: default;
+            opacity: 0.5;
+        }
+        .changes .outline-button {
+            flex: none;
+            align-self: center;
+        }
+        .add {
+            border-color: transparent;
+            background: var(--primary-color);
+            color: var(--text-primary-color, #fff);
+            font-weight: var(--ha-font-weight-medium, 500);
+        }
+        .add:hover:not(:disabled) {
+            background: color-mix(in srgb, var(--primary-color) 85%, var(--primary-text-color));
         }
         .optimizer {
             display: flex;
@@ -102,6 +150,8 @@ export class HelmanNodeControl extends LitElement {
     @property({ attribute: false }) public history: LaneHistory = NO_LANE_HISTORY;
 
     @state() private _dialog: NestedDialog | null = null;
+    /** Why removing a run or returning to the plan failed, until the next try. */
+    @state() private _error: string | null = null;
 
     /** The plan, the coverage and the roster, followed while the section is in the page. */
     private readonly _lanes = new LaneOwnershipController(this, () => this.hass);
@@ -154,6 +204,10 @@ export class HelmanNodeControl extends LitElement {
                 ${schedule && !schedule.executionEnabled
                     ? html`<p class="note" data-execution-off>${this._t("execution_off_note")}</p>`
                     : nothing}
+                ${this._error ? html`<p class="error" role="alert" data-error>${this._error}</p>` : nothing}
+                ${schedule ? html`<button type="button" class="outline-button add" data-add
+                    ?disabled=${!this._controllable?.supportsAuthoring || lanes.snapshot.writing}
+                    @click=${() => openScheduleEditorOnLane(this, this.controllableId)}>${this._t("add")}</button>` : nothing}
                 ${this._config.isAdmin ? this._renderAutomations() : nothing}
             </div>
             ${this._renderDialog()}
@@ -174,6 +228,10 @@ export class HelmanNodeControl extends LitElement {
         const inverter = this.controllableId === INVERTER_CONTROLLABLE_ID;
         const title = inverter ? this._s(this.battery ? "strip_battery" : "strip_inverter") : this._s("strip");
         const changes = upcomingLaneChanges(laneRuns(schedule, this.controllableId, now, { byAuthor: true }), now, zone);
+        const doing = laneNowAndNext(schedule, this.controllableId, now, zone).now;
+        const manual = currentManualRun(this._lanes.normalized.slots, this.controllableId);
+        const writing = this._lanes.snapshot.writing;
+        const you = html`<span class="authorship-badge user" data-you>${this.localize("node_detail.shared.you")}</span>`;
         return html`
             <div class="section-title" data-strip-title>${title}${this.battery
                 ? html`<helman-help-tip .explanation=${this._s("battery_help")}></helman-help-tip>` : nothing}</div>
@@ -193,14 +251,28 @@ export class HelmanNodeControl extends LitElement {
                     <button type="button" class="link-button" data-history-retry @click=${this.history.retry.load}>${this.history.retry.label}</button>` : nothing}</p>
             ` : nothing}
             <div class="rows changes" data-changes>
-                ${changes.length === 0 ? html`<p class="note" data-no-changes>${this._s("no_changes")}</p>` : changes.map((change) => html`
-                    <div class="row" data-change-row data-candidate=${change.candidate ? "true" : "false"}>
-                        <span><span class="when">${formatScheduleTime(change.startMs, locale, zone)}${change.candidate && change.endMs !== null
-                            ? `–${formatScheduleTime(change.endMs, locale, zone)}` : ""}</span>
-                            <span class="what">${laneActionLabel(change.action, this.localize, this._applianceKind())}</span></span>
-                        <span class="why">${this._why(change)}</span>
+                ${manual === null ? nothing : html`
+                    <div class="row" data-manual-now>
+                        <span><span class="when">${fillTemplate(this.localize("node_detail.shared.until"), { time: formatScheduleTime(manual.endMs, locale, zone) })}</span>
+                            <span class="what">${laneActionLabel(doing?.action ?? { kind: "empty" }, this.localize, this._applianceKind())}</span> ${you}</span>
+                        <button type="button" class="outline-button" data-return ?disabled=${writing} @click=${() => this._release(null)}>${this._t("return_to_plan")}</button>
                     </div>
-                `)}
+                `}
+                ${changes.length === 0 && manual === null ? html`<p class="note" data-no-changes>${this._s("no_changes")}</p>` : changes.map((change) => {
+                    const yours = change.action.setBy === "user" && !change.candidate;
+                    const when = formatScheduleTime(change.startMs, locale, zone);
+                    const remove = fillTemplate(this._t("remove"), { time: when });
+                    return html`
+                        <div class="row" data-change-row data-candidate=${change.candidate ? "true" : "false"}>
+                            <span><span class="when">${when}${change.candidate && change.endMs !== null
+                                ? `–${formatScheduleTime(change.endMs, locale, zone)}` : ""}</span>
+                                <span class="what">${laneActionLabel(change.action, this.localize, this._applianceKind())}</span> ${yours ? you : nothing}</span>
+                            ${yours ? html`<button type="button" class="remove" data-remove ?disabled=${writing} aria-label=${remove} title=${remove}
+                                @click=${() => this._release({ startMs: change.startMs, endMs: change.endMs ?? Infinity })}>×</button>`
+                                : html`<span class="why">${this._why(change)}</span>`}
+                        </div>
+                    `;
+                })}
             </div>
         `;
     }
@@ -313,6 +385,34 @@ export class HelmanNodeControl extends LitElement {
         this._history.closed();
         this._dialog = null;
     };
+
+    /**
+     * Hand your run back to the plan: the run in progress from the slot in
+     * progress on (null), or a future one, the slots in the range this lane
+     * has your action in. Those slots lose this lane's action and whatever the
+     * automation decides fills them. The slots are read at the press, so a
+     * slot that elapsed meanwhile is left alone.
+     */
+    private async _release(range: { startMs: number; endMs: number } | null): Promise<void> {
+        const owner = getSharedScheduleOwner(this.hass);
+        const nowMs = Date.now();
+        const slots = owner.getNormalized(this._lanes.timeZone, this._lanes.locale).slots;
+        const released = range === null ? currentManualRun(slots, this.controllableId)?.slots ?? []
+            : slots.filter((slot) => slot.startMs >= range.startMs && slot.startMs < range.endMs && slot.assignments[this.controllableId]?.setBy === "user");
+        if (released.length === 0) return;
+        this._error = null;
+        const patches = buildEntityScheduleLanePatches({
+            slots,
+            lanes: [{ target: this.controllableId, draft: Object.fromEntries(released.map((slot) => [slot.id, null])) }],
+            nowMs,
+        });
+        const error = await owner.applySchedulePatches(patches);
+        if (error) {
+            this._error = `${this._t(range === null ? "return_failed" : "remove_failed")} ${error.message}`;
+            return;
+        }
+        showToast(this, this._t(range === null ? "returned" : "removed"));
+    }
 
     /** Switch one optimizer on or off: only its `enabled` changes, against the document read at the press. */
     private _setOptimizerEnabled(optimizerId: string, enabled: boolean): void {

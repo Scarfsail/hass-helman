@@ -1,7 +1,13 @@
 import { LitElement, css, html, type TemplateResult } from "lit";
 import { customElement, property } from "lit/decorators.js";
 import { openMoreInfo } from "./node-detail-readings";
+import { HEADLINE_ENTITY_EVENT } from "./node-detail-types";
 
+/**
+ * A detail's headline: its icon or tile, the value and a caption. It tells
+ * the dialog the entity it reads on every update, its control entity when
+ * the detail has one, so the header's button opens that entity.
+ */
 @customElement("helman-detail-headline")
 export class HelmanDetailHeadline extends LitElement {
     static styles = css`
@@ -22,7 +28,12 @@ export class HelmanDetailHeadline extends LitElement {
     `;
     @property() public value = "—";
     @property({ attribute: false }) public entityId: string | null = null;
+    /** The entity the detail is switched or set through; the header's button opens it rather than the sensor. */
+    @property({ attribute: false }) public controlEntityId: string | null = null;
     @property({ attribute: false }) public caption: Array<string | TemplateResult> = [];
+    protected updated(): void {
+        this.dispatchEvent(new CustomEvent(HEADLINE_ENTITY_EVENT, { detail: this.controlEntityId ?? this.entityId, bubbles: true, composed: true }));
+    }
     render() {
         return html`<div class="icon"><slot name="icon"></slot></div><div class="text">
             ${this.entityId ? html`<button data-headline @click=${() => openMoreInfo(this, this.entityId!)}>${this.value}</button>`

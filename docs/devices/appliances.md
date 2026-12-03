@@ -23,4 +23,4 @@ History average is the better choice for anything whose draw varies with the sea
 
 ## Manual control still works
 
-You can switch an appliance by hand at any time, from Home Assistant or from its node detail. A manual switch holds until the next planned change. For longer, override the schedule. Hours an appliance ran by hand count toward its [daily minimum](../automation/appliance-runtime.md#daily-minimum-and-skipped-days), because Helman reads the runtime from history.
+You can switch an appliance by hand at any time, from Home Assistant or from its node detail. A manual switch holds until the next planned change. For longer, use **+ Schedule…** in the detail's Schedule section. Hours an appliance ran by hand count toward its [daily minimum](../automation/appliance-runtime.md#daily-minimum-and-skipped-days), because Helman reads the runtime from history.

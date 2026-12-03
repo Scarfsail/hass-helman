@@ -4,13 +4,11 @@ import { treeNode, treePayload } from "./support/payload-builders";
 import type { SchedulePayload } from "../cards/helman-api";
 
 /**
- * The Schedule section of the inverter and battery details and their
- * Overview's control tile, on the real simple card against a fake backend.
+ * The Schedule section of the inverter and battery details, on the real simple card against a fake backend.
  *
- * What is pinned: who owns the inverter lane now and how that is worked out
- * (execution, the user's run in progress, the automation coverage, and
- * loading or unavailable before any of it is known); that the tile's Override
- * opens the card's day editor on the lane alone, whose save claims its slots
+ * What is pinned: your runs in the section (the run in progress and where it
+ * ends, a future one and its removal) and the summary they make; that
+ * "+ Schedule…" opens the card's day editor on the lane alone, whose save claims its slots
  * even where the automation planned the same, keeping every other lane's user
  * action and never copying an automation's; that Return to plan clears only
  * the run in progress;
@@ -172,13 +170,13 @@ async function mount(page: Page, setup: Setup = {}, card = "helman-simple-card")
 }
 
 const control = (page: Page) => page.locator("helman-node-control");
-/** The Overview's control tile, which owns Override and Return to plan. */
-const tile = (page: Page) => page.locator("helman-control-tile");
-/** Who decides the lane, as the control tile says. */
-const status = (page: Page) => tile(page).locator("[data-who] > span:last-child");
+/** Your run in progress, as the Schedule section lists it, with Return to plan. */
+const manualNow = (page: Page) => control(page).locator("[data-manual-now]");
 const scheduleSection = (page: Page) => page.locator("node-detail-dialog helman-detail-section[data-schedule]");
+/** The Schedule section's summary in its header. */
+const summary = (page: Page) => scheduleSection(page).locator('[slot="summary"]');
 const scheduleButton = (page: Page) => scheduleSection(page).locator("button").first();
-/** The card's day editor, as Override opens it over the detail. */
+/** The card's day editor, as "+ Schedule…" opens it over the detail. */
 const editor = (page: Page) => page.locator("scheduling-entity-day-editor");
 const requests = (page: Page, type: string) => page.evaluate((type) => window.__NodeDetailRequests.filter((r) => r.type === type), type);
 
@@ -186,12 +184,6 @@ async function openControl(page: Page, node: "inverter" | "battery" = "inverter"
     await (node === "inverter" ? page.locator(".inverter-cell") : page.locator(".node-cell:has(simple-card-battery)")).click();
     await scheduleButton(page).click();
     await expect(control(page)).toBeVisible();
-}
-
-/** The inverter's detail, its Overview's control tile in view. */
-async function openTile(page: Page): Promise<void> {
-    await page.locator(".inverter-cell").click();
-    await expect(tile(page)).toBeVisible();
 }
 
 /** The shared clock's tick, as the page becoming visible again delivers it. */
@@ -206,7 +198,7 @@ async function flushDataChanged(page: Page): Promise<void> {
 }
 
 async function openOverride(page: Page): Promise<void> {
-    await tile(page).locator("[data-override]").click();
+    await control(page).locator("[data-add]").click();
     await expect(editor(page).locator(".edit-panel")).toBeVisible();
 }
 
@@ -237,91 +229,92 @@ const closeDayEditor = (page: Page, card = "helman-simple-card") => page.evaluat
 
 const setScheduleSlots = async (page: Page) => (await requests(page, "helman/set_schedule")).map((r) => r.slots as Array<{ id: string; controllables: unknown }>);
 
-test.describe("who owns the lane", () => {
-    for (const [coverage, text] of [
-        ["active", "Helman's schedule"],
-        ["disabled_only", "Automation off"],
-        ["none", "Not automated"],
-    ] as const) {
-        test(`coverage ${coverage} reads ${text}`, async ({ page }) => {
-            await mount(page, { coverage });
-            await openTile(page);
-            await expect(status(page)).toHaveText(text);
-        });
-    }
-
-    test("the user's run in progress is the user's until it ends", async ({ page }) => {
+test.describe("your run in the Schedule section", () => {
+    test("the run in progress is tagged yours, until it ends, and the summary says so", async ({ page }) => {
         await mount(page, { schedule: plan([["12:00", "13:00", { inverter: user("stop_export") }]]) });
-        await openTile(page);
-        await expect(status(page)).toHaveText("You, until Today 13:00");
+        await openControl(page);
+        await expect(manualNow(page)).toHaveText(/until 13:00\s+Stop export You\s+Return to plan/);
+        await expect(summary(page)).toHaveText("Now: Stop export, you · Next: Normal at 13:00");
     });
 
-    test("execution off wins over a manual run and says no hardware changes", async ({ page }) => {
+    test("execution off says no hardware changes, and the run can still be released", async ({ page }) => {
         await mount(page, { schedule: plan([["12:00", "13:00", { inverter: user("stop_export") }]], { executionEnabled: false }) });
-        await openTile(page);
-        await expect(status(page)).toHaveText("Execution off");
+        await openControl(page);
         await expect(control(page).locator("[data-execution-off]")).toContainText("no hardware change");
-        // The run can still be released.
-        await expect(tile(page).locator("[data-return]")).toBeVisible();
+        await expect(manualNow(page).locator("[data-return]")).toBeEnabled();
     });
 
-    test("loading until the schedule answers, never read as no automation", async ({ page }) => {
-        await mount(page, { schedule: "pending" });
-        await openTile(page);
-        await expect(status(page)).toHaveText("Loading…");
-    });
-
-    test("unavailable once the schedule's read failed", async ({ page }) => {
-        await mount(page, { schedule: "error" });
-        await openTile(page);
-        await expect(status(page)).toHaveText("Control state unavailable");
-    });
-
-    test("unavailable, not loading, once the coverage's read failed, and recovered by the next good read", async ({ page }) => {
-        await mount(page, { coverageFails: true });
-        await openTile(page);
-        await expect(status(page)).toHaveText("Control state unavailable");
-        await page.evaluate(() => { window.__coverageFails = false; window.__fireDataChanged("config"); });
-        await flushDataChanged(page);
-        await expect(status(page)).toHaveText("Helman's schedule");
-    });
-
-    test("a failed roster read is unavailable, never read as no controllable", async ({ page }) => {
+    test("a failed roster read is unavailable, never read as no controllable, and cannot add a run", async ({ page }) => {
         await mount(page, { rosterFails: true });
         await openControl(page);
         await expect(control(page).locator("[data-roster-failed]")).toHaveText("Control state unavailable");
         await expect(control(page).locator("[data-not-on-roster]")).toHaveCount(0);
-        await expect(tile(page).locator("[data-override]")).toBeDisabled();
+        await expect(control(page).locator("[data-add]")).toBeDisabled();
     });
 
-    test("a manual run ending tomorrow names its day", async ({ page }) => {
+    test("a run ending tomorrow ends at its time", async ({ page }) => {
         await mount(page, { schedule: plan([["12:00", "2026-10-22T01:00:00Z", { inverter: user("stop_export") }]]) });
-        await openTile(page);
-        await expect(status(page)).toHaveText("You, until Tomorrow 01:00");
+        await openControl(page);
+        await expect(manualNow(page).locator(".when")).toHaveText("until 01:00");
     });
 
-    test("a manual run carries differing user actions and stops at the first automation slot", async ({ page }) => {
+    test("a run carries differing user actions and stops at the first automation slot", async ({ page }) => {
         await mount(page, { schedule: plan([
             ["12:00", "12:30", { inverter: user("normal") }],
             ["12:30", "13:00", { inverter: user("charge_to_target_soc", { targetSoc: 80 }) }],
             ["13:15", "14:00", { inverter: user("stop_export") }],
         ]) });
-        await openTile(page);
-        await expect(status(page)).toHaveText("You, until Today 13:00");
+        await openControl(page);
+        await expect(manualNow(page).locator(".when")).toHaveText("until 13:00");
     });
 
-    test("a manual run stops at a gap in the schedule", async ({ page }) => {
+    test("a run stops at a gap in the schedule", async ({ page }) => {
         await mount(page, { schedule: plan([["12:00", "14:00", { inverter: user("stop_export") }]], { skip: ["12:30"] }) });
-        await openTile(page);
-        await expect(status(page)).toHaveText("You, until Today 12:30");
+        await openControl(page);
+        await expect(manualNow(page).locator(".when")).toHaveText("until 12:30");
     });
 
-    test("the status moves on at the slot boundary", async ({ page }) => {
+    test("the run in progress moves on at the slot boundary", async ({ page }) => {
         await mount(page, { schedule: plan([["12:00", "12:15", { inverter: user("stop_export") }]]) });
-        await openTile(page);
-        await expect(status(page)).toHaveText("You, until Today 12:15");
+        await openControl(page);
+        await expect(manualNow(page)).toHaveCount(1);
         await tickAt(page, `${DAY}T12:15:30Z`);
-        await expect(status(page)).toHaveText("Helman's schedule");
+        await expect(manualNow(page)).toHaveCount(0);
+    });
+
+    test("a future run of yours makes the summary name it, not nothing planned", async ({ page }) => {
+        await mount(page, { schedule: plan([["2026-10-21T22:00:00Z", "2026-10-22T06:00:00Z", { inverter: user("stop_export") }]]) });
+        await openControl(page);
+        await expect(summary(page)).toHaveText("Next: Stop export at 22:00");
+        await expect(manualNow(page)).toHaveCount(0);
+    });
+
+    test("× removes a future run of yours and only it, keeping other lanes", async ({ page }) => {
+        await mount(page, { schedule: plan([
+            ["12:00", "12:30", { inverter: user("stop_export") }],
+            ["14:00", "14:30", { inverter: user("stop_charging"), boiler: { on: true, setBy: "user" } }],
+            ["15:00", "15:30", { inverter: auto("stop_export") }],
+        ]) });
+        await openControl(page);
+        const rows = control(page).locator("[data-change-row]");
+        // Only your runs have the remove button; the automation's has its author.
+        await expect(control(page).locator("[data-remove]")).toHaveCount(1);
+        await expect(rows.filter({ hasText: "14:00" })).toHaveText(/14:00\s+Stop charging You\s+×/);
+        await expect(rows.filter({ hasText: "15:00" })).toHaveText(/Helman's schedule/);
+        await rows.filter({ hasText: "14:00" }).locator("[data-remove]").click();
+        await expect.poll(() => setScheduleSlots(page)).toEqual([[
+            { id: `${DAY}T14:00:00+00:00`, controllables: { boiler: { on: true } } },
+            { id: `${DAY}T14:15:00+00:00`, controllables: { boiler: { on: true } } },
+        ]]);
+        expect(await page.evaluate(() => window.__toasts)).toEqual(["Removed from the plan."]);
+    });
+
+    test("a refused removal says why", async ({ page }) => {
+        await mount(page, { schedule: plan([["14:00", "14:30", { inverter: user("stop_charging") }]]) });
+        await openControl(page);
+        await page.evaluate(() => { window.__setScheduleFails = true; });
+        await control(page).locator("[data-remove]").click();
+        await expect(control(page).locator("[data-error]")).toContainText("Could not remove the run:");
     });
 
     test("the battery shows the inverter's lane, its strip titled and explained as the inverter's", async ({ page }) => {
@@ -356,7 +349,7 @@ test.describe("the plan", () => {
         await expect(planned.nth(4)).toHaveAttribute("data-candidate", "true");
     });
 
-    test("a change of author while the lane rests is no change; a change of author while it acts is", async ({ page }) => {
+    test("a change of author while the lane rests is no change unless the rest is yours; a change of author while it acts is", async ({ page }) => {
         await mount(page, { schedule: plan([
             ["13:00", "14:00", { inverter: auto("stop_export") }],
             ["14:00", "15:00", { inverter: user("stop_export") }],
@@ -365,8 +358,10 @@ test.describe("the plan", () => {
         await openControl(page, "battery");
         expect(await control(page).locator("[data-change-row]").allInnerTexts()).toEqual([
             "13:00 Stop export\nHelman's schedule",
-            "14:00 Stop export\nYou",
-            "15:00 Normal\nYou",
+            "14:00 Stop export You\n×",
+            "15:00 Normal You\n×",
+            // Your resting block ends: the plan's own rest is a row again.
+            "16:00 Normal\ndefault",
         ]);
     });
 
@@ -436,7 +431,7 @@ test.describe("the Schedule section", () => {
     });
 });
 
-test.describe("the override", () => {
+test.describe("+ Schedule…", () => {
     for (const card of ["helman-simple-card", "helman-card"]) {
         test(`opens ${card}'s day editor on this lane alone, titled by the device, and closing it returns to the detail`, async ({ page }) => {
             await mount(page, {}, card);
@@ -585,7 +580,7 @@ test.describe("the override", () => {
             host._lastSlotMinutes = null;
             host._derivedFor = null;
         });
-        await tile(page).locator("[data-override]").click();
+        await control(page).locator("[data-add]").click();
         expect((await dayEditor(page)).open).toBe(false);
         await page.locator("helman-simple-card").evaluate((card) => {
             (card.shadowRoot!.querySelector("scheduling-day-editor-host") as any).requestUpdate();
@@ -601,7 +596,7 @@ test.describe("the override", () => {
             host._savedControllables = host._controllables;
             host._controllables = [];
         });
-        await tile(page).locator("[data-override]").click();
+        await control(page).locator("[data-add]").click();
         expect((await dayEditor(page)).open).toBe(false);
         await page.locator("helman-simple-card").evaluate((card) => {
             const host = card.shadowRoot!.querySelector("scheduling-day-editor-host") as any;
@@ -646,13 +641,13 @@ test.describe("the override", () => {
             const host = card.shadowRoot!.querySelector("scheduling-day-editor-host") as any;
             host._nowMs = Date.parse("2026-10-22T13:00:00Z");
         });
-        await tile(page).locator("[data-override]").click();
+        await control(page).locator("[data-add]").click();
         await expect.poll(() => page.evaluate(() => window.__toasts)).toEqual(["The schedule has no slot in progress to start from."]);
         expect((await dayEditor(page)).open).toBe(false);
     });
 });
 
-test("Return to plan in the control tile clears only the run in progress and keeps a later override and other lanes", async ({ page }) => {
+test("Return to plan in the Schedule section clears only the run in progress and keeps a later override and other lanes", async ({ page }) => {
     await mount(page, { schedule: plan([
         ["12:00", "12:15", { inverter: user("stop_export"), boiler: { on: true, setBy: "user" } }],
         ["12:15", "12:30", { inverter: user("normal") }],
@@ -664,13 +659,13 @@ test("Return to plan in the control tile clears only the run in progress and kee
         ["12:00", "12:15", { boiler: { on: true, setBy: "user" } }],
         ["13:00", "13:30", { inverter: user("stop_charging") }],
     ]));
-    await tile(page).locator("[data-return]").click();
+    await manualNow(page).locator("[data-return]").click();
     await expect.poll(() => setScheduleSlots(page)).toEqual([[
         { id: `${DAY}T12:00:00+00:00`, controllables: { boiler: { on: true } } },
         { id: `${DAY}T12:15:00+00:00`, controllables: {} },
     ]]);
     expect(await page.evaluate(() => window.__toasts)).toEqual(["Returned to the plan."]);
-    await expect(tile(page).locator("[data-return]")).toHaveCount(0);
+    await expect(manualNow(page)).toHaveCount(0);
 });
 
 test.describe("the automation rows", () => {
@@ -743,7 +738,6 @@ test.describe("the automation rows", () => {
     test("a non-admin gets the schedule controls without reading the config", async ({ page }) => {
         await mount(page, { admin: false });
         await openControl(page);
-        await expect(status(page)).toHaveText("Helman's schedule");
         await expect(control(page).locator("[data-automations]")).toHaveCount(0);
         await openOverride(page);
         await overrideHour(page);
@@ -848,7 +842,7 @@ test.describe("Schedule lane icons in power card editor", () => {
             await expect.poll(() => page.evaluate(() => window.history.state)).toEqual({ dashboard: "energy" });
         });
 
-        test(`Override from device detail opened over day editor brings editor forward on that device alone, keeping the drafts, from ${card}`, async ({ page }) => {
+        test(`+ Schedule… from device detail opened over day editor brings editor forward on that device alone, keeping the drafts, from ${card}`, async ({ page }) => {
             await page.evaluate(() => window.history.replaceState({ dashboard: "energy" }, ""));
             await openDayEditor(page, card);
             await page.evaluate(({ card }) => {
@@ -862,7 +856,7 @@ test.describe("Schedule lane icons in power card editor", () => {
             const detail = page.locator("node-detail-dialog");
             await expect(detail.locator('[slot="headerTitle"]')).toHaveText("Boiler");
             await scheduleButton(page).click();
-            await tile(page).locator("[data-override]").click();
+            await control(page).locator("[data-add]").click();
             await expect.poll(() => dayEditor(page, card)).toEqual({ open: true, selected: "boiler", single: true });
             await expect.poll(() => page.evaluate(({ card }) => {
                 const host = document.querySelector(card)!.shadowRoot!.querySelector("scheduling-day-editor-host") as any;
@@ -908,7 +902,7 @@ test.describe("on both cards and a phone", () => {
     test("the full card opens the same Schedule tab", async ({ page }) => {
         await mount(page, { schedule: plan([["12:00", "13:00", { inverter: user("stop_export") }]]) }, "helman-card");
         await openControl(page);
-        await expect(status(page)).toHaveText("You, until Today 13:00");
+        await expect(manualNow(page).locator(".when")).toHaveText("until 13:00");
     });
 
     test("fits 360 px without sideways scrolling", async ({ page }) => {
@@ -920,6 +914,5 @@ test.describe("on both cards and a phone", () => {
             .every((element) => element.getBoundingClientRect().right <= 360
                 && (element.clientWidth === 0 || element.scrollWidth <= element.clientWidth + 1)));
         expect(await fits("helman-node-control")).toBe(true);
-        expect(await fits("helman-control-tile")).toBe(true);
     });
 });

@@ -378,6 +378,7 @@ export class SchedulingDayEditorHost extends LitElement {
                 .forecastPoints=${this._dayView.forecastPoints}
                 .projectionIndex=${this._projectionIndex}
                 .priceUnit=${this._forecastMap.priceDisplayUnit}
+                .importPricePoints=${this._forecast?.grid?.importPricePoints ?? []}
                 .locale=${this._locale}
                 .timeZone=${this.timeZone}
                 .nowMs=${this._nowMs}

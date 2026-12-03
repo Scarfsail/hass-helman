@@ -44,6 +44,14 @@ export interface LaneHistory {
 
 export const NO_LANE_HISTORY: LaneHistory = { segments: [], note: null, retry: null };
 
+/**
+ * A detail's headline names the entity it reads, as a `string | null`: its
+ * control entity when it has one, else its sensor. The dialog's header
+ * button opens that entity's more-info. Bubbles and is composed, to the
+ * dialog around the detail.
+ */
+export const HEADLINE_ENTITY_EVENT = "helman-headline-entity";
+
 export interface NodeDetailRequestDetail {
     target: NodeDetailTarget;
     section?: NodeDetailSection;

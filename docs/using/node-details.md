@@ -4,7 +4,7 @@ Tap any icon on the flow card, or any device in the inspector or a report, and i
 
 1. **Headline**: the live value in large type, and what it means in words (*charging 3.1 kW · used between 10 and 100 %*).
 2. **Coming from · now**: which sources feed it at this moment. For a device this is the house's current mix, marked as estimated.
-3. **Controls**: what you can do here. Switch a device from its headline icon, and use the **control tile** of everything Helman controls (see [Switching by hand](#switching-by-hand)).
+3. **Controls**: what you can do here. Switch a device from its headline tile and pick a mode from the tiles under it (see [Switching by hand](#switching-by-hand)). The ↗ button in the dialog header opens the device's own entity in Home Assistant.
 4. **Sections** that open on tap, each with a one-line summary so you rarely need to open them: **Schedule**, **Forecast**, **History & statistics**, **Technical details**.
 
 <div class="shots" markdown>
@@ -17,12 +17,12 @@ Tap any icon on the flow card, or any device in the inspector or a report, and i
 | Node | Headline | Worth knowing |
 | --- | --- | --- |
 | **Solar** | Production now | Forecast section: the production chart, today's [forecast corrections](#forecast-corrections), the day's total, peak and end of production, and the next days. While snow lies on the panels, the [snow cover](#snow-on-the-panels) |
-| **Battery** | State of charge | Time to full or empty *at the recent rate*. The plan-based estimate is in Forecast. The battery is controlled through the inverter: its control tile is the inverter's, with the inverter's mode picker and a link to the inverter |
+| **Battery** | State of charge | Time to full or empty *at the recent rate*. The plan-based estimate is in Forecast. The battery is controlled through the inverter: it shows the inverter's mode tiles and a link to the inverter |
 | **Grid** | Import or export now | Per-phase bars when phase sensors exist; prices and planned import/export in Forecast |
 | **House** | Consumption now | The largest subdevices as bars; the forecast with planned appliance runs drawn on it |
-| **Inverter** | Power through the inverter, with its load against the rated power | Two gauges: what flows into it (solar, battery, grid charging the battery) and out of it (house, battery, grid). The control tile adds *Inverter reports* (✓ when the registers match the last command, ✗ when not) and its mode picker: one segmented bar for up to three modes, a dropdown for more. The full *Did the inverter do what the plan asked?* chain (Plan → Helman sent → Inverter reports) is in Technical details, above the register table; Technical details is shown to admins only |
-| **Device** | Power now | A breadcrumb back to its parent, subdevices, the switch, its schedule and its learned usage |
-| **EV charger** | Charging state | Connection, car SoC and limit, the charging mode in its control tile, and the charging ledger in History |
+| **Inverter** | Power through the inverter, with its load against the rated power | Two gauges: what flows into it (solar, battery, grid charging the battery) and out of it (house, battery, grid). Its mode tiles sit under the headline, and *Inverter reports* (✓ when the registers match the last command, ✗ when not) closes the Overview. The full *Did the inverter do what the plan asked?* chain (Plan → Helman sent → Inverter reports) is in Technical details, above the register table; Technical details is shown to admins only |
+| **Device** | Power now | A breadcrumb back to its parent, subdevices, the switch tile (and a climate device's modes), its schedule and its learned usage |
+| **EV charger** | Charging state | Connection, car SoC and limit, the use mode (and eco gear in ECO) as tiles under the headline, and the charging ledger in History |
 
 <div class="shots" markdown>
 ![Device with schedule](../assets/images/detail-device-schedule.png){ .shot }
@@ -64,17 +64,21 @@ While snow covers the current slot or a later one, the **Forecast** section show
 
 ## Switching by hand
 
-Tapping a device's switch tile switches it right away. That holds **until the next planned change**, then the schedule takes over again.
+The Overview acts **now**; the **Schedule** section plans **later**.
 
-Everything Helman controls (the inverter, the battery through it, the EV charger and each scheduled device) has a **control tile** on its Overview:
+At the top, under the headline:
 
-- **Who decides**: Helman's schedule, you until a time, or why nothing is applied (execution off, automation off, not automated).
-- **Planned now**: what the plan has it doing and who set it.
-- The node's own control: the inverter's mode as a dropdown, the EV charging mode as a segmented bar (up to three choices show as a bar, more as a dropdown). A mode picked here is written at once and holds until Helman's next planned window. While a plan window sets the EV mode, the bar is locked and says until when.
-- **Override…** opens the [schedule editor](schedule-editor.md) for just this device, to keep a manual state for a range you pick.
-- **Return to plan** appears while your override is running and hands the rest of it back to the automation.
+- **The headline tile** switches the device right away: a switch turns on or off, a climate device toggles between off and the last heat or cool mode it was seen in since the page loaded, a cover opens, closes or stops while it moves. When the state doesn't tell what a tap should do (a climate device with no known mode to turn on in or no off mode, a cover in an unknown position), the tap opens the entity in Home Assistant instead. Hold it to open the entity in Home Assistant. A device with both a switch and a cover shows a second tile for the cover.
+- **Mode tiles** pick a mode at once: the inverter's modes, the EV charger's use mode (and its eco gear while in ECO), a climate device's heat and cool. A pick while the device is off turns it on too. When the charger's use mode is one Helman doesn't schedule, no tile is lit and a line under the tiles names it. The tiles wrap onto a second row when they don't fit.
+- While Helman executes the schedule, a line under the tiles says how long a tap holds: *A tap acts now and holds until the next planned change at 14:00.* Then the plan takes over again. A tap is never locked, also not during a planned window.
 
-A device that drives several lanes, like one meter shared by two pumps, gets one control tile per lane, each titled with its lane's name. The **Schedule** section shows only the plan: the strip, the coming changes, the execution note and the automations.
+The **Schedule** section's summary says what runs now and next (*Now: Charging, you · Next: Idle at 22:00*). Open it for the plan:
+
+- The strip and the coming changes. A run you added carries a **You** badge and a **×** that removes it from the plan.
+- While your run is in progress, a row says until when, with **Return to plan**, which hands the rest of it back to the automation.
+- **+ Schedule…** opens the [schedule editor](schedule-editor.md) for just this device, to keep a manual state for a range you pick.
+
+A device that drives several lanes, like one meter shared by two pumps, gets one block per lane in the Schedule section, each titled with its lane's name.
 
 ## History & statistics
 

@@ -283,11 +283,12 @@ test("inverter Overview: the power headline with its load, the gauges into and o
     await expect(c.locator("helman-detail-headline")).toContainText("3.5 kW");
     await expect(c.locator("helman-detail-headline")).toContainText("throughput now");
     await expect(c.locator("helman-detail-headline")).toContainText("35 % of 10.0 kW");
-    expect(await overview.evaluate((el) => Array.from(el.children).map((child) => child.getAttribute("data-gauge") ?? child.tagName.toLowerCase())))
-        .toEqual(["helman-detail-headline", "into", "out", "helman-control-tile"]);
+    expect(await overview.evaluate((el) => Array.from(el.children).map((child) =>
+        child.getAttribute("data-gauge") ?? (child.hasAttribute("data-hold") ? "hold" : child.hasAttribute("data-inverter-reports") ? "reports" : child.tagName.toLowerCase()))))
+        .toEqual(["helman-detail-headline", "helman-mode-tiles", "hold", "into", "out", "reports"]);
     await expect(c.locator("helman-flow-gauge[data-gauge=into] .gauge-title")).toContainText("Coming from");
     await expect(c.locator("helman-flow-gauge[data-gauge=out] .gauge-title")).toContainText("Going to");
-    const reports = c.locator("helman-control-tile [data-inverter-reports] > span");
+    const reports = c.locator("[data-inverter-reports] > span");
     await expect(reports).toHaveText(["Inverter reports", "Normal ✓"]);
     await expect(overview.locator("[data-chain], [data-verdict], [data-output]")).toHaveCount(0);
 });
@@ -315,14 +316,18 @@ test("inverter gauges: a discharging battery flows in, and what the house does n
     ]);
 });
 
-test("inverter reports a mismatch with a cross in the control tile", async ({ page }) => {
+test("inverter reports a mismatch with a cross on the Overview", async ({ page }) => {
     await mount(page, { agreement: "mismatch" });
     await page.locator(".inverter-cell").click();
-    await expect(content(page).locator("helman-control-tile [data-inverter-reports] > span").last()).toHaveText("another mode ✗");
-    await expect(content(page).locator("helman-control-tile [data-inverter-reports] .differs")).toHaveCount(1);
+    await expect(content(page).locator("[data-inverter-reports] > span").last()).toHaveText("another mode ✗");
+    await expect(content(page).locator("[data-inverter-reports] .differs")).toHaveCount(1);
 });
 
-/** The simple card's day editor, as Override opens it over the detail. */
+/** The simple card's day editor, as "+ Schedule…" opens it over the detail. */
+const openAdd = async (page: Page) => {
+    await page.locator("node-detail-dialog helman-detail-section[data-schedule] button").first().click();
+    await page.locator("helman-node-control [data-add]").click();
+};
 const editor = (page: Page) => page.locator("scheduling-entity-day-editor");
 const editorState = (page: Page) => page.evaluate(async () => {
     const host = document.querySelector("helman-simple-card")!.shadowRoot!.querySelector("scheduling-day-editor-host") as any;
@@ -331,10 +336,10 @@ const editorState = (page: Page) => page.evaluate(async () => {
     return { open: editor?.open === true, selected: editor?._selectedLaneKey ?? null, single: editor?.single === true };
 });
 
-test("the control tile's Override opens the editor on the inverter alone and saves a claimed hour", async ({ page }) => {
+test("the Schedule section's + Schedule… opens the editor on the inverter alone and saves a claimed hour", async ({ page }) => {
     await mount(page);
     await page.locator(".inverter-cell").click();
-    await content(page).locator("helman-control-tile [data-override]").click();
+    await openAdd(page);
     await expect.poll(() => editorState(page)).toEqual({ open: true, selected: "inverter", single: true });
     await expect.poll(() => editor(page).locator("ha-dialog").evaluate((dialog: any) => dialog.heading)).toBe("Schedule · Inverter");
     await expect(editor(page).locator("scheduling-entity-day-band .lane")).toHaveCount(1);
@@ -349,10 +354,10 @@ test("the control tile's Override opens the editor on the inverter alone and sav
     }))]);
 });
 
-test("Back closes the Overview's override and keeps the inverter detail", async ({ page }) => {
+test("Back closes the editor + Schedule… opened and keeps the inverter detail", async ({ page }) => {
     await mount(page);
     await page.locator(".inverter-cell").click();
-    await content(page).locator("helman-control-tile [data-override]").click();
+    await openAdd(page);
     await expect.poll(() => editorState(page).then((state) => state.open)).toBe(true);
     await expect.poll(() => page.evaluate(() => window.history.state?.__helmanEntityScheduleDialogId)).toBeTruthy();
     await page.evaluate(() => window.history.back());
@@ -392,34 +397,42 @@ test("inverter verdict says a hand-picked mode holds instead of a plan mismatch"
     await expect(verdict).not.toContainText("last command differs from the plan");
 });
 
-test("inverter control tile's mode dropdown lists the configured modes, the commanded one picked, and a pick sets the mode", async ({ page }) => {
+test("inverter mode tiles list the configured modes, wrapping, the commanded one lit, and a pick sets the mode", async ({ page }) => {
     await mount(page);
     await page.locator(".inverter-cell").click();
-    const picker = content(page).locator("helman-control-tile [data-mode-picker]");
-    await expect(picker.locator(".segments")).toHaveCount(0);
-    const select = picker.locator("ha-select");
-    await expect(select.locator("[data-label]")).toHaveText("Mode");
-    await expect(select.locator("[data-item]")).toHaveText(["Normal", "No charging", "No discharging", "Charging", "Discharging", "No export"]);
-    await expect(select).toHaveJSProperty("value", "normal");
-    await expect(select.locator("[data-value]")).toHaveText("Normal");
-    await expect(select).toHaveJSProperty("disabled", false);
+    const picker = content(page).locator("[data-mode-picker]");
+    const tiles = picker.locator("button");
+    await expect(tiles).toHaveText(["Normal", "No charging", "No discharging", "Charging", "Discharging", "No export"]);
+    await expect(picker.locator("[aria-pressed=true]")).toHaveText("Normal");
+    for (const tile of await tiles.all()) await expect(tile).toBeEnabled();
+    // More than three: the row wraps inside the dialog rather than scrolling.
+    expect(await picker.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
 
-    await select.locator("[data-item=stop_export]").click();
+    await tiles.filter({ hasText: "No export" }).click();
     await expect.poll(() => page.evaluate(() => window.__InverterRequests.filter((r) => r.type === "call_service"))).toEqual([
         { type: "call_service", domain: "select", service: "select_option", service_data: { entity_id: "select.helman_inverter_mode", option: "stop_export" } },
     ]);
 });
 
-test("inverter control tile's mode dropdown is disabled while the mode control is unreadable", async ({ page }) => {
+test("inverter mode tiles are disabled while the mode control is unreadable", async ({ page }) => {
     await mount(page, { modeUnavailable: true });
     await page.locator(".inverter-cell").click();
-    await expect(content(page).locator("[data-mode-picker] ha-select")).toHaveJSProperty("disabled", true);
+    for (const tile of await content(page).locator("[data-mode-picker] button").all()) await expect(tile).toBeDisabled();
+});
+
+test("the header button opens the inverter's mode control in Home Assistant", async ({ page }) => {
+    await mount(page);
+    await page.locator(".inverter-cell").click();
+    await expect(content(page).locator("[data-mode-picker]")).toBeVisible();
+    await page.evaluate(() => { (window as any).__opened = []; document.addEventListener("hass-more-info", (event) => (window as any).__opened.push((event as CustomEvent).detail.entityId)); });
+    await page.locator("node-detail-dialog [data-more-info]").click();
+    expect(await page.evaluate(() => (window as any).__opened)).toEqual(["select.helman_inverter_mode"]);
 });
 
 test("inverter Overview has no mode picker without a mode control", async ({ page }) => {
     await mount(page, { noMode: true });
     await page.locator(".inverter-cell").click();
-    await expect(content(page).locator("helman-control-tile [data-inverter-reports]")).toBeVisible();
+    await expect(content(page).locator("[data-inverter-reports]")).toBeVisible();
     await expect(content(page).locator("[data-mode-picker]")).toHaveCount(0);
 });
 
