@@ -9,13 +9,17 @@ part of the string's production that snow takes away.
 * **Clearing** melts it with temperature and sun.
 * **Observation** measures it while an episode is open, from each string's
   production against its share of the forecast; a clear string is the
-  cloud-proof reference for a covered one. It never opens an episode.
+  cloud-proof reference for a covered one. Without one, a cloud dims every
+  string alike, so the gap between strings bounds the cover from below and
+  the shortfall against the forecast bounds it from above: clouds neither
+  add snow nor clear it. In a dark slot, with no string making half its
+  forecast, the forecast sun clears nothing. It never opens an episode.
 * **The clear rule** closes the episode once every string has stayed below
   10 % for two observed hours, or once the model alone takes them there
   without daylight to observe.
 
 Strings with differently oriented panels fall back to one virtual string,
-:data:`TOTAL`, the whole array against the whole forecast (#799).
+:data:`TOTAL`, the whole array against the whole forecast (#799, #814).
 """
 
 from __future__ import annotations
@@ -66,9 +70,9 @@ MAX_STEP_HOURS = 1.0
 #: strings producing at least 400 W together.
 BASELINE_DAYS = 14
 BASELINE_MIN_TOTAL_W = 400.0
-#: A string whose share in any hour of the day strays further than this from
-#: its all-day share is on a differently oriented roof.
-ORIENTATION_TOLERANCE = 0.05
+#: A string whose hour-of-day shares stray further than this from its all-day
+#: share, weighted by each hour's energy, is on a differently oriented roof.
+ORIENTATION_MAX_DEVIATION = 0.02
 
 #: The bootstrap's production-collapse rule: a day is snow when at least 3 of
 #: its hours had a raw forecast of 1 kWh or more and produced under 12 % of it.
@@ -305,33 +309,57 @@ def observe(
 ) -> dict[str, float] | None:
     """The cover after one slot's observation, or ``None`` when it says nothing.
 
-    ``r_i = actual_i / (share_i × expected)``. A string with ``r ≥ 0.5`` the
-    model holds below 0.2 is the reference: ``c_j = 1 − r_j / r_best``, which
-    clouds cannot fake, since they dim every string alike. Without one,
-    ``c_i = 1 − r_i``. Blended into the model with weight
-    ``min(1, expected / 1000 W)``.
+    ``r_i = actual_i / (share_i × expected)``. With two strings or more, one
+    with ``r ≥ 0.5`` the model holds below 0.2 is the reference:
+    ``c_j = 1 − r_j / r_best``, which clouds cannot fake, since they dim every
+    string alike. Without one the observation is a band: a cloud takes its
+    share too, so ``1 − r_i`` is a ceiling on each string's cover, and the gap
+    to the best string a floor, ``1 − (1 − c_best) × r_j / r_best``, with the
+    best string's cover clamped to its ceiling first. Each string's cover is
+    clamped into its band; should the floor pass the ceiling (a forecast that
+    came in too low), the floor wins. A lone string gets its ceiling only.
+    Blended into the model with weight ``min(1, expected / 1000 W)``.
     """
-    expected_w = reading.expected_wh * SLOTS_PER_HOUR
-    if expected_w < OBSERVE_MIN_EXPECTED_W:
-        return None
-    ratios = {
-        key: reading.actual_wh[key] / (share * reading.expected_wh)
-        for key, share in shares.items()
-        if share > 0 and key in reading.actual_wh
-    }
+    ratios = _ratios(shares, reading)
     if not ratios:
         return None
     best = max(ratios, key=ratios.__getitem__)
     best_ratio = ratios[best]
-    if best_ratio >= REFERENCE_MIN_RATIO and cover.get(best, 0.0) < REFERENCE_MAX_COVER:
+    if _has_reference(cover, ratios):
         observed = {key: _clamp(1 - ratio / best_ratio) for key, ratio in ratios.items()}
     else:
-        observed = {key: _clamp(1 - ratio) for key, ratio in ratios.items()}
-    weight = min(1.0, expected_w / OBSERVE_FULL_WEIGHT_W)
+        best_cover = min(cover.get(best, 0.0), _clamp(1 - best_ratio))
+        observed = {}
+        for key, ratio in ratios.items():
+            floor = 1 - (1 - best_cover) * ratio / best_ratio if best_ratio > 0 else 0.0
+            ceiling = _clamp(1 - ratio)
+            observed[key] = _clamp(max(floor, min(cover.get(key, 0.0), ceiling)))
+    weight = min(1.0, reading.expected_wh * SLOTS_PER_HOUR / OBSERVE_FULL_WEIGHT_W)
     return {
         key: value + weight * (observed[key] - value) if key in observed else value
         for key, value in cover.items()
     }
+
+
+def _ratios(shares: Mapping[str, float], reading: SlotReading) -> dict[str, float]:
+    """Each string's ``r_i = actual_i / (share_i × expected)``; none in a dim slot."""
+    if reading.expected_wh * SLOTS_PER_HOUR < OBSERVE_MIN_EXPECTED_W:
+        return {}
+    return {
+        key: reading.actual_wh[key] / (share * reading.expected_wh)
+        for key, share in shares.items()
+        if share > 0 and key in reading.actual_wh
+    }
+
+
+def _has_reference(cover: Mapping[str, float], ratios: Mapping[str, float]) -> bool:
+    """Whether the best of two strings or more is clear enough to be the reference."""
+    best = max(ratios, key=ratios.__getitem__)
+    return (
+        len(ratios) >= 2
+        and ratios[best] >= REFERENCE_MIN_RATIO
+        and cover.get(best, 0.0) < REFERENCE_MAX_COVER
+    )
 
 
 def open_episode(state: SnowCoverState, start: datetime, source: str) -> None:
@@ -358,6 +386,7 @@ def advance(
     weather: WeatherHour | None,
     sun: float,
     readings: Sequence[SlotReading],
+    elapsed_slots: int,
     cfg: SnowCoverConfig,
     window_days: int,
 ) -> None:
@@ -366,7 +395,11 @@ def advance(
 
     ``weather`` is the current forecast hour, ``sun`` the raw forecast power
     over the elapsed time as a share of the rated power, ``readings`` the
-    elapsed slots.
+    elapsed slots, of the ``elapsed_slots`` in the step. While an episode is
+    open, a dark slot (no string makes half its forecast) clears nothing by
+    sun: the forecast sun may be behind a cloud, and the observation's ceiling
+    clears what the panels show clear. Its share of the elapsed slots is taken
+    off the sun; melt stays.
     """
     hours = 0.0
     if state.updated_at is not None:
@@ -377,6 +410,14 @@ def advance(
     if snow > 0:
         open_episode(state, now - timedelta(hours=hours), "weather")
     temperature = None if weather is None else weather.temperature_c
+    if state.episode is not None and readings:
+        dark = sum(
+            1
+            for reading in readings
+            if (ratios := _ratios(state.shares, reading))
+            and max(ratios.values()) < REFERENCE_MIN_RATIO
+        )
+        sun *= 1 - dark / elapsed_slots
     state.cover = {
         key: step_cover(
             value, snowfall=snow, temperature_c=temperature, sun=sun, hours=hours, cfg=cfg
@@ -482,8 +523,11 @@ def baseline_shares(
     ``hourly_w`` is each string's mean power per hour. The share is the median
     of ``p_i / total`` over the hours outside any snow span with the strings
     making at least 400 W together. The same hours give a median per hour of
-    the day; any of them more than 0.05 from the all-day share means the
-    strings face different ways, and the model runs on the total. Fewer than
+    the day, and each string's deviation
+    ``D = Σ_h E_h × |median_h − share| / Σ_h E_h``, with ``E_h`` the array's
+    summed power over that hour of the day's samples, so a few thin hours
+    weigh little. A string with ``D`` above 0.02 means the strings face
+    different ways, and the model runs on the total. Fewer than
     two strings, or no usable hour, run on the total too. A string that
     reports no power is dropped first, so one left runs on the total.
     """
@@ -493,6 +537,7 @@ def baseline_shares(
     hours = set.intersection(*(set(hourly_w[key]) for key in keys))
     samples: dict[str, list[float]] = {key: [] for key in keys}
     by_hour: dict[int, dict[str, list[float]]] = {}
+    energy_by_hour: dict[int, float] = {}
     for hour in sorted(hours):
         if any(start <= hour < end for start, end in snow_spans):
             continue
@@ -504,13 +549,18 @@ def baseline_shares(
         for key, power in powers.items():
             samples[key].append(power / total)
             by_hour.setdefault(hour_of_day, {k: [] for k in keys})[key].append(power / total)
+        energy_by_hour[hour_of_day] = energy_by_hour.get(hour_of_day, 0.0) + total
     if not samples[keys[0]]:
         return {TOTAL: 1.0}
     shares = {key: statistics.median(values) for key, values in samples.items()}
-    for per_key in by_hour.values():
-        for key, values in per_key.items():
-            if abs(statistics.median(values) - shares[key]) > ORIENTATION_TOLERANCE:
-                return {TOTAL: 1.0}
+    energy = sum(energy_by_hour.values())
+    for key in keys:
+        deviation = sum(
+            energy_by_hour[hour] * abs(statistics.median(per_key[key]) - shares[key])
+            for hour, per_key in by_hour.items()
+        )
+        if deviation / energy > ORIENTATION_MAX_DEVIATION:
+            return {TOTAL: 1.0}
     shares = {key: share for key, share in shares.items() if share > 0.0}
     if len(shares) < 2:
         return {TOTAL: 1.0}

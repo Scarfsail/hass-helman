@@ -26,7 +26,13 @@ from ..config_path import get as config_value
 from ..config_read import parse_timestamp, read_float
 from ..const import SNOW_COVER_CLEAR_BUTTON_ENTITY_ID, SNOW_COVER_SET_BUTTON_ENTITY_ID
 from ..entity import registered_entity_id
-from ..node_details.day_stats import async_day_stats, in_watts
+from ..node_details.day_stats import (
+    async_day_stats,
+    in_watts,
+    node_config,
+    node_entity,
+    node_power,
+)
 from ..node_details.solar import STRINGS, _positive
 from ..power_reading import power_unit_factor
 from ..recorder_statistics_span import query_hourly_statistics
@@ -119,7 +125,8 @@ class SnowCoverService:
         ``raw_points`` are the raw canonical forecast, which gives the sun;
         ``expected_points`` the same corrected by the bias profile, which the
         observation measures production against; ``actual_history`` today's
-        measured production per slot, the total string's reading.
+        measured production per slot, which the whole array reads only
+        without a solar power sensor or string power sensors.
         """
         state = self._state
         if not state.bootstrap_done:
@@ -166,6 +173,7 @@ class SnowCoverService:
             weather=hour_at(hours, now),
             sun=statistics.fmean(sun(slot) for slot in elapsed) if elapsed else sun(current),
             readings=readings,
+            elapsed_slots=len(elapsed),
             cfg=self._cfg,
             window_days=self._bias_cfg.max_training_window_days,
         )
@@ -360,24 +368,46 @@ class SnowCoverService:
     ) -> list[SlotReading]:
         """What each string made in the elapsed slots, beside the forecast before snow.
 
-        The total string reads today's measured production; the per-string
-        model reads each string's power sensor in five-minute means.
+        Power is read in five-minute means: the per-string model reads each
+        string's power sensor; the whole array reads the solar power sensor,
+        else the strings' sum, else today's measured production, whose 100 Wh
+        steps are too coarse for a slot.
         """
-        if set(self._state.shares) == {TOTAL}:
-            actual = _slot_values(actual_history)
-            return [
-                SlotReading(expected_wh=expected[slot], actual_wh={TOTAL: actual[slot]})
-                for slot in elapsed
-                if slot in expected and slot in actual
-            ]
-        days = await async_day_stats(
-            self._hass, strings.values(), start=elapsed[0], end=now, now=now
-        )
-        actual_by_string = {
-            key: _slot_energy_wh(day)
-            for key, entity_id in strings.items()
-            if (day := in_watts(days.get(entity_id) or {})) is not None
-        }
+
+        async def strings_wh() -> dict[str, dict[datetime, float]]:
+            days = await async_day_stats(
+                self._hass, strings.values(), start=elapsed[0], end=now, now=now
+            )
+            return {
+                key: _slot_energy_wh(day)
+                for key, entity_id in strings.items()
+                if (day := in_watts(days.get(entity_id) or {})) is not None
+            }
+
+        if set(self._state.shares) != {TOTAL}:
+            actual_by_string = await strings_wh()
+        else:
+            # Each source in turn: one that yields no slot falls through.
+            total: dict[datetime, float] = {}
+            solar = node_config(self._read_config(), "solar")
+            if power_id := node_entity(solar, "power"):
+                days = await async_day_stats(
+                    self._hass, [power_id], start=elapsed[0], end=now, now=now
+                )
+                day = node_power(days, solar, "solar")["power"]
+                total = {} if day is None else _slot_energy_wh(day)
+            if not total and strings:
+                # A slot counts only when every string has it.
+                by_string = await strings_wh()
+                parts = [by_string.get(key, {}) for key in strings]
+                total = {
+                    slot: sum(part[slot] for part in parts)
+                    for slot in elapsed
+                    if all(slot in part for part in parts)
+                }
+            if not total:
+                total = _slot_values(actual_history)
+            actual_by_string = {TOTAL: total}
         return [
             SlotReading(
                 expected_wh=expected[slot],

@@ -101,6 +101,7 @@ def test_snowfall_arms_the_cover_and_opens_a_weather_episode():
         weather=_hour(_at("26T06:00"), 2.0, -1.0, "snowy"),
         sun=0.0,
         readings=[],
+        elapsed_slots=1,
         cfg=CFG,
         window_days=90,
     )
@@ -124,6 +125,7 @@ def test_rain_above_the_snow_temperature_opens_nothing():
         weather=_hour(_at("26T06:00"), 2.0, 4.0, "rainy"),
         sun=0.0,
         readings=[],
+        elapsed_slots=1,
         cfg=CFG,
         window_days=90,
     )
@@ -173,6 +175,94 @@ def test_with_every_string_covered_each_reads_against_the_forecast():
     assert cover["2"] == pytest.approx(0.94)
 
 
+def test_an_overcast_slot_neither_adds_nor_clears_snow():
+    # 2 Dec: overcast all day, PV1 at 21 % and PV2 at 10 % of the forecast. No
+    # string is a reference, and the gap says PV2 lost at least 52 %.
+    cover = observe({"1": 0.0, "2": 0.55}, SHARES, _reading(250.0, {"1": 0.21, "2": 0.10}))
+
+    assert cover == {"1": pytest.approx(0.0), "2": pytest.approx(0.55)}
+
+
+def test_a_full_cover_on_an_overcast_slot_falls_to_the_ceilings_only():
+    cover = observe({"1": 1.0, "2": 1.0}, SHARES, _reading(250.0, {"1": 0.21, "2": 0.10}))
+
+    assert cover == {"1": pytest.approx(0.79), "2": pytest.approx(0.90)}
+
+
+def test_a_lone_string_is_never_its_own_reference():
+    cover = observe({TOTAL: 0.17}, {TOTAL: 1.0}, SlotReading(250.0, {TOTAL: 0.86 * 250.0}))
+
+    assert cover == {TOTAL: pytest.approx(0.14)}
+
+
+@pytest.mark.parametrize(
+    ("cover", "shares", "ratios"),
+    [
+        ({"1": 0.9, "2": 0.9}, SHARES, {"1": 0.09, "2": 0.09}),
+        ({TOTAL: 0.9}, {TOTAL: 1.0}, {TOTAL: 0.09}),
+    ],
+    ids=["strings", "lone-string"],
+)
+def test_a_dark_slot_clears_nothing_by_sun(cover, shares, ratios):
+    # A bright forecast and dark panels: cloud or snow, the sun is not credited.
+    state = _state(cover, shares=shares, updated_at=_at("28T12:00"))
+
+    advance(
+        state,
+        now=_at("28T12:15"),
+        weather=_hour(_at("28T12:00"), 0.0, -1.0),
+        sun=1.0,
+        readings=[
+            SlotReading(250.0, {key: shares[key] * 250.0 * r for key, r in ratios.items()})
+        ],
+        elapsed_slots=1,
+        cfg=CFG,
+        window_days=90,
+    )
+
+    assert state.cover == pytest.approx(cover)
+
+
+def test_a_dark_slot_takes_only_its_own_share_off_the_sun():
+    # An hour of four slots, one read and dark: three quarters of the sun clear.
+    state = _state({"1": 0.9, "2": 0.9}, updated_at=_at("28T12:00"))
+
+    advance(
+        state,
+        now=_at("28T13:00"),
+        weather=_hour(_at("28T12:00"), 0.0, -1.0),
+        sun=0.4,
+        readings=[_reading(250.0, {"1": 0.09, "2": 0.09})],
+        elapsed_slots=4,
+        cfg=CFG,
+        window_days=90,
+    )
+
+    # 0.9 − 0.25 × 0.3 sun × 1 h.
+    assert state.cover == {"1": pytest.approx(0.825), "2": pytest.approx(0.825)}
+
+
+def test_a_bright_lone_string_clears_by_sun_and_the_episode_closes():
+    # Whole array at 85 % of a forecast that runs 15 % high, below freezing:
+    # the ceiling holds the cover at 0.15, and only the sun takes it lower.
+    state = _state({TOTAL: 0.15}, shares={TOTAL: 1.0}, updated_at=_at("29T10:00"))
+    now = _at("29T10:00")
+    for _ in range(12):
+        now += timedelta(minutes=15)
+        advance(
+            state,
+            now=now,
+            weather=_hour(now, 0.0, -1.0),
+            sun=0.3,
+            readings=[SlotReading(250.0, {TOTAL: 0.85 * 250.0})],
+            elapsed_slots=1,
+            cfg=CFG,
+            window_days=90,
+        )
+
+    assert state.episode is None
+
+
 def test_observation_is_blended_by_the_expected_power():
     # 125 Wh in a quarter hour is 500 W: half the weight.
     cover = observe({TOTAL: 1.0}, {TOTAL: 1.0}, SlotReading(125.0, {TOTAL: 125.0}))
@@ -193,6 +283,7 @@ def test_observation_never_opens_an_episode():
         weather=_hour(_at("27T12:00"), 0.0, -1.0),
         sun=0.2,
         readings=[_reading(500.0, {"1": 0.05, "2": 0.05})],
+        elapsed_slots=1,
         cfg=CFG,
         window_days=90,
     )
@@ -214,6 +305,7 @@ def _observe_clear(state: SnowCoverState, start: datetime, slots: int) -> None:
             weather=_hour(now, 0.0, -1.0),
             sun=0.0,
             readings=[_reading(500.0, {"1": 1.0, "2": 1.0})],
+            elapsed_slots=1,
             cfg=CFG,
             window_days=90,
         )
@@ -242,6 +334,7 @@ def test_a_string_back_above_clear_restarts_the_count():
         weather=_hour(_at("29T12:00"), 0.0, -1.0),
         sun=0.0,
         readings=[_reading(500.0, {"1": 1.0, "2": 0.5})],
+        elapsed_slots=1,
         cfg=CFG,
         window_days=90,
     )
@@ -259,6 +352,7 @@ def test_the_model_alone_clears_overnight():
         weather=_hour(_at("29T22:00"), 0.0, 5.0),  # melts 0.02 an hour
         sun=0.0,
         readings=[],
+        elapsed_slots=4,
         cfg=CFG,
         window_days=90,
     )
@@ -277,6 +371,7 @@ def test_by_day_an_update_that_reads_nothing_keeps_the_episode():
         weather=_hour(_at("29T10:00"), 0.0, -1.0),
         sun=0.4,
         readings=[],
+        elapsed_slots=1,
         cfg=CFG,
         window_days=90,
     )
@@ -289,7 +384,7 @@ def test_a_closed_episode_is_logged_and_pruned_to_the_training_window():
     state.log = [SnowEpisode(start=_at("01T06:00"), source="weather", end=_at("02T12:00"))]
 
     close_episode(state, _at("29T13:00"))
-    advance(state, now=_at("29T13:15"), weather=None, sun=0, readings=[], cfg=CFG, window_days=14)
+    advance(state, now=_at("29T13:15"), weather=None, sun=0, readings=[], elapsed_slots=1, cfg=CFG, window_days=14)
 
     assert [episode.start for episode in state.log] == [_at("26T06:00")]
 
@@ -354,6 +449,7 @@ def test_light_snowfall_overnight_accumulates_across_updates():
             weather=_hour(now - timedelta(minutes=15), 0.2, -3.0, "snowy"),
             sun=0.0,
             readings=[],
+            elapsed_slots=1,
             cfg=CFG,
             window_days=90,
         )
@@ -464,14 +560,47 @@ def test_a_string_that_reports_zero_power_is_dropped():
     ) == pytest.approx({"1": 0.4, "2": 0.6})
 
 
-def test_a_morning_afternoon_shifted_share_falls_back_to_the_total():
+def test_a_few_thin_hours_off_the_share_stay_per_string():
+    # Prod: PV1 at 0.435 on every well-sampled hour, and 15:00 bright enough
+    # on two days only, at 0.53 and 0.46. That hour weighs little.
     hours = _hours()
+    late = {hours[6]: 0.53, hours[13]: 0.46}
 
-    def east(hour: datetime) -> float:
-        return 700.0 if hour.hour < 12 else 300.0
+    def power(hour: datetime) -> tuple[float, float]:
+        if hour in late:
+            return 500.0 * late[hour], 500.0 * (1 - late[hour])
+        if hour.hour == 15:
+            return 40.0, 60.0
+        return 870.0, 1130.0
 
     shares = baseline_shares(
-        {"1": {hour: east(hour) for hour in hours}, "2": {hour: 1000.0 - east(hour) for hour in hours}},
+        {
+            "1": {hour: power(hour)[0] for hour in hours},
+            "2": {hour: power(hour)[1] for hour in hours},
+        },
+        [],
+    )
+
+    assert shares == pytest.approx({"1": 0.435, "2": 0.565})
+
+
+@pytest.mark.parametrize(
+    "east_share",
+    [
+        # East/west roofs: 0.7 before noon, 0.3 after.
+        lambda hour: 0.7 if hour < 12 else 0.3,
+        # 30° apart: a steady drift, every hour within 0.04 of the all-day share.
+        lambda hour: 0.44 + 0.0125 * (hour - 12),
+    ],
+    ids=["east-west", "30-degrees-apart"],
+)
+def test_a_share_that_drifts_through_the_day_falls_back_to_the_total(east_share):
+    hours = _hours()
+    shares = baseline_shares(
+        {
+            "1": {hour: 1000.0 * east_share(hour.hour) for hour in hours},
+            "2": {hour: 1000.0 * (1 - east_share(hour.hour)) for hour in hours},
+        },
         [],
     )
 
@@ -740,15 +869,58 @@ def test_replay_of_27_to_29_november_keeps_pv2_covered_and_clears_pv1():
                     },
                 )
             ],
+            elapsed_slots=1,
             cfg=CFG,
             window_days=90,
         )
         if slot == _at("28T12:00"):
-            # Both strings under snow at 9 % of the forecast.
-            assert state.cover["1"] == pytest.approx(0.91, abs=0.02)
-            assert state.cover["2"] == pytest.approx(0.91, abs=0.02)
+            # Both strings under snow at 9 % of the forecast: held below the
+            # 0.91 ceiling, less what +0.5 °C melts since midnight. The
+            # forecast sun clears nothing without a reference string.
+            assert state.cover["1"] == pytest.approx(0.89, abs=0.02)
+            assert state.cover["2"] == pytest.approx(0.89, abs=0.02)
 
     assert state.cover["2"] >= 0.9
     assert state.cover["1"] < 0.4
     assert state.episode is not None
     assert state.episode.start == _at("26T06:00")
+
+
+# -- the 1 Dec replay (prod slot ratios, #814) -----------------------------
+
+#: String 1 and string 2 against share × profiled forecast, from each slot on.
+_DEC_1_RATIOS = {
+    "12:15": {"1": 1.37, "2": 0.24},
+    "12:30": {"1": 1.56, "2": 0.31},
+    "13:15": {"1": 2.03, "2": 0.60},
+    "14:00": {"1": 1.62, "2": 0.67},
+    "14:30": {"1": 2.53, "2": 1.12},
+}
+
+
+def test_replay_of_1_december_keeps_pv2_covered_on_a_sunny_day():
+    # A forecast far too low, and PV2 still half under snow: whole-array mode
+    # cleared the episode at 14:30. Per string PV1 is the reference.
+    start = datetime.fromisoformat("2026-12-01T12:15").replace(
+        tzinfo=dt_util.get_default_time_zone()
+    )
+    state = _state({"1": 1.0, "2": 1.0}, updated_at=start)
+    slot = start
+    while slot <= start.replace(hour=15, minute=0):
+        ratios = _DEC_1_RATIOS[max(key for key in _DEC_1_RATIOS if key <= f"{slot:%H:%M}")]
+        advance(
+            state,
+            now=slot + timedelta(minutes=15),
+            weather=_hour(slot, 0.0, 0.0),
+            sun=0.15,
+            readings=[_reading(250.0, ratios)],
+            elapsed_slots=1,
+            cfg=CFG,
+            window_days=90,
+        )
+        assert state.cover["2"] > 0.5, slot
+        assert state.episode is not None, slot
+        slot += timedelta(minutes=15)
+
+    assert state.cover["1"] == pytest.approx(0.0)
+    assert state.cover["2"] == pytest.approx(1 - 1.12 / 2.53)
