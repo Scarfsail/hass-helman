@@ -168,21 +168,15 @@
         "planned": "planned",
         "candidate": "candidate",
         "no_changes": "No changes planned today or tomorrow",
-        "buttons_help": "\"Override\" opens the schedule editor on this device alone, where you set a manual action for a range you pick.",
-        "default": "default"
+        "default": "default",
+        "now": "Now: {action}",
+        "now_you": "Now: {action}, you"
       },
-      "who": "Who decides",
-      "planned_now": "Planned now",
       "until": "until {time}",
       "you": "You",
-      "override": "Override…",
-      "switch_help": "Tap the tile to switch it by hand. That holds until Helman's next planned change at {time}, then the schedule takes over again. Hold the tile for Home Assistant's details. To keep a manual state longer, use Override.",
-      "switch_help_no_time": "Tap the tile to switch it by hand. That holds until Helman's next planned change, then the schedule takes over again. Hold the tile for Home Assistant's details. To keep a manual state longer, use Override.",
-      "who_help": "Helman's schedule decides unless you set a manual action. Override sets one for a range you pick, and Return to plan hands a manual run in progress back to the schedule.",
       "device_today": "{kwh} kWh used today",
       "device_state_on": "on",
       "device_state_off": "off",
-      "climate_controls": "Climate controls",
       "solar_producing": "producing now",
       "solar_rating": "{pct}% of the {rating} inverter rating",
       "grid_importing": "importing from the grid now",
@@ -218,7 +212,6 @@
       "ev_needed": "Still needed",
       "ev_at_power": "At this power",
       "helman_schedule": "Helman's schedule",
-      "you_until": "You, until {time}",
       "inverter_agrees": "✓ Everything agrees",
       "inverter_not_applied": "Not applied: {why}",
       "battery_cold_cause": "The cells are cold ({temperature}), so the battery management limits the current.",
@@ -476,7 +469,11 @@
         "ledger_error_read_failed": "the recorder could not be read",
         "ledger_error_backfill_failed": "a past day could not be read",
         "ledger_error_attribution_failed": "the house mix could not be read"
-      }
+      },
+      "hold": "A tap acts now and holds until the next planned change at {time}.",
+      "hold_no_time": "A tap acts now and holds until the next planned change.",
+      "locked": "Set by the plan until {time}. To change it, use the Schedule section below.",
+      "locked_open": "Set by the plan. To change it, use the Schedule section below."
     },
     "control": {
       "tab": {
@@ -513,13 +510,13 @@
         "lanes_help": "Every device Helman can control, what it is doing, and who decides. Tap one to open its own detail.",
         "automation_explain": "(optimizers plan the schedule)",
         "execution_explain": "(the plan is applied)"
-      }
+      },
+      "add": "+ Schedule…",
+      "remove": "Remove the run at {time}",
+      "removed": "Removed from the plan.",
+      "remove_failed": "Could not remove the run:"
     },
     "cover": {
-      "status_title": "Cover status",
-      "open": "Open",
-      "close": "Close",
-      "stop": "Stop",
       "state_open": "open",
       "state_closed": "closed",
       "state_opening": "opening",
@@ -770,9 +767,7 @@
     "ev_charger": {
       "loading": "Loading charger details…",
       "mode": {
-        "title": "Charging mode",
-        "locked": "Set by the plan until {time}",
-        "locked_open": "Set by the plan"
+        "title": "Charging mode"
       },
       "load_failed": "Charger details could not be loaded.",
       "retry": "Try again",
@@ -824,7 +819,8 @@
         "history_failed": "Today's charging could not be read."
       }
     },
-    "close": "Close"
+    "close": "Close",
+    "open_in_ha": "Open in Home Assistant"
   },
   "house_section": {
     "deferrable_tag": "deferrable",
@@ -1301,7 +1297,8 @@
         "plus_3h": "+3 h",
         "end_of_day": "End of day",
         "next_change": "Next planned change",
-        "until_end_of_day": "Until end of day"
+        "until_end_of_day": "Until end of day",
+        "price_change": "Until price changes · {time}"
       },
       "replaces": "Replaces",
       "override_range": "Override this range",

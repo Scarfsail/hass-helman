@@ -18,7 +18,7 @@ import { consumerHistoryFallback, consumerHistorySummary, deviceStatsSection, no
 import { defaultPeriod, type HistoryPeriod } from "./history-period-picker";
 import { todayKey } from "../shared/time/day-key";
 import { ScheduleController } from "./schedule-controller";
-import { runtimeText, runtimeFor } from "./node-detail-schedule";
+import { plannedHold, renderHoldCaption, runtimeText, runtimeFor } from "./node-detail-schedule";
 import { historyRow, historySummary, renderHistorySection, renderTechnicalSection, sectionNotReady } from "./node-detail-history";
 import { getSharedHelmanStore } from "../shared/data/store";
 import { DataChangedController } from "../shared/data/data-changed";
@@ -33,10 +33,12 @@ import { modeStripWindow } from "../shared/mode-strip";
 import "./detail-headline";
 import "./flow-gauge";
 import "./switch-tile";
-import "./cover-control";
-import "./control-tile";
+import "./mode-tiles";
+import { climateModes } from "./mode-tiles";
+import { formatScheduleClimateModeLabel } from "../shared/schedule/model/schedule-appliance-kind-ui";
+import { resolveLocale } from "../shared/resolve-locale";
 import { subdeviceEntities } from "./subdevice-list";
-import { openMoreInfo, renderEntityList } from "./node-detail-readings";
+import { renderEntityList } from "./node-detail-readings";
 import { nodeDetailQuestionStyles, nodeDetailSharedStyles } from "./node-detail-shared-styles";
 
 @customElement("node-detail-device-content")
@@ -44,8 +46,6 @@ export class NodeDetailDeviceContent extends LitElement {
     static styles = [helmanColorVars, nodeDetailSharedStyles, nodeDetailQuestionStyles, nodeHistoryStyles, css`
         .icon { width: 64px; height: 64px; display: grid; place-items: center; }
         .icon ha-icon { --mdc-icon-size: 42px; }
-        .climate-control { align-self: flex-start; border: 0; padding: 0; background: none; color: var(--primary-color); font: inherit; cursor: pointer; }
-        .climate-control:hover { text-decoration: underline; }
     `];
     @property({ attribute: false }) public hass!: HomeAssistant;
     @property({ attribute: false }) public localize!: LocalizeFunction;
@@ -76,7 +76,7 @@ export class NodeDetailDeviceContent extends LitElement {
     /** The power entity's mean power per slot since midnight, for the Forecast chart, while that is open. */
     private readonly _powerHistory = new SectionResource<DayLinePoint[]>(this, "power-history",
         powerHistorySection(this, () => powerEntity(this.params.item), () => this._forecastOpen));
-    /** The plan, for the executor's outcome in Technical details, followed once that is open. */
+    /** The plan, for until when a tap holds and the executor's outcome in Technical details, followed while the device has lanes. */
     private readonly _plan = new ScheduleController(this, () => []);
     private _planStarted = false;
     /** The period History shows, the last 30 days on opening. */
@@ -103,7 +103,7 @@ export class NodeDetailDeviceContent extends LitElement {
             this._forecastOpen = this._historyOpen = this._technicalOpen = this._estimatesOpen = false;
         }
         for (const section of sections) section.sync();
-        if (this._technicalOpen && !this._planStarted) {
+        if (deviceControllableIds(item).length > 0 && !this._planStarted) {
             this._planStarted = true;
             this._plan.start(this.hass);
         }
@@ -121,12 +121,16 @@ export class NodeDetailDeviceContent extends LitElement {
         const item = this.params.item;
         const direct = deviceDirectControls(item);
         const coverId = direct?.coverEntityId ?? null;
-        const controlId = direct?.switchEntityId ?? direct?.climateEntityId ?? null;
+        const switchId = direct?.switchEntityId ?? null;
+        const climateId = direct?.climateEntityId ?? null;
+        const controlId = switchId ?? climateId;
         const coverState = coverId ? this.hass.states[coverId]?.state : null;
         const switchState = controlId ? this.hass.states[controlId]?.state : null;
         const powerId = powerEntity(item);
         const power = readPowerW(this.hass, powerId);
         const ids = deviceControllableIds(item);
+        // Only an appliance's own lanes switch its controls; a breaker's are its subdevices'.
+        const locked = item.applianceKind ? plannedHold(this._plan.schedule, ids, Date.now()) : null;
         const stateLabel = coverId
             ? (coverState ? (this.localize(`node_detail.cover.state_${coverState}`) || coverState) : "—")
             : isSwitchOn(switchState ?? undefined) ? this.localize("node_detail.shared.device_state_on")
@@ -135,17 +139,20 @@ export class NodeDetailDeviceContent extends LitElement {
         const caption = [stateLabel];
         if (today !== undefined && today !== null) caption.push(fillTemplate(this.localize("node_detail.shared.device_today"), { kwh: today.toFixed(2) }));
         return html`<div class="overview"><div class="content" data-overview>
-            <helman-detail-headline .value=${power === null ? "—" : formatPower(power).display} .entityId=${powerId ?? null} .caption=${caption}>
-                ${controlId ? html`<helman-switch-tile slot="icon" .hass=${this.hass} .localize=${this.localize}
-                    .entityId=${controlId} .kind=${direct?.switchEntityId ? "switch" : "climate"}
-                    .fallbackIcon=${item.icon || (direct?.climateEntityId ? "mdi:air-conditioner" : "mdi:power-plug")}></helman-switch-tile>`
-                    : html`<span slot="icon" class="icon"><ha-icon .icon=${item.icon || (coverId ? "mdi:window-shutter" : "mdi:power-plug")}></ha-icon></span>`}
+            <helman-detail-headline .value=${power === null ? "—" : formatPower(power).display} .entityId=${powerId ?? null}
+                .controlEntityId=${climateId ?? switchId ?? coverId} .caption=${caption}>
+                ${controlId || coverId ? html`<helman-switch-tile slot="icon" .hass=${this.hass} .localize=${this.localize}
+                    .entityId=${controlId ?? coverId} .disabled=${locked !== null} .kind=${switchId ? "switch" : climateId ? "climate" : "cover"}
+                    .fallbackIcon=${item.icon || (climateId ? "mdi:air-conditioner" : coverId ? "mdi:window-shutter" : "mdi:power-plug")}></helman-switch-tile>`
+                    : html`<span slot="icon" class="icon"><ha-icon .icon=${item.icon || "mdi:power-plug"}></ha-icon></span>`}
             </helman-detail-headline>
-            ${coverId ? html`<helman-cover-control .hass=${this.hass} .localize=${this.localize} .entityId=${coverId}></helman-cover-control>` : nothing}
-            ${direct?.switchEntityId && direct.climateEntityId ? html`<button class="climate-control" type="button"
-                @click=${() => openMoreInfo(this, direct.climateEntityId!)}>${this.localize("node_detail.shared.climate_controls")}</button>` : nothing}
+            ${controlId && coverId ? html`<helman-switch-tile data-cover-tile .hass=${this.hass} .localize=${this.localize} .entityId=${coverId} kind="cover"
+                fallbackIcon="mdi:window-shutter"></helman-switch-tile>` : nothing}
+            ${climateId && climateModes(this.hass.states[climateId]).length > 0 ? html`<helman-mode-tiles data-climate-modes .hass=${this.hass} .entityId=${climateId}
+                .options=${climateModes(this.hass.states[climateId])} .optionLabel=${(mode: string) => formatScheduleClimateModeLabel(mode, this.localize)}
+                .name=${this.localize("scheduling.dialog.appliance.mode")} .switchEntityId=${switchId} .disabled=${locked !== null}></helman-mode-tiles>` : nothing}
+            ${controlId ? renderHoldCaption(this._plan.schedule, ids, this.localize, resolveLocale(this.hass), timeZone(this.hass), locked) : nothing}
             <helman-flow-gauge of="house" direction="from" .items=${estimatedConsumerMix(this.params.flows, power)} .estimated=${true} .localize=${this.localize}></helman-flow-gauge>
-            ${ids.map((id) => html`<helman-control-tile .hass=${this.hass} .localize=${this.localize} .controllableId=${id} .titled=${ids.length > 1} .switchHelp=${controlId !== null}></helman-control-tile>`)}
             <helman-subdevice-list .hass=${this.hass} .localize=${this.localize} .parent=${item} .powerW=${power}></helman-subdevice-list>
         </div></div>
         <slot name="schedule"></slot>

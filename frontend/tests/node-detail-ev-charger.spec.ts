@@ -24,7 +24,7 @@ import { test, expect, type Page } from "@playwright/test";
  */
 
 
-type Window = { from: number; to: number; candidate?: boolean; vehicleId?: string | null; useMode?: EvChargerUseMode };
+type Window = { from: number; to: number; stop?: boolean; candidate?: boolean; vehicleId?: string | null; useMode?: EvChargerUseMode };
 
 type Variant = {
     profile?: boolean;
@@ -68,6 +68,8 @@ type Variant = {
     /** The charger's live use mode, `Fast` by default. */
     useMode?: string;
     useModeEntity?: string;
+    /** The charger has neither a charge switch nor a use mode entity. */
+    noControls?: boolean;
 };
 
 declare global {
@@ -99,7 +101,7 @@ async function mount(page: Page, variant: Variant = {}): Promise<void> {
                         isEstimated: variant.evNode === "meterless",
                         controllableIds: variant.evNode === "multiple" ? ["garage-ev", "other"] : ["garage-ev"],
                         ...(variant.evNode === "missing_kind" ? {} : { applianceKind: "ev_charger" }),
-                        switchEntityId: "switch.ev_charge",
+                        switchEntityId: variant.noControls ? null : "switch.ev_charge",
                     }),
                     dto({ id: "sensor.boiler_energy", displayName: "Boiler", powerSensorId: "sensor.boiler_power", energyEntityId: "sensor.boiler_energy", controllableIds: ["boiler"] }),
                 ],
@@ -146,7 +148,7 @@ async function mount(page: Page, variant: Variant = {}): Promise<void> {
         if (v.limit !== null) states["number.kona_limit"] = s(v.limit ?? "80", "%");
         const entities: Record<string, string | null> = {
             power: "sensor.ev_power", energy_total: "sensor.ev_energy", charge_switch: v.chargeSwitch === null ? null : "switch.ev_charge",
-            use_mode: v.useModeEntity ?? "select.ev_use_mode", eco_gear: "select.ev_eco_gear",
+            use_mode: v.noControls ? null : v.useModeEntity ?? "select.ev_use_mode", eco_gear: "select.ev_eco_gear",
         };
         const telemetry: Record<string, [string, string, string?, string?, string?]> = {
             run_mode: ["sensor.ev_run_mode", v.runMode ?? "Charging"],
@@ -257,7 +259,7 @@ async function mount(page: Page, variant: Variant = {}): Promise<void> {
             const controllables: ScheduleControllableActionsDTO = { inverter: { kind: "normal", setBy: "automation" } };
             if (v.userBoiler && hour >= 12 && hour < 13) controllables.boiler = { on: true, setBy: "user" };
             if (window) {
-                controllables["garage-ev"] = {
+                controllables["garage-ev"] = window.stop ? { charge: false, setBy: "automation" } : {
                     charge: true, useMode: window.useMode ?? "Fast", ecoGear: "6A", setBy: "automation",
                     ...(window.vehicleId ? { vehicleId: window.vehicleId } : {}),
                     ...(window.candidate ? { conditionMet: false } : {}),
@@ -351,10 +353,18 @@ test("ev-charger Overview shows the P1 detail layout", async ({ page }) => {
     await expect(c.locator("helman-switch-tile")).toHaveCount(1);
     await expect(c.locator("helman-flow-gauge")).toHaveCount(1);
     await expect(c.locator("[data-car]")).toHaveCount(1);
-    // Headline, gauge, the control tile with the mode control in it, then the car.
-    expect(await c.locator("[data-overview]").evaluate((el) => Array.from(el.children).map((child) => child.hasAttribute("data-car") ? "car" : child.tagName.toLowerCase())))
-        .toEqual(["helman-detail-headline", "helman-flow-gauge", "helman-control-tile", "car"]);
-    await expect(c.locator("helman-control-tile > helman-ev-mode-control")).toHaveCount(1);
+    // Headline, its use mode tiles and until when a pick holds, the gauge, then the car.
+    expect(await c.locator("[data-overview]").evaluate((el) => Array.from(el.children).map((child) =>
+        child.hasAttribute("data-car") ? "car" : child.hasAttribute("data-hold") ? "hold" : child.tagName.toLowerCase())))
+        .toEqual(["helman-detail-headline", "helman-mode-tiles", "hold", "helman-flow-gauge", "car"]);
+    for (const text of ["Who decides", "Planned now", "Override"]) await expect(c.locator("[data-overview]")).not.toContainText(text);
+});
+
+test("the header button opens the charger's charge switch in Home Assistant", async ({ page }) => {
+    await mount(page);
+    await openDevice(page, "Garage EV");
+    await page.locator("node-detail-dialog [data-more-info]").click();
+    expect(await page.evaluate(() => window.__moreInfo)).toEqual(["switch.ev_charge"]);
 });
 
 test("charger Overview says a charge started by hand is left running", async ({ page }) => {
@@ -391,7 +401,7 @@ test("charger car tile gives the limit, needed energy and ETA", async ({ page })
     await expect(c.locator("[data-car]")).toContainText("Kona");
     await expect(c.locator("[data-car] [data-limit-marker]")).toHaveCount(1);
     await expect(c.locator("[data-car]")).toContainText("Still needed");
-    await expect(c.locator("helman-control-tile")).toBeVisible();
+    await expect(c.locator("helman-mode-tiles")).toBeVisible();
     await expect(c.locator("[data-overview]").locator("helman-mode-strip")).toHaveCount(0);
 });
 
@@ -402,11 +412,10 @@ test("charger Schedule does not promise an unmet charge candidate", async ({ pag
         .toContainText("Nothing planned");
 });
 
-test("charger Overview shows an unmet current candidate as idle", async ({ page }) => {
+test("charger Schedule summary reads an unmet current candidate as nothing running", async ({ page }) => {
     await mount(page, { windows: [{ from: 11.75, to: 14, candidate: true }] });
     await openDevice(page, "Garage EV");
-    const planned = content(page).locator("helman-control-tile [data-planned] > span").last();
-    await expect(planned).toContainText("idle until");
+    await expect(page.locator("node-detail-dialog helman-detail-section[data-schedule] [slot=summary]")).toHaveText("Nothing planned");
 });
 
 test("charger Schedule strip draws today's charging before now and the plan after it, with the changes to come", async ({ page }) => {
@@ -429,15 +438,16 @@ test("charger Schedule strip draws today's charging before now and the plan afte
     // What was charged and what is planned to charge are one mode, named once.
     expect(await control.locator("helman-mode-strip [data-legend-entry]").allInnerTexts()).toEqual(["Charging", "Charging · candidate"]);
     await expect(control.locator("[data-history-note]")).toHaveCount(0);
-    // The plan only: Override and Return to plan are the Overview's control tile.
-    await expect(control.getByText("Override…")).toHaveCount(0);
-    await expect(content(page).locator("helman-control-tile [data-override]")).toHaveText("Override…");
+    // A run is added from the section; the Overview has no Override.
+    await expect(control.locator("[data-add]")).toHaveText("+ Schedule…");
+    await expect(content(page).locator("[data-overview]")).not.toContainText("Override");
 });
 
-test("charger Override opens the day editor on the charger alone, saves a claimed hour and returns to the detail", async ({ page }) => {
+test("charger + Schedule… opens the day editor on the charger alone, saves a claimed hour and returns to the detail", async ({ page }) => {
     await mount(page);
     await openDevice(page, "Garage EV");
-    await content(page).locator("helman-control-tile [data-override]").click();
+    await page.locator("node-detail-dialog helman-detail-section[data-schedule] button").first().click();
+    await page.locator("helman-node-control [data-add]").click();
     const editorState = () => page.evaluate(async () => {
         const host = document.querySelector("helman-card")!.shadowRoot!.querySelector("scheduling-day-editor-host") as any;
         await host.updateComplete;
@@ -453,7 +463,7 @@ test("charger Override opens the day editor on the charger alone, saves a claime
     await editor.locator('.edit-panel select:has(option[value="kona"])').selectOption("kona");
     await editor.locator("ha-button[slot=primaryAction]").click();
     await expect.poll(() => editorState().then((state) => state.open)).toBe(false);
-    await expect(content(page).locator("helman-control-tile")).toBeVisible();
+    await expect(page.locator("helman-node-control")).toBeVisible();
     const writes = await page.evaluate(() => window.__NodeDetailRequests.filter((r) => r.type === "helman/set_schedule").map((r) => r.slots));
     // The automation's Fast window is taken over: each slot is now the user's.
     expect(writes).toEqual([["12:00", "12:15", "12:30", "12:45"].map((time) => ({
@@ -640,7 +650,8 @@ test("ev-charger Technical details is not rendered for a non-admin", async ({ pa
     await expect(content(page).locator("helman-detail-section[data-technical]")).toHaveCount(0);
 });
 
-const modeControl = (page: Page) => content(page).locator("helman-ev-mode-control");
+/** The Overview's use mode and eco gear tiles. */
+const modeControl = (page: Page) => content(page).locator("[data-overview]");
 const serviceCalls = (page: Page) => page.evaluate(() => window.__EvChargerRequests.filter((r) => r.type === "call_service"));
 
 test("charger Overview shows the live use mode pressed, and a click sets the use mode", async ({ page }) => {
@@ -669,7 +680,38 @@ test("charger mode control names a live use mode that is not offered, with no bu
     await mount(page, { useMode: "Stop", executionEnabled: false });
     await openDevice(page, "Garage EV");
     await expect(modeControl(page).locator("[data-ev-mode-row=use_mode] [aria-pressed=true]")).toHaveCount(0);
-    await expect(modeControl(page).locator(".title")).toContainText("Stop");
+    await expect(content(page).locator("[data-ev-mode-off-scale]")).toHaveText("Charging mode · Stop");
+});
+
+test("a charger with nothing to tap says nothing about how long a tap holds", async ({ page }) => {
+    await mount(page, { noControls: true });
+    await openDevice(page, "Garage EV");
+    await expect(content(page).locator("[data-overview]")).toBeVisible();
+    await expect(content(page).locator("[data-hold]")).toHaveCount(0);
+});
+
+test("a mode pick while charging is off sets the mode and turns charging on", async ({ page }) => {
+    await mount(page, { useMode: "Fast", chargeSwitch: "off", executionEnabled: false });
+    await openDevice(page, "Garage EV");
+    await modeControl(page).locator("[data-ev-mode-row=use_mode] button").filter({ hasText: "ECO" }).click();
+    await expect.poll(() => serviceCalls(page)).toEqual([
+        { type: "call_service", domain: "select", service: "select_option", service_data: { entity_id: "select.ev_use_mode", option: "ECO" } },
+        { type: "call_service", domain: "switch", service: "turn_on", service_data: { entity_id: "switch.ev_charge" } },
+    ]);
+});
+
+test("a planned stop without a mode locks the switch, and a mode pick never turns charging on", async ({ page }) => {
+    await mount(page, { chargeSwitch: "off", windows: [{ from: 11.75, to: 14, stop: true }] });
+    await openDevice(page, "Garage EV");
+    await expect(content(page).locator("helman-switch-tile button")).toBeDisabled();
+    const useModes = modeControl(page).locator("[data-ev-mode-row=use_mode] button");
+    await expect(useModes.first()).toBeEnabled();
+    // The mode already set does nothing, as the switch is not turned on.
+    await useModes.filter({ hasText: "Fast" }).click();
+    await useModes.filter({ hasText: "ECO" }).click();
+    await expect.poll(() => serviceCalls(page)).toEqual([
+        { type: "call_service", domain: "select", service: "select_option", service_data: { entity_id: "select.ev_use_mode", option: "ECO" } },
+    ]);
 });
 
 test("charger mode control shows the eco gears only in ECO, and a click sets the gear", async ({ page }) => {
@@ -693,25 +735,41 @@ test("charger mode control shows the eco gears only in ECO, and a click sets the
     ]);
 });
 
-test("charger mode control is locked while an executing window sets the mode, and says until when", async ({ page }) => {
+test("a planned window that sets the mode locks the switch and the mode tiles until it ends", async ({ page }) => {
     await mount(page);
     await openDevice(page, "Garage EV");
-    await expect(modeControl(page).locator("button")).toHaveCount(2);
-    // Two modes: one segmented bar, on one line.
-    await expect(modeControl(page).locator("[data-ev-mode-row=use_mode] .segments")).toHaveCount(1);
-    expect(new Set(await modeControl(page).locator("button").evaluateAll((buttons) => buttons.map((b) => b.getBoundingClientRect().top))).size).toBe(1);
-    for (const button of await modeControl(page).locator("button").all()) await expect(button).toBeDisabled();
-    await expect(modeControl(page).locator("[data-ev-mode-locked]")).toHaveText("Set by the plan until 14:00");
+    const useModes = modeControl(page).locator("[data-ev-mode-row=use_mode] button");
+    await expect(useModes).toHaveCount(2);
+    // Two modes: one row of tiles, on one line.
+    expect(new Set(await useModes.evaluateAll((buttons) => buttons.map((b) => b.getBoundingClientRect().top))).size).toBe(1);
+    for (const button of await useModes.all()) await expect(button).toBeDisabled();
+    await expect(content(page).locator("helman-switch-tile button")).toBeDisabled();
+    await expect(content(page).locator("[data-hold]")).toHaveText("Set by the plan until 14:00. To change it, use the Schedule section below.");
 });
 
-test("charger mode control stays locked across back-to-back windows that set the mode, until the last one ends", async ({ page }) => {
-    await mount(page, { windows: [
+test("outside a planned window a mode pick acts and says until when it holds", async ({ page }) => {
+    await mount(page, { windows: [{ from: 15, to: 16, vehicleId: "kona", useMode: "ECO" }] });
+    await openDevice(page, "Garage EV");
+    const useModes = modeControl(page).locator("[data-ev-mode-row=use_mode] button");
+    for (const button of await useModes.all()) await expect(button).toBeEnabled();
+    await expect(content(page).locator("helman-switch-tile button")).toBeEnabled();
+    await expect(content(page).locator("[data-hold]")).toHaveText("A tap acts now and holds until the next planned change at 15:00.");
+    await useModes.filter({ hasText: "ECO" }).click();
+    await expect.poll(() => serviceCalls(page)).toEqual([
+        { type: "call_service", domain: "select", service: "select_option", service_data: { entity_id: "select.ev_use_mode", option: "ECO" } },
+    ]);
+});
+
+test("back-to-back windows that set the mode lock it until the last of them ends", async ({ page }) => {
+    await mount(page, { useMode: "ECO", windows: [
         { from: 11.75, to: 14, vehicleId: "kona", useMode: "ECO" },
         { from: 14, to: 16, vehicleId: "kona", useMode: "Fast" },
     ] });
     await openDevice(page, "Garage EV");
     for (const button of await modeControl(page).locator("[data-ev-mode-row=use_mode] button").all()) await expect(button).toBeDisabled();
-    await expect(modeControl(page).locator("[data-ev-mode-locked]")).toHaveText("Set by the plan until 16:00");
+    await expect(modeControl(page).locator("[data-ev-mode-row=eco_gear] button")).toHaveCount(2);
+    for (const button of await modeControl(page).locator("[data-ev-mode-row=eco_gear] button").all()) await expect(button).toBeDisabled();
+    await expect(content(page).locator("[data-hold]")).toHaveText("Set by the plan until 16:00. To change it, use the Schedule section below.");
 });
 
 test("charger mode control shows the error when the charger rejects a mode, and skips the mode already set", async ({ page }) => {
@@ -742,8 +800,8 @@ for (const [name, variant] of [
     test(`charger mode control is enabled when ${name}`, async ({ page }) => {
         await mount(page, variant);
         await openDevice(page, "Garage EV");
-        await expect(modeControl(page).locator("button")).toHaveCount(2);
-        for (const button of await modeControl(page).locator("button").all()) await expect(button).toBeEnabled();
-        await expect(modeControl(page).locator("[data-ev-mode-locked]")).toHaveCount(0);
+        const useModes = modeControl(page).locator("[data-ev-mode-row=use_mode] button");
+        await expect(useModes).toHaveCount(2);
+        for (const button of await useModes.all()) await expect(button).toBeEnabled();
     });
 }

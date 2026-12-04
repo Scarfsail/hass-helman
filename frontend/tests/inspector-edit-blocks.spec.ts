@@ -85,7 +85,7 @@ const dayEditor = (page: Page) => page.evaluate(async () => {
     return { open: editor?.open === true, selected: editor?._selectedLaneKey ?? null, single: editor?.single === true };
 });
 
-test("Override opens the inspector's day editor over the device detail on its lane alone", async ({ page }) => {
+test("+ Schedule… opens the inspector's day editor over the device detail on its lane alone", async ({ page }) => {
     await mountInspector(page);
     // A device box in the breakdown asks for the device's detail.
     await page.evaluate(() => {
@@ -98,14 +98,15 @@ test("Override opens the inspector's day editor over the device detail on its la
         body.firstElementChild.dispatchEvent(new CustomEvent("show-device-detail", { detail: { item }, bubbles: true, composed: true }));
     });
     const detail = page.locator("helman-solar-inspector node-detail-dialog");
-    await detail.locator("helman-control-tile [data-override]").click();
+    await detail.locator("helman-detail-section[data-schedule] button").first().click();
+    await detail.locator("helman-node-control [data-add]").click();
     await expect.poll(() => dayEditor(page)).toEqual({ open: true, selected: "boiler", single: true });
     await page.evaluate(() => {
         const host = (window as any).__inspector().shadowRoot.querySelector("scheduling-day-editor-host");
         host.shadowRoot.querySelector("scheduling-entity-day-editor").shadowRoot.querySelector("ha-dialog").close();
     });
     await expect.poll(() => dayEditor(page).then((editor) => editor.open)).toBe(false);
-    await expect(detail.locator("helman-control-tile")).toBeVisible();
+    await expect(detail.locator("helman-node-control")).toBeVisible();
 });
 
 test("a breakdown device's detail shows its breadcrumb and a segment swaps the dialog in place", async ({ page }) => {
@@ -199,7 +200,8 @@ test("remounting device detail from day editor over existing detail preserves hi
     });
     const detail = page.locator("helman-solar-inspector node-detail-dialog");
     await expect(detail.locator('[slot="headerTitle"]')).toHaveText("Boiler");
-    await detail.locator("helman-control-tile [data-override]").click();
+    await detail.locator("helman-detail-section[data-schedule] button").first().click();
+    await detail.locator("helman-node-control [data-add]").click();
     await expect.poll(() => dayEditor(page)).toEqual({ open: true, selected: "boiler", single: true });
 
     await page.evaluate(() => {

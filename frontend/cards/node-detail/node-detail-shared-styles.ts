@@ -69,12 +69,12 @@ export const nodeDetailSharedStyles = css`
         font-size: inherit;
         font-weight: inherit;
     }
-    /* Rows a node slots into its control tile read as the tile's own. */
-    helman-control-tile > .row {
-        font-size: 14px;
-    }
-    helman-control-tile > .row .label {
-        font-size: inherit;
+    /* Until when a tap or a pick at the top holds, under the headline's controls. */
+    .hold-caption {
+        margin: 0;
+        color: var(--secondary-text-color);
+        font-size: 12px;
+        line-height: 1.4;
     }
 
     .detail-row {

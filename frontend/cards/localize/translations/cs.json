@@ -49,21 +49,15 @@
         "planned": "plánováno",
         "candidate": "kandidát",
         "no_changes": "Dnes ani zítra nejsou naplánované žádné změny",
-        "buttons_help": "„Přepsat“ otevře editor plánu jen pro toto zařízení, kde nastavíte ruční akci pro zvolený rozsah.",
-        "default": "výchozí"
+        "default": "výchozí",
+        "now": "Teď: {action}",
+        "now_you": "Teď: {action}, vy"
       },
-      "who": "Kdo rozhoduje",
-      "planned_now": "Teď v plánu",
       "until": "do {time}",
       "you": "Vy",
-      "override": "Přepsat…",
-      "switch_help": "Klepnutím zařízení ručně přepnete. Stav vydrží do příští plánované změny v {time}, pak znovu převezme řízení plán. Podržením otevřete podrobnosti v Home Assistantu. Pro delší ruční stav použijte Přepsat.",
-      "switch_help_no_time": "Klepnutím zařízení ručně přepnete. Stav vydrží do příští plánované změny, pak znovu převezme řízení plán. Podržením otevřete podrobnosti v Home Assistantu. Pro delší ruční stav použijte Přepsat.",
-      "who_help": "Rozhoduje Helmanův plán, dokud nenastavíte ruční akci. Přepsat ji nastaví na zvolený rozsah a Vrátit plánu předá probíhající ruční běh zpět plánu.",
       "device_today": "dnes spotřebováno {kwh} kWh",
       "device_state_on": "zapnuto",
       "device_state_off": "vypnuto",
-      "climate_controls": "Ovládání topení/klimatizace",
       "solar_producing": "právě vyrábí",
       "solar_rating": "{pct} % z výkonu střídače {rating}",
       "grid_importing": "právě odebírá ze sítě",
@@ -99,7 +93,6 @@
       "ev_needed": "Ještě potřeba",
       "ev_at_power": "Při tomto výkonu",
       "helman_schedule": "Helmanův plán",
-      "you_until": "Vy, do {time}",
       "inverter_agrees": "✓ Vše souhlasí",
       "inverter_not_applied": "Neprovedeno: {why}",
       "battery_cold_cause": "Články jsou studené ({temperature}), proto správa baterie omezuje proud.",
@@ -357,7 +350,11 @@
         "ledger_error_read_failed": "záznamník nešlo přečíst",
         "ledger_error_backfill_failed": "minulý den nešlo přečíst",
         "ledger_error_attribution_failed": "směs domu nešlo přečíst"
-      }
+      },
+      "hold": "Klepnutí platí hned a vydrží do příští plánované změny v {time}.",
+      "hold_no_time": "Klepnutí platí hned a vydrží do příští plánované změny.",
+      "locked": "Nastavuje plán do {time}. Změnit to můžete v sekci Plán níže.",
+      "locked_open": "Nastavuje plán. Změnit to můžete v sekci Plán níže."
     },
     "control": {
       "tab": {
@@ -394,13 +391,13 @@
         "lanes_help": "Každé zařízení, které Helman umí řídit, co právě dělá a kdo rozhoduje. Klepnutím otevřete jeho vlastní detail.",
         "automation_explain": "(optimalizátory plánují rozvrh)",
         "execution_explain": "(plán se uplatňuje)"
-      }
+      },
+      "add": "+ Naplánovat…",
+      "remove": "Odebrat běh v {time}",
+      "removed": "Odebráno z plánu.",
+      "remove_failed": "Odebrání běhu se nezdařilo:"
     },
     "cover": {
-      "status_title": "Stav žaluzie/vrat",
-      "open": "Otevřít",
-      "close": "Zavřít",
-      "stop": "Zastavit",
       "state_open": "otevřeno",
       "state_closed": "zavřeno",
       "state_opening": "otevírání",
@@ -652,9 +649,7 @@
     "ev_charger": {
       "loading": "Načítám podrobnosti nabíječky…",
       "mode": {
-        "title": "Režim nabíjení",
-        "locked": "Nastavuje plán do {time}",
-        "locked_open": "Nastavuje plán"
+        "title": "Režim nabíjení"
       },
       "load_failed": "Podrobnosti nabíječky se nepodařilo načíst.",
       "retry": "Zkusit znovu",
@@ -705,7 +700,8 @@
       "strip": {
         "history_failed": "Dnešní nabíjení se nepodařilo načíst."
       }
-    }
+    },
+    "open_in_ha": "Otevřít v Home Assistantu"
   },
   "scheduling": {
     "empty": "Rozvrh není k dispozici.",
@@ -903,7 +899,8 @@
         "plus_3h": "+3 h",
         "end_of_day": "Konec dne",
         "next_change": "Další plánovaná změna",
-        "until_end_of_day": "Do konce dne"
+        "until_end_of_day": "Do konce dne",
+        "price_change": "Do změny ceny · {time}"
       },
       "replaces": "Nahrazuje",
       "override_range": "Přepsat tento úsek",

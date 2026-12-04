@@ -75,6 +75,7 @@ import {
     type ScheduleSpanClock,
 } from "../model/schedule-time";
 import type { SlotForecastPoint } from "../model/slot-forecast-model";
+import type { ForecastPointDTO } from "../../../helman-api";
 import type {
     ScheduleApplianceAction,
     ScheduleOwnerError,
@@ -96,8 +97,8 @@ function defaultWindowHours(): WindowHours {
     return isNarrowViewport() ? 12 : 24;
 }
 
-/** The end picks under a manual block, as the node detail's override offers them. */
-type EndPick = "plus_1h" | "plus_3h" | "end_of_day" | "next_change";
+/** The end picks under a manual block. */
+type EndPick = "plus_1h" | "plus_3h" | "end_of_day" | "next_change" | "price_change";
 
 /** What the dialog is for right now: authoring the day, or accounting for it. */
 type EntityDayEditorMode = "edit" | "explain";
@@ -360,26 +361,6 @@ export class SchedulingEntityDayEditor extends LitElement {
                 align-self: center;
             }
 
-            .authorship-badge {
-                padding: 3px 8px;
-                border: 1px solid color-mix(in srgb, var(--schedule-authorship-color) 45%, transparent);
-                border-radius: 6px;
-                background: color-mix(in srgb, var(--schedule-authorship-color) 16%, transparent);
-                color: var(--schedule-authorship-color);
-                font-size: 0.7rem;
-                font-weight: 700;
-                letter-spacing: 0.06em;
-                text-transform: uppercase;
-            }
-
-            .authorship-badge.user {
-                --schedule-authorship-color: var(--schedule-authorship-user-color, #c49012);
-            }
-
-            .authorship-badge.automation {
-                --schedule-authorship-color: var(--schedule-authorship-automation-color, #2563eb);
-            }
-
             .placement-range {
                 font-weight: 600;
                 font-variant-numeric: tabular-nums;
@@ -531,6 +512,8 @@ export class SchedulingEntityDayEditor extends LitElement {
         EMPTY_SCHEDULE_APPLIANCE_PROJECTION_INDEX;
     /** How the price is denominated, for the forecast rows' tooltips. */
     @property({ type: String }) public priceUnit: string | null = null;
+    /** The import price forecast, whose next change after a block's start is one of its end picks; empty without import prices. */
+    @property({ attribute: false }) public importPricePoints: readonly ForecastPointDTO[] = [];
     @property({ type: String }) public locale = "cs";
     @property({ type: String }) public timeZone = "UTC";
     @property({ type: Number }) public nowMs = Date.now();
@@ -1177,7 +1160,7 @@ export class SchedulingEntityDayEditor extends LitElement {
                                 data-pick=${key}
                                 aria-pressed=${ms === editing.endMs ? "true" : "false"}
                                 @click=${() => this._updateEditSession({ ...editing, endMs: ms })}
-                            >${this.localize(`scheduling.entity_editor.pick.${key}`)}</button>
+                            >${this._pickLabel(key, ms)}</button>
                         `)}
                     </div>
                 `}
@@ -1259,7 +1242,7 @@ export class SchedulingEntityDayEditor extends LitElement {
                                     type="button"
                                     data-start-pick=${key}
                                     @click=${() => this._beginEdit(null, fromMs, ms, this._actionInProgress(day, lane, fromMs))}
-                                >${this.localize(`scheduling.entity_editor.pick.${key === "end_of_day" ? "until_end_of_day" : key}`)}</button>
+                                >${key === "end_of_day" ? this.localize("scheduling.entity_editor.pick.until_end_of_day") : this._pickLabel(key, ms)}</button>
                             `)}
                         </div>
                     `}
@@ -1271,12 +1254,19 @@ export class SchedulingEntityDayEditor extends LitElement {
         `;
     }
 
+    /** An end pick's label; the price change names its time. */
+    private _pickLabel(key: EndPick, ms: number): string {
+        return key === "price_change"
+            ? fillTemplate(this.localize("scheduling.entity_editor.pick.price_change"), { time: this._formatBoundary(ms) })
+            : this.localize(`scheduling.entity_editor.pick.${key}`);
+    }
+
     /**
-     * Where a manual block starting at `startMs` could end, as the node
-     * detail's override offers it: an hour, three, the end of the local day it
-     * starts on (its midnight, or the horizon's end when that comes first), and
-     * the next slot where the saved plan changes -- each only when it is one of
-     * the ends the pickers offer.
+     * Where a manual block starting at `startMs` could end: an hour, three,
+     * the end of the local day it starts on (its midnight, or the horizon's
+     * end when that comes first), the next slot where the saved plan changes,
+     * and the next import price change -- each only when it is one of the
+     * ends the pickers offer.
      */
     private _endPicks(
         day: EntityScheduleDay,
@@ -1295,10 +1285,26 @@ export class SchedulingEntityDayEditor extends LitElement {
             ["plus_3h", startMs + 3 * HOUR_MS],
             ["end_of_day", Math.min(getScheduleNextLocalDayStartMs(startMs, this.timeZone), ends[ends.length - 1] ?? startMs)],
             ["next_change", nextChange],
+            ["price_change", this._nextPriceChange(startMs)],
         ];
         return candidates
             .filter((candidate): candidate is [EndPick, number] => candidate[1] !== undefined && ends.includes(candidate[1]))
+            // The price change adds no pick of its own when another ends at the same time.
+            .filter(([key, ms], _index, kept) => key !== "price_change" || !kept.some(([other, otherMs]) => other !== key && otherMs === ms))
             .map(([key, ms]) => ({ key, ms }));
+    }
+
+    /**
+     * The first import price point after `startMs` whose price differs from
+     * the one in force at `startMs`, across midnight; `undefined` without
+     * import prices at the start or a change after it.
+     */
+    private _nextPriceChange(startMs: number): number | undefined {
+        const points = this.importPricePoints.map((point) => ({ ms: Date.parse(point.timestamp), value: point.value }))
+            .filter((point) => Number.isFinite(point.ms))
+            .sort((a, b) => a.ms - b.ms);
+        const atStart = points.filter((point) => point.ms <= startMs).pop();
+        return atStart === undefined ? undefined : points.find((point) => point.ms > startMs && point.value !== atStart.value)?.ms;
     }
 
     /** What the band's marks mean, in the footer left of Cancel and Save. */

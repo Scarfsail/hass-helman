@@ -17,17 +17,16 @@ import { INVERTER_CONTROLLABLE_ID } from "../shared/schedule/schedule-types";
 import { IDLE_W, NodeDetailContentBase } from "./node-detail-base";
 import { readEnergyKWh, readingNumber } from "./node-detail-readings";
 import { readReserve } from "./battery-reserve";
-import { currentRun, inverterRuns, renderCurrentSlot, renderInverterModePicker, runtimeFor, runtimeText } from "./node-detail-schedule";
+import { currentRun, inverterRuns, renderCurrentSlot, renderHoldCaption, renderInverterModeTiles, runtimeFor, runtimeText } from "./node-detail-schedule";
 import { nodeDetailQuestionStyles, nodeDetailSharedStyles } from "./node-detail-shared-styles";
 import { helmanColorVars } from "../color-vars";
 import type { BatteryDetailParams } from "./node-detail-types";
 import { NODE_DETAIL_REQUEST_EVENT } from "./node-detail-types";
 import "../helman-simple/simple-card-battery";
-import "./control-tile";
 import "./detail-headline";
 import "./flow-gauge";
 import "./help-tip";
-import "./option-segments";
+import "./mode-tiles";
 import { boldTemplate, unbrokenUnits } from "./detail-section";
 import { forecastWhen, renderForecastChart } from "./node-detail-forecast";
 import { historyRow, kwhText, sectionNotReady, statTile, subTitle } from "./node-detail-history";
@@ -70,9 +69,9 @@ interface TemperatureToday {
  *
  * The Overview opens on the SoC headline (the battery glyph with its reserve
  * range when known, the charge or discharge power and the range as caption),
- * then the time at the recent rate, the flow gauge, a notice when a ceiling
- * binds, and the control tile of the inverter's lane, which the battery is
- * controlled through, with the inverter's mode picker.
+ * then the inverter's modes as tiles, as the battery is controlled through
+ * them, with until when a pick holds and the link to the inverter, the time
+ * at the recent rate, the flow gauge and a notice when a ceiling binds.
  *
  * History & statistics says what was charged and discharged today, by the
  * battery's own meters (its header), where the charge came from (the
@@ -187,6 +186,11 @@ export class NodeDetailBatteryContent extends NodeDetailContentBase<BatteryDetai
                     <simple-card-battery slot="icon" .compact=${true} .rangeMarks=${reserve != null} .power=${power ?? 0} .soc=${soc ?? 0}
                         .minSoc=${reserve?.minSoc ?? 0} .maxSoc=${reserve?.maxSoc ?? 100}></simple-card-battery>
                 </helman-detail-headline>
+                ${renderInverterModeTiles(this.hass, this.localize, this._inverter.payload?.mode)}
+                ${this._inverter.payload?.mode ? renderHoldCaption(this._plan.schedule, [INVERTER_CONTROLLABLE_ID], this.localize, this._locale, this._timeZone) : nothing}
+                <div class="row" data-controlled-through><span class="label">${this.localize("node_detail.shared.controlled_through")}</span>
+                    <button type="button" class="link-button inverter-link" aria-label=${this.localize("node_detail.shared.battery_inverter")}
+                        @click=${() => this.dispatchEvent(new CustomEvent(NODE_DETAIL_REQUEST_EVENT, { detail: { target: "inverter" }, bubbles: true, composed: true }))}>${this.localize("node_detail.shared.the_inverter")}</button></div>
                 ${estimate?.kind === "time" ? html`
                     <p class="estimate" data-estimate>${estimate.text} <span class="muted">${this.localize("node_detail.shared.battery_recent_rate")}</span><helman-help-tip .explanation=${this.localize("node_detail.shared.battery_rate_help")}></helman-help-tip></p>
                 ` : nothing}
@@ -201,12 +205,6 @@ export class NodeDetailBatteryContent extends NodeDetailContentBase<BatteryDetai
                     <span class="notice-cause">${lowest.source === "bms" && this._celsius(overview, "battery_temperature") !== null && this._celsius(overview, "battery_temperature")! < COLD_C
                         ? fillTemplate(this.localize("node_detail.shared.battery_cold_cause"), { temperature: this._reading(overview, "battery_temperature") ?? "?" })
                         : this._t(`limits.source_${lowest.source}`)}</span></div>` : nothing}
-                <helman-control-tile .hass=${this.hass} .localize=${this.localize} .controllableId=${INVERTER_CONTROLLABLE_ID}>
-                    <div class="row" slot="leading" data-controlled-through><span class="label">${this.localize("node_detail.shared.controlled_through")}</span>
-                        <button type="button" class="link-button inverter-link" aria-label=${this.localize("node_detail.shared.battery_inverter")}
-                            @click=${() => this.dispatchEvent(new CustomEvent(NODE_DETAIL_REQUEST_EVENT, { detail: { target: "inverter" }, bubbles: true, composed: true }))}>${this.localize("node_detail.shared.the_inverter")}</button></div>
-                    ${renderInverterModePicker(this.hass, this.localize, this._inverter.payload?.mode)}
-                </helman-control-tile>
             </div>
         `;
     }

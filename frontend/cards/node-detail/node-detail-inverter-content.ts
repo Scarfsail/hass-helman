@@ -27,7 +27,8 @@ import {
     inverterModeLabel,
     inverterRuns,
     renderCurrentSlot,
-    renderInverterModePicker,
+    renderHoldCaption,
+    renderInverterModeTiles,
     runtimeFor,
     runtimeText,
 } from "./node-detail-schedule";
@@ -36,11 +37,10 @@ import { nodeDetailPictureStyles, nodeDetailQuestionStyles, nodeDetailSharedStyl
 import type { InverterDetailParams } from "./node-detail-types";
 import { boldTemplate } from "./detail-section";
 import { historyRow, historySummary, renderShowMore, sectionNotReady, subTitle } from "./node-detail-history";
-import "./control-tile";
 import "./detail-headline";
 import "./flow-gauge";
 import "./help-tip";
-import "./option-segments";
+import "./mode-tiles";
 
 const PHASES = [1, 2, 3] as const;
 
@@ -62,8 +62,8 @@ interface ChainBox {
  * what comes next.
  *
  * The Overview opens on the power through the inverter (its load as caption),
- * then what flows into and out of it and the control tile: who decides, the
- * mode the inverter reports and the mode picker. The plan → command →
+ * its modes as tiles with until when a pick holds, what flows into and out
+ * of it, and the mode the inverter reports. The plan → command →
  * inverter chain is in Technical details, above the registers.
  *
  * Four facts are kept apart throughout: the schedule's intent (this slot's
@@ -234,11 +234,13 @@ export class NodeDetailInverterContent extends NodeDetailContentBase<InverterDet
         return html`
             <div class="content" data-overview>
                 ${this._renderException(overview)}
-                <helman-detail-headline .value=${ac === null ? "—" : formatPower(Math.abs(ac)).display}
+                <helman-detail-headline .value=${ac === null ? "—" : formatPower(Math.abs(ac)).display} .controlEntityId=${overview.mode?.entityId ?? null}
                     .caption=${[this.localize("node_detail.shared.inverter_throughput"),
                         ...(pct !== null ? [`${pct} % ${this.localize("node_detail.shared.of_rating")} ${formatPower(rated!).display}`] : [])]}>
                     <span slot="icon" class=${`inverter-icon ${ac !== null && Math.abs(ac) > IDLE_W ? "active" : ""}`}>${inverterGlyph()}</span>
                 </helman-detail-headline>
+                ${renderInverterModeTiles(this.hass, this.localize, overview.mode)}
+                ${overview.mode ? renderHoldCaption(this._plan.schedule, [INVERTER_CONTROLLABLE_ID], this.localize, this._locale, this._timeZone) : nothing}
                 <helman-flow-gauge of="inverter" direction="from" data-gauge="into" .localize=${this.localize} .items=${flow ? [
                     { node: "solar", powerW: flow.solarToHouse + flow.solarToBattery + flow.solarToGrid },
                     { node: "battery", powerW: flow.batteryToHouse + flow.batteryToGrid },
@@ -249,10 +251,7 @@ export class NodeDetailInverterContent extends NodeDetailContentBase<InverterDet
                     { node: "battery", powerW: flow.solarToBattery + flow.gridToBattery },
                     { node: "grid", powerW: flow.solarToGrid + flow.batteryToGrid },
                 ] : []}></helman-flow-gauge>
-                <helman-control-tile .hass=${this.hass} .localize=${this.localize} .controllableId=${INVERTER_CONTROLLABLE_ID}>
-                    <div class="row" data-inverter-reports><span class="label">${this._t("chain.inverter")}</span><span>${this._observedText(overview)}${mark}</span></div>
-                    ${renderInverterModePicker(this.hass, this.localize, overview.mode)}
-                </helman-control-tile>
+                <div class="row" data-inverter-reports><span class="label">${this._t("chain.inverter")}</span><span>${this._observedText(overview)}${mark}</span></div>
             </div>
         `;
     }

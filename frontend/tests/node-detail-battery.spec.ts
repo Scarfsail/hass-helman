@@ -226,25 +226,23 @@ test("battery Overview has SoC, recent-rate estimate, destination gauge and inve
     await expect(page.locator("node-detail-inverter-content")).toBeVisible();
 });
 
-test("battery's control tile is the inverter's lane: controlled through it, who decides, and its mode dropdown", async ({ page }) => {
+test("battery shows the inverter's modes as tiles under its headline, then the link to the inverter it is controlled through", async ({ page }) => {
     await mount(page, { modeControl: true });
     await openDetail(page);
-    const tile = content(page).locator("helman-control-tile");
-    await expect(tile).toHaveCount(1);
-    await expect(tile.locator("[data-control-tile=inverter]")).toHaveCount(1);
-    // Controlled through comes first, then the tile's own rows, then the mode picker.
-    expect(await tile.evaluate((el) => Array.from(el.shadowRoot!.querySelectorAll("slot")).map((slot) => slot.assignedElements().map((e) => e.hasAttribute("data-controlled-through") ? "through" : e.tagName.toLowerCase())))).toEqual([["through"], ["helman-option-segments"]]);
-    const picker = tile.locator("[data-mode-picker]");
-    await expect(picker.locator("ha-select")).toHaveJSProperty("value", "stop_discharging");
-    await expect(picker.locator("ha-select [data-value]")).toHaveText("No discharging");
-    await expect(tile.locator("[data-override]")).toHaveText("Override…");
+    const overview = content(page).locator("[data-overview]");
+    expect(await overview.evaluate((el) => Array.from(el.children).slice(0, 4).map((child) =>
+        child.hasAttribute("data-controlled-through") ? "through" : child.hasAttribute("data-hold") ? "hold" : child.tagName.toLowerCase())))
+        .toEqual(["helman-detail-headline", "helman-mode-tiles", "hold", "through"]);
+    await expect(overview.locator("[data-mode-picker] [aria-pressed=true]")).toHaveText("No discharging");
+    await expect(overview).not.toContainText("Override");
 });
 
 test("battery has no mode picker without the inverter's mode control", async ({ page }) => {
     await mount(page);
     await openDetail(page);
-    await expect(content(page).locator("helman-control-tile")).toHaveCount(1);
+    await expect(content(page).locator("[data-controlled-through]")).toHaveCount(1);
     await expect(content(page).locator("[data-mode-picker]")).toHaveCount(0);
+    await expect(content(page).locator("[data-hold]")).toHaveCount(0);
 });
 
 for (const first of ["battery", "inverter"] as const) {
@@ -312,7 +310,7 @@ test("a mode register that changes while the inverter read is in flight reads th
         hass.states["select.helman_inverter_mode"] = { entity_id: "select.helman_inverter_mode", state: "idle", attributes: {}, last_changed: "", last_updated: "", context: { id: "" } };
     });
     await openDetail(page);
-    await expect(content(page).locator("helman-control-tile")).toHaveCount(1);
+    await expect(content(page).locator("[data-controlled-through]")).toHaveCount(1);
     const change = (state: string) => page.evaluate((state) => {
         const card = document.querySelector("helman-simple-card") as any;
         const hass = (window as any).__currentHass ?? window.__BatteryHass;

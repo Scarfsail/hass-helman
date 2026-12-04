@@ -112,6 +112,24 @@ export function nextLaneChange(runs: ScheduleRun<ScheduleControllableActionDTO>[
     return null;
 }
 
+/**
+ * What a lane does now and its next change, as the Schedule section's
+ * summary and its list read them: the run in progress, by author, unless
+ * the lane rests in it (an appliance idle, the inverter in its normal mode
+ * unless you set it), and the first change after now, today or tomorrow.
+ */
+export function laneNowAndNext(schedule: SchedulePayload, controllableId: string, now: number, timeZone: string): {
+    now: ScheduleRun<ScheduleControllableActionDTO> | null;
+    next: ScheduleRun<ScheduleControllableActionDTO> | null;
+} {
+    const runs = laneRuns(schedule, controllableId, now, { byAuthor: true });
+    const run = runs.find((candidate) => candidate.startMs <= now && (candidate.endMs === null || now < candidate.endMs));
+    const action = run ? effectiveLaneAction(run.action, controllableId === INVERTER_CONTROLLABLE_ID) : null;
+    const rests = action === null || action.setBy !== "user" && (effectiveLaneKey(action) === "idle"
+        || (isScheduleInverterAction(action) && action.kind === "normal"));
+    return { now: run && !rests ? { ...run, action: action! } : null, next: nextLaneChange(runs, now, timeZone) };
+}
+
 /** One row of a lane's upcoming changes: when, what, whether it is a candidate and whether the lane is at rest. */
 export interface LaneChange {
     startMs: number;
@@ -139,7 +157,8 @@ export function upcomingLaneChanges(runs: ScheduleRun<ScheduleControllableAction
         const action = candidate ? run.action : effectiveLaneAction(run.action, inverterLane);
         const effective = effectiveLaneKey(candidate ? { ...action, conditionMet: true } : action);
         const atRest = !candidate && (effective === "idle" || (isScheduleInverterAction(action) && action.kind === "normal"));
-        const key = `${candidate ? "candidate:" : ""}${effective}${atRest ? "" : `|${action.setBy ?? ""}|${action.optimizer ?? ""}`}`;
+        // At rest the author makes no change, except yours: a resting block you set is its own row.
+        const key = `${candidate ? "candidate:" : ""}${effective}${atRest ? (action.setBy === "user" ? "|user" : "") : `|${action.setBy ?? ""}|${action.optimizer ?? ""}`}`;
         if (run.startMs > now && key !== previous) changes.push({ startMs: run.startMs, endMs: run.endMs, action, candidate, atRest });
         previous = key;
     }
@@ -212,24 +231,82 @@ export function inverterModeLabel(localize: (key: string) => string, kind: Sched
 }
 
 /**
- * The inverter's mode control as a picker, its options labelled by their
- * action kind; a pick writes the mode control now and holds until Helman's
- * next window. None without a mode control. The caller registers
- * `helman-option-segments`: this module is in the config editor's bundle too.
+ * The inverter's modes as a row of mode tiles, each labelled by its action
+ * kind; a pick writes the mode control now and holds until Helman's next
+ * planned change. None without a mode control. The caller registers
+ * `helman-mode-tiles`: this module is in the config editor's bundle too.
  */
-export function renderInverterModePicker(hass: HomeAssistant, localize: LocalizeFunction, mode: InverterDetailPayload["mode"] | undefined) {
+export function renderInverterModeTiles(hass: HomeAssistant, localize: LocalizeFunction, mode: InverterDetailPayload["mode"] | undefined) {
     if (!mode) return nothing;
     const kindOf = new Map(Object.entries(mode.actionOptions)
         .filter(([, option]) => option)
         .map(([kind, option]) => [option!, kind as ScheduleActionKind]));
-    return html`<helman-option-segments data-mode-picker .hass=${hass} .entityId=${mode.entityId} .name=${localize("scheduling.dialog.appliance.mode")}
-        .options=${[...kindOf.keys()]} .label=${(option: string) => inverterModeLabel(localize, kindOf.get(option)!)}></helman-option-segments>`;
+    return html`<helman-mode-tiles data-mode-picker .hass=${hass} .entityId=${mode.entityId} .name=${localize("scheduling.dialog.appliance.mode")}
+        .options=${[...kindOf.keys()]} .optionLabel=${(option: string) => inverterModeLabel(localize, kindOf.get(option)!)}></helman-mode-tiles>`;
+}
+
+/**
+ * Until when the plan sets what `sets` picks out of the appliance lanes'
+ * actions, while a run in progress does: the appliance executor applies the
+ * slot's action again at every slot, whoever set it, so a pick against it
+ * lasts only to the next slot. Back-to-back runs that set it hold it to the
+ * last one's end, `null` when that is the plan's end. `null` as a whole
+ * while execution is off or no run in progress sets it. An unmet candidate
+ * is not executed, and the inverter keeps a pick until its next window, so
+ * neither holds anything.
+ */
+export function plannedHold(
+    schedule: SchedulePayload | null,
+    controllableIds: readonly string[],
+    now: number,
+    sets: (action: ScheduleControllableActionDTO) => boolean = () => true,
+): { endMs: number | null } | null {
+    if (!schedule?.executionEnabled) return null;
+    const held = (action: ScheduleControllableActionDTO) => !isScheduleInverterAction(action) && action.conditionMet !== false && sets(action);
+    const ends: Array<number | null> = [];
+    for (const id of controllableIds) {
+        const runs = laneRuns(schedule, id, now);
+        let index = runs.findIndex((run) => run.startMs <= now && (run.endMs === null || now < run.endMs));
+        if (index < 0 || !held(runs[index].action)) continue;
+        while (index + 1 < runs.length && held(runs[index + 1].action)) index += 1;
+        ends.push(index === runs.length - 1 ? null : runs[index].endMs);
+    }
+    if (ends.length === 0) return null;
+    return { endMs: ends.includes(null) ? null : Math.max(...ends as number[]) };
+}
+
+/**
+ * What a pick or a tap at the top of a detail does to the plan: it acts now
+ * and holds until the lanes' next planned change, said with its time when
+ * that is today or tomorrow. While `locked`, the plan sets the controls
+ * until its end instead, and the Schedule section is where to change it.
+ * None before the plan is read, or while execution is off, when nothing
+ * takes it back.
+ */
+export function renderHoldCaption(
+    schedule: SchedulePayload | null,
+    controllableIds: readonly string[],
+    localize: LocalizeFunction,
+    locale: string,
+    timeZone: string,
+    locked: { endMs: number | null } | null = null,
+) {
+    if (!schedule?.executionEnabled || controllableIds.length === 0) return nothing;
+    if (locked) {
+        return html`<p class="hold-caption" data-hold data-locked>${locked.endMs === null ? localize("node_detail.shared.locked_open")
+            : fillTemplate(localize("node_detail.shared.locked"), { time: formatScheduleTime(locked.endMs, locale, timeZone) })}</p>`;
+    }
+    const now = Date.now();
+    const next = controllableIds.map((id) => nextLaneChange(laneRuns(schedule, id, now), now, timeZone))
+        .filter((run) => run !== null).sort((a, b) => a!.startMs - b!.startMs)[0];
+    return html`<p class="hold-caption" data-hold>${next
+        ? fillTemplate(localize("node_detail.shared.hold"), { time: formatScheduleTime(next.startMs, locale, timeZone) })
+        : localize("node_detail.shared.hold_no_time")}</p>`;
 }
 
 /**
  * What a lane is doing now by the plan, and until when unless the run lasts
  * to the plan's end: "Nothing planned", with no run, when it does nothing.
- * Runs `byAuthor` end where the author changes.
  */
 export function laneDoingNow(
     schedule: SchedulePayload,
@@ -238,9 +315,8 @@ export function laneDoingNow(
     localize: LocalizeFunction,
     locale: string,
     timeZone: string,
-    { byAuthor = false }: { byAuthor?: boolean } = {},
 ): { text: string; run: ScheduleRun<ScheduleControllableActionDTO> | null } {
-    const runs = laneRuns(schedule, controllableId, now, { byAuthor });
+    const runs = laneRuns(schedule, controllableId, now);
     const run = runs.find((candidate) => candidate.startMs <= now && (candidate.endMs === null || now < candidate.endMs));
     const action = run ? effectiveLaneAction(run.action, controllableId === INVERTER_CONTROLLABLE_ID) : null;
     if (!run || action === null || (isScheduleInverterAction(action) && action.kind === "empty")) {

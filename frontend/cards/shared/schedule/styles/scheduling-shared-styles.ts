@@ -76,6 +76,27 @@ export const schedulingSharedStyles = css`
         white-space: nowrap;
     }
 
+    /* Who set a block: you or the automation, a small tag in its authorship colour. */
+    .authorship-badge {
+        padding: 3px 8px;
+        border: 1px solid color-mix(in srgb, var(--schedule-authorship-color) 45%, transparent);
+        border-radius: 6px;
+        background: color-mix(in srgb, var(--schedule-authorship-color) 16%, transparent);
+        color: var(--schedule-authorship-color);
+        font-size: 0.7rem;
+        font-weight: 700;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+    }
+
+    .authorship-badge.user {
+        --schedule-authorship-color: var(--schedule-authorship-user-color, #c49012);
+    }
+
+    .authorship-badge.automation {
+        --schedule-authorship-color: var(--schedule-authorship-automation-color, #2563eb);
+    }
+
     .chip.action {
         border: 1px solid var(--schedule-action-tone-border, color-mix(in srgb, var(--primary-color) 28%, transparent));
         background: var(--schedule-action-tone-bg, color-mix(in srgb, var(--primary-color) 16%, transparent));
