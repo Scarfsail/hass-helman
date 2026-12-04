@@ -70,39 +70,30 @@ class BuildDayContextsTests(unittest.TestCase):
         self.assertAlmostEqual(ctx.predicted_solar_kwh, 48.0)
         self.assertAlmostEqual(ctx.predicted_consumption_kwh, 24.0)
 
-    def test_surplus_ratio_demoted_to_tight_when_baseline_never_fills(self) -> None:
-        contexts = build_day_contexts(
-            battery_series=_battery_series(
-                day_start=DAY_START,
-                solar_per_slot=1.0,
-                house_per_slot=0.5,
-                baseline_soc_pct=60.0,
-            ),
-            export_price_points=_slot_points(day_start=DAY_START, values=[2.0] * 48),
-            import_price_points=_slot_points(day_start=DAY_START, values=[3.0] * 48),
-            import_price_cheap_level=3.0,
-            battery_max_soc=100.0,
-            deficit_below_ratio=0.7,
-            surplus_above_ratio=1.3,
-        )
-        self.assertEqual(contexts[TODAY].classification, "tight")
-
-    def test_deficit_day(self) -> None:
-        contexts = build_day_contexts(
-            battery_series=_battery_series(
-                day_start=DAY_START,
-                solar_per_slot=0.2,
-                house_per_slot=1.0,
-                baseline_soc_pct=40.0,
-            ),
-            export_price_points=_slot_points(day_start=DAY_START, values=[2.0] * 48),
-            import_price_points=_slot_points(day_start=DAY_START, values=[3.0] * 48),
-            import_price_cheap_level=3.0,
-            battery_max_soc=100.0,
-            deficit_below_ratio=0.7,
-            surplus_above_ratio=1.3,
-        )
-        self.assertEqual(contexts[TODAY].classification, "deficit")
+    def test_classification_from_the_days_energy(self) -> None:
+        # (solar per slot, house per slot, baseline SoC %, classification)
+        cases = {
+            # A surplus ratio, but the baseline never fills the battery.
+            "surplus ratio demoted to tight": (1.0, 0.5, 60.0, "tight"),
+            "deficit day": (0.2, 1.0, 40.0, "deficit"),
+        }
+        for name, (solar, house, soc, classification) in cases.items():
+            with self.subTest(name):
+                contexts = build_day_contexts(
+                    battery_series=_battery_series(
+                        day_start=DAY_START,
+                        solar_per_slot=solar,
+                        house_per_slot=house,
+                        baseline_soc_pct=soc,
+                    ),
+                    export_price_points=_slot_points(day_start=DAY_START, values=[2.0] * 48),
+                    import_price_points=_slot_points(day_start=DAY_START, values=[3.0] * 48),
+                    import_price_cheap_level=3.0,
+                    battery_max_soc=100.0,
+                    deficit_below_ratio=0.7,
+                    surplus_above_ratio=1.3,
+                )
+                self.assertEqual(contexts[TODAY].classification, classification)
 
     def test_import_bands_partition_two_level_tariff(self) -> None:
         # cheap (low) 00:00-01:00, expensive 01:00-02:00, cheap 02:00-03:00
@@ -337,29 +328,26 @@ class ClassificationDeadbandTests(unittest.TestCase):
         self.assertEqual(self._classify(ratio=1.31, previous_band=None), "surplus")
         self.assertEqual(self._classify(ratio=1.29, previous_band=None), "tight")
 
-    def test_tight_holds_just_inside_the_deficit_threshold(self) -> None:
-        self.assertEqual(self._classify(ratio=0.68, previous_band="tight"), "tight")
-        self.assertEqual(self._classify(ratio=0.60, previous_band="tight"), "deficit")
-
-    def test_deficit_holds_just_above_the_deficit_threshold(self) -> None:
-        self.assertEqual(
-            self._classify(ratio=0.73, previous_band="deficit"), "deficit"
-        )
-        self.assertEqual(self._classify(ratio=0.80, previous_band="deficit"), "tight")
-
-    def test_tight_holds_just_inside_the_surplus_threshold(self) -> None:
-        self.assertEqual(self._classify(ratio=1.32, previous_band="tight"), "tight")
-        self.assertEqual(
-            self._classify(ratio=1.40, previous_band="tight"), "surplus"
-        )
-
-    def test_surplus_holds_just_below_the_surplus_threshold(self) -> None:
-        self.assertEqual(
-            self._classify(ratio=1.27, previous_band="surplus"), "surplus"
-        )
-        self.assertEqual(
-            self._classify(ratio=1.20, previous_band="surplus"), "tight"
-        )
+    def test_the_previous_band_holds_inside_the_hysteresis_margin(self) -> None:
+        # (ratio, previous band, band)
+        for ratio, previous_band, band in (
+            # tight holds just inside the deficit threshold
+            (0.68, "tight", "tight"),
+            (0.60, "tight", "deficit"),
+            # deficit holds just above the deficit threshold
+            (0.73, "deficit", "deficit"),
+            (0.80, "deficit", "tight"),
+            # tight holds just inside the surplus threshold
+            (1.32, "tight", "tight"),
+            (1.40, "tight", "surplus"),
+            # surplus holds just below the surplus threshold
+            (1.27, "surplus", "surplus"),
+            (1.20, "surplus", "tight"),
+        ):
+            with self.subTest(ratio=ratio, previous_band=previous_band):
+                self.assertEqual(
+                    self._classify(ratio=ratio, previous_band=previous_band), band
+                )
 
     def test_band_carries_the_denominator_it_was_measured_for(self) -> None:
         contexts = build_day_contexts(

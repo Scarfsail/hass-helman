@@ -185,10 +185,19 @@ def test_the_same_option_rechecks_a_register_an_earlier_repair_resets():
     ]
 
 
-def test_the_same_option_on_matching_registers_writes_nothing(caplog):
+@pytest.mark.parametrize(
+    "use_mode",
+    [
+        "Manual Mode",
+        # A dropped link is not drift: no warning, no write to the dead entity.
+        "unavailable",
+    ],
+    ids=["matching registers", "unreadable register"],
+)
+def test_the_same_option_writes_nothing(caplog, use_mode):
     entity, calls = build(
         {
-            USE_MODE: "Manual Mode",
+            USE_MODE: use_mode,
             MANUAL_MODE: "Stop Charge and Discharge",
             EXPORT_LIMIT: "9900",
         }
@@ -202,24 +211,6 @@ def test_the_same_option_on_matching_registers_writes_nothing(caplog):
     assert caplog.records == []
     entity.async_write_ha_state.assert_not_called()
 
-
-def test_the_same_option_on_an_unreadable_register_writes_nothing(caplog):
-    entity, calls = build(
-        {
-            USE_MODE: "unavailable",
-            MANUAL_MODE: "Stop Charge and Discharge",
-            EXPORT_LIMIT: "9900",
-        }
-    )
-    entity._attr_current_option = "stop_discharging"
-
-    with caplog.at_level("WARNING", logger=select_module.__name__):
-        select(entity, "stop_discharging")
-
-    # A dropped link is not drift: no warning, no write to the dead entity.
-    assert calls == []
-    assert caplog.records == []
-    entity.async_write_ha_state.assert_not_called()
 
 
 def test_drifted_writes_lists_only_registers_definitively_off_target():

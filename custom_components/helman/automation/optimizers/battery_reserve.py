@@ -371,9 +371,8 @@ class BatteryReserveOptimizer:
         # The grid-charge cap, only where it binds below the inverter's ceiling.
         grid_charge_cap = upper_target if upper_target < inverter_max_soc else None
 
-        # #274 (P0 of #270): one raw observation per evaluated expensive
-        # window, regardless of outcome — the reserve-floor breach classifier
-        # joins these against snapshots the pipeline captures separately.
+        # One raw observation per evaluated expensive window, regardless of
+        # outcome: a diagnostic on the trace that tests read.
         # Deliberately a plain closure, not `emit`: `_BatteryReserveEmission`
         # dedupes/reduces per slot by design and must stay lossy; this must
         # not be.
@@ -540,8 +539,8 @@ class BatteryReserveOptimizer:
             # already at/above target entering the cheap window.
             # A cap can itself make this branch reachable: the uncapped target
             # may require a bridge even though the clamped target is already
-            # below the cheap-window starting SoC.  Preserve that binding limit
-            # so the classifier does not report the residual as unexplained.
+            # below the cheap-window starting SoC.  Record that binding limit
+            # on the observation.
             _observe(
                 min_soc=window_min_soc,
                 bridge_written=False,
@@ -1182,11 +1181,11 @@ class _BatteryReserveEmission:
         self._by_slot: dict[str, _SlotRecord] = {}
 
     def observe_reserve_floor(self, observation: "ReserveFloorObservation") -> None:
-        """Forward one raw #274 observation straight to the trace.
+        """Forward one raw observation straight to the trace.
 
         Unlike every other method here, this is not accumulated/deduped by
-        slot: it is recorded once per evaluated window immediately, since the
-        classifier needs the raw, unreduced list.
+        slot: it is recorded once per evaluated window immediately, so the
+        trace keeps the raw, unreduced list.
         """
         self._trace.record_reserve_floor_observation(observation)
 

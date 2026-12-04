@@ -144,27 +144,24 @@ class TestFallbackReadings(unittest.TestCase):
             [("value", "value", {"value": "42", "unit": "%"})],
         )
 
-    def test_a_state_that_is_not_a_number_is_still_a_reading(self):
-        # A switch saying ``on`` is not a broken sensor. Only an evaluator
-        # about to do arithmetic has cause to call that a problem.
-        hass = _Hass({"switch.boiler": _State("on", unit=None)})
-        inspection = inspect_target(hass, _soc_config("switch.boiler"), SOC_PATH)
-        self.assertEqual(inspection.status, "ok")
-        fact = inspection.facts[0]
-        self.assertEqual((fact.token, fact.severity), ("value", "neutral"))
-        self.assertEqual(fact.params["value"], "on")
-
-    def test_a_select_sitting_on_none_shows_the_option_rather_than_a_warning(self):
-        # ``None`` is an ordinary option of a select, not one of Home
-        # Assistant's absence sentinels -- those are ``unknown``, ``unavailable``
-        # and the empty state. Reading it as an absence put an orange warning
-        # beside a correctly configured control entity.
-        hass = _Hass({"input_select.eco_gear": _State("None", unit=None)})
-        inspection = inspect_target(hass, _soc_config("input_select.eco_gear"), SOC_PATH)
-        self.assertEqual(inspection.status, "ok")
-        fact = inspection.facts[0]
-        self.assertEqual((fact.token, fact.severity), ("value", "neutral"))
-        self.assertEqual(fact.params["value"], "None")
+    def test_a_non_numeric_state_is_still_a_neutral_reading(self):
+        for entity_id, state in (
+            # A switch saying ``on`` is not a broken sensor. Only an evaluator
+            # about to do arithmetic has cause to call that a problem.
+            ("switch.boiler", "on"),
+            # ``None`` is an ordinary option of a select, not one of Home
+            # Assistant's absence sentinels -- those are ``unknown``,
+            # ``unavailable`` and the empty state. Reading it as an absence put
+            # an orange warning beside a correctly configured control entity.
+            ("input_select.eco_gear", "None"),
+        ):
+            with self.subTest(entity_id=entity_id):
+                hass = _Hass({entity_id: _State(state, unit=None)})
+                inspection = inspect_target(hass, _soc_config(entity_id), SOC_PATH)
+                self.assertEqual(inspection.status, "ok")
+                fact = inspection.facts[0]
+                self.assertEqual((fact.token, fact.severity), ("value", "neutral"))
+                self.assertEqual(fact.params["value"], state)
 
     def test_a_power_sensor_reading_none_is_still_a_warning(self):
         # The other half of the same change: a *numeric* evaluator has to keep
@@ -668,56 +665,41 @@ class TestHistoryDepthDisagreement(_HistoryTestCase):
     ``max(raw_states, statistics)``, not on raw states alone.
     """
 
-    def test_shallow_raw_states_behind_deep_statistics_now_reads_ok(self):
-        # The reference case from #186: 8 days of raw states, 195 of
-        # statistics, 14 required. The house fit still trains on the full 195
-        # days via the splice, so the badge must agree rather than read amber
-        # for a trainer that is doing just fine.
-        hass = _ProbingHass({HOUSE_METER: _State("1234.5", unit="kWh")})
-        self.probe.days = 8
-        self.probe.statistics = 195
-        _, inspection = self.inspect_twice(
-            hass, _history_config(min_history_days=14), HOUSE_HISTORY_PATH
-        )
-        fact = _fact(inspection, "history")
-        self.assertEqual(
-            fact["params"],
-            {"available": 195, "raw_states": 8, "statistics": 195, "required": 14},
-        )
-        self.assertEqual(fact["severity"], "ok")
+    def test_severity_follows_the_deeper_of_the_two_tables(self):
+        # (raw-state days, statistics days, required, severity)
+        cases = {
+            # The reference case from #186: the house fit still trains on the
+            # full 195 days via the splice, so the badge must agree rather
+            # than read amber for a trainer that is doing just fine.
+            "shallow raw states behind deep statistics": (8, 195, 14, "ok"),
+            # The other direction, correct before #186 and must stay that way.
+            "shallow statistics behind deep raw states": (400, 2, 30, "ok"),
+            # The original #169 case: neither table has enough, so no splice
+            # can rescue it. The guard against a new false green: severity
+            # must not read `available` as deeper than both its inputs.
+            "both tables shallow": (8, 8, 14, "warn"),
+        }
+        for name, (raw_days, statistics_days, required, severity) in cases.items():
+            with self.subTest(name):
+                history.reset_history_cache()
+                hass = _ProbingHass({HOUSE_METER: _State("1234.5", unit="kWh")})
+                self.probe.days = raw_days
+                self.probe.statistics = statistics_days
+                _, inspection = self.inspect_twice(
+                    hass, _history_config(min_history_days=required), HOUSE_HISTORY_PATH
+                )
+                fact = _fact(inspection, "history")
+                self.assertEqual(
+                    fact["params"],
+                    {
+                        "available": max(raw_days, statistics_days),
+                        "raw_states": raw_days,
+                        "statistics": statistics_days,
+                        "required": required,
+                    },
+                )
+                self.assertEqual(fact["severity"], severity)
 
-    def test_a_shallow_statistics_table_behind_deep_raw_states_still_reads_ok(self):
-        # The other direction, worth pinning precisely because it was already
-        # correct before #186 and must stay that way.
-        hass = _ProbingHass({HOUSE_METER: _State("1234.5", unit="kWh")})
-        self.probe.days = 400
-        self.probe.statistics = 2
-        _, inspection = self.inspect_twice(
-            hass, _history_config(min_history_days=30), HOUSE_HISTORY_PATH
-        )
-        fact = _fact(inspection, "history")
-        self.assertEqual(
-            fact["params"],
-            {"available": 400, "raw_states": 400, "statistics": 2, "required": 30},
-        )
-        self.assertEqual(fact["severity"], "ok")
-
-    def test_both_tables_shallow_still_warns(self):
-        # The original #169 case: neither table has enough, so no splice can
-        # rescue it. This is the guard against a new false green -- severity
-        # must not read `available` as somehow deeper than both its inputs.
-        hass = _ProbingHass({HOUSE_METER: _State("1234.5", unit="kWh")})
-        self.probe.days = 8
-        self.probe.statistics = 8
-        _, inspection = self.inspect_twice(
-            hass, _history_config(min_history_days=14), HOUSE_HISTORY_PATH
-        )
-        fact = _fact(inspection, "history")
-        self.assertEqual(
-            fact["params"],
-            {"available": 8, "raw_states": 8, "statistics": 8, "required": 14},
-        )
-        self.assertEqual(fact["severity"], "warn")
 
 
 class TestHistoryGovernedEntities(_HistoryTestCase):

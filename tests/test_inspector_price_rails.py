@@ -725,21 +725,32 @@ class TestTodaysExportFeedStopsAtTheClock(_PayloadCase):
         self.assertNotIn("07:45", export_rail)
         self.assertEqual(export_rail["08:00"], 6.242)
 
-    async def test_the_running_slot_and_everything_after_it_take_the_schedule(self):
-        service = self._make_service(
-            import_config=_import_config(),
-            price_snapshot=_live_snapshot(TODAY, export_from="00:00"),
-        )
-        payload = await self._payload(
-            service,
-            TODAY,
-            recorded={EXPORT_ENTITY: _rail(_all_slots(), 6.242)},
-        )
+    async def test_the_feed_takes_over_from_the_recorder_where_it_starts(self):
+        # (where the live feed starts, export price by slot)
+        cases = {
+            "the running slot and everything after it take the schedule": (
+                "00:00", {"10:00": 1.5, "10:15": 1.5, "23:45": 1.5}
+            ),
+            # A forward-only feed opened mid-morning: everything before it is
+            # the recorder's, everything from it on is the feed's.
+            "the recorder still answers the slots the feed misses": (
+                "10:00", {"09:45": 6.242, "10:00": 1.5, "23:45": 1.5}
+            ),
+        }
+        for name, (export_from, expected) in cases.items():
+            with self.subTest(name):
+                service = self._make_service(
+                    import_config=_import_config(),
+                    price_snapshot=_live_snapshot(TODAY, export_from=export_from),
+                )
+                payload = await self._payload(
+                    service,
+                    TODAY,
+                    recorded={EXPORT_ENTITY: _rail(_all_slots(), 6.242)},
+                )
 
-        export_rail = self._by_slot(payload["series"]["exportPrice"])
-        self.assertEqual(export_rail["10:00"], 1.5)
-        self.assertEqual(export_rail["10:15"], 1.5)
-        self.assertEqual(export_rail["23:45"], 1.5)
+                export_rail = self._by_slot(payload["series"]["exportPrice"])
+                self.assertEqual({slot: export_rail[slot] for slot in expected}, expected)
 
     async def test_a_future_date_is_the_schedule_end_to_end(self):
         service = self._make_service(
@@ -752,23 +763,6 @@ class TestTodaysExportFeedStopsAtTheClock(_PayloadCase):
         self.assertEqual([p["slot"] for p in payload["series"]["exportPrice"]], _all_slots())
         self.assertEqual(set(export_rail.values()), {1.5})
 
-    async def test_the_recorder_still_answers_the_slots_the_feed_misses(self):
-        # A forward-only feed opened mid-morning: everything before it is the
-        # recorder's, everything from it on is the feed's.
-        service = self._make_service(
-            import_config=_import_config(),
-            price_snapshot=_live_snapshot(TODAY, export_from="10:00"),
-        )
-        payload = await self._payload(
-            service,
-            TODAY,
-            recorded={EXPORT_ENTITY: _rail(_all_slots(), 6.242)},
-        )
-
-        export_rail = self._by_slot(payload["series"]["exportPrice"])
-        self.assertEqual(export_rail["09:45"], 6.242)
-        self.assertEqual(export_rail["10:00"], 1.5)
-        self.assertEqual(export_rail["23:45"], 1.5)
 
 
 class TestElapsedDayComesFromTheRecorder(_PayloadCase):

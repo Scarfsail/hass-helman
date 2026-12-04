@@ -8,6 +8,7 @@ from custom_components.helman.appliances.state import AppliancesRuntimeRegistry
 from custom_components.helman.appliances.climate_appliance import ClimateApplianceRuntime
 from custom_components.helman.appliances.config import build_appliances_runtime_registry
 from custom_components.helman.const import SCHEDULE_SLOT_MINUTES
+from _fakes import ev_charger_config
 from custom_components.helman.scheduling.schedule import (
     ScheduleActionError,
     ScheduleDocument,
@@ -33,49 +34,7 @@ def _valid_config(
     include_generic: bool = False,
     include_climate: bool = False,
 ) -> dict:
-    appliances = [
-        {
-            "kind": "ev_charger",
-            "schedulable": True,
-            "id": "garage-ev",
-            "name": "Garage EV",
-            "limits": {
-                "max_charging_power_kw": 11.0,
-            },
-            "controls": {
-                "charge": {
-                    "entity_id": "switch.ev_nabijeni",
-                },
-                "use_mode": {
-                    "entity_id": "select.solax_ev_charger_charger_use_mode",
-                    "values": {
-                        "Fast": {"behavior": "fixed_max_power"},
-                        "ECO": {"behavior": "surplus_aware"},
-                    },
-                },
-                "eco_gear": {
-                    "entity_id": "select.solax_ev_charger_eco_gear",
-                    "values": {
-                        "6A": {"min_power_kw": 1.4},
-                        "10A": {"min_power_kw": 2.3},
-                    },
-                },
-            },
-            "vehicles": [
-                {
-                    "id": "kona",
-                    "name": "Kona",
-                    "telemetry": {
-                        "soc_entity_id": "sensor.kona_ev_battery_level",
-                    },
-                    "limits": {
-                        "battery_capacity_kwh": 64.0,
-                        "max_charging_power_kw": 11.0,
-                    },
-                }
-            ],
-        }
-    ]
+    appliances = ev_charger_config()["devices"]["consumers"]
     if include_second_appliance:
         appliances.append(
             {
@@ -266,26 +225,31 @@ class ScheduleApplianceTests(unittest.TestCase):
                 appliances_registry=_registry(),
             )
 
-    def test_charge_true_eco_requires_eco_gear(self) -> None:
-        slot = slot_from_dict(
-            _slot_payload(
-                appliances={
-                    "garage-ev": {
-                        "charge": True,
-                        "vehicleId": "kona",
-                        "useMode": "ECO",
-                    }
-                }
-            )
-        )
+    def test_an_ev_action_the_registry_cannot_honour_is_rejected(self) -> None:
+        for name, appliances in (
+            (
+                "ECO without an eco gear",
+                {"garage-ev": {"charge": True, "vehicleId": "kona", "useMode": "ECO"}},
+            ),
+            (
+                "unknown appliance id",
+                {"missing-ev": {"charge": True, "vehicleId": "kona", "useMode": "Fast"}},
+            ),
+            (
+                "unknown vehicle id",
+                {"garage-ev": {"charge": True, "vehicleId": "missing-car", "useMode": "Fast"}},
+            ),
+        ):
+            with self.subTest(name):
+                slot = slot_from_dict(_slot_payload(appliances=appliances))
 
-        with self.assertRaises(ScheduleActionError):
-            normalize_slot_patch_request(
-                slots=[slot],
-                reference_time=REFERENCE_TIME,
-                battery_soc_bounds=None,
-                appliances_registry=_registry(),
-            )
+                with self.assertRaises(ScheduleActionError):
+                    normalize_slot_patch_request(
+                        slots=[slot],
+                        reference_time=REFERENCE_TIME,
+                        battery_soc_bounds=None,
+                        appliances_registry=_registry(),
+                    )
 
     def test_generic_on_action_is_normalized(self) -> None:
         slot = slot_from_dict(_slot_payload(appliances={"dishwasher": {"on": True}}))
@@ -414,39 +378,24 @@ class ScheduleApplianceTests(unittest.TestCase):
                 appliances_registry=_registry(config=_valid_config(include_generic=True)),
             )
 
-    def test_climate_mode_action_is_normalized(self) -> None:
-        slot = slot_from_dict(
-            _slot_payload(appliances={"living-room-hvac": {"mode": "heat"}})
-        )
+    def test_climate_mode_actions_are_normalized(self) -> None:
+        for mode in ("heat", "off"):
+            with self.subTest(mode=mode):
+                slot = slot_from_dict(
+                    _slot_payload(appliances={"living-room-hvac": {"mode": mode}})
+                )
 
-        normalized = normalize_slot_patch_request(
-            slots=[slot],
-            reference_time=REFERENCE_TIME,
-            battery_soc_bounds=None,
-            appliances_registry=_registry(config=_valid_config(include_climate=True)),
-        )
+                normalized = normalize_slot_patch_request(
+                    slots=[slot],
+                    reference_time=REFERENCE_TIME,
+                    battery_soc_bounds=None,
+                    appliances_registry=_registry(config=_valid_config(include_climate=True)),
+                )
 
-        self.assertEqual(
-            appliance_actions(normalized[0].controllables),
-            {"living-room-hvac": {"mode": "heat"}},
-        )
-
-    def test_climate_off_action_is_normalized(self) -> None:
-        slot = slot_from_dict(
-            _slot_payload(appliances={"living-room-hvac": {"mode": "off"}})
-        )
-
-        normalized = normalize_slot_patch_request(
-            slots=[slot],
-            reference_time=REFERENCE_TIME,
-            battery_soc_bounds=None,
-            appliances_registry=_registry(config=_valid_config(include_climate=True)),
-        )
-
-        self.assertEqual(
-            appliance_actions(normalized[0].controllables),
-            {"living-room-hvac": {"mode": "off"}},
-        )
+                self.assertEqual(
+                    appliance_actions(normalized[0].controllables),
+                    {"living-room-hvac": {"mode": mode}},
+                )
 
     def test_climate_action_rejects_mode_not_supported_by_runtime(self) -> None:
         slot = slot_from_dict(
@@ -491,48 +440,6 @@ class ScheduleApplianceTests(unittest.TestCase):
                 reference_time=REFERENCE_TIME,
                 battery_soc_bounds=None,
                 appliances_registry=_registry(config=_valid_config(include_climate=True)),
-            )
-
-    def test_unknown_appliance_id_is_rejected(self) -> None:
-        slot = slot_from_dict(
-            _slot_payload(
-                appliances={
-                    "missing-ev": {
-                        "charge": True,
-                        "vehicleId": "kona",
-                        "useMode": "Fast",
-                    }
-                }
-            )
-        )
-
-        with self.assertRaises(ScheduleActionError):
-            normalize_slot_patch_request(
-                slots=[slot],
-                reference_time=REFERENCE_TIME,
-                battery_soc_bounds=None,
-                appliances_registry=_registry(),
-            )
-
-    def test_unknown_vehicle_id_is_rejected(self) -> None:
-        slot = slot_from_dict(
-            _slot_payload(
-                appliances={
-                    "garage-ev": {
-                        "charge": True,
-                        "vehicleId": "missing-car",
-                        "useMode": "Fast",
-                    }
-                }
-            )
-        )
-
-        with self.assertRaises(ScheduleActionError):
-            normalize_slot_patch_request(
-                slots=[slot],
-                reference_time=REFERENCE_TIME,
-                battery_soc_bounds=None,
-                appliances_registry=_registry(),
             )
 
     def test_schedule_document_round_trip_keeps_appliance_actions_structurally(self) -> None:

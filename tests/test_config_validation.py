@@ -63,6 +63,167 @@ class ConfigValidationTests(unittest.TestCase):
         self.assertEqual(report.errors, [])
         self.assertEqual(report.warnings, [])
 
+    def test_a_valid_config_with_keys_changed_reports_exactly_these_errors(
+        self,
+    ) -> None:
+        # (changes as dotted path -> value, expected (path, code) errors,
+        #  a fragment of the first error's message or None)
+        cases = (
+            (
+                {"energy_nodes.inverter.controls.mode": {
+                    "entity_id": "sensor.bad_domain",
+                    "options": {"normal": "Normal"},
+                }},
+                [
+                    ("energy_nodes.inverter.controls.mode", "invalid_inverter_control"),
+                    ("energy_nodes.inverter.controls.mode.entity_id", "invalid_domain"),
+                ],
+                None,
+            ),
+            (
+                {"energy_nodes.inverter.controls.mode.options.stop_export": 42},
+                [("energy_nodes.inverter.controls.mode.options.stop_export", "invalid_type")],
+                None,
+            ),
+            ({"energy_nodes.inverter": []}, [("energy_nodes.inverter", "invalid_type")], None),
+            (
+                {"energy_nodes.inverter.groups": {"rooms": "garage"}},
+                [("energy_nodes.inverter.groups", "groups_not_allowed")],
+                None,
+            ),
+            (
+                {"energy_nodes.inverter.phase": "L1"},
+                [("energy_nodes.inverter.phase", "phase_not_allowed")],
+                None,
+            ),
+            (
+                {"devices.consumers.0.id": "inverter"},
+                [("devices.consumers[0].id", "reserved_controllable_id")],
+                None,
+            ),
+            # Retired top-level keys are refused with the new key named.
+            *(
+                ({retired_key: value}, [(retired_key, "retired_config_key")], "devices")
+                for retired_key, value in (
+                    ("appliances", []),
+                    ("scheduler", {}),
+                    ("controllables", []),
+                )
+            ),
+            (
+                {
+                    "energy_nodes.grid.entities.today_import": "not-an-entity-id",
+                    "energy_nodes.grid.entities.today_export": 42,
+                },
+                [
+                    ("energy_nodes.grid.entities.today_import", "invalid_entity_id"),
+                    ("energy_nodes.grid.entities.today_export", "invalid_entity_id"),
+                ],
+                None,
+            ),
+            (
+                {"energy_nodes.grid.forecast.import_price_windows": [
+                    {"start": "00:00", "end": "05:00", "price": 2.5},
+                    {"start": "06:00", "end": "00:00", "price": 3.5},
+                ]},
+                [("energy_nodes.grid.forecast", "invalid_import_price_config")],
+                "leave a gap",
+            ),
+            # min_history_days and training_window_days moved to
+            # data_and_learning.house_consumption; save refuses the old home.
+            *(
+                (
+                    {f"energy_nodes.house.forecast.{key}": 30},
+                    [(f"energy_nodes.house.forecast.{key}", "retired_config_key")],
+                    None,
+                )
+                for key in ("min_history_days", "training_window_days")
+            ),
+            (
+                {"data_and_learning.house_consumption.min_history_days": 0},
+                [("data_and_learning.house_consumption.min_history_days", "invalid_positive_int")],
+                None,
+            ),
+            (
+                {"data_and_learning.house_consumption.training_window_days": 0},
+                [
+                    ("data_and_learning.house_consumption.training_window_days", "invalid_positive_int"),
+                    ("data_and_learning.house_consumption.min_history_days", "invalid_relation"),
+                ],
+                None,
+            ),
+            # The window caps what the trainer fetches, so a minimum above it
+            # can never be met: the house trainer would report
+            # insufficient_history on every run for as long as the config stood.
+            (
+                {
+                    "data_and_learning.house_consumption.training_window_days": 8,
+                    "data_and_learning.house_consumption.min_history_days": 30,
+                },
+                [("data_and_learning.house_consumption.min_history_days", "invalid_relation")],
+                None,
+            ),
+            ({"training_time": "03:00"}, [("training_time", "relocated_config_key")], None),
+            (
+                {"data_and_learning.training_time": "3am"},
+                [("data_and_learning.training_time", "invalid_format")],
+                None,
+            ),
+            (
+                {"data_and_learning.training_time": "25:00"},
+                [("data_and_learning.training_time", "invalid_value")],
+                None,
+            ),
+            (
+                {"visualization": {}},
+                [("visualization", "relocated_config_key")],
+                "data_and_learning.recent_power_history",
+            ),
+            ({"devices": "nonsense"}, [("devices", "invalid_type")], None),
+            ({"devices.consumers": {"id": "washer"}}, [("devices.consumers", "invalid_type")], None),
+            ({"devices.name_cleaner_regex": "("}, [("devices.name_cleaner_regex", "invalid_regex")], None),
+            ({"devices.name_cleaner_regex": "  "}, [("devices.name_cleaner_regex", "invalid_type")], None),
+            (
+                {"devices.power_sensor_label": "power", "devices.power_switch_label": 5},
+                [("devices.power_switch_label", "invalid_type")],
+                None,
+            ),
+            ({"devices.colour": "blue"}, [("devices.colour", "unknown_key")], None),
+        )
+        for changes, expected, message in cases:
+            with self.subTest(changes=changes):
+                config = _valid_config()
+                for path, value in changes.items():
+                    _set_path(config, path, value)
+
+                report = validate_config_document(config)
+
+                self.assertFalse(report.valid)
+                self.assertEqual(_paths_and_codes(report), expected)
+                if message is not None:
+                    self.assertIn(message, report.errors[0].message)
+
+    def test_a_valid_config_with_keys_changed_still_passes(self) -> None:
+        cases = (
+            {"devices.consumers.0.icon": "hass:car-electric"},
+            # Reachable, if only just: every day the window returns has to count.
+            {
+                "data_and_learning.house_consumption.training_window_days": 8,
+                "data_and_learning.house_consumption.min_history_days": 8,
+            },
+            {"data_and_learning.training_time": "03:00"},
+        )
+        for changes in cases:
+            with self.subTest(changes=changes):
+                config = _valid_config()
+                for path, value in changes.items():
+                    _set_path(config, path, value)
+
+                report = validate_config_document(config)
+
+                self.assertTrue(report.valid, report.errors)
+                self.assertEqual(report.errors, [])
+
     def test_solax_profile_document_without_entity_slots_passes(self) -> None:
         # The stored shape under the SolaX inverter profile: the profile owns
         # every energy entity slot, so none is written, and the `profile` key
@@ -130,62 +291,6 @@ class ConfigValidationTests(unittest.TestCase):
         self.assertEqual(len(report.warnings), 1)
         self.assertEqual(report.warnings[0].code, "unsupported_kind")
 
-    def test_invalid_inverter_control_is_error(self) -> None:
-        config = _valid_config()
-        config["energy_nodes"]["inverter"]["controls"]["mode"] = {
-            "entity_id": "sensor.bad_domain",
-            "options": {
-                "normal": "Normal",
-            },
-        }
-
-        report = validate_config_document(config)
-
-        self.assertFalse(report.valid)
-        self.assertTrue(
-            any(issue.code == "invalid_inverter_control" for issue in report.errors)
-        )
-        self.assertTrue(any(issue.code == "invalid_domain" for issue in report.errors))
-
-    def test_invalid_stop_export_option_type_is_error(self) -> None:
-        config = _valid_config()
-        config["energy_nodes"]["inverter"]["controls"]["mode"]["options"]["stop_export"] = 42
-
-        report = validate_config_document(config)
-
-        self.assertFalse(report.valid)
-        self.assertTrue(
-            any(
-                issue.path
-                == "energy_nodes.inverter.controls.mode.options.stop_export"
-                and issue.code == "invalid_type"
-                for issue in report.errors
-            )
-        )
-
-    def test_retired_config_keys_are_rejected_by_name(self) -> None:
-        # Migration runs on load only, so a hand-edited old-shape document
-        # reaching the save path must be refused with the new key named.
-        for retired_key, value in (
-            ("appliances", []),
-            ("scheduler", {}),
-            ("controllables", []),
-        ):
-            with self.subTest(retired_key=retired_key):
-                config = _valid_config()
-                config[retired_key] = value
-
-                report = validate_config_document(config)
-
-                self.assertFalse(report.valid)
-                issue = next(
-                    issue
-                    for issue in report.errors
-                    if issue.code == "retired_config_key"
-                )
-                self.assertEqual(issue.path, retired_key)
-                self.assertIn("devices", issue.message)
-
     def test_reserved_inverter_id_is_rejected_for_other_kinds(self) -> None:
         config = _valid_config()
         appliance = _generic_appliance()
@@ -212,41 +317,6 @@ class ConfigValidationTests(unittest.TestCase):
         self.assertTrue(
             any(
                 issue.code == "duplicate_controllable_id"
-                for issue in report.errors
-            )
-        )
-
-    def test_invalid_grid_energy_meter_entity_ids_are_reported(self) -> None:
-        config = _valid_config()
-        config["energy_nodes"]["grid"]["entities"]["today_import"] = "not-an-entity-id"
-        config["energy_nodes"]["grid"]["entities"]["today_export"] = 42
-
-        report = validate_config_document(config)
-
-        self.assertFalse(report.valid)
-        for key in ("today_import", "today_export"):
-            self.assertTrue(
-                any(
-                    issue.path == f"energy_nodes.grid.entities.{key}"
-                    for issue in report.errors
-                ),
-                msg=f"expected an error for {key}",
-            )
-
-    def test_invalid_grid_import_windows_are_reported(self) -> None:
-        config = _valid_config()
-        config["energy_nodes"]["grid"]["forecast"]["import_price_windows"] = [
-            {"start": "00:00", "end": "05:00", "price": 2.5},
-            {"start": "06:00", "end": "00:00", "price": 3.5},
-        ]
-
-        report = validate_config_document(config)
-
-        self.assertFalse(report.valid)
-        self.assertTrue(
-            any(
-                issue.code == "invalid_import_price_config"
-                and "leave a gap" in issue.message
                 for issue in report.errors
             )
         )
@@ -676,190 +746,131 @@ class ConfigValidationTests(unittest.TestCase):
             issue for issue in [*report.errors, *report.warnings] if issue.code == code
         ], report
 
-    def test_a_provider_planned_earlier_is_accepted_silently(self) -> None:
-        report = validate_config_document(self._pool_config())
-
-        self.assertTrue(report.valid)
-        self.assertEqual(report.warnings, [])
-
-    def test_a_provider_with_no_optimizer_at_all_is_accepted_silently(self) -> None:
-        """The mask reads the plan, not the optimizer: hand-scheduling is valid."""
-        report = validate_config_document(
-            self._pool_config(
-                self._pool_optimizer("heat", "heatpump", requires="filtration")
-            )
-        )
-
-        self.assertTrue(report.valid)
-        self.assertEqual(report.warnings, [])
-
-    def test_a_provider_planned_later_warns(self) -> None:
-        config = self._pool_config(
-            self._pool_optimizer("heat", "heatpump", requires="filtration"),
-            self._pool_optimizer("filter", "filtration"),
-        )
-
-        findings, report = self._findings(config, "required_appliance_planned_later")
-
-        # A warning, not an error: an invisible lane does not prove the
-        # dependent is dead, and the config still saves.
-        self.assertTrue(report.valid)
-        self.assertEqual(len(findings), 1)
-        self.assertEqual(
-            findings[0].path,
-            "automation.appliance_optimizers[0].conditions[0].requires_appliance",
-        )
-
-    def test_a_provider_whose_only_optimizer_is_disabled_warns(self) -> None:
-        config = self._pool_config(
-            self._pool_optimizer("filter", "filtration", enabled=False),
-            self._pool_optimizer("heat", "heatpump", requires="filtration"),
-        )
-
-        findings, report = self._findings(
-            config, "required_appliance_optimizer_disabled"
-        )
-
-        self.assertTrue(report.valid)
-        self.assertEqual(len(findings), 1)
-        # The path addresses the *document*, whose index 1 is the heat pump.
-        # Index 0 is the disabled filtration optimizer the warning is about —
-        # pointing the editor there would highlight the wrong card.
-        self.assertEqual(
-            findings[0].path,
-            "automation.appliance_optimizers[1].conditions[0].requires_appliance",
-        )
-
-    def test_an_unconfigured_provider_is_rejected(self) -> None:
-        config = self._pool_config(
-            self._pool_optimizer("filter", "filtration"),
-            self._pool_optimizer("heat", "heatpump", requires="nobody"),
-        )
-
-        findings, report = self._findings(config, "unknown_required_appliance")
-
-        self.assertFalse(report.valid)
-        self.assertEqual(len(findings), 1)
-
-    def test_the_inverter_is_not_an_appliance(self) -> None:
-        config = self._pool_config(
-            self._pool_optimizer("heat", "heatpump", requires="inverter")
-        )
-
-        findings, report = self._findings(config, "unknown_required_appliance")
-
-        self.assertFalse(report.valid)
-        self.assertEqual(len(findings), 1)
-
-    def test_an_appliance_cannot_depend_on_itself(self) -> None:
-        config = self._pool_config(
-            self._pool_optimizer("heat", "heatpump", requires="heatpump")
-        )
-
-        findings, report = self._findings(
-            config, "self_referential_required_appliance"
-        )
-
-        self.assertFalse(report.valid)
-        self.assertEqual(len(findings), 1)
-
-    def test_a_group_cannot_depend_on_any_of_its_own_members(self) -> None:
-        """Every member's lane is stripped every run, not just the first's."""
-        config = self._pool_config(
-            self._pool_optimizer("group", "heatpump", "sweeper", requires="sweeper")
-        )
-
-        findings, report = self._findings(
-            config, "self_referential_required_appliance"
-        )
-
-        self.assertFalse(report.valid)
-        self.assertEqual(len(findings), 1)
-
-    def test_a_provider_planned_by_a_later_groups_second_member_warns(self) -> None:
-        config = self._pool_config(
-            self._pool_optimizer("heat", "heatpump", requires="filtration"),
-            self._pool_optimizer("group", "sweeper", "filtration"),
-        )
-
-        findings, report = self._findings(config, "required_appliance_planned_later")
-
-        self.assertTrue(report.valid)
-        self.assertEqual(len(findings), 1)
-
-    def test_a_provider_planned_by_an_earlier_groups_second_member_is_silent(
+    def test_requires_appliance_and_group_arrangements_that_pass_silently(
         self,
     ) -> None:
-        config = self._pool_config(
-            self._pool_optimizer("group", "sweeper", "filtration"),
-            self._pool_optimizer("heat", "heatpump", requires="filtration"),
-        )
+        opt = self._pool_optimizer
+        cases = {
+            # The default pair: filtration planned first, the heat pump after.
+            "provider planned earlier": (),
+            # The mask reads the plan, not the optimizer: hand-scheduling is valid.
+            "provider with no optimizer at all": (
+                opt("heat", "heatpump", requires="filtration"),
+            ),
+            "provider planned by an earlier group's second member": (
+                opt("group", "sweeper", "filtration"),
+                opt("heat", "heatpump", requires="filtration"),
+            ),
+            "group of several members": (
+                opt("group", "heatpump", "filtration", "sweeper"),
+            ),
+        }
+        for name, optimizers in cases.items():
+            with self.subTest(name):
+                report = validate_config_document(self._pool_config(*optimizers))
 
-        report = validate_config_document(config)
+                self.assertTrue(report.valid, msg=report.to_dict())
+                self.assertEqual(report.warnings, [])
 
-        self.assertTrue(report.valid)
-        self.assertEqual(report.warnings, [])
+    def test_requires_appliance_and_group_faults_are_found_once(self) -> None:
+        opt = self._pool_optimizer
+        conditions = "automation.appliance_optimizers[{}].conditions[0].requires_appliance"
+        controllables = "automation.appliance_optimizers[0].target.controllables"
+        # name: (optimizers, finding code, still valid, finding path or None)
+        cases = {
+            # A warning, not an error: an invisible lane does not prove the
+            # dependent is dead, and the config still saves.
+            "provider planned later": (
+                (
+                    opt("heat", "heatpump", requires="filtration"),
+                    opt("filter", "filtration"),
+                ),
+                "required_appliance_planned_later",
+                True,
+                conditions.format(0),
+            ),
+            # The path addresses the *document*, whose index 1 is the heat
+            # pump. Index 0 is the disabled filtration optimizer the warning is
+            # about; pointing the editor there would highlight the wrong card.
+            "provider's only optimizer disabled": (
+                (
+                    opt("filter", "filtration", enabled=False),
+                    opt("heat", "heatpump", requires="filtration"),
+                ),
+                "required_appliance_optimizer_disabled",
+                True,
+                conditions.format(1),
+            ),
+            "unconfigured provider": (
+                (
+                    opt("filter", "filtration"),
+                    opt("heat", "heatpump", requires="nobody"),
+                ),
+                "unknown_required_appliance",
+                False,
+                None,
+            ),
+            "the inverter is not an appliance": (
+                (opt("heat", "heatpump", requires="inverter"),),
+                "unknown_required_appliance",
+                False,
+                None,
+            ),
+            "depends on itself": (
+                (opt("heat", "heatpump", requires="heatpump"),),
+                "self_referential_required_appliance",
+                False,
+                None,
+            ),
+            # Every member's lane is stripped every run, not just the first's.
+            "group depends on its own member": (
+                (opt("group", "heatpump", "sweeper", requires="sweeper"),),
+                "self_referential_required_appliance",
+                False,
+                None,
+            ),
+            "provider planned by a later group's second member": (
+                (
+                    opt("heat", "heatpump", requires="filtration"),
+                    opt("group", "sweeper", "filtration"),
+                ),
+                "required_appliance_planned_later",
+                True,
+                None,
+            ),
+            "provider in a disabled group's second member": (
+                (
+                    opt("group", "sweeper", "filtration", enabled=False),
+                    opt("heat", "heatpump", requires="filtration"),
+                ),
+                "required_appliance_optimizer_disabled",
+                True,
+                None,
+            ),
+            "empty group": ((opt("group"),), "required", False, controllables),
+            "member duplicated, at its second occurrence": (
+                (opt("group", "heatpump", "filtration", "heatpump"),),
+                "duplicate_controllable",
+                False,
+                f"{controllables}[2].controllable_id",
+            ),
+            "unknown member, at its own index": (
+                (opt("group", "heatpump", "nobody"),),
+                "unknown_controllable",
+                False,
+                f"{controllables}[1].controllable_id",
+            ),
+        }
+        for name, (optimizers, code, valid, path) in cases.items():
+            with self.subTest(name):
+                findings, report = self._findings(self._pool_config(*optimizers), code)
 
-    def test_a_provider_in_a_disabled_groups_second_member_warns(self) -> None:
-        config = self._pool_config(
-            self._pool_optimizer("group", "sweeper", "filtration", enabled=False),
-            self._pool_optimizer("heat", "heatpump", requires="filtration"),
-        )
-
-        findings, report = self._findings(
-            config, "required_appliance_optimizer_disabled"
-        )
-
-        self.assertTrue(report.valid)
-        self.assertEqual(len(findings), 1)
+                self.assertEqual(report.valid, valid)
+                self.assertEqual(len(findings), 1)
+                if path is not None:
+                    self.assertEqual(findings[0].path, path)
 
     # --- appliance groups -------------------------------------------------
-
-    def test_a_group_of_several_members_is_accepted(self) -> None:
-        config = self._pool_config(
-            self._pool_optimizer("group", "heatpump", "filtration", "sweeper")
-        )
-
-        report = validate_config_document(config)
-
-        self.assertTrue(report.valid, msg=report.to_dict())
-
-    def test_an_empty_group_is_rejected(self) -> None:
-        config = self._pool_config(self._pool_optimizer("group"))
-
-        findings, report = self._findings(config, "required")
-
-        self.assertFalse(report.valid)
-        self.assertEqual(
-            [finding.path for finding in findings],
-            ["automation.appliance_optimizers[0].target.controllables"],
-        )
-
-    def test_a_duplicated_member_is_rejected_at_its_second_occurrence(self) -> None:
-        config = self._pool_config(
-            self._pool_optimizer("group", "heatpump", "filtration", "heatpump")
-        )
-
-        findings, report = self._findings(config, "duplicate_controllable")
-
-        self.assertFalse(report.valid)
-        self.assertEqual(
-            [finding.path for finding in findings],
-            ["automation.appliance_optimizers[0].target.controllables[2].controllable_id"],
-        )
-
-    def test_an_unknown_member_is_reported_at_its_own_index(self) -> None:
-        config = self._pool_config(
-            self._pool_optimizer("group", "heatpump", "nobody")
-        )
-
-        findings, report = self._findings(config, "unknown_controllable")
-
-        self.assertFalse(report.valid)
-        self.assertEqual(
-            [finding.path for finding in findings],
-            ["automation.appliance_optimizers[0].target.controllables[1].controllable_id"],
-        )
 
     def test_climate_mode_is_checked_per_member_by_its_kind(self) -> None:
         config = self._pool_config()
@@ -924,20 +935,6 @@ class ConfigValidationTests(unittest.TestCase):
             {("energy_nodes", "energy_nodes.inverter.controls.mode.entity_id")},
         )
 
-    def test_the_inverter_must_be_an_object(self) -> None:
-        config = _valid_config()
-        config["energy_nodes"]["inverter"] = []
-
-        self.assertIn(
-            ("energy_nodes.inverter", "invalid_type"),
-            _paths_and_codes(validate_config_document(config)),
-        )
-
-    def test_input_select_ev_controls_are_accepted(self) -> None:
-        report = validate_config_document(_valid_config())
-
-        self.assertTrue(report.valid)
-
     def test_valid_generic_appliance_passes(self) -> None:
         config = _valid_config()
         config["devices"]["consumers"] = [_generic_appliance(strategy="history_average")]
@@ -950,15 +947,6 @@ class ConfigValidationTests(unittest.TestCase):
     def test_valid_climate_appliance_passes(self) -> None:
         config = _valid_config()
         config["devices"]["consumers"] = [_climate_appliance(strategy="history_average")]
-
-        report = validate_config_document(config)
-
-        self.assertTrue(report.valid)
-        self.assertEqual(report.errors, [])
-
-    def test_appliance_icon_accepts_non_mdi_value(self) -> None:
-        config = _valid_config()
-        config["devices"]["consumers"][0]["icon"] = "hass:car-electric"
 
         report = validate_config_document(config)
 
@@ -1116,74 +1104,6 @@ class ConfigValidationTests(unittest.TestCase):
         self.assertIn("schedulable", message)
         self.assertNotIn("consumption.deferrable", message)
 
-    def test_the_retired_house_forecast_history_window_keys_are_reported(self) -> None:
-        """min_history_days and training_window_days moved to training.house_consumption.
-
-        They moved in v14; save refuses them at their old home.
-        """
-        for retired_key in ("min_history_days", "training_window_days"):
-            with self.subTest(retired_key=retired_key):
-                config = _valid_config()
-                config["energy_nodes"]["house"]["forecast"][retired_key] = 30
-
-                report = validate_config_document(config)
-
-                self.assertFalse(report.valid)
-                self.assertTrue(
-                    any(
-                        issue.path
-                        == f"energy_nodes.house.forecast.{retired_key}"
-                        and issue.code == "retired_config_key"
-                        for issue in report.errors
-                    )
-                )
-
-    def test_training_house_consumption_settings_must_be_positive_ints(self) -> None:
-        for key in ("min_history_days", "training_window_days"):
-            with self.subTest(key=key):
-                config = _valid_config()
-                config["data_and_learning"]["house_consumption"][key] = 0
-
-                report = validate_config_document(config)
-
-                self.assertFalse(report.valid)
-                self.assertTrue(
-                    any(
-                        issue.path == f"data_and_learning.house_consumption.{key}"
-                        and issue.code == "invalid_positive_int"
-                        for issue in report.errors
-                    )
-                )
-
-    def test_a_minimum_above_the_training_window_is_refused(self) -> None:
-        # The window caps what the trainer fetches, so a minimum above it can
-        # never be met: the house trainer would report insufficient_history on
-        # every run for as long as the config stood.
-        config = _valid_config()
-        config["data_and_learning"]["house_consumption"]["training_window_days"] = 8
-        config["data_and_learning"]["house_consumption"]["min_history_days"] = 30
-
-        report = validate_config_document(config)
-
-        self.assertFalse(report.valid)
-        self.assertTrue(
-            any(
-                issue.path == "data_and_learning.house_consumption.min_history_days"
-                and issue.code == "invalid_relation"
-                for issue in report.errors
-            )
-        )
-
-    def test_a_minimum_equal_to_the_training_window_is_allowed(self) -> None:
-        # Reachable, if only just: every day the window returns has to count.
-        config = _valid_config()
-        config["data_and_learning"]["house_consumption"]["training_window_days"] = 8
-        config["data_and_learning"]["house_consumption"]["min_history_days"] = 8
-
-        report = validate_config_document(config)
-
-        self.assertTrue(report.valid, report.errors)
-
     def test_the_window_relation_is_not_judged_when_one_side_is_absent(self) -> None:
         # A blank field takes the const.py default, and pairing a typed value
         # against a default the user never sees would be a confusing error.
@@ -1303,17 +1223,6 @@ class ConfigValidationTests(unittest.TestCase):
             [("devices.consumers[1].groups.floors", "unknown_grouping")],
         )
 
-    def test_the_inverter_takes_no_groups(self) -> None:
-        config = _valid_config()
-        config["energy_nodes"]["inverter"]["groups"] = {"rooms": "garage"}
-
-        report = validate_config_document(config)
-
-        self.assertEqual(
-            _paths_and_codes(report),
-            [("energy_nodes.inverter.groups", "groups_not_allowed")],
-        )
-
     def test_a_consumer_may_name_its_phase_or_none(self) -> None:
         breaker = _ac_breaker()
         breaker["phase"] = "3ph"
@@ -1344,17 +1253,6 @@ class ConfigValidationTests(unittest.TestCase):
                 ("devices.consumers[1].phase", "invalid_phase"),
                 ("devices.consumers[1].children[1].phase", "invalid_phase"),
             ],
-        )
-
-    def test_the_inverter_takes_no_phase(self) -> None:
-        config = _valid_config()
-        config["energy_nodes"]["inverter"]["phase"] = "L1"
-
-        report = validate_config_document(config)
-
-        self.assertEqual(
-            _paths_and_codes(report),
-            [("energy_nodes.inverter.phase", "phase_not_allowed")],
         )
 
     def test_a_stored_vendor_key_is_refused_by_name(self) -> None:
@@ -1426,20 +1324,6 @@ class ConfigValidationTests(unittest.TestCase):
                 self.assertEqual(issue.code, "retired_config_key")
                 self.assertIn("Lovelace card", issue.message)
 
-    def test_visualization_is_refused_naming_the_new_homes(self) -> None:
-        config = _valid_config()
-        config["visualization"] = {}
-
-        report = validate_config_document(config)
-
-        self.assertEqual(
-            [(issue.path, issue.code) for issue in report.errors],
-            [("visualization", "relocated_config_key")],
-        )
-        self.assertIn(
-            "data_and_learning.recent_power_history", report.errors[0].message
-        )
-
     def test_training_is_refused_with_its_new_name(self) -> None:
         config = _valid_config()
         config["training"] = config.pop("data_and_learning")
@@ -1477,56 +1361,6 @@ class ConfigValidationTests(unittest.TestCase):
             ("data_and_learning.recent_power_history.buckets", "unknown_key"),
             [(issue.path, issue.code) for issue in report.warnings],
         )
-
-    def test_top_level_training_time_is_refused_by_name(self) -> None:
-        config = _valid_config()
-        config["training_time"] = "03:00"
-
-        report = validate_config_document(config)
-
-        self.assertFalse(report.valid)
-        self.assertTrue(
-            any(
-                issue.path == "training_time"
-                and issue.code == "relocated_config_key"
-                for issue in report.errors
-            )
-        )
-
-    def test_training_time_valid_for_hhmm(self) -> None:
-        config = _valid_config()
-        config.setdefault("data_and_learning", {})["training_time"] = "03:00"
-
-        report = validate_config_document(config)
-
-        self.assertTrue(report.valid)
-
-    def test_training_time_invalid_for_bad_string(self) -> None:
-        config = _valid_config()
-        config.setdefault("data_and_learning", {})["training_time"] = "3am"
-
-        report = validate_config_document(config)
-
-        self.assertFalse(report.valid)
-        self.assertTrue(
-            any(issue.path == "data_and_learning.training_time" for issue in report.errors)
-        )
-
-    def test_training_time_invalid_for_out_of_range_time(self) -> None:
-        config = _valid_config()
-        config.setdefault("data_and_learning", {})["training_time"] = "25:00"
-
-        report = validate_config_document(config)
-
-        self.assertFalse(report.valid)
-        self.assertTrue(
-            any(
-                issue.path == "data_and_learning.training_time"
-                and issue.code == "invalid_value"
-                for issue in report.errors
-            )
-        )
-
 
     def test_relocated_device_settings_are_refused_by_name(self) -> None:
         for old_path, new_path in (
@@ -1662,22 +1496,6 @@ class ConfigValidationTests(unittest.TestCase):
             ],
         )
 
-    def test_devices_must_be_an_object(self) -> None:
-        config = _valid_config()
-        config["devices"] = "nonsense"
-
-        report = validate_config_document(config)
-
-        self.assertIn(("devices", "invalid_type"), _paths_and_codes(report))
-
-    def test_the_consumers_must_be_a_list(self) -> None:
-        config = _valid_config()
-        config["devices"]["consumers"] = {"id": "washer"}
-
-        report = validate_config_document(config)
-
-        self.assertIn(("devices.consumers", "invalid_type"), _paths_and_codes(report))
-
     def test_a_leftover_items_list_is_refused_by_name(self) -> None:
         config = _valid_config()
         config["devices"]["items"] = []
@@ -1696,44 +1514,22 @@ class ConfigValidationTests(unittest.TestCase):
             ],
         )
 
-    def test_an_invalid_name_cleaner_regex_is_reported_at_its_new_path(self) -> None:
-        for value, code in (("(", "invalid_regex"), ("  ", "invalid_type")):
-            with self.subTest(value=value):
-                config = _valid_config()
-                config["devices"]["name_cleaner_regex"] = value
-
-                report = validate_config_document(config)
-
-                self.assertEqual(
-                    _paths_and_codes(report),
-                    [("devices.name_cleaner_regex", code)],
-                )
-
-    def test_device_labels_must_be_non_empty_strings(self) -> None:
-        config = _valid_config()
-        config["devices"]["power_sensor_label"] = "power"
-        config["devices"]["power_switch_label"] = 5
-
-        report = validate_config_document(config)
-
-        self.assertEqual(
-            _paths_and_codes(report), [("devices.power_switch_label", "invalid_type")]
-        )
-
-    def test_an_unknown_key_under_devices_is_reported(self) -> None:
-        config = _valid_config()
-        config["devices"]["colour"] = "blue"
-
-        report = validate_config_document(config)
-
-        self.assertEqual(
-            _paths_and_codes(report), [("devices.colour", "unknown_key")]
-        )
-
 
 def _paths_and_codes(report) -> list[tuple[str, str]]:
     return [(issue.path, issue.code) for issue in report.errors]
 
+
+def _set_path(config: dict, path: str, value) -> None:
+    """Set a dotted ``path`` (list items by index) in ``config``, creating dicts."""
+    *parents, key = path.split(".")
+    container = config
+    for part in parents:
+        container = (
+            container[int(part)]
+            if isinstance(container, list)
+            else container.setdefault(part, {})
+        )
+    container[int(key) if isinstance(container, list) else key] = value
 
 
 class DeviceTreeValidationTests(unittest.TestCase):
@@ -1859,15 +1655,6 @@ class DeviceTreeValidationTests(unittest.TestCase):
             ],
         )
 
-    def test_a_consumer_may_not_take_the_inverters_id(self) -> None:
-        config = _valid_config()
-        config["devices"]["consumers"][0]["id"] = "inverter"
-
-        self.assertIn(
-            ("devices.consumers[0].id", "reserved_controllable_id"),
-            _paths_and_codes(validate_config_document(config)),
-        )
-
     def test_a_child_may_not_repeat_another_devices_meter(self) -> None:
         breaker = _ac_breaker()
         breaker["children"][0]["consumption"]["energy_entity_id"] = (
@@ -1940,25 +1727,19 @@ class DeviceTreeValidationTests(unittest.TestCase):
         )
 
     def test_meterless_ids_that_name_one_share_sensor_are_rejected(self) -> None:
-        breaker = _ac_breaker()
-        breaker["children"][0]["id"] = "ac-room"
-        breaker["children"][1]["id"] = "ac_room"
-
-        errors, _ = self._codes(breaker)
-
-        self.assertIn(("devices.consumers[0].children[1].id", "share_sensor_collision"), errors)
-
-    def test_a_share_collision_with_an_unsupported_kind_is_rejected(self) -> None:
         # A preserved future kind is skipped by the rest of validation, but
         # still gets a share sensor at runtime.
-        breaker = _ac_breaker()
-        breaker["children"][0]["id"] = "ac-room"
-        breaker["children"][0]["kind"] = "future_kind"
-        breaker["children"][1]["id"] = "ac_room"
+        for first_child in ({"id": "ac-room"}, {"id": "ac-room", "kind": "future_kind"}):
+            with self.subTest(first_child=first_child):
+                breaker = _ac_breaker()
+                breaker["children"][0].update(first_child)
+                breaker["children"][1]["id"] = "ac_room"
 
-        errors, _ = self._codes(breaker)
+                errors, _ = self._codes(breaker)
 
-        self.assertIn(("devices.consumers[0].children[1].id", "share_sensor_collision"), errors)
+                self.assertIn(
+                    ("devices.consumers[0].children[1].id", "share_sensor_collision"), errors
+                )
 
     def test_a_meterless_child_needs_a_running_signal(self) -> None:
         breaker = _ac_breaker()
@@ -1982,20 +1763,25 @@ class DeviceTreeValidationTests(unittest.TestCase):
         self.assertTrue(report.valid)
         self.assertIn("unsupported_kind", [warning.code for warning in report.warnings])
 
-    def test_a_lights_switch_control_is_its_running_signal(self) -> None:
-        breaker = _ac_breaker()
-        breaker["children"].append(
-            {"id": "hall", "controls": {"switch": {"entity_id": "light.hall"}}}
-        )
-        for child in breaker["children"]:
-            child["schedulable"] = False
+    def test_a_switch_or_cover_control_is_its_running_signal(self) -> None:
+        for child, signal in (
+            ({"id": "hall", "controls": {"switch": {"entity_id": "light.hall"}}}, ("light.hall", "switch")),
+            ({"id": "fan", "controls": {"switch": {"entity_id": "fan.ventilation"}}}, ("fan.ventilation", "switch")),
+            ({"id": "awning", "controls": {"cover": {"entity_id": "cover.awning"}}}, ("cover.awning", "cover")),
+        ):
+            with self.subTest(child=child["id"]):
+                breaker = _ac_breaker()
+                breaker["children"].append(child)
+                for sibling in breaker["children"]:
+                    sibling["schedulable"] = False
 
-        errors, _ = self._codes(breaker)
+                errors, _ = self._codes(breaker)
 
-        self.assertNotIn(
-            ("devices.consumers[0].children[4].controls", "running_signal_required"), errors
-        )
-        self.assertEqual(running_signal(breaker["children"][4]), ("light.hall", "switch"))
+                self.assertNotIn(
+                    ("devices.consumers[0].children[4].controls", "running_signal_required"),
+                    errors,
+                )
+                self.assertEqual(running_signal(breaker["children"][4]), signal)
 
     def test_an_ev_chargers_charge_switch_is_its_running_signal(self) -> None:
         # The editor offers an EV charger as a meterless child and asks for its
@@ -2024,88 +1810,60 @@ class DeviceTreeValidationTests(unittest.TestCase):
         generic = {"id": "x", "controls": {"charge": {"entity_id": "switch.x"}}}
         self.assertIsNone(running_signal(generic))
 
-    def test_a_fans_switch_control_is_its_running_signal(self) -> None:
-        breaker = _ac_breaker()
-        breaker["children"].append(
-            {"id": "fan", "controls": {"switch": {"entity_id": "fan.ventilation"}}}
-        )
-        for child in breaker["children"]:
-            child["schedulable"] = False
-
-        errors, _ = self._codes(breaker)
-
-        self.assertNotIn(
-            ("devices.consumers[0].children[4].controls", "running_signal_required"), errors
-        )
-        self.assertEqual(running_signal(breaker["children"][4]), ("fan.ventilation", "switch"))
-
-    def test_a_covers_control_is_its_running_signal(self) -> None:
-        breaker = _ac_breaker()
-        breaker["children"].append(
-            {"id": "awning", "controls": {"cover": {"entity_id": "cover.awning"}}}
-        )
-        for child in breaker["children"]:
-            child["schedulable"] = False
-
-        errors, _ = self._codes(breaker)
-
-        self.assertNotIn(
-            ("devices.consumers[0].children[4].controls", "running_signal_required"), errors
-        )
-        self.assertEqual(running_signal(breaker["children"][4]), ("cover.awning", "cover"))
-
-    def test_schedulable_cover_is_rejected(self) -> None:
-        cover_dev = {
-            "id": "gate",
-            "schedulable": True,
-            "controls": {"cover": {"entity_id": "cover.gate"}},
-        }
-        errors, _ = self._codes(cover_dev)
-        self.assertIn(("devices.consumers[0].schedulable", "cover_not_schedulable"), errors)
-
-    def test_conflicting_switch_and_cover_controls_are_rejected(self) -> None:
-        device = {
-            "id": "conflict",
-            "schedulable": False,
-            "controls": {
-                "switch": {"entity_id": "switch.light"},
-                "cover": {"entity_id": "cover.gate"},
-            },
-        }
-        errors, _ = self._codes(device)
-        self.assertIn(("devices.consumers[0].controls", "conflicting_controls"), errors)
-
-    def test_passive_device_with_wrong_switch_domain_is_rejected(self) -> None:
-        device = {
-            "id": "bad_switch",
-            "schedulable": False,
-            "controls": {"switch": {"entity_id": "cover.gate"}},
-        }
-        errors, _ = self._codes(device)
-        self.assertIn(("devices.consumers[0].controls.switch.entity_id", "invalid_domain"), errors)
-
-    def test_passive_device_with_wrong_cover_domain_is_rejected(self) -> None:
-        device = {
-            "id": "bad_cover",
-            "schedulable": False,
-            "controls": {"cover": {"entity_id": "switch.gate"}},
-        }
-        errors, _ = self._codes(device)
-        self.assertIn(("devices.consumers[0].controls.cover.entity_id", "invalid_domain"), errors)
-
-    def test_passive_device_with_malformed_entity_id_is_rejected(self) -> None:
-        for key, entity_id in [("cover", "cover."), ("switch", "switch.")]:
-            with self.subTest(key=key):
-                device = {
-                    "id": f"bad_{key}",
+    def test_a_devices_bad_controls_are_rejected_at_the_field(self) -> None:
+        cases = (
+            (
+                {
+                    "id": "gate",
+                    "schedulable": True,
+                    "controls": {"cover": {"entity_id": "cover.gate"}},
+                },
+                ("devices.consumers[0].schedulable", "cover_not_schedulable"),
+            ),
+            (
+                {
+                    "id": "conflict",
                     "schedulable": False,
-                    "controls": {key: {"entity_id": entity_id}},
-                }
-                errors, _ = self._codes(device)
-                self.assertIn(
+                    "controls": {
+                        "switch": {"entity_id": "switch.light"},
+                        "cover": {"entity_id": "cover.gate"},
+                    },
+                },
+                ("devices.consumers[0].controls", "conflicting_controls"),
+            ),
+            (
+                {
+                    "id": "bad_switch",
+                    "schedulable": False,
+                    "controls": {"switch": {"entity_id": "cover.gate"}},
+                },
+                ("devices.consumers[0].controls.switch.entity_id", "invalid_domain"),
+            ),
+            (
+                {
+                    "id": "bad_cover",
+                    "schedulable": False,
+                    "controls": {"cover": {"entity_id": "switch.gate"}},
+                },
+                ("devices.consumers[0].controls.cover.entity_id", "invalid_domain"),
+            ),
+            *(
+                (
+                    {
+                        "id": f"bad_{key}",
+                        "schedulable": False,
+                        "controls": {key: {"entity_id": f"{key}."}},
+                    },
                     (f"devices.consumers[0].controls.{key}.entity_id", "invalid_entity_id"),
-                    errors,
                 )
+                for key in ("cover", "switch")
+            ),
+        )
+        for device, expected in cases:
+            with self.subTest(device=device["id"], expected=expected):
+                errors, _ = self._codes(device)
+
+                self.assertIn(expected, errors)
 
     def test_passive_generic_cover_device_is_valid(self) -> None:
         device = {

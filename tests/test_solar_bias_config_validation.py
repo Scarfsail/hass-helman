@@ -13,129 +13,137 @@ from custom_components.helman.snow_cover.model import (
 
 
 class SolarBiasConfigValidationTests(unittest.TestCase):
-    def test_valid_full_config_passes(self) -> None:
-        config = _valid_config()
-        config.setdefault("data_and_learning", {})["solar_bias"] = {
-            "min_history_days": 10,
-            "max_training_window_days": 90,
-            "enabled": True,
-            "clamp_min": 0.1,
-            "clamp_max": 5.0,
-        }
+    def test_a_valid_solar_bias_block_passes(self) -> None:
+        for block in (
+            {
+                "min_history_days": 10,
+                "max_training_window_days": 90,
+                "enabled": True,
+                "clamp_min": 0.1,
+                "clamp_max": 5.0,
+            },
+            {"min_valid_slot_days": 5},
+            # Zero is what the reader applies when the key is absent, and the
+            # editor offers it as the field's hint, so a document that states
+            # it has to save.
+            {"clamp_min": 0.0},
+            {"slot_invalidation": {"max_battery_soc_percent": 87}},
+            # Curtailment stopped reading `export_enabled_entity_id` (issue
+            # #71); a stored document that still carries it must load, not error.
+            {
+                "slot_invalidation": {
+                    "max_battery_soc_percent": 87,
+                    "export_enabled_entity_id": "switch.export_enabled",
+                }
+            },
+        ):
+            with self.subTest(block=block):
+                config = _valid_config()
+                config.setdefault("data_and_learning", {})["solar_bias"] = block
 
-        report = validate_config_document(config)
-        self.assertTrue(report.valid)
+                report = validate_config_document(config)
 
-    def test_enabled_must_be_bool(self) -> None:
-        config = _valid_config()
-        config.setdefault("data_and_learning", {})["solar_bias"] = {
-            "enabled": "yes",
-        }
+                self.assertTrue(report.valid, report.errors)
 
-        report = validate_config_document(config)
-        self.assertFalse(report.valid)
-        self.assertTrue(
-            any(
-                issue.path == "data_and_learning.solar_bias.enabled"
-                for issue in report.errors
-            )
+    def test_a_bad_solar_bias_setting_is_rejected_at_its_path(self) -> None:
+        # (solar_bias block, path under data_and_learning.solar_bias, code)
+        cases = (
+            ({"enabled": "yes"}, "enabled", "invalid_type"),
+            # The solar floor is judged against *usable* days, which can only
+            # ever be fewer than the window fetched -- so a minimum above the
+            # window is unreachable and would omit every slot on every run.
+            (
+                {"min_history_days": 120, "max_training_window_days": 90},
+                "min_history_days",
+                "invalid_relation",
+            ),
+            ({"min_history_days": 0}, "min_history_days", "invalid_range"),
+            ({"min_history_days": 366}, "min_history_days", "invalid_range"),
+            ({"max_training_window_days": 0}, "max_training_window_days", "invalid_range"),
+            ({"max_training_window_days": 366}, "max_training_window_days", "invalid_range"),
+            ({"min_valid_slot_days": 0}, "min_valid_slot_days", "invalid_range"),
+            ({"clamp_min": -0.1}, "clamp_min", "invalid_range"),
+            ({"clamp_max": 11.0}, "clamp_max", "invalid_range"),
+            (
+                {
+                    "slot_invalidation": {
+                        "max_battery_soc_percent": 87,
+                        "curtailment_max_actual_forecast_ratio": 1.5,
+                    }
+                },
+                "slot_invalidation.curtailment_max_actual_forecast_ratio",
+                "invalid_range",
+            ),
+            (
+                {
+                    "slot_invalidation": {
+                        "max_battery_soc_percent": 87,
+                        "curtailment_max_export_w": -5,
+                    }
+                },
+                "slot_invalidation.curtailment_max_export_w",
+                "invalid_range",
+            ),
+            (
+                {"slot_invalidation": {"max_battery_soc_percent": True}},
+                "slot_invalidation.max_battery_soc_percent",
+                "invalid_type",
+            ),
+            (
+                {"slot_invalidation": {"max_battery_soc_percent": 0}},
+                "slot_invalidation.max_battery_soc_percent",
+                "invalid_range",
+            ),
+            ({"aggregation_method": 42}, "aggregation_method", "invalid_type"),
+            (
+                {"aggregation_method": "mean_of_ratios"},
+                "aggregation_method",
+                "invalid_choice",
+            ),
         )
+        for block, path, code in cases:
+            with self.subTest(block=block):
+                config = _valid_config()
+                config.setdefault("data_and_learning", {})["solar_bias"] = block
 
-    def test_a_minimum_above_the_max_training_window_is_refused(self) -> None:
-        # The solar floor is judged against *usable* days, which can only ever
-        # be fewer than the window fetched -- so a minimum above the window is
-        # unreachable and would omit every slot on every run.
-        config = _valid_config()
-        config["data_and_learning"] = {
-            "solar_bias": {"min_history_days": 120, "max_training_window_days": 90}
-        }
+                report = validate_config_document(config)
 
-        report = validate_config_document(config)
-        self.assertFalse(report.valid)
-        self.assertTrue(
-            any(
-                issue.path == "data_and_learning.solar_bias.min_history_days"
-                and issue.code == "invalid_relation"
-                for issue in report.errors
-            )
-        )
+                self.assertFalse(report.valid)
+                self.assertTrue(
+                    any(
+                        issue.path == f"data_and_learning.solar_bias.{path}"
+                        and issue.code == code
+                        for issue in report.errors
+                    ),
+                    report.errors,
+                )
 
-    def test_min_history_days_invalid_when_zero(self) -> None:
-        config = _valid_config()
-        config["data_and_learning"] = {"solar_bias": {"min_history_days": 0}}
+    def test_slot_invalidation_requires_its_prerequisite_entities(self) -> None:
+        # (node whose entity is blanked, entity key, path of the error)
+        for node, key, path in (
+            (
+                "grid",
+                "power",
+                "data_and_learning.solar_bias.slot_invalidation.max_battery_soc_percent",
+            ),
+            ("battery", "capacity", "data_and_learning.solar_bias.slot_invalidation"),
+        ):
+            with self.subTest(node=node):
+                config = _valid_config()
+                config["energy_nodes"][node]["entities"][key] = "   "
+                config.setdefault("data_and_learning", {})["solar_bias"] = {
+                    "slot_invalidation": {"max_battery_soc_percent": 87}
+                }
 
-        report = validate_config_document(config)
-        self.assertFalse(report.valid)
-        self.assertTrue(
-            any(
-                issue.path == "data_and_learning.solar_bias.min_history_days"
-                and issue.code == "invalid_range"
-                for issue in report.errors
-            )
-        )
+                report = validate_config_document(config)
 
-    def test_min_history_days_invalid_when_too_large(self) -> None:
-        config = _valid_config()
-        config["data_and_learning"] = {"solar_bias": {"min_history_days": 366}}
-
-        report = validate_config_document(config)
-        self.assertFalse(report.valid)
-        self.assertTrue(
-            any(
-                issue.path == "data_and_learning.solar_bias.min_history_days"
-                and issue.code == "invalid_range"
-                for issue in report.errors
-            )
-        )
-
-    def test_max_training_window_days_invalid_when_zero(self) -> None:
-        config = _valid_config()
-        config["data_and_learning"] = {"solar_bias": {"max_training_window_days": 0}}
-
-        report = validate_config_document(config)
-        self.assertFalse(report.valid)
-        self.assertTrue(
-            any(
-                issue.path == "data_and_learning.solar_bias.max_training_window_days"
-                and issue.code == "invalid_range"
-                for issue in report.errors
-            )
-        )
-
-    def test_max_training_window_days_invalid_when_too_large(self) -> None:
-        config = _valid_config()
-        config["data_and_learning"] = {"solar_bias": {"max_training_window_days": 366}}
-
-        report = validate_config_document(config)
-        self.assertFalse(report.valid)
-        self.assertTrue(
-            any(
-                issue.path == "data_and_learning.solar_bias.max_training_window_days"
-                and issue.code == "invalid_range"
-                for issue in report.errors
-            )
-        )
-
-    def test_min_valid_slot_days_invalid_when_zero(self) -> None:
-        config = _valid_config()
-        config["data_and_learning"] = {"solar_bias": {"min_valid_slot_days": 0}}
-
-        report = validate_config_document(config)
-        self.assertFalse(report.valid)
-        self.assertTrue(
-            any(
-                issue.path == "data_and_learning.solar_bias.min_valid_slot_days"
-                and issue.code == "invalid_range"
-                for issue in report.errors
-            )
-        )
-
-    def test_min_valid_slot_days_valid_when_positive(self) -> None:
-        config = _valid_config()
-        config["data_and_learning"] = {"solar_bias": {"min_valid_slot_days": 5}}
-
-        report = validate_config_document(config)
-        self.assertTrue(report.valid)
+                self.assertFalse(report.valid)
+                self.assertTrue(
+                    any(
+                        issue.path == path and issue.code == "missing_prerequisite"
+                        for issue in report.errors
+                    )
+                )
 
     def test_the_relocated_bias_correction_block_is_refused(self) -> None:
         """The block moved in v19; save refuses it at its old home.
@@ -170,48 +178,6 @@ class SolarBiasConfigValidationTests(unittest.TestCase):
                         for issue in report.errors
                     )
                 )
-
-    def test_clamp_min_valid_when_zero(self) -> None:
-        # Zero is what the reader applies when the key is absent, and the
-        # editor now offers it as the field's hint, so a document that states
-        # it has to save.
-        config = _valid_config()
-        config.setdefault("data_and_learning", {})["solar_bias"] = {
-            "clamp_min": 0.0,
-        }
-
-        report = validate_config_document(config)
-        self.assertTrue(report.valid)
-
-    def test_clamp_min_invalid_when_negative(self) -> None:
-        config = _valid_config()
-        config.setdefault("data_and_learning", {})["solar_bias"] = {
-            "clamp_min": -0.1,
-        }
-
-        report = validate_config_document(config)
-        self.assertFalse(report.valid)
-        self.assertTrue(
-            any(
-                issue.path == "data_and_learning.solar_bias.clamp_min"
-                for issue in report.errors
-            )
-        )
-
-    def test_clamp_max_invalid_when_too_large(self) -> None:
-        config = _valid_config()
-        config.setdefault("data_and_learning", {})["solar_bias"] = {
-            "clamp_max": 11.0,
-        }
-
-        report = validate_config_document(config)
-        self.assertFalse(report.valid)
-        self.assertTrue(
-            any(
-                issue.path == "data_and_learning.solar_bias.clamp_max"
-                for issue in report.errors
-            )
-        )
 
     def test_clamp_min_must_be_less_than_clamp_max(self) -> None:
         config = _valid_config()
@@ -393,193 +359,6 @@ class SolarBiasConfigValidationTests(unittest.TestCase):
 
         report = validate_config_document(config)
         self.assertTrue(report.valid)
-
-    def test_valid_slot_invalidation_config_passes(self) -> None:
-        config = _valid_config()
-        config.setdefault("data_and_learning", {})["solar_bias"] = {
-            "slot_invalidation": {
-                "max_battery_soc_percent": 87,
-            }
-        }
-
-        report = validate_config_document(config)
-
-        self.assertTrue(report.valid)
-
-    def test_slot_invalidation_accepts_a_document_still_carrying_the_retired_key(
-        self,
-    ) -> None:
-        """Curtailment stopped reading `export_enabled_entity_id` (issue #71).
-        A stored document that still carries it must load, not error — the load
-        migration is what removes it."""
-        config = _valid_config()
-        config.setdefault("data_and_learning", {})["solar_bias"] = {
-            "slot_invalidation": {
-                "max_battery_soc_percent": 87,
-                "export_enabled_entity_id": "switch.export_enabled",
-            }
-        }
-
-        report = validate_config_document(config)
-
-        self.assertTrue(report.valid)
-
-    def test_slot_invalidation_requires_grid_power_entity(self) -> None:
-        config = _valid_config()
-        config["energy_nodes"]["grid"]["entities"]["power"] = "   "
-        config.setdefault("data_and_learning", {})["solar_bias"] = {
-            "slot_invalidation": {
-                "max_battery_soc_percent": 87,
-            }
-        }
-
-        report = validate_config_document(config)
-
-        self.assertFalse(report.valid)
-        self.assertTrue(
-            any(
-                issue.path
-                == "data_and_learning.solar_bias.slot_invalidation.max_battery_soc_percent"
-                and issue.code == "missing_prerequisite"
-                for issue in report.errors
-            )
-        )
-
-    def test_slot_invalidation_rejects_ratio_above_one(self) -> None:
-        config = _valid_config()
-        config.setdefault("data_and_learning", {})["solar_bias"] = {
-            "slot_invalidation": {
-                "max_battery_soc_percent": 87,
-                "curtailment_max_actual_forecast_ratio": 1.5,
-            }
-        }
-
-        report = validate_config_document(config)
-
-        self.assertFalse(report.valid)
-        self.assertTrue(
-            any(
-                issue.path
-                == "data_and_learning.solar_bias.slot_invalidation.curtailment_max_actual_forecast_ratio"
-                and issue.code == "invalid_range"
-                for issue in report.errors
-            )
-        )
-
-    def test_slot_invalidation_rejects_negative_export_deadband(self) -> None:
-        config = _valid_config()
-        config.setdefault("data_and_learning", {})["solar_bias"] = {
-            "slot_invalidation": {
-                "max_battery_soc_percent": 87,
-                "curtailment_max_export_w": -5,
-            }
-        }
-
-        report = validate_config_document(config)
-
-        self.assertFalse(report.valid)
-        self.assertTrue(
-            any(
-                issue.path
-                == "data_and_learning.solar_bias.slot_invalidation.curtailment_max_export_w"
-                and issue.code == "invalid_range"
-                for issue in report.errors
-            )
-        )
-
-    def test_slot_invalidation_rejects_bool_soc_type(self) -> None:
-        config = _valid_config()
-        config.setdefault("data_and_learning", {})["solar_bias"] = {
-            "slot_invalidation": {
-                "max_battery_soc_percent": True,
-            }
-        }
-
-        report = validate_config_document(config)
-
-        self.assertFalse(report.valid)
-        self.assertTrue(
-            any(
-                issue.path
-                == "data_and_learning.solar_bias.slot_invalidation.max_battery_soc_percent"
-                and issue.code == "invalid_type"
-                for issue in report.errors
-            )
-        )
-
-    def test_slot_invalidation_rejects_soc_out_of_range(self) -> None:
-        config = _valid_config()
-        config.setdefault("data_and_learning", {})["solar_bias"] = {
-            "slot_invalidation": {
-                "max_battery_soc_percent": 0,
-            }
-        }
-
-        report = validate_config_document(config)
-
-        self.assertFalse(report.valid)
-        self.assertTrue(
-            any(
-                issue.path
-                == "data_and_learning.solar_bias.slot_invalidation.max_battery_soc_percent"
-                and issue.code == "invalid_range"
-                for issue in report.errors
-            )
-        )
-
-    def test_slot_invalidation_requires_battery_capacity_entity(self) -> None:
-        config = _valid_config()
-        config["energy_nodes"]["battery"]["entities"]["capacity"] = "   "
-        config.setdefault("data_and_learning", {})["solar_bias"] = {
-            "slot_invalidation": {
-                "max_battery_soc_percent": 87,
-            }
-        }
-
-        report = validate_config_document(config)
-
-        self.assertFalse(report.valid)
-        self.assertTrue(
-            any(
-                issue.path
-                == "data_and_learning.solar_bias.slot_invalidation"
-                and issue.code == "missing_prerequisite"
-                for issue in report.errors
-            )
-        )
-
-
-    def test_aggregation_method_invalid_type_rejected(self) -> None:
-        config = _valid_config()
-        config.setdefault("data_and_learning", {})["solar_bias"] = {
-            "aggregation_method": 42,
-        }
-
-        report = validate_config_document(config)
-        self.assertFalse(report.valid)
-        self.assertTrue(
-            any(
-                issue.path == "data_and_learning.solar_bias.aggregation_method"
-                and issue.code == "invalid_type"
-                for issue in report.errors
-            )
-        )
-
-    def test_aggregation_method_unknown_value_rejected(self) -> None:
-        config = _valid_config()
-        config.setdefault("data_and_learning", {})["solar_bias"] = {
-            "aggregation_method": "mean_of_ratios",
-        }
-
-        report = validate_config_document(config)
-        self.assertFalse(report.valid)
-        self.assertTrue(
-            any(
-                issue.path == "data_and_learning.solar_bias.aggregation_method"
-                and issue.code == "invalid_choice"
-                for issue in report.errors
-            )
-        )
 
     def test_aggregation_method_valid_values_accepted(self) -> None:
         for method in ("ratio_of_sums", "trimmed_mean"):

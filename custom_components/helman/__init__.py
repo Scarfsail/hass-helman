@@ -3,12 +3,12 @@ import logging
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 
-from .config_flow import HelmanConfigFlow
 from .const import (
     CONFIG_BRIDGE_RELEASE,
     DATA_CHANGED_KIND_CONFIG,
     DOMAIN,
     EVENT_DATA_CHANGED,
+    MINIMUM_CONFIG_ENTRY_VERSION,
 )
 from .entity import remove_stale_devices
 from .frontend import async_register_frontend, async_unregister_frontend
@@ -26,20 +26,20 @@ _LOGGER = logging.getLogger(__name__)
 
 
 async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Refuse a config entry older than the current version.
+    """Refuse a config entry older than ``MINIMUM_CONFIG_ENTRY_VERSION``.
 
     The registry renames that took a version 1 or 2 entry to version 3 are
     gone; the last release that runs them is ``CONFIG_BRIDGE_RELEASE``.
     Returning ``False`` makes Home Assistant mark the entry as a migration
     error.
     """
-    if entry.version < HelmanConfigFlow.VERSION:
+    if entry.version < MINIMUM_CONFIG_ENTRY_VERSION:
         _LOGGER.error(
             "Helman config entry version %s is older than %s, the oldest this "
             "release loads. Install Helman %s, start Home Assistant once so it "
             "upgrades the entry, then upgrade Helman again.",
             entry.version,
-            HelmanConfigFlow.VERSION,
+            MINIMUM_CONFIG_ENTRY_VERSION,
             CONFIG_BRIDGE_RELEASE,
         )
         return False

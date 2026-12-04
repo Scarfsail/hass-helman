@@ -8,6 +8,7 @@ import sys
 import types
 import pathlib
 
+import pytest
 
 from custom_components.helman.solar_bias_correction import models
 
@@ -278,38 +279,32 @@ def test_day_ratio_out_of_band_is_dropped():
     )
 
 
-def test_factor_clamps_to_clamp_max():
-    cfg = make_cfg(min_history_days=1, clamp_min=0.1, clamp_max=1.5)
+@pytest.mark.parametrize(
+    ("clamp_min", "clamp_max", "actual_over_forecast", "factor"),
+    [
+        # Actuals double the forecast: raw factor 2.0 clamps to 1.5.
+        (0.1, 1.5, 2.0, 1.5),
+        # Actuals half the forecast: raw factor 0.5 clamps to 0.8.
+        (0.8, 10.0, 0.5, 0.8),
+    ],
+    ids=["clamp_max", "clamp_min"],
+)
+def test_factor_clamps_to_the_bounds(clamp_min, clamp_max, actual_over_forecast, factor):
+    cfg = make_cfg(min_history_days=1, clamp_min=clamp_min, clamp_max=clamp_max)
 
     samples = [models.TrainerSample(date="2023-01-01", forecast_wh=5000.0, slot_forecast_wh=make_uniform_slot_forecast(5000.0))]
-
-    # Set actuals double the forecast to produce raw factor 2.0 -> clamp to 1.5
     actuals = models.SolarActualsWindow(
         slot_actuals_by_date={
-            "2023-01-01": {s: (5000.0 / len(_ALL_SLOTS)) * 2.0 for s in _ALL_SLOTS}
+            "2023-01-01": {
+                s: (5000.0 / len(_ALL_SLOTS)) * actual_over_forecast for s in _ALL_SLOTS
+            }
         }
     )
 
     outcome = trainer.train(samples, actuals, cfg, now=datetime.utcnow())
     vals = list(outcome.profile.factors.values())
-    assert all(abs(v - 1.5) < 1e-6 for v in vals)
+    assert all(abs(v - factor) < 1e-6 for v in vals)
 
-
-def test_factor_clamps_to_clamp_min():
-    cfg = make_cfg(min_history_days=1, clamp_min=0.8, clamp_max=10.0)
-
-    samples = [models.TrainerSample(date="2023-01-01", forecast_wh=5000.0, slot_forecast_wh=make_uniform_slot_forecast(5000.0))]
-
-    # Set actuals half the forecast to produce raw factor 0.5 -> clamp to 0.8
-    actuals = models.SolarActualsWindow(
-        slot_actuals_by_date={
-            "2023-01-01": {s: (5000.0 / len(_ALL_SLOTS)) * 0.5 for s in _ALL_SLOTS}
-        }
-    )
-
-    outcome = trainer.train(samples, actuals, cfg, now=datetime.utcnow())
-    vals = list(outcome.profile.factors.values())
-    assert all(abs(v - 0.8) < 1e-6 for v in vals)
 
 
 def test_fingerprint_depends_on_training_config_but_excludes_training_time():
@@ -972,40 +967,34 @@ def test_interpolation_skipped_when_run_exceeds_max():
     assert outcome.metadata.interpolated_slot_count == 0
 
 
-def test_interpolation_morning_edge_uses_zero_left_anchor():
+@pytest.mark.parametrize(
+    ("slots", "invalid_slot", "slot_actual_factor", "factor", "anchors"),
+    [
+        # left=0.0, right=1.5, L=1 -> midpoint = 0.75
+        (["06:00", "07:00"], "06:00", {"06:00": 1.0, "07:00": 1.5}, 0.75, (None, "07:00")),
+        # left=1.4, right=0.0, L=1 -> midpoint = 0.7
+        (["18:00", "19:00"], "19:00", {"18:00": 1.4, "19:00": 1.0}, 0.7, ("18:00", None)),
+    ],
+    ids=["morning edge, zero left anchor", "evening edge, zero right anchor"],
+)
+def test_interpolation_at_the_day_edge_uses_a_zero_anchor(
+    slots, invalid_slot, slot_actual_factor, factor, anchors
+):
     cfg = make_cfg(min_history_days=2)
     cfg.min_valid_slot_days = 5
     cfg.max_interpolated_consecutive_slots = 2
-    samples = _interp_samples(days=6, slots=["06:00", "07:00"], forecast_per_slot=200.0)
-    invalidated = {s.date: {"06:00"} for s in samples[:5]}
+    samples = _interp_samples(days=6, slots=slots, forecast_per_slot=200.0)
+    invalidated = {s.date: {invalid_slot} for s in samples[:5]}
     actuals = _interp_actuals(
         samples,
-        slot_actual_factor={"06:00": 1.0, "07:00": 1.5},
+        slot_actual_factor=slot_actual_factor,
         invalidated_slots_per_day=invalidated,
     )
     outcome = trainer.train(samples, actuals, cfg, now=datetime.utcnow())
 
-    # left=0.0, right=1.5, L=1 -> midpoint = 0.75
-    assert abs(outcome.profile.factors["06:00"] - 0.75) < 1e-9
-    assert outcome.explainability.slots["06:00"].interpolation_anchors == (None, "07:00")
+    assert abs(outcome.profile.factors[invalid_slot] - factor) < 1e-9
+    assert outcome.explainability.slots[invalid_slot].interpolation_anchors == anchors
 
-
-def test_interpolation_evening_edge_uses_zero_right_anchor():
-    cfg = make_cfg(min_history_days=2)
-    cfg.min_valid_slot_days = 5
-    cfg.max_interpolated_consecutive_slots = 2
-    samples = _interp_samples(days=6, slots=["18:00", "19:00"], forecast_per_slot=200.0)
-    invalidated = {s.date: {"19:00"} for s in samples[:5]}
-    actuals = _interp_actuals(
-        samples,
-        slot_actual_factor={"18:00": 1.4, "19:00": 1.0},
-        invalidated_slots_per_day=invalidated,
-    )
-    outcome = trainer.train(samples, actuals, cfg, now=datetime.utcnow())
-
-    # left=1.4, right=0.0, L=1 -> midpoint = 0.7
-    assert abs(outcome.profile.factors["19:00"] - 0.7) < 1e-9
-    assert outcome.explainability.slots["19:00"].interpolation_anchors == ("18:00", None)
 
 
 def test_interpolation_disabled_when_max_is_zero_matches_legacy_behavior():

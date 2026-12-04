@@ -45,13 +45,12 @@ class TraceWrite:
 
 @dataclass(frozen=True)
 class ReserveFloorObservation:
-    """One evaluated expensive window from a ``battery_reserve`` step (#274).
+    """One evaluated expensive window from a ``battery_reserve`` step.
 
     Raw and unreduced — one entry per evaluated window, including overlapping
     windows — unlike ``_BatteryReserveEmission`` (battery_reserve.py), which
-    is lossy per slot by design. This is the transport for the P0 reserve-floor
-    breach classifier (#270/#274): a diagnostic-only collector on
-    :class:`OptimizerTrace`, deliberately excluded from
+    is lossy per slot by design. A raw diagnostic on :class:`OptimizerTrace`
+    that tests read, deliberately excluded from
     ``optimizer_explanations()`` so it never reaches the wire format or the
     inspector.
 
@@ -198,8 +197,9 @@ class OptimizerTrace:
         self._slot_id_set: frozenset[str] = frozenset(slot_ids)
         self._steps: list[_MutableStep] = []
         self._current: _MutableStep | None = None
-        # Raw #274 collector, kept strictly separate from the explanation gates
-        # above: see `ReserveFloorObservation`. Never serialized.
+        # Raw diagnostic collector, kept strictly separate from the
+        # explanation gates above: see `ReserveFloorObservation`. Never
+        # serialized.
         self._reserve_floor_observations: list[ReserveFloorObservation] = []
 
     @property
@@ -450,12 +450,12 @@ class OptimizerTrace:
         step.explain_status = status
         step.explain_status_reason = reason
 
-    # --- #274 reserve-floor observations --------------------------------
+    # --- reserve-floor observations --------------------------------
 
     def record_reserve_floor_observation(
         self, observation: ReserveFloorObservation
     ) -> None:
-        """Append one raw observation for the current step (#274).
+        """Append one raw observation for the current step.
 
         No-ops with no open step, mirroring every other mutator — so calling
         an optimizer against ``NULL_TRACE`` (no ``begin_step``) never leaks

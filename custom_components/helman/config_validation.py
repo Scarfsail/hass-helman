@@ -5,7 +5,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from .automation.config import AutomationConfigError, read_automation_config
+from .automation.config import (
+    AutomationConfigError,
+    read_automation_config,
+    reject_unknown_automation_keys,
+)
 from .automation.ev_hold_watcher import solar_power_entity_id
 from .automation.optimizer import build_optimizer
 from .automation.spec import OPTIMIZER_SPECS
@@ -1823,6 +1827,7 @@ def _validate_automation_config(
         return
 
     try:
+        reject_unknown_automation_keys(config)
         automation_config = read_automation_config(config)
     except AutomationConfigError as err:
         report.add_error(

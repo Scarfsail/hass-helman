@@ -38,6 +38,7 @@ class ForecastResponseGoldenTests(unittest.TestCase):
                     "hitMaxSoc": False,
                     "limitedByChargePower": False,
                     "limitedByDischargePower": False,
+                    "availableSurplusKwh": 0.2,
                     "internalExtra": "dropped",
                 }
             ],
@@ -55,6 +56,7 @@ class ForecastResponseGoldenTests(unittest.TestCase):
         self.assertNotIn("baselineSeries", res)
         self.assertEqual(len(res["series"]), 1)
         self.assertNotIn("internalExtra", res["series"][0])
+        self.assertNotIn("availableSurplusKwh", res["series"][0])
         self.assertEqual(res["series"][0]["remainingEnergyKwh"], 5.0)
         self.assertEqual(len(res["actualHistory"]), 1)
         self.assertEqual(res["actualHistory"][0]["socPct"], 49.0)

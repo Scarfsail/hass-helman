@@ -262,7 +262,7 @@ Overcast day, an expensive import window at 17:00–20:00, `reserve_floor_soc` a
 
 Phase 1 places the boiler at 13:00. Phase 2 (`battery_reserve`) projects the battery's minimum SoC across the window at 24% including that placement, so the projected dip is non-negative and it buys nothing. Phase 3, now able to see `charge_hold`'s holds, moves the boiler to 18:00 — inside the expensive window, because from the appliance optimizer's own perspective that is a better price-for-runtime trade. The projected minimum for the window is now 16%: the plan ships breaching the reserve floor by 4 points.
 
-This is not a regression introduced by phasing. It is the **same hazard** the single-pass pipeline already had — there, the equivalent trigger was the boiler having sat at 13:00 in the *previous* run's plan and moving in *this* run, for the same underlying reason: the optimizer sizing the hold cannot see a placement decided after it. Phasing does not close this; #274 classifies it (a `downstream_introduced` reserve-floor breach, in the vocabulary of that classifier) and #272 re-runs that classifier's scenario suite to confirm phasing does not make it more frequent or more severe. The repair — giving phase 2 visibility into what phase 3 might still move, or re-checking the floor after phase 3 — is deliberately a separate, later piece of work.
+This is not a regression introduced by phasing. It is the **same hazard** the single-pass pipeline already had — there, the equivalent trigger was the boiler having sat at 13:00 in the *previous* run's plan and moving in *this* run, for the same underlying reason: the optimizer sizing the hold cannot see a placement decided after it. Phasing does not close this. The repair — giving phase 2 visibility into what phase 3 might still move, or re-checking the floor after phase 3 — is deliberately a separate, later piece of work.
 
 ## Part 3 — Quick reference
 
@@ -278,7 +278,6 @@ This is not a regression introduced by phasing. It is the **same hazard** the si
 | Reading surplus | `automation/rails.py` |
 | Run triggers | `automation/triggers.py`, `coordinator.py` |
 | Horizon and slot size | `const.py` — `SCHEDULE_HORIZON_HOURS`, `SCHEDULE_SLOT_MINUTES` |
-| Reserve-floor breach classification | `tests/reserve_floor_classifier.py`, called by `tests/reserve_floor_harness.py` |
 
 ### Things that surprise people
 
@@ -288,4 +287,4 @@ This is not a regression introduced by phasing. It is the **same hazard** the si
 - **Appliance optimizers run twice.** Once in phase 1 to estimate demand for the system bucket, once in phase 3 to place for real against the system bucket's decisions. Only phase 3's placement is what ships; phase 1 is invisible in the run's explanation.
 - **The result no longer depends on what was on disk before the run.** Same forecasts, prices, live state and history in, same document out — whatever the previous plan contained.
 - **A run cannot react to mid-run changes.** All inputs are frozen at run start.
-- **The reserve-floor hazard is not fixed by this.** Phase 3 can still move an appliance into a window `charge_hold` sized before seeing that move. The test harness classifies it (`tests/reserve_floor_classifier.py`); production does not classify it — see Example 6.
+- **The reserve-floor hazard is not fixed by this.** Phase 3 can still move an appliance into a window `charge_hold` sized before seeing that move. Nothing classifies it — see Example 6.

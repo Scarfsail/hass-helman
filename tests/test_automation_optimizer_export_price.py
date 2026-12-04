@@ -28,7 +28,7 @@ from custom_components.helman.scheduling.schedule import (
 )
 from custom_components.helman.appliances.state import AppliancesRuntimeRegistry
 from automation_config_builders import make_optimizer_config
-from automation_pipeline_support import _gate, _node
+from automation_pipeline_support import _gate, _node, _slots_by_id
 from automation_trace_contract import (
     assert_trace_contract,
     explanation_rows,
@@ -45,10 +45,6 @@ def _slot_ids(start: str, end: str) -> list[str]:
         ids.append(cursor.isoformat(timespec="seconds"))
         cursor += timedelta(minutes=SCHEDULE_SLOT_MINUTES)
     return ids
-
-
-def _slots_by_id(explanation: dict) -> dict:
-    return {slot["slotId"]: slot for slot in explanation["slots"]}
 
 
 def _make_optimizer_config(
@@ -440,7 +436,7 @@ class ExportPriceTraceContractTests(unittest.TestCase):
         assert_trace_contract(self, trace)
         step = trace_rows_payload(trace)["steps"][0]
 
-        slots = _slots_by_id(explanation_rows(trace))
+        slots = _slots_by_id(trace)
         written = slots[CURRENT_SLOT_ID]
         self.assertEqual(written["verdict"], "execute")
         self.assertEqual(_node(written, "when_price_below")["state"], "true")
@@ -470,7 +466,7 @@ class ExportPriceTraceContractTests(unittest.TestCase):
         )
 
         assert_trace_contract(self, trace)
-        slots = _slots_by_id(explanation_rows(trace))
+        slots = _slots_by_id(trace)
         rejected = slots[NEXT_SLOT_ID]
         self.assertEqual(rejected["verdict"], "skip")
         node = _node(rejected, "when_price_below")
@@ -520,7 +516,7 @@ class ExportPriceTraceContractTests(unittest.TestCase):
 
         # Every condition passed and nothing was placed: the verdict must not
         # claim otherwise.
-        slots = _slots_by_id(explanation_rows(trace))
+        slots = _slots_by_id(trace)
         self.assertEqual(_node(slots[CURRENT_SLOT_ID], "when_price_below")["state"], "true")
         self.assertEqual(slots[CURRENT_SLOT_ID]["verdict"], "skip")
 
@@ -560,7 +556,7 @@ class ExportPriceTraceContractTests(unittest.TestCase):
         )
 
         assert_trace_contract(self, trace)
-        slots = _slots_by_id(explanation_rows(trace))
+        slots = _slots_by_id(trace)
 
         blocked = slots[CURRENT_SLOT_ID]
         veto = _gate(blocked, "blocked_user_owned")
@@ -606,7 +602,7 @@ class ExportPriceTraceContractTests(unittest.TestCase):
         explanation = explanation_rows(trace)
         self.assertEqual(explanation["status"], "skipped")
         self.assertEqual(explanation.get("statusReason"), "stop_export_unsupported")
-        slots = _slots_by_id(explanation)
+        slots = _slots_by_id(trace)
         gate = _gate(slots[CURRENT_SLOT_ID], "stop_export_supported")
         self.assertEqual(gate["state"], "false")
         self.assertEqual(

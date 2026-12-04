@@ -136,48 +136,46 @@ class SlotSamplingTests(unittest.TestCase):
             self.assertNotIn(missing, slots)
         self.assertEqual(slots["14:00"], 500.0)
 
-    def test_a_restart_blip_inside_a_slot_still_resolves_it(self):
-        """An unavailable followed a second later by the value is not a gap.
+    def test_a_slot_takes_its_boundary_write(self):
+        # (rows, slot, value it resolves to)
+        cases = {
+            # An unavailable followed a second later by the value is not a gap:
+            # the slot takes its first *numeric* row, so only a slot whose
+            # every row is non-numeric goes missing.
+            "a restart blip inside the slot": (
+                [
+                    _state("2026-04-24T09:15:00+02:00", "unavailable"),
+                    _state("2026-04-24T09:15:01+02:00", "500"),
+                ],
+                "09:15",
+                500.0,
+            ),
+            # The publish happens at the end of a long rebuild, not at the
+            # tick. A fixed sampling offset would hand this slot the previous
+            # slot's value and lag the whole training series by one slot.
+            "a slow boundary write": (
+                [
+                    _state("2026-04-24T09:00:00.412+02:00", "250"),
+                    _state("2026-04-24T09:17:40+02:00", "500"),
+                ],
+                "09:15",
+                500.0,
+            ),
+            "a mid-slot republication does not win over the boundary write": (
+                [
+                    _state("2026-04-24T09:00:00.412+02:00", "250"),
+                    _state("2026-04-24T09:02:53+02:00", "9999"),
+                ],
+                "09:00",
+                250.0,
+            ),
+        }
+        for name, (rows, slot, value) in cases.items():
+            with self.subTest(name):
+                days = _read(rows, date(2026, 4, 24))
 
-        The slot takes its first *numeric* row, so only a slot whose every row
-        is non-numeric goes missing.
-        """
-        days = _read(
-            [
-                _state("2026-04-24T09:15:00+02:00", "unavailable"),
-                _state("2026-04-24T09:15:01+02:00", "500"),
-            ],
-            date(2026, 4, 24),
-        )
+                self.assertEqual(days["2026-04-24"][slot], value)
 
-        self.assertEqual(days["2026-04-24"]["09:15"], 500.0)
-
-    def test_a_slow_boundary_write_still_belongs_to_its_slot(self):
-        """The publish happens at the end of a long rebuild, not at the tick.
-
-        A fixed sampling offset would hand this slot the previous slot's value
-        and lag the whole training series by one slot, silently.
-        """
-        days = _read(
-            [
-                _state("2026-04-24T09:00:00.412+02:00", "250"),
-                _state("2026-04-24T09:17:40+02:00", "500"),
-            ],
-            date(2026, 4, 24),
-        )
-
-        self.assertEqual(days["2026-04-24"]["09:15"], 500.0)
-
-    def test_a_mid_slot_republication_does_not_win_over_the_boundary_write(self):
-        days = _read(
-            [
-                _state("2026-04-24T09:00:00.412+02:00", "250"),
-                _state("2026-04-24T09:02:53+02:00", "9999"),
-            ],
-            date(2026, 4, 24),
-        )
-
-        self.assertEqual(days["2026-04-24"]["09:00"], 250.0)
 
 
 class WindowTests(unittest.TestCase):

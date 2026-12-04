@@ -275,33 +275,46 @@ class GridPriceForecastBuilderTests(unittest.TestCase):
         self.assertIs(snapshot["export"], owned_channel)
         self.assertEqual(snapshot["import"]["currentPrice"], 7.0)
 
-    def test_build_rejects_gap_in_import_windows(self) -> None:
-        module, builder = self._make_builder(
-            config={
-                "energy_nodes": {
-                    "grid": {
-                        "forecast": {
-                            "import_price_unit": "CZK/kWh",
-                            "import_price_windows": [
-                                {"start": "22:00", "end": "06:00", "price": 5},
-                                {"start": "07:00", "end": "22:00", "price": 7},
-                            ],
+    def test_build_rejects_import_windows_that_do_not_tile_the_day(self) -> None:
+        cases = {
+            "a gap": [
+                {"start": "22:00", "end": "06:00", "price": 5},
+                {"start": "07:00", "end": "22:00", "price": 7},
+            ],
+            "an overlap": [
+                {"start": "22:00", "end": "06:00", "price": 5},
+                {"start": "05:00", "end": "22:00", "price": 7},
+            ],
+            "a timezone-aware time": [
+                {"start": "22:00+01:00", "end": "06:00", "price": 5},
+                {"start": "06:00", "end": "22:00", "price": 7},
+            ],
+        }
+        for name, windows in cases.items():
+            with self.subTest(name):
+                module, builder = self._make_builder(
+                    config={
+                        "energy_nodes": {
+                            "grid": {
+                                "forecast": {
+                                    "import_price_unit": "CZK/kWh",
+                                    "import_price_windows": windows,
+                                }
+                            }
                         }
                     }
-                }
-            }
-        )
+                )
 
-        snapshot = builder.build(
-            reference_time=REFERENCE_TIME,
-            export_snapshot=builder.build_export_price_snapshot(),
-        )
+                snapshot = builder.build(
+                    reference_time=REFERENCE_TIME,
+                    export_snapshot=builder.build_export_price_snapshot(),
+                )
 
-        self.assertEqual(snapshot["import"]["status"], "invalid_config")
-        self.assertEqual(snapshot["import"]["unit"], None)
-        self.assertEqual(snapshot["import"]["currentPrice"], None)
-        self.assertEqual(snapshot["import"]["points"], [])
-        self.assertNotIn("dailyMinPrice", snapshot["import"])
+                self.assertEqual(snapshot["import"]["status"], "invalid_config")
+                self.assertEqual(snapshot["import"]["unit"], None)
+                self.assertEqual(snapshot["import"]["currentPrice"], None)
+                self.assertEqual(snapshot["import"]["points"], [])
+                self.assertNotIn("dailyMinPrice", snapshot["import"])
 
     def test_build_rejects_non_finite_import_window_price(self) -> None:
         for price in ("nan", "inf", float("nan"), float("-inf")):
@@ -330,60 +343,6 @@ class GridPriceForecastBuilderTests(unittest.TestCase):
                 self.assertEqual(snapshot["import"]["status"], "invalid_config")
                 self.assertEqual(snapshot["import"]["points"], [])
                 self.assertNotIn("dailyMinPrice", snapshot["import"])
-
-    def test_build_rejects_overlap_in_import_windows(self) -> None:
-        module, builder = self._make_builder(
-            config={
-                "energy_nodes": {
-                    "grid": {
-                        "forecast": {
-                            "import_price_unit": "CZK/kWh",
-                            "import_price_windows": [
-                                {"start": "22:00", "end": "06:00", "price": 5},
-                                {"start": "05:00", "end": "22:00", "price": 7},
-                            ],
-                        }
-                    }
-                }
-            }
-        )
-
-        snapshot = builder.build(
-            reference_time=REFERENCE_TIME,
-            export_snapshot=builder.build_export_price_snapshot(),
-        )
-
-        self.assertEqual(snapshot["import"]["status"], "invalid_config")
-        self.assertEqual(snapshot["import"]["unit"], None)
-        self.assertEqual(snapshot["import"]["currentPrice"], None)
-        self.assertEqual(snapshot["import"]["points"], [])
-
-    def test_build_rejects_timezone_aware_import_window_time(self) -> None:
-        module, builder = self._make_builder(
-            config={
-                "energy_nodes": {
-                    "grid": {
-                        "forecast": {
-                            "import_price_unit": "CZK/kWh",
-                            "import_price_windows": [
-                                {"start": "22:00+01:00", "end": "06:00", "price": 5},
-                                {"start": "06:00", "end": "22:00", "price": 7},
-                            ],
-                        }
-                    }
-                }
-            }
-        )
-
-        snapshot = builder.build(
-            reference_time=REFERENCE_TIME,
-            export_snapshot=builder.build_export_price_snapshot(),
-        )
-
-        self.assertEqual(snapshot["import"]["status"], "invalid_config")
-        self.assertEqual(snapshot["import"]["unit"], None)
-        self.assertEqual(snapshot["import"]["currentPrice"], None)
-        self.assertEqual(snapshot["import"]["points"], [])
 
     def test_build_import_points_skip_spring_forward_gap(self) -> None:
         module, builder = self._make_builder(

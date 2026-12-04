@@ -6,7 +6,7 @@ import unittest
 import pytest
 from datetime import datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from _fakes import DummyStore, FakeState, FakeHass as BaseFakeHass, make_coordinator
 from automation_pipeline_support import clock_at_reference_time  # noqa: F401  (autouse)
@@ -310,68 +310,42 @@ class CoordinatorAutomationTriggerTests(unittest.IsolatedAsyncioTestCase):
 
         coordinator._automation_triggers.request_debounced.assert_not_awaited()
 
-    async def test_startup_refresh_still_runs_automation_when_execution_disabled(
+    async def test_startup_refresh_runs_automation_whether_execution_is_on_or_off(
         self,
     ) -> None:
-        coordinator, _storage, _executor = self._build_coordinator(
-            schedule_document={
-                "executionEnabled": False,
-                "slots": {
-                    CURRENT_SLOT_ID: _domains_payload(
-                        SCHEDULE_ACTION_STOP_CHARGING,
-                        set_by="automation",
-                    )
-                },
-            }
-        )
-        coordinator.forecast._async_build_forecast_snapshots = AsyncMock(
-            return_value=forecast_module._ForecastRefreshResult(
-                forecast_refreshed=True,
-                bundle_ready=False,
-            )
-        )
-
-        await coordinator.forecast._async_run_forecast_refresh(
-            reason="startup",
-            reference_time=REFERENCE_TIME,
-        )
-
         # Execution being off no longer suppresses the automation run.
-        coordinator._automation_triggers.request_debounced.assert_awaited_once_with(
-            reason="startup",
-            reference_time=REFERENCE_TIME,
-        )
-
-    async def test_startup_refresh_schedules_cleanup_when_automation_disabled(
-        self,
-    ) -> None:
-        coordinator, _storage, _executor = self._build_coordinator(
-            schedule_document={
-                "executionEnabled": True,
-                "slots": {
-                    CURRENT_SLOT_ID: _domains_payload(
-                        SCHEDULE_ACTION_STOP_CHARGING,
-                        set_by="automation",
+        for execution_enabled in (False, True):
+            with self.subTest(execution_enabled=execution_enabled):
+                coordinator, _storage, _executor = self._build_coordinator(
+                    schedule_document={
+                        "executionEnabled": execution_enabled,
+                        "slots": {
+                            CURRENT_SLOT_ID: _domains_payload(
+                                SCHEDULE_ACTION_STOP_CHARGING,
+                                set_by="automation",
+                            )
+                        },
+                    }
+                )
+                with patch.object(
+                    coordinator.forecast,
+                    "_async_build_forecast_snapshots",
+                    AsyncMock(
+                        return_value=forecast_module._ForecastRefreshResult(
+                            forecast_refreshed=True,
+                            bundle_ready=False,
+                        )
+                    ),
+                ):
+                    await coordinator.forecast._async_run_forecast_refresh(
+                        reason="startup",
+                        reference_time=REFERENCE_TIME,
                     )
-                },
-            },
-        )
-        coordinator.forecast._async_build_forecast_snapshots = AsyncMock(
-            return_value=forecast_module._ForecastRefreshResult(
-                forecast_refreshed=True,
-                bundle_ready=False,
-            )
-        )
 
-        await coordinator.forecast._async_run_forecast_refresh(
-            reason="startup",
-            reference_time=REFERENCE_TIME,
-        )
-
-        coordinator._automation_triggers.request_debounced.assert_awaited_once_with(
-            reason="startup",
-            reference_time=REFERENCE_TIME,
-        )
+                coordinator._automation_triggers.request_debounced.assert_awaited_once_with(
+                    reason="startup",
+                    reference_time=REFERENCE_TIME,
+                )
 
     async def test_enable_transition_triggers_immediate_run(self) -> None:
         coordinator, _storage, _executor = self._build_coordinator(

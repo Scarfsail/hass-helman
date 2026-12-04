@@ -62,43 +62,23 @@ class SolarBiasWebsocketTests(unittest.IsolatedAsyncioTestCase):
             "timezone": "Europe/Prague",
             "series": {"raw": [], "corrected": [], "actual": [], "factors": []},
         }
-        service = SimpleNamespace(
-            async_get_inspector_day=AsyncMock(return_value=payload)
-        )
-        coordinator = SimpleNamespace(solar_inspector=service)
-        connection = FakeConnection()
+        for is_admin in (True, False):
+            with self.subTest(is_admin=is_admin):
+                service = SimpleNamespace(
+                    async_get_inspector_day=AsyncMock(return_value=payload)
+                )
+                coordinator = SimpleNamespace(solar_inspector=service)
+                connection = FakeConnection(is_admin=is_admin)
 
-        await self.solar_bias_ws.ws_get_solar_bias_inspector.__wrapped__(
-            hass_with_coordinator(coordinator),
-            connection,
-            {"id": 1, "type": "helman/solar_bias/inspector", "date": "2026-04-25"},
-        )
+                await self.solar_bias_ws.ws_get_solar_bias_inspector.__wrapped__(
+                    hass_with_coordinator(coordinator),
+                    connection,
+                    {"id": 1, "type": "helman/solar_bias/inspector", "date": "2026-04-25"},
+                )
 
-        service.async_get_inspector_day.assert_awaited_once_with("2026-04-25")
-        self.assertEqual(connection.results, [(1, payload)])
-        self.assertEqual(connection.errors, [])
-
-    async def test_inspector_allows_non_admin(self) -> None:
-        payload = {
-            "date": "2026-04-25",
-            "timezone": "Europe/Prague",
-            "series": {"raw": [], "corrected": [], "actual": [], "factors": []},
-        }
-        service = SimpleNamespace(
-            async_get_inspector_day=AsyncMock(return_value=payload)
-        )
-        coordinator = SimpleNamespace(solar_inspector=service)
-        connection = FakeConnection(is_admin=False)
-
-        await self.solar_bias_ws.ws_get_solar_bias_inspector.__wrapped__(
-            hass_with_coordinator(coordinator),
-            connection,
-            {"id": 1, "type": "helman/solar_bias/inspector", "date": "2026-04-25"},
-        )
-
-        service.async_get_inspector_day.assert_awaited_once_with("2026-04-25")
-        self.assertEqual(connection.results, [(1, payload)])
-        self.assertEqual(connection.errors, [])
+                service.async_get_inspector_day.assert_awaited_once_with("2026-04-25")
+                self.assertEqual(connection.results, [(1, payload)])
+                self.assertEqual(connection.errors, [])
 
     async def test_inspector_rejects_invalid_date(self) -> None:
         for raw_date in ("04/25/2026", "20260425", "2026-W17-6"):
@@ -142,118 +122,66 @@ class SolarBiasWebsocketTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(connection.results, [(1, payload)])
                 self.assertEqual(connection.errors, [])
 
-    async def test_day_aggregates_defaults_to_day_buckets(self) -> None:
-        payload = {"bucket": "day", "priceUnit": None, "days": []}
-        service = SimpleNamespace(
-            async_get_span_aggregates=AsyncMock(return_value=payload)
-        )
-        coordinator = SimpleNamespace(solar_inspector=service)
-        connection = FakeConnection()
-
-        await self.solar_bias_ws.ws_get_solar_bias_day_aggregates.__wrapped__(
-            hass_with_coordinator(coordinator),
-            connection,
-            {
-                "id": 1,
-                "type": "helman/solar_bias/day_aggregates",
-                "start_date": "2026-04-19",
-                "end_date": "2026-04-25",
-            },
-        )
-
-        # The day pills send no bucket at all, and must keep getting days --
-        # and no breakdown either, which is what keeps their read from widening
-        # by a meter per configured consumer for a field they never draw.
-        service.async_get_span_aggregates.assert_awaited_once_with(
-            "2026-04-19", "2026-04-25", "day", house_breakdown=False, house_forecast=False
-        )
-        self.assertEqual(connection.results, [(1, payload)])
-        self.assertEqual(connection.errors, [])
-
-    async def test_day_aggregates_passes_the_month_bucket_through(self) -> None:
-        payload = {"bucket": "month", "priceUnit": "CZK/kWh", "days": []}
-        service = SimpleNamespace(
-            async_get_span_aggregates=AsyncMock(return_value=payload)
-        )
-        coordinator = SimpleNamespace(solar_inspector=service)
-        connection = FakeConnection()
-
-        await self.solar_bias_ws.ws_get_solar_bias_day_aggregates.__wrapped__(
-            hass_with_coordinator(coordinator),
-            connection,
-            {
-                "id": 1,
-                "type": "helman/solar_bias/day_aggregates",
-                "start_date": "2025-06-01",
-                "end_date": "2026-05-31",
-                "bucket": "month",
-            },
-        )
-
-        service.async_get_span_aggregates.assert_awaited_once_with(
-            "2025-06-01", "2026-05-31", "month", house_breakdown=False, house_forecast=False
-        )
-        self.assertEqual(connection.results, [(1, payload)])
-
-    async def test_day_aggregates_passes_the_breakdown_request_through(self) -> None:
+    async def test_day_aggregates_passes_bucket_and_flags_through(self) -> None:
         # Both callers share this endpoint and want different things from it:
-        # the aggregate views draw each bucket's composition, the day pills read
-        # six scalars a bucket. The flag is how they say which, so it has to
-        # reach the service rather than being defaulted away here.
-        payload = {"bucket": "month", "priceUnit": None, "days": []}
-        service = SimpleNamespace(
-            async_get_span_aggregates=AsyncMock(return_value=payload)
+        # the aggregate views draw each bucket's composition (house_breakdown),
+        # the day pills read six scalars a bucket, and the house-focused
+        # inspector's pills compare each day's actual house energy with its
+        # prediction (house_forecast). The flags are how they say which, so
+        # they have to reach the service rather than being defaulted away here.
+        cases = (
+            (
+                # The day pills send no bucket at all, and must keep getting
+                # days, and no breakdown either, which is what keeps their read
+                # from widening by a meter per configured consumer.
+                "defaults to day buckets",
+                {"start_date": "2026-04-19", "end_date": "2026-04-25"},
+                ("2026-04-19", "2026-04-25", "day"),
+                {"house_breakdown": False, "house_forecast": False},
+            ),
+            (
+                "month bucket",
+                {"start_date": "2025-06-01", "end_date": "2026-05-31", "bucket": "month"},
+                ("2025-06-01", "2026-05-31", "month"),
+                {"house_breakdown": False, "house_forecast": False},
+            ),
+            (
+                "house breakdown",
+                {
+                    "start_date": "2025-06-01",
+                    "end_date": "2026-05-31",
+                    "bucket": "month",
+                    "house_breakdown": True,
+                },
+                ("2025-06-01", "2026-05-31", "month"),
+                {"house_breakdown": True, "house_forecast": False},
+            ),
+            (
+                "house forecast, default day bucket",
+                {"start_date": "2026-04-19", "end_date": "2026-04-25", "house_forecast": True},
+                ("2026-04-19", "2026-04-25", "day"),
+                {"house_breakdown": False, "house_forecast": True},
+            ),
         )
-        coordinator = SimpleNamespace(solar_inspector=service)
-        connection = FakeConnection()
+        for name, request, expected_args, expected_flags in cases:
+            with self.subTest(name):
+                payload = {"bucket": expected_args[2], "priceUnit": None, "days": []}
+                service = SimpleNamespace(
+                    async_get_span_aggregates=AsyncMock(return_value=payload)
+                )
+                connection = FakeConnection()
 
-        await self.solar_bias_ws.ws_get_solar_bias_day_aggregates.__wrapped__(
-            hass_with_coordinator(coordinator),
-            connection,
-            {
-                "id": 1,
-                "type": "helman/solar_bias/day_aggregates",
-                "start_date": "2025-06-01",
-                "end_date": "2026-05-31",
-                "bucket": "month",
-                "house_breakdown": True,
-            },
-        )
+                await self.solar_bias_ws.ws_get_solar_bias_day_aggregates.__wrapped__(
+                    hass_with_coordinator(SimpleNamespace(solar_inspector=service)),
+                    connection,
+                    {"id": 1, "type": "helman/solar_bias/day_aggregates", **request},
+                )
 
-        service.async_get_span_aggregates.assert_awaited_once_with(
-            "2025-06-01", "2026-05-31", "month", house_breakdown=True, house_forecast=False
-        )
-        self.assertEqual(connection.results, [(1, payload)])
-
-    async def test_day_aggregates_passes_the_house_forecast_request_through(
-        self,
-    ) -> None:
-        # The house-focused inspector's pills compare each day's actual house
-        # energy with what was predicted for it; the flag is how they ask for the
-        # prediction, so it has to reach the service.
-        payload = {"bucket": "day", "priceUnit": None, "days": []}
-        service = SimpleNamespace(
-            async_get_span_aggregates=AsyncMock(return_value=payload)
-        )
-        coordinator = SimpleNamespace(solar_inspector=service)
-        connection = FakeConnection()
-
-        await self.solar_bias_ws.ws_get_solar_bias_day_aggregates.__wrapped__(
-            hass_with_coordinator(coordinator),
-            connection,
-            {
-                "id": 1,
-                "type": "helman/solar_bias/day_aggregates",
-                "start_date": "2026-04-19",
-                "end_date": "2026-04-25",
-                "house_forecast": True,
-            },
-        )
-
-        service.async_get_span_aggregates.assert_awaited_once_with(
-            "2026-04-19", "2026-04-25", "day", house_breakdown=False, house_forecast=True
-        )
-        self.assertEqual(connection.results, [(1, payload)])
+                service.async_get_span_aggregates.assert_awaited_once_with(
+                    *expected_args, **expected_flags
+                )
+                self.assertEqual(connection.results, [(1, payload)])
+                self.assertEqual(connection.errors, [])
 
     async def test_day_aggregates_rejects_invalid_dates(self) -> None:
         service = SimpleNamespace(async_get_span_aggregates=AsyncMock())

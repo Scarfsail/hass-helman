@@ -56,42 +56,41 @@ class TestKeys(unittest.TestCase):
 
 
 class TestPeriodBuckets(unittest.TestCase):
-    def test_week_buckets_are_clamped_at_both_edges(self):
-        # Thursday 2026-10-01 to Tuesday 2026-10-13, inclusive.
-        self.assertEqual(
-            spans(local(2026, 10, 1), local(2026, 10, 14), "week"),
-            [
-                ("2026-10-01", "2026-10-04", True),
-                ("2026-10-05", "2026-10-11", False),
-                ("2026-10-12", "2026-10-13", True),
-            ],
-        )
-
-    def test_month_buckets_are_clamped_at_both_edges(self):
-        self.assertEqual(
-            spans(local(2026, 7, 15), local(2026, 9, 11), "month"),
-            [
-                ("2026-07-15", "2026-07-31", True),
-                ("2026-08-01", "2026-08-31", False),
-                ("2026-09-01", "2026-09-10", True),
-            ],
-        )
-
-    def test_a_period_of_whole_buckets_has_no_partial_one(self):
-        self.assertEqual(
-            spans(local(2026, 7, 1), local(2026, 9, 1), "month"),
-            [("2026-07-01", "2026-07-31", False), ("2026-08-01", "2026-08-31", False)],
-        )
-
-    def test_day_buckets_cover_the_period(self):
-        self.assertEqual(
-            spans(local(2026, 10, 1), local(2026, 10, 4), "day"),
-            [
-                ("2026-10-01", "2026-10-01", False),
-                ("2026-10-02", "2026-10-02", False),
-                ("2026-10-03", "2026-10-03", False),
-            ],
-        )
+    def test_buckets_cover_the_period_clamped_at_both_edges(self):
+        cases = {
+            # Thursday 2026-10-01 to Tuesday 2026-10-13, inclusive.
+            "week buckets clamped at both edges": (
+                local(2026, 10, 1), local(2026, 10, 14), "week",
+                [
+                    ("2026-10-01", "2026-10-04", True),
+                    ("2026-10-05", "2026-10-11", False),
+                    ("2026-10-12", "2026-10-13", True),
+                ],
+            ),
+            "month buckets clamped at both edges": (
+                local(2026, 7, 15), local(2026, 9, 11), "month",
+                [
+                    ("2026-07-15", "2026-07-31", True),
+                    ("2026-08-01", "2026-08-31", False),
+                    ("2026-09-01", "2026-09-10", True),
+                ],
+            ),
+            "a period of whole buckets has no partial one": (
+                local(2026, 7, 1), local(2026, 9, 1), "month",
+                [("2026-07-01", "2026-07-31", False), ("2026-08-01", "2026-08-31", False)],
+            ),
+            "day buckets cover the period": (
+                local(2026, 10, 1), local(2026, 10, 4), "day",
+                [
+                    ("2026-10-01", "2026-10-01", False),
+                    ("2026-10-02", "2026-10-02", False),
+                    ("2026-10-03", "2026-10-03", False),
+                ],
+            ),
+        }
+        for name, (start, end, bucket, expected) in cases.items():
+            with self.subTest(name):
+                self.assertEqual(spans(start, end, bucket), expected)
 
     def test_todays_bucket_is_partial(self):
         now = local(2026, 10, 3, 14, 0)

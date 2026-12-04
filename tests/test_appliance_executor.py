@@ -189,21 +189,155 @@ def _build_climate_appliance() -> ClimateApplianceRuntime:
     )
 
 
-class ApplianceExecutorTests(unittest.IsolatedAsyncioTestCase):
-    async def test_charge_true_writes_charge_then_mode_then_eco(self) -> None:
-        hass = FakeHass(
-            {
-                "switch.ev_nabijeni": FakeState("off"),
-                "select.solax_ev_charger_charger_use_mode": FakeState(
-                    "Stop",
-                    attributes={"options": ["Stop", "Fast", "ECO"]},
-                ),
-                "select.solax_ev_charger_eco_gear": FakeState(
-                    "6A",
-                    attributes={"options": ["6A", "10A"]},
-                ),
-            }
+def _ev_states(switch: str, use_mode: str, eco_gear: str) -> dict[str, FakeState]:
+    return {
+        "switch.ev_nabijeni": FakeState(switch),
+        "select.solax_ev_charger_charger_use_mode": FakeState(
+            use_mode,
+            attributes={"options": ["Stop", "Fast", "ECO"]},
+        ),
+        "select.solax_ev_charger_eco_gear": FakeState(
+            eco_gear,
+            attributes={"options": ["6A", "10A"]},
+        ),
+    }
+
+
+def _climate_states(hvac_mode: str) -> dict[str, FakeState]:
+    return {
+        "climate.living_room": FakeState(
+            hvac_mode,
+            attributes={"hvac_modes": ["off", "heat", "cool"]},
         )
+    }
+
+
+# One row per appliance kind for the behaviours every kind shares. ``running``
+# is the device running the previous slot's action (``previous_action``,
+# ``previous_signature``), ``stop_call`` the service call that stops it;
+# ``settled`` is the device already in ``action`` (``signature``).
+_KIND_CASES = (
+    SimpleNamespace(
+        kind="ev_charger",
+        driver=EvChargerDriver,
+        appliance=_build_appliance,
+        running=lambda: _ev_states("on", "ECO", "10A"),
+        previous_action={"charge": True, "vehicleId": "kona", "useMode": "ECO"},
+        previous_signature=(True, "kona", "ECO", "10A"),
+        stop_call=("switch", "turn_off", {"entity_id": "switch.ev_nabijeni"}, True),
+        settled=lambda: _ev_states("on", "Fast", "6A"),
+        action={"charge": True, "vehicleId": "kona", "useMode": "Fast"},
+        signature=(True, "kona", "Fast", None),
+    ),
+    SimpleNamespace(
+        kind="generic",
+        driver=GenericApplianceDriver,
+        appliance=_build_generic_appliance,
+        running=lambda: {"switch.dishwasher": FakeState("on")},
+        previous_action={"on": True},
+        previous_signature=(True,),
+        stop_call=("switch", "turn_off", {"entity_id": "switch.dishwasher"}, True),
+        settled=lambda: {"switch.dishwasher": FakeState("on")},
+        action={"on": True},
+        signature=(True,),
+    ),
+    SimpleNamespace(
+        kind="climate",
+        driver=ClimateApplianceDriver,
+        appliance=_build_climate_appliance,
+        running=lambda: _climate_states("cool"),
+        previous_action={"mode": "cool"},
+        previous_signature=("cool",),
+        stop_call=(
+            "climate",
+            "set_hvac_mode",
+            {"entity_id": "climate.living_room", "hvac_mode": "off"},
+            True,
+        ),
+        settled=lambda: _climate_states("heat"),
+        action={"mode": "heat"},
+        signature=("heat",),
+    ),
+)
+
+
+class ApplianceExecutorTests(unittest.IsolatedAsyncioTestCase):
+    async def test_missing_action_after_previous_run_clears_runtime_after_stop(
+        self,
+    ) -> None:
+        for case in _KIND_CASES:
+            with self.subTest(kind=case.kind):
+                hass = FakeHass(case.running())
+                executor = ApplianceExecutor(_actuator(hass), case.driver())
+
+                runtime, memory = await executor.async_execute(
+                    appliance=case.appliance(),
+                    action=None,
+                    last_scheduled_action=None,
+                    memory=ApplianceExecutionMemory(
+                        last_active_slot_id="2026-03-20T20:30:00+01:00",
+                        last_action_signature=case.previous_signature,
+                        last_enabled=True,
+                        last_runtime_action_kind="apply",
+                    ),
+                    active_slot_id=CURRENT_SLOT_ID,
+                    reference_time=REFERENCE_TIME,
+                )
+
+                self.assertEqual(hass.services.calls, [case.stop_call])
+                self.assertIsNone(runtime)
+                self.assertEqual(memory.last_runtime_action_kind, "slot_stop")
+                self.assertFalse(memory.last_enabled)
+
+    async def test_restart_after_the_run_ended_leaves_it_as_a_manual_run(
+        self,
+    ) -> None:
+        # HA was down across the run's last boundary: nothing records that
+        # helman started it, so it is a manual run until the next planned slot.
+        for case in _KIND_CASES:
+            with self.subTest(kind=case.kind):
+                hass = FakeHass(case.running())
+                executor = ApplianceExecutor(_actuator(hass), case.driver())
+
+                runtime, memory = await executor.async_execute(
+                    appliance=case.appliance(),
+                    action=None,
+                    last_scheduled_action=case.previous_action,
+                    memory=None,
+                    active_slot_id=CURRENT_SLOT_ID,
+                    reference_time=REFERENCE_TIME,
+                )
+
+                self.assertEqual(hass.services.calls, [])
+                self.assertEqual(runtime.reason, "manual_run")
+                self.assertEqual(memory.manual_run_slot_id, CURRENT_SLOT_ID)
+
+    async def test_unchanged_same_slot_is_noop(self) -> None:
+        for case in _KIND_CASES:
+            with self.subTest(kind=case.kind):
+                hass = FakeHass(case.settled())
+                executor = ApplianceExecutor(_actuator(hass), case.driver())
+
+                runtime, _memory = await executor.async_execute(
+                    appliance=case.appliance(),
+                    action=case.action,
+                    last_scheduled_action=None,
+                    memory=ApplianceExecutionMemory(
+                        last_active_slot_id=CURRENT_SLOT_ID,
+                        last_action_signature=case.signature,
+                        last_enabled=True,
+                        last_runtime_action_kind="apply",
+                    ),
+                    active_slot_id=CURRENT_SLOT_ID,
+                    reference_time=REFERENCE_TIME,
+                )
+
+                self.assertEqual(hass.services.calls, [])
+                self.assertEqual(runtime.action_kind, "noop")
+                self.assertEqual(runtime.outcome, "skipped")
+
+    async def test_charge_true_writes_charge_then_mode_then_eco(self) -> None:
+        hass = FakeHass(_ev_states("off", "Stop", "6A"))
         executor = ApplianceExecutor(
             _actuator(hass),
             EvChargerDriver(charge_on_wait_seconds=1, sleep=asyncio.sleep),
@@ -316,19 +450,7 @@ class ApplianceExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(runtime.outcome, "success")
 
     async def test_charge_false_turns_off_only_charge_switch(self) -> None:
-        hass = FakeHass(
-            {
-                "switch.ev_nabijeni": FakeState("on"),
-                "select.solax_ev_charger_charger_use_mode": FakeState(
-                    "ECO",
-                    attributes={"options": ["Stop", "Fast", "ECO"]},
-                ),
-                "select.solax_ev_charger_eco_gear": FakeState(
-                    "10A",
-                    attributes={"options": ["6A", "10A"]},
-                ),
-            }
-        )
+        hass = FakeHass(_ev_states("on", "ECO", "10A"))
         executor = ApplianceExecutor(_actuator(hass), EvChargerDriver())
 
         runtime, _memory = await executor.async_execute(
@@ -347,127 +469,8 @@ class ApplianceExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(runtime.action_kind, "apply")
         self.assertEqual(runtime.outcome, "success")
 
-    async def test_missing_action_after_previous_charge_clears_runtime_after_stop(
-        self,
-    ) -> None:
-        hass = FakeHass(
-            {
-                "switch.ev_nabijeni": FakeState("on"),
-                "select.solax_ev_charger_charger_use_mode": FakeState(
-                    "ECO",
-                    attributes={"options": ["Stop", "Fast", "ECO"]},
-                ),
-                "select.solax_ev_charger_eco_gear": FakeState(
-                    "10A",
-                    attributes={"options": ["6A", "10A"]},
-                ),
-            }
-        )
-        executor = ApplianceExecutor(_actuator(hass), EvChargerDriver())
-
-        runtime, memory = await executor.async_execute(
-            appliance=_build_appliance(),
-            action=None,
-            last_scheduled_action=None,
-            memory=ApplianceExecutionMemory(
-                last_active_slot_id="2026-03-20T20:30:00+01:00",
-                last_action_signature=(True, "kona", "ECO", "10A"),
-                last_enabled=True,
-                last_runtime_action_kind="apply",
-            ),
-            active_slot_id=CURRENT_SLOT_ID,
-            reference_time=REFERENCE_TIME,
-        )
-
-        self.assertEqual(
-            hass.services.calls,
-            [("switch", "turn_off", {"entity_id": "switch.ev_nabijeni"}, True)],
-        )
-        self.assertIsNone(runtime)
-        self.assertEqual(memory.last_runtime_action_kind, "slot_stop")
-        self.assertFalse(memory.last_enabled)
-
-    async def test_restart_after_the_run_ended_leaves_it_as_a_manual_run(
-        self,
-    ) -> None:
-        # HA was down across the run's last boundary: nothing records that
-        # helman started it, so it is a manual run until the next planned slot.
-        hass = FakeHass(
-            {
-                "switch.ev_nabijeni": FakeState("on"),
-                "select.solax_ev_charger_charger_use_mode": FakeState(
-                    "ECO",
-                    attributes={"options": ["Stop", "Fast", "ECO"]},
-                ),
-                "select.solax_ev_charger_eco_gear": FakeState(
-                    "10A",
-                    attributes={"options": ["6A", "10A"]},
-                ),
-            }
-        )
-        executor = ApplianceExecutor(_actuator(hass), EvChargerDriver())
-
-        runtime, memory = await executor.async_execute(
-            appliance=_build_appliance(),
-            action=None,
-            last_scheduled_action={"charge": True, "vehicleId": "kona", "useMode": "ECO"},
-            memory=None,
-            active_slot_id=CURRENT_SLOT_ID,
-            reference_time=REFERENCE_TIME,
-        )
-
-        self.assertEqual(hass.services.calls, [])
-        self.assertEqual(runtime.reason, "manual_run")
-        self.assertEqual(memory.manual_run_slot_id, CURRENT_SLOT_ID)
-
-    async def test_unchanged_same_slot_is_noop(self) -> None:
-        hass = FakeHass(
-            {
-                "switch.ev_nabijeni": FakeState("off"),
-                "select.solax_ev_charger_charger_use_mode": FakeState(
-                    "Fast",
-                    attributes={"options": ["Stop", "Fast", "ECO"]},
-                ),
-                "select.solax_ev_charger_eco_gear": FakeState(
-                    "6A",
-                    attributes={"options": ["6A", "10A"]},
-                ),
-            }
-        )
-        executor = ApplianceExecutor(_actuator(hass), EvChargerDriver())
-
-        runtime, _memory = await executor.async_execute(
-            appliance=_build_appliance(),
-            action={"charge": True, "vehicleId": "kona", "useMode": "Fast"},
-            last_scheduled_action=None,
-            memory=ApplianceExecutionMemory(
-                last_active_slot_id=CURRENT_SLOT_ID,
-                last_action_signature=(True, "kona", "Fast", None),
-                last_enabled=True,
-                last_runtime_action_kind="apply",
-            ),
-            active_slot_id=CURRENT_SLOT_ID,
-            reference_time=REFERENCE_TIME,
-        )
-
-        self.assertEqual(hass.services.calls, [])
-        self.assertEqual(runtime.action_kind, "noop")
-        self.assertEqual(runtime.outcome, "skipped")
-
     async def test_slot_stop_runtime_is_hidden_within_same_slot(self) -> None:
-        hass = FakeHass(
-            {
-                "switch.ev_nabijeni": FakeState("off"),
-                "select.solax_ev_charger_charger_use_mode": FakeState(
-                    "ECO",
-                    attributes={"options": ["Stop", "Fast", "ECO"]},
-                ),
-                "select.solax_ev_charger_eco_gear": FakeState(
-                    "10A",
-                    attributes={"options": ["6A", "10A"]},
-                ),
-            }
-        )
+        hass = FakeHass(_ev_states("off", "ECO", "10A"))
         executor = ApplianceExecutor(_actuator(hass), EvChargerDriver())
 
         runtime, memory = await executor.async_execute(
@@ -616,207 +619,65 @@ class ApplianceExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(runtime.outcome, "success")
         self.assertTrue(memory.last_enabled)
 
-    async def test_generic_light_is_switched_through_the_light_domain(self) -> None:
-        appliance = replace(_build_generic_appliance(), switch_entity_id="light.hall")
-        hass = FakeHass({"light.hall": FakeState("off")})
-        executor = ApplianceExecutor(_actuator(hass), GenericApplianceDriver())
+    async def test_generic_is_switched_through_its_entitys_domain(self) -> None:
+        # (switch entity, the state it reports while on)
+        for entity_id, on_state in (
+            ("light.hall", "on"),
+            ("media_player.tv", "playing"),
+            ("fan.ventilation", "on"),
+        ):
+            with self.subTest(entity_id=entity_id):
+                domain = entity_id.split(".")[0]
+                appliance = replace(_build_generic_appliance(), switch_entity_id=entity_id)
+                hass = FakeHass({entity_id: FakeState("off")})
+                executor = ApplianceExecutor(_actuator(hass), GenericApplianceDriver())
 
-        runtime, memory = await executor.async_execute(
-            appliance=appliance,
-            action={"on": True},
-            last_scheduled_action=None,
-            memory=None,
-            active_slot_id=CURRENT_SLOT_ID,
-            reference_time=REFERENCE_TIME,
-        )
-        self.assertEqual(runtime.outcome, "success")
+                runtime, memory = await executor.async_execute(
+                    appliance=appliance,
+                    action={"on": True},
+                    last_scheduled_action=None,
+                    memory=None,
+                    active_slot_id=CURRENT_SLOT_ID,
+                    reference_time=REFERENCE_TIME,
+                )
+                self.assertEqual(runtime.outcome, "success")
 
-        hass.states._states["light.hall"].state = "on"
-        runtime, memory = await executor.async_execute(
-            appliance=appliance,
-            action={"on": False},
-            last_scheduled_action=None,
-            memory=memory,
-            active_slot_id=CURRENT_SLOT_ID,
-            reference_time=REFERENCE_TIME,
-        )
+                hass.states.get(entity_id).state = on_state
+                runtime, memory = await executor.async_execute(
+                    appliance=appliance,
+                    action={"on": False},
+                    last_scheduled_action=None,
+                    memory=memory,
+                    active_slot_id=CURRENT_SLOT_ID,
+                    reference_time=REFERENCE_TIME,
+                )
 
-        self.assertEqual(runtime.outcome, "success")
-        self.assertEqual(
-            [call[:2] for call in hass.services.calls],
-            [("light", "turn_on"), ("light", "turn_off")],
-        )
+                self.assertEqual(runtime.outcome, "success")
+                self.assertEqual(
+                    [call[:2] for call in hass.services.calls],
+                    [(domain, "turn_on"), (domain, "turn_off")],
+                )
 
-    async def test_generic_media_player_is_switched_through_the_media_player_domain(
-        self,
-    ) -> None:
-        appliance = replace(
-            _build_generic_appliance(), switch_entity_id="media_player.tv"
-        )
-        hass = FakeHass({"media_player.tv": FakeState("off")})
-        executor = ApplianceExecutor(_actuator(hass), GenericApplianceDriver())
+    async def test_generic_on_state_of_its_domain_counts_as_already_on(self) -> None:
+        for entity_id, on_state in (
+            ("media_player.tv", "playing"),
+            ("fan.ventilation", "on"),
+        ):
+            with self.subTest(entity_id=entity_id):
+                appliance = replace(_build_generic_appliance(), switch_entity_id=entity_id)
+                hass = FakeHass({entity_id: FakeState(on_state)})
+                executor = ApplianceExecutor(_actuator(hass), GenericApplianceDriver())
 
-        runtime, memory = await executor.async_execute(
-            appliance=appliance,
-            action={"on": True},
-            last_scheduled_action=None,
-            memory=None,
-            active_slot_id=CURRENT_SLOT_ID,
-            reference_time=REFERENCE_TIME,
-        )
-        self.assertEqual(runtime.outcome, "success")
-
-        hass.states._states["media_player.tv"].state = "playing"
-        runtime, memory = await executor.async_execute(
-            appliance=appliance,
-            action={"on": False},
-            last_scheduled_action=None,
-            memory=memory,
-            active_slot_id=CURRENT_SLOT_ID,
-            reference_time=REFERENCE_TIME,
-        )
-
-        self.assertEqual(runtime.outcome, "success")
-        self.assertEqual(
-            [call[:2] for call in hass.services.calls],
-            [("media_player", "turn_on"), ("media_player", "turn_off")],
-        )
-
-    async def test_generic_media_player_playing_counts_as_already_on(self) -> None:
-        appliance = replace(
-            _build_generic_appliance(), switch_entity_id="media_player.tv"
-        )
-        hass = FakeHass({"media_player.tv": FakeState("playing")})
-        executor = ApplianceExecutor(_actuator(hass), GenericApplianceDriver())
-
-        runtime, _memory = await executor.async_execute(
-            appliance=appliance,
-            action={"on": True},
-            last_scheduled_action=None,
-            memory=None,
-            active_slot_id=CURRENT_SLOT_ID,
-            reference_time=REFERENCE_TIME,
-        )
-        self.assertEqual(runtime.outcome, "success")
-        self.assertEqual(hass.services.calls, [])
-
-    async def test_generic_fan_is_switched_through_the_fan_domain(self) -> None:
-        appliance = replace(
-            _build_generic_appliance(), switch_entity_id="fan.ventilation"
-        )
-        hass = FakeHass({"fan.ventilation": FakeState("off")})
-        executor = ApplianceExecutor(_actuator(hass), GenericApplianceDriver())
-
-        runtime, memory = await executor.async_execute(
-            appliance=appliance,
-            action={"on": True},
-            last_scheduled_action=None,
-            memory=None,
-            active_slot_id=CURRENT_SLOT_ID,
-            reference_time=REFERENCE_TIME,
-        )
-        self.assertEqual(runtime.outcome, "success")
-
-        hass.states._states["fan.ventilation"].state = "on"
-        runtime, memory = await executor.async_execute(
-            appliance=appliance,
-            action={"on": False},
-            last_scheduled_action=None,
-            memory=memory,
-            active_slot_id=CURRENT_SLOT_ID,
-            reference_time=REFERENCE_TIME,
-        )
-        self.assertEqual(runtime.outcome, "success")
-        self.assertEqual(
-            [call[:2] for call in hass.services.calls],
-            [("fan", "turn_on"), ("fan", "turn_off")],
-        )
-
-    async def test_generic_fan_on_counts_as_already_on(self) -> None:
-        appliance = replace(
-            _build_generic_appliance(), switch_entity_id="fan.ventilation"
-        )
-        hass = FakeHass({"fan.ventilation": FakeState("on")})
-        executor = ApplianceExecutor(_actuator(hass), GenericApplianceDriver())
-
-        runtime, _memory = await executor.async_execute(
-            appliance=appliance,
-            action={"on": True},
-            last_scheduled_action=None,
-            memory=None,
-            active_slot_id=CURRENT_SLOT_ID,
-            reference_time=REFERENCE_TIME,
-        )
-        self.assertEqual(runtime.outcome, "success")
-        self.assertEqual(hass.services.calls, [])
-
-    async def test_generic_missing_action_after_previous_on_clears_runtime_after_stop(
-        self,
-    ) -> None:
-        hass = FakeHass({"switch.dishwasher": FakeState("on")})
-        executor = ApplianceExecutor(_actuator(hass), GenericApplianceDriver())
-
-        runtime, memory = await executor.async_execute(
-            appliance=_build_generic_appliance(),
-            action=None,
-            last_scheduled_action=None,
-            memory=ApplianceExecutionMemory(
-                last_active_slot_id="2026-03-20T20:30:00+01:00",
-                last_action_signature=(True,),
-                last_enabled=True,
-                last_runtime_action_kind="apply",
-            ),
-            active_slot_id=CURRENT_SLOT_ID,
-            reference_time=REFERENCE_TIME,
-        )
-
-        self.assertEqual(
-            hass.services.calls,
-            [("switch", "turn_off", {"entity_id": "switch.dishwasher"}, True)],
-        )
-        self.assertIsNone(runtime)
-        self.assertFalse(memory.last_enabled)
-
-    async def test_generic_restart_after_the_run_ended_leaves_it_as_a_manual_run(
-        self,
-    ) -> None:
-        hass = FakeHass({"switch.dishwasher": FakeState("on")})
-        executor = ApplianceExecutor(_actuator(hass), GenericApplianceDriver())
-
-        runtime, memory = await executor.async_execute(
-            appliance=_build_generic_appliance(),
-            action=None,
-            last_scheduled_action={"on": True},
-            memory=None,
-            active_slot_id=CURRENT_SLOT_ID,
-            reference_time=REFERENCE_TIME,
-        )
-
-        self.assertEqual(hass.services.calls, [])
-        self.assertEqual(runtime.reason, "manual_run")
-        self.assertEqual(memory.manual_run_slot_id, CURRENT_SLOT_ID)
-
-    async def test_generic_unchanged_same_slot_is_noop(self) -> None:
-        hass = FakeHass({"switch.dishwasher": FakeState("on")})
-        executor = ApplianceExecutor(_actuator(hass), GenericApplianceDriver())
-
-        runtime, _memory = await executor.async_execute(
-            appliance=_build_generic_appliance(),
-            action={"on": True},
-            last_scheduled_action=None,
-            memory=ApplianceExecutionMemory(
-                last_active_slot_id=CURRENT_SLOT_ID,
-                last_action_signature=(True,),
-                last_enabled=True,
-                last_runtime_action_kind="apply",
-            ),
-            active_slot_id=CURRENT_SLOT_ID,
-            reference_time=REFERENCE_TIME,
-        )
-
-        self.assertEqual(hass.services.calls, [])
-        self.assertEqual(runtime.action_kind, "noop")
-        self.assertEqual(runtime.outcome, "skipped")
+                runtime, _memory = await executor.async_execute(
+                    appliance=appliance,
+                    action={"on": True},
+                    last_scheduled_action=None,
+                    memory=None,
+                    active_slot_id=CURRENT_SLOT_ID,
+                    reference_time=REFERENCE_TIME,
+                )
+                self.assertEqual(runtime.outcome, "success")
+                self.assertEqual(hass.services.calls, [])
 
     async def test_generic_failed_apply_stays_retryable_within_same_slot(self) -> None:
         hass = FakeHass({"switch.dishwasher": FakeState("off")})
@@ -889,14 +750,7 @@ class ApplianceExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(second_memory.last_enabled)
 
     async def test_climate_heat_sets_hvac_mode(self) -> None:
-        hass = FakeHass(
-            {
-                "climate.living_room": FakeState(
-                    "off",
-                    attributes={"hvac_modes": ["off", "heat", "cool"]},
-                )
-            }
-        )
+        hass = FakeHass(_climate_states("off"))
         executor = ApplianceExecutor(_actuator(hass), ClimateApplianceDriver())
 
         runtime, memory = await executor.async_execute(
@@ -927,14 +781,7 @@ class ApplianceExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(memory.last_enabled)
 
     async def test_climate_explicit_off_sets_hvac_mode_and_marks_disabled(self) -> None:
-        hass = FakeHass(
-            {
-                "climate.living_room": FakeState(
-                    "cool",
-                    attributes={"hvac_modes": ["off", "heat", "cool"]},
-                )
-            }
-        )
+        hass = FakeHass(_climate_states("cool"))
         executor = ApplianceExecutor(_actuator(hass), ClimateApplianceDriver())
 
         runtime, memory = await executor.async_execute(
@@ -964,85 +811,8 @@ class ApplianceExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(runtime.outcome, "success")
         self.assertFalse(memory.last_enabled)
 
-    async def test_climate_missing_action_after_previous_mode_clears_runtime_after_stop(
-        self,
-    ) -> None:
-        hass = FakeHass(
-            {
-                "climate.living_room": FakeState(
-                    "cool",
-                    attributes={"hvac_modes": ["off", "heat", "cool"]},
-                )
-            }
-        )
-        executor = ApplianceExecutor(_actuator(hass), ClimateApplianceDriver())
-
-        runtime, memory = await executor.async_execute(
-            appliance=_build_climate_appliance(),
-            action=None,
-            last_scheduled_action=None,
-            memory=ApplianceExecutionMemory(
-                last_active_slot_id="2026-03-20T20:30:00+01:00",
-                last_action_signature=("cool",),
-                last_enabled=True,
-                last_runtime_action_kind="apply",
-            ),
-            active_slot_id=CURRENT_SLOT_ID,
-            reference_time=REFERENCE_TIME,
-        )
-
-        self.assertEqual(
-            hass.services.calls,
-            [
-                (
-                    "climate",
-                    "set_hvac_mode",
-                    {
-                        "entity_id": "climate.living_room",
-                        "hvac_mode": "off",
-                    },
-                    True,
-                )
-            ],
-        )
-        self.assertIsNone(runtime)
-        self.assertFalse(memory.last_enabled)
-
-    async def test_climate_restart_after_the_run_ended_leaves_it_as_a_manual_run(
-        self,
-    ) -> None:
-        hass = FakeHass(
-            {
-                "climate.living_room": FakeState(
-                    "cool",
-                    attributes={"hvac_modes": ["off", "heat", "cool"]},
-                )
-            }
-        )
-        executor = ApplianceExecutor(_actuator(hass), ClimateApplianceDriver())
-
-        runtime, memory = await executor.async_execute(
-            appliance=_build_climate_appliance(),
-            action=None,
-            last_scheduled_action={"mode": "cool"},
-            memory=None,
-            active_slot_id=CURRENT_SLOT_ID,
-            reference_time=REFERENCE_TIME,
-        )
-
-        self.assertEqual(hass.services.calls, [])
-        self.assertEqual(runtime.reason, "manual_run")
-        self.assertEqual(memory.manual_run_slot_id, CURRENT_SLOT_ID)
-
     async def test_climate_missing_action_after_explicit_off_does_not_repeat_stop(self) -> None:
-        hass = FakeHass(
-            {
-                "climate.living_room": FakeState(
-                    "off",
-                    attributes={"hvac_modes": ["off", "heat", "cool"]},
-                )
-            }
-        )
+        hass = FakeHass(_climate_states("off"))
         executor = ApplianceExecutor(_actuator(hass), ClimateApplianceDriver())
 
         runtime, memory = await executor.async_execute(
@@ -1058,51 +828,10 @@ class ApplianceExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(runtime)
         self.assertIsNone(memory)
 
-    async def test_climate_unchanged_same_slot_is_noop(self) -> None:
-        hass = FakeHass(
-            {
-                "climate.living_room": FakeState(
-                    "heat",
-                    attributes={"hvac_modes": ["off", "heat", "cool"]},
-                )
-            }
-        )
-        executor = ApplianceExecutor(_actuator(hass), ClimateApplianceDriver())
-
-        runtime, _memory = await executor.async_execute(
-            appliance=_build_climate_appliance(),
-            action={"mode": "heat"},
-            last_scheduled_action=None,
-            memory=ApplianceExecutionMemory(
-                last_active_slot_id=CURRENT_SLOT_ID,
-                last_action_signature=("heat",),
-                last_enabled=True,
-                last_runtime_action_kind="apply",
-            ),
-            active_slot_id=CURRENT_SLOT_ID,
-            reference_time=REFERENCE_TIME,
-        )
-
-        self.assertEqual(hass.services.calls, [])
-        self.assertEqual(runtime.action_kind, "noop")
-        self.assertEqual(runtime.outcome, "skipped")
-
     async def test_timeout_waiting_for_charge_on_is_not_accepting_before_selects(
         self,
     ) -> None:
-        hass = FakeHass(
-            {
-                "switch.ev_nabijeni": FakeState("off"),
-                "select.solax_ev_charger_charger_use_mode": FakeState(
-                    "Stop",
-                    attributes={"options": ["Stop", "Fast", "ECO"]},
-                ),
-                "select.solax_ev_charger_eco_gear": FakeState(
-                    "6A",
-                    attributes={"options": ["6A", "10A"]},
-                ),
-            }
-        )
+        hass = FakeHass(_ev_states("off", "Stop", "6A"))
         hass.services.auto_turn_on = False
 
         async def _sleep(_delay: float) -> None:
