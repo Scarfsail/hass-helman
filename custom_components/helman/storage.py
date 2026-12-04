@@ -2,22 +2,23 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-from collections.abc import Mapping
-from functools import partial
 from typing import Any
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers import storage
 from homeassistant.core import HomeAssistant
 from .automation.migration import (
-    DeviceLabels,
-    EntitySuggestions,
+    document_version,
+    is_supported,
     migrate_config_document,
     needs_migration,
 )
 from .recent_power_history import compact_recent_power_history
 from .config_validation import validate_config_document
 from .const import (
+    CONFIG_BRIDGE_RELEASE,
     CONFIG_DOCUMENT_VERSION,
     DOMAIN,
+    MINIMUM_CONFIG_DOCUMENT_VERSION,
     FORECAST_SNAPSHOT_STORAGE_KEY,
     FORECAST_SNAPSHOT_STORAGE_VERSION,
     SCHEDULE_STORAGE_KEY,
@@ -36,6 +37,10 @@ _LOGGER = logging.getLogger(__name__)
 # lifetime and a versioning story of their own.
 TRAINING_ARTIFACTS_STORAGE_KEY = f"{DOMAIN}.training_artifacts"
 TRAINING_ARTIFACTS_STORAGE_VERSION = 1
+
+#: The repair issue raised for a stored config older than the minimum version.
+CONFIG_VERSION_UNSUPPORTED_ISSUE = "config_version_unsupported"
+TROUBLESHOOTING_URL = "https://scarfsail.github.io/hass-helman/reference/troubleshooting/"
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "energy_nodes": {},
@@ -63,12 +68,23 @@ class HelmanStorage:
         )
         self._schedule_document: dict[str, Any] | None = None
 
-    async def async_load(self) -> None:
-        stored = await self._store.async_load() or {}
-        self._config = {**DEFAULT_CONFIG, **stored}
-        # A fresh install has no document to upgrade, so it imports nothing
-        # from Energy, backfills nothing and starts with an empty device list.
-        await self._async_migrate_config(upgrade=bool(stored))
+    async def async_load(self) -> bool:
+        """Load every store; ``False`` when the stored config is too old to load.
+
+        Branches on the raw store, before the defaults are merged: ``None`` is
+        a fresh install, which starts on the defaults at the current version and
+        saves nothing until the user does. Any stored document, ``{}`` included,
+        goes through the version check.
+        """
+        stored = await self._store.async_load()
+        if stored is None:
+            self._config = {**DEFAULT_CONFIG, "config_version": CONFIG_DOCUMENT_VERSION}
+        elif not is_supported(stored):
+            self._refuse_config(document_version(stored))
+            return False
+        else:
+            self._config = {**DEFAULT_CONFIG, **stored}
+            await self._async_migrate_config()
         snapshot_document = await self._snapshot_store.async_load()
         if isinstance(snapshot_document, dict) and "house" in snapshot_document:
             self._snapshot = snapshot_document.get("house")
@@ -82,87 +98,49 @@ class HelmanStorage:
             )
             self._solar_snapshot = None
         self._schedule_document = await self._schedule_store.async_load()
+        return True
 
-    async def _async_migrate_config(self, *, upgrade: bool) -> None:
+    def _refuse_config(self, version: int) -> None:
+        """Log and raise a repair issue for a config older than the minimum.
+
+        The stored file is left as it is, so the bridge release can still
+        migrate it.
+        """
+        _LOGGER.error(
+            "Helman config version %s is older than %s, the oldest this release "
+            "loads. Install Helman %s, start Home Assistant once so it upgrades "
+            "the config, then upgrade Helman again.",
+            version,
+            MINIMUM_CONFIG_DOCUMENT_VERSION,
+            CONFIG_BRIDGE_RELEASE,
+        )
+        ir.async_create_issue(
+            self._hass,
+            DOMAIN,
+            CONFIG_VERSION_UNSUPPORTED_ISSUE,
+            is_fixable=False,
+            severity=ir.IssueSeverity.ERROR,
+            translation_key=CONFIG_VERSION_UNSUPPORTED_ISSUE,
+            translation_placeholders={
+                "version": str(version),
+                "minimum": str(MINIMUM_CONFIG_DOCUMENT_VERSION),
+                "bridge_release": CONFIG_BRIDGE_RELEASE,
+            },
+            learn_more_url=TROUBLESHOOTING_URL,
+        )
+
+    async def _async_migrate_config(self) -> None:
         """Bring a stored config up to the current document version, once.
 
         Persists only when something actually changed, so a config already at
-        the current version never rewrites the store on every start. Energy
-        preferences and the registries are read only then: the upgrade to
-        version 21 imports the former, the one to version 23 backfills devices
-        from the entity registry, and the one to version 26 turns HA labels
-        into device groups.
+        the current version never rewrites the store on every start.
         """
         if not needs_migration(self._config):
             return
-        preferences = await self._async_energy_preferences() if upgrade else None
-        migrated, migrated_optimizer_ids = migrate_config_document(
-            self._config,
-            preferences,
-            self._entity_suggestions() if upgrade else None,
-            self._device_labels() if upgrade else None,
-        )
-        # Not every step reshapes optimizers any more, so only name them when
-        # some were actually rewritten.
-        if migrated_optimizer_ids:
-            _LOGGER.info(
-                "Migrated Helman config to version %s; optimizers moved to the "
-                "target/params/conditions shape: %s",
-                CONFIG_DOCUMENT_VERSION,
-                ", ".join(migrated_optimizer_ids),
-            )
-        else:
-            _LOGGER.info(
-                "Migrated Helman config to version %s", CONFIG_DOCUMENT_VERSION
-            )
+        migrated = migrate_config_document(self._config)
+        _LOGGER.info("Migrated Helman config to version %s", CONFIG_DOCUMENT_VERSION)
         self._config = migrated
         await self._store.async_save(migrated)
-
-    async def _async_energy_preferences(self) -> Mapping[str, Any] | None:
-        # Imported here, not at module level: nothing else in Helman reads
-        # Energy preferences, and only an upgrade needs them.
-        from homeassistant.components.energy import data as energy_data
-
-        manager = await energy_data.async_get_manager(self._hass)
-        return manager.data
-
-    def _entity_suggestions(self) -> EntitySuggestions:
-        # Imported here for the same reason as the Energy preferences: only an
-        # upgrade reads the registries.
-        from .controllables.suggestions import suggest_entities
-
-        return partial(suggest_entities, self._hass)
-
-    def _device_labels(self) -> DeviceLabels:
-        """``entity id -> label names`` from every entity on its HA device.
-
-        What the card grouped devices by before version 26; read only by that
-        upgrade, so the registries are imported here for the same reason.
-        """
-        from homeassistant.helpers import entity_registry as er
-        from homeassistant.helpers import label_registry as lr
-
-        ent_reg = er.async_get(self._hass)
-        lbl_reg = lr.async_get(self._hass)
-        entities_by_device: dict[str, list[Any]] = {}
-        for entity in ent_reg.entities.values():
-            if entity.device_id:
-                entities_by_device.setdefault(entity.device_id, []).append(entity)
-
-        def labels(entity_id: str) -> list[str]:
-            ent_entry = ent_reg.async_get(entity_id)
-            if not ent_entry or not ent_entry.device_id:
-                return []
-            label_ids: set[str] = set()
-            for entity in entities_by_device.get(ent_entry.device_id, []):
-                label_ids.update(entity.labels)
-            return [
-                label_entry.name
-                for label_id in label_ids
-                if (label_entry := lbl_reg.async_get_label(label_id))
-            ]
-
-        return labels
 
     @property
     def config(self) -> dict[str, Any]:
@@ -191,7 +169,12 @@ class HelmanStorage:
         )
         if not validation.valid:
             raise ValueError("Cannot save invalid Helman config")
-        canonical = compact_recent_power_history(new_config)
+        # Stamped here so no caller can store a document that would read as
+        # version 1, and be refused, on the next start.
+        canonical = {
+            **compact_recent_power_history(new_config),
+            "config_version": CONFIG_DOCUMENT_VERSION,
+        }
         self._config = canonical
         await self._store.async_save(canonical)
 

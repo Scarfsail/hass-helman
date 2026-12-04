@@ -34,38 +34,9 @@ __all__ = [
     "read_automation_config",
 ]
 
-#: Keys that moved in the conditions unification. Reintroducing one by hand must
-#: fail loudly naming where the value lives now, rather than being silently
-#: discarded — see `validate_config_document`, which enforces the same rules on
-#: the save path.
-RELOCATED_OPTIMIZER_KEYS: dict[str, str] = {
-    "condition": "conditions[0].custom",
-    "only_on_days": "conditions[].run_when",
-    "when_price_below": "conditions[].when_price_below",
-    "min_surplus_buffer_pct": "nothing — the surplus buffer condition was retired",
-    "reserve_floor_soc": "conditions[].reserve_floor_soc",
-    "min_hours_per_day": "params.daily_minimum.min_hours_per_day",
-    "max_consecutive_skips": "params.daily_minimum.max_consecutive_skips",
-    "appliance_id": "target.controllables[].controllable_id",
-    "climate_mode": "target.controllables[].climate_mode",
-    "skip": "params.daily_minimum.max_consecutive_skips and conditions[].run_when",
-    "action": "nothing — the optimizer kind implies its action",
-    "hold_action": "nothing — the optimizer kind implies its action",
-    "release": "nothing — the release slot is computed per day, never configured",
-}
-
-#: Kinds the merge retired, and what to write instead. The loader migrates these
-#: automatically; a hand-edited document reaches the reader unmigrated, so name
-#: the replacement rather than listing every supported kind and leaving the user
-#: to guess which one absorbed theirs.
-RETIRED_OPTIMIZER_KINDS: dict[str, str] = {
-    "daily_runtime": "appliance_runtime",
-    "surplus_appliance": (
-        "appliance_runtime without params.daily_minimum, and a condition "
-        "(min_soc_pct) or a window in place of the retired surplus buffer"
-    ),
-}
-
+_AUTOMATION_KEYS = frozenset(
+    {"enabled", "appliance_optimizers", "system_optimizers", "day_context"}
+)
 _OPTIMIZER_KEYS = frozenset({"id", "kind", "enabled", "target", "params", "conditions"})
 _GROUP_RESERVED_KEYS = frozenset({"name", "params", "custom"})
 
@@ -175,6 +146,7 @@ class AutomationConfig:
         path: str = "automation",
     ) -> AutomationConfig:
         data = _read_mapping(value, path=path)
+        _reject_unknown_keys(data, allowed=_AUTOMATION_KEYS, path=path)
         enabled = _read_bool(
             data.get("enabled", True),
             path=f"{path}.enabled",
@@ -275,22 +247,7 @@ def _read_optimizer_buckets(
     *,
     path: str,
 ) -> tuple[tuple[OptimizerInstanceConfig, ...], tuple[OptimizerInstanceConfig, ...]]:
-    """Read ``appliance_optimizers`` / ``system_optimizers``, ids unique across both.
-
-    The flat ``optimizers`` key is no longer accepted — there is no dual-schema
-    path — so it is rejected here rather than silently ignored, which would
-    otherwise look like "automation configured with no optimizers".
-    """
-    if "optimizers" in data:
-        raise AutomationConfigError(
-            path=f"{path}.optimizers",
-            code="invalid_value",
-            message=(
-                f"{path}.optimizers moved to {path}.appliance_optimizers and "
-                f"{path}.system_optimizers"
-            ),
-        )
-
+    """Read ``appliance_optimizers`` / ``system_optimizers``, ids unique across both."""
     seen_ids: set[str] = set()
     buckets: dict[str, tuple[OptimizerInstanceConfig, ...]] = {}
     for key, expected_bucket in _BUCKET_KEYS.items():
@@ -403,15 +360,6 @@ def _read_optimizer(
     data = _read_mapping(value, path=path)
     optimizer_id = _read_non_empty_string(data.get("id", MISSING), path=f"{path}.id")
     kind = _read_non_empty_string(data.get("kind", MISSING), path=f"{path}.kind")
-    if kind in RETIRED_OPTIMIZER_KINDS:
-        raise AutomationConfigError(
-            path=f"{path}.kind",
-            code="retired_optimizer_kind",
-            message=(
-                f"{path}.kind {kind!r} was retired; use "
-                f"{RETIRED_OPTIMIZER_KINDS[kind]}"
-            ),
-        )
     if kind not in KNOWN_OPTIMIZER_KINDS:
         raise AutomationConfigError(
             path=f"{path}.kind",
@@ -572,15 +520,10 @@ def _reject_unknown_keys(
     for key in data:
         if key in allowed:
             continue
-        relocated = RELOCATED_OPTIMIZER_KEYS.get(key)
         raise AutomationConfigError(
             path=f"{path}.{key}",
-            code="invalid_value" if relocated else "unknown_key",
-            message=(
-                f"{path}.{key} moved to {relocated}"
-                if relocated
-                else f"{path}.{key} is not a valid key"
-            ),
+            code="unknown_key",
+            message=f"{path}.{key} is not a valid key",
         )
 
 

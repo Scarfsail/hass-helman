@@ -2,9 +2,9 @@
 
 Node entities sit on the five ``Helman <Node>`` service devices. A consumer's
 entities link to its real hardware device when it has one and fall back to a
-Helman device named after it otherwise. :func:`remove_stale_devices` retires
-the old shared hub and the Helman devices left without entities, and never
-touches a device another integration owns. The registries are small fakes,
+Helman device named after it otherwise. :func:`remove_stale_devices` removes
+the Helman devices left without entities, and never touches a device another
+integration owns. The registries are small fakes,
 on both device-registry shapes.
 """
 
@@ -67,11 +67,6 @@ class FakeDeviceRegistry:
     def __init__(self, devices) -> None:
         self.devices = {device.id: device for device in devices}
         self.removed: list[str] = []
-
-    def async_get_device(self, identifiers):
-        return next(
-            (d for d in self.devices.values() if d.identifiers & identifiers), None
-        )
 
     def async_remove_device(self, device_id) -> None:
         self.removed.append(device_id)
@@ -541,38 +536,26 @@ def test_owner_ids_read_either_device_shape() -> None:
 
 
 @pytest.mark.parametrize("device_type", [LegacyDevice, ModernDevice])
-def test_cleanup_retires_the_hub_and_orphans_and_spares_foreign_devices(device_type) -> None:
+def test_cleanup_removes_orphans_and_spares_foreign_devices(device_type) -> None:
     def device(device_id, owner, identifiers=()):
         if device_type is LegacyDevice:
             return LegacyDevice(device_id, {owner}, identifiers)
         return ModernDevice(device_id, owner, identifiers)
 
-    hub = device("hub", ENTRY_ID, {(DOMAIN, ENTRY_ID)})
     house = device("house", ENTRY_ID, {(DOMAIN, f"{ENTRY_ID}_house")})
     orphan = device("orphan", ENTRY_ID, {(DOMAIN, f"{ENTRY_ID}_device_gone")})
     foreign = device("relay", "shelly-entry", {("shelly", "relay")})
-    leftover = FakeRow(
-        "sensor.helman_old", "hub", unique_id="old", name="Mine", disabled_by="user"
-    )
     rows = [
-        # Re-registered by platform setup: already on its node device.
         FakeRow("sensor.helman_consumer_total_power", "house"),
-        leftover,
         FakeRow("sensor.helman_disabled", "house", disabled_by="user"),
         FakeRow("sensor.helman_share_power_pump", "relay"),
         FakeRow("sensor.relay_power", "relay", platform="shelly", config_entry_id="shelly-entry"),
     ]
-    with registries(rows, [hub, house, orphan, foreign]) as (ent_reg, dev_reg):
+    with registries(rows, [house, orphan, foreign]) as (ent_reg, dev_reg):
         remove_stale_devices(_hass(), ENTRY)
 
-    assert ent_reg.updates == [("sensor.helman_old", {"device_id": None})]
-    assert (leftover.entity_id, leftover.unique_id, leftover.name, leftover.disabled_by) == (
-        "sensor.helman_old",
-        "old",
-        "Mine",
-        "user",
-    )
-    assert sorted(dev_reg.removed) == ["hub", "orphan"]
+    assert ent_reg.updates == []
+    assert dev_reg.removed == ["orphan"]
     assert set(dev_reg.devices) == {"house", "relay"}
     assert device_owner_entry_ids(foreign) == {"shelly-entry"}
 

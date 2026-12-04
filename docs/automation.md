@@ -37,7 +37,7 @@ You configure a list of optimizers. Each one owns exactly one **lane** — one c
 
 They run **in the order you configured them**, one after another. There is no hard-coded priority — position in the list is the priority. Order is scoped to two separate buckets, not one flat list: **appliance optimizers** (`appliance_runtime`) and **system optimizers** (`charge_hold`, `battery_reserve`, `export_price` — the inverter lane). Membership is derived from what each kind affects, never a hand-written list; you order each bucket independently, but the bucket a kind belongs to is fixed.
 
-Existing configs are migrated automatically to the `battery_reserve` kind.
+Helman loads a stored config of version 32 or newer, which already uses the `battery_reserve` kind. An older one is refused; see [Troubleshooting](reference/troubleshooting.md).
 
 ### One document, stripped once
 

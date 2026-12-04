@@ -1119,8 +1119,7 @@ class ConfigValidationTests(unittest.TestCase):
     def test_the_retired_house_forecast_history_window_keys_are_reported(self) -> None:
         """min_history_days and training_window_days moved to training.house_consumption.
 
-        Load migrates (see ``_migrate_v13_to_v14`` in automation/migration.py);
-        save refuses these at their old home.
+        They moved in v14; save refuses them at their old home.
         """
         for retired_key in ("min_history_days", "training_window_days"):
             with self.subTest(retired_key=retired_key):
@@ -1359,7 +1358,7 @@ class ConfigValidationTests(unittest.TestCase):
         )
 
     def test_a_stored_vendor_key_is_refused_by_name(self) -> None:
-        """Load migrates ``vendor`` to ``profile`` (v29); save refuses it."""
+        """``vendor`` was renamed to ``profile`` in v29; save refuses it."""
         config = _valid_config()
         vendor = {"profile": "solax_inverter", "entry_id": "solax-entry"}
         config["energy_nodes"]["inverter"]["vendor"] = vendor

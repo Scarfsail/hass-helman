@@ -1,5 +1,8 @@
 # Troubleshooting
 
+**Helman does not start, and Repairs says its config is too old.**
+Helman loads a stored config (`.storage/helman.config`) of version 32 or newer, and a config entry of version 3 or newer. An older config raises this repair issue; an older config entry shows as a migration error on the Helman integration. Helman does not start, and the stored file is left unchanged. To keep your config, install Helman **5.113.0**, restart Home Assistant once so it upgrades both the config and the config entry, then install the latest Helman again. To start over instead, remove the Helman integration, delete `.storage/helman.config`, restart Home Assistant and add the integration again. Deleting the file alone is not enough: an old config entry is removed only with the integration.
+
 **The card is missing from the card picker.**
 The card registers itself only for dashboards edited in the UI. For a YAML-mode dashboard, add `/helman_frontend/helman-card.js` as a JavaScript module resource. If you used to have `hass-helman-card` installed, remove its resource, or the card is registered twice.
 

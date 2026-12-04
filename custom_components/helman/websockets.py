@@ -442,9 +442,8 @@ async def ws_save_config(
         return
 
     # Stamp the version before validating, so a YAML round-trip through the
-    # editor can never drop it — a document that lost `config_version` would
-    # re-trigger the load migration on the next start, against a document
-    # already in the new shape. An optimizer authored without an id gets a
+    # editor can never drop it — a document that lost `config_version` reads as
+    # version 1 and would be refused on the next start. An optimizer authored without an id gets a
     # generated one here, so the stored document always carries it.
     config = {
         **assign_missing_optimizer_ids(msg["config"]),

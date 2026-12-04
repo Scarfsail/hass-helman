@@ -656,10 +656,9 @@ class ApplianceRuntimeHistoryResolutionTests(unittest.IsolatedAsyncioTestCase):
     ) -> None:
         """Through the real loader, not a hand-built params dict.
 
-        ``max_consecutive_skips`` has already moved once -- ``params.skip`` is
-        in ``RELOCATED_OPTIMIZER_KEYS`` and the loader migrates it away -- and
-        reading the retired key resolved a one-day lookback for every
-        appliance, silently, because a hand-built ``params`` proves only that
+        ``max_consecutive_skips`` has already moved once -- it used to live
+        under ``params.skip`` -- and reading the retired key resolved a
+        one-day lookback for every appliance, silently, because a hand-built ``params`` proves only that
         the reader agrees with the test. This builds the optimizer the way the
         integration does and pins the lookback to the same place the consumer
         reads (``params.daily_minimum.max_consecutive_skips``).
