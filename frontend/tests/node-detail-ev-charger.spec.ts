@@ -24,7 +24,7 @@ import { test, expect, type Page } from "@playwright/test";
  */
 
 
-type Window = { from: number; to: number; candidate?: boolean; vehicleId?: string | null; useMode?: EvChargerUseMode };
+type Window = { from: number; to: number; stop?: boolean; candidate?: boolean; vehicleId?: string | null; useMode?: EvChargerUseMode };
 
 type Variant = {
     profile?: boolean;
@@ -259,7 +259,7 @@ async function mount(page: Page, variant: Variant = {}): Promise<void> {
             const controllables: ScheduleControllableActionsDTO = { inverter: { kind: "normal", setBy: "automation" } };
             if (v.userBoiler && hour >= 12 && hour < 13) controllables.boiler = { on: true, setBy: "user" };
             if (window) {
-                controllables["garage-ev"] = {
+                controllables["garage-ev"] = window.stop ? { charge: false, setBy: "automation" } : {
                     charge: true, useMode: window.useMode ?? "Fast", ecoGear: "6A", setBy: "automation",
                     ...(window.vehicleId ? { vehicleId: window.vehicleId } : {}),
                     ...(window.candidate ? { conditionMet: false } : {}),
@@ -697,6 +697,20 @@ test("a mode pick while charging is off sets the mode and turns charging on", as
     await expect.poll(() => serviceCalls(page)).toEqual([
         { type: "call_service", domain: "select", service: "select_option", service_data: { entity_id: "select.ev_use_mode", option: "ECO" } },
         { type: "call_service", domain: "switch", service: "turn_on", service_data: { entity_id: "switch.ev_charge" } },
+    ]);
+});
+
+test("a planned stop without a mode locks the switch, and a mode pick never turns charging on", async ({ page }) => {
+    await mount(page, { chargeSwitch: "off", windows: [{ from: 11.75, to: 14, stop: true }] });
+    await openDevice(page, "Garage EV");
+    await expect(content(page).locator("helman-switch-tile button")).toBeDisabled();
+    const useModes = modeControl(page).locator("[data-ev-mode-row=use_mode] button");
+    await expect(useModes.first()).toBeEnabled();
+    // The mode already set does nothing, as the switch is not turned on.
+    await useModes.filter({ hasText: "Fast" }).click();
+    await useModes.filter({ hasText: "ECO" }).click();
+    await expect.poll(() => serviceCalls(page)).toEqual([
+        { type: "call_service", domain: "select", service: "select_option", service_data: { entity_id: "select.ev_use_mode", option: "ECO" } },
     ]);
 });
 

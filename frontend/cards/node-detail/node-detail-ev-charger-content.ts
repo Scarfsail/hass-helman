@@ -306,7 +306,7 @@ export class NodeDetailEvChargerContent extends NodeDetailContentBase<EvChargerD
     /**
      * The charger's use modes and, while it charges by surplus (ECO), its eco
      * gears, each a row of mode tiles that sets the charger's select now; a
-     * pick while charging is off turns it on. A row is disabled while a
+     * pick while charging is off turns it on, unless the plan locks the switch. A row is disabled while a
      * planned window sets what it picks, which the executor would set back at
      * the next slot. None without a use mode entity or modes to offer.
      */
@@ -314,7 +314,9 @@ export class NodeDetailEvChargerContent extends NodeDetailContentBase<EvChargerD
         const capabilities = this._appliance.payload?.metadata.scheduleCapabilities;
         const useModeEntityId = overview.entities.use_mode;
         if (!useModeEntityId || !capabilities?.useModes.length) return nothing;
-        const switchEntityId = deviceDirectControls(this.params.item)?.switchEntityId ?? null;
+        // While the plan locks the charge switch, a pick must not turn it on.
+        const switchEntityId = plannedHold(this._plan.schedule, [this.deviceId], Date.now()) !== null
+            ? null : deviceDirectControls(this.params.item)?.switchEntityId ?? null;
         const gearEntityId = overview.entities.eco_gear ?? null;
         const useMode = this.hass.states[useModeEntityId]?.state;
         const setBy = (key: "useMode" | "ecoGear") => plannedHold(this._plan.schedule, [this.deviceId], Date.now(),
