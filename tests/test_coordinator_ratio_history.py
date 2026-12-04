@@ -19,11 +19,10 @@ from __future__ import annotations
 
 from custom_components.helman.tree_builder import TreeIndex
 from custom_components.helman.const import SIGNAL_LIVE_TICK
-from tests._fakes import FakeHass, capture_signal, make_live_tracker
+from _fakes import FakeHass, FakeState, capture_signal, make_live_tracker
 
 import unittest
 from datetime import datetime
-from types import SimpleNamespace
 
 HOUSE = "sensor.house_power"
 SOLAR = "sensor.solar_power"
@@ -65,20 +64,8 @@ TREE_WITH_BATTERY = {
 }
 
 
-class _FakeStates:
-    def __init__(self, mapping: dict[str, str]) -> None:
-        self._mapping = mapping
-
-    def get(self, entity_id: str):
-        raw = self._mapping.get(entity_id)
-        if raw is None:
-            return None
-        return SimpleNamespace(state=raw)
-
-
 def _make_tracker(states: dict[str, str]):
-    hass = FakeHass()
-    hass.states = _FakeStates(states)
+    hass = FakeHass({entity_id: FakeState(raw) for entity_id, raw in states.items()})
     c = make_live_tracker(
         hass, {"data_and_learning": {"recent_power_history": {"samples": 5, "sampling_interval_seconds": 1}}}
     )

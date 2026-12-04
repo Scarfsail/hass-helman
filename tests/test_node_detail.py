@@ -20,7 +20,7 @@ from custom_components.helman.node_details import (
 from custom_components.helman.node_details import day_stats
 from custom_components.helman.vendors import PROFILES, DeviceTelemetry
 from custom_components.helman.ws_common import loaded_coordinator
-from tests._fakes import loaded_config_entries
+from _fakes import FakeRecorder, loaded_config_entries
 
 def resolve_detail_telemetry(hass, config):
     return {}
@@ -566,8 +566,24 @@ def test_a_dst_day_is_its_actual_elapsed_time(day, hours):
     assert len(buckets) == hours * 12
 
 
-class FakeRecorder:
-    def __init__(self, metadata_ids):
+class DayRecorder(FakeRecorder):
+    """The day's statistics and history of a few entities, and their metadata.
+
+    Every entity has a statistics row and a state at the day's start; ``calls``
+    records which ids each read asked for.
+    """
+
+    def __init__(self, metadata_ids, now):
+        start, _ = day_stats.day_window(now)
+        recorded = (TEMPERATURE, "sensor.no_stats", "sensor.sum_only")
+        row = {"start": start.timestamp(), "mean": 41.0, "min": 40.0, "max": 43.0}
+        super().__init__(
+            states={
+                eid: [NS(state="35", last_updated=start, last_changed=start)]
+                for eid in recorded
+            },
+            statistics={"5minute": {eid: [row] for eid in recorded}},
+        )
         self.metadata_ids = metadata_ids
         self.calls = []
 
@@ -586,11 +602,11 @@ class FakeRecorder:
 
     def statistics_during_period(self, hass, start, end, ids, period, units, types):
         self.calls.append(("statistics", period, sorted(ids)))
-        return {sid: [{"start": start.timestamp(), "mean": 41.0, "min": 40.0, "max": 43.0}] for sid in ids}
+        return super().statistics_during_period(hass, start, end, ids, period, units, types)
 
     def get_significant_states(self, hass, start, end, entity_ids, **kwargs):
         self.calls.append(("history", sorted(entity_ids)))
-        return {eid: [NS(state="35", last_changed=start)] for eid in entity_ids}
+        return super().get_significant_states(hass, start, end, entity_ids)
 
 
 async def _executor(func, *args):
@@ -601,8 +617,7 @@ def run_day_stats(recorder, entity_ids, now, hass=None):
     start, end = day_stats.day_window(now)
     hass = hass or fake_hass({})
     with (
-        patch("homeassistant.components.recorder.get_instance",
-              return_value=NS(async_add_executor_job=_executor)),
+        patch("homeassistant.components.recorder.get_instance", return_value=recorder),
         patch("homeassistant.components.recorder.statistics.get_metadata", recorder.get_metadata),
         patch("homeassistant.components.recorder.statistics.statistics_during_period",
               recorder.statistics_during_period),
@@ -615,8 +630,8 @@ def run_day_stats(recorder, entity_ids, now, hass=None):
 def test_statistics_are_used_where_present_and_history_elsewhere():
     # A sum-only statistic (mean_type NONE) has no mean to read, so it falls
     # back to recorded history like an entity without statistics.
-    recorder = FakeRecorder({TEMPERATURE: 1, "sensor.sum_only": 0})
     now = datetime(2026, 10, 10, 0, 30, tzinfo=PRAGUE)
+    recorder = DayRecorder({TEMPERATURE: 1, "sensor.sum_only": 0}, now)
 
     result = run_day_stats(
         recorder, [TEMPERATURE, "sensor.no_stats", "sensor.sum_only", None, TEMPERATURE], now
@@ -633,8 +648,8 @@ def test_statistics_are_used_where_present_and_history_elsewhere():
 
 
 def test_statistics_carry_their_stored_unit_and_history_the_live_one():
-    recorder = FakeRecorder({TEMPERATURE: 1})
     now = datetime(2026, 10, 10, 0, 30, tzinfo=PRAGUE)
+    recorder = DayRecorder({TEMPERATURE: 1}, now)
     # The display unit changed to °F; the statistics are still stored in °C.
     hass = fake_hass({TEMPERATURE: "105", "sensor.no_stats": "95"}, unit="°F")
 

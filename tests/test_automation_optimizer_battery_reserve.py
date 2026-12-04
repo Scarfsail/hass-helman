@@ -8,76 +8,39 @@ from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from unittest.mock import patch
 
-from _ha_stubs import stub_ha_dt, stub_module
-
-
 TZ = timezone(timedelta(hours=2))
 REFERENCE_TIME = datetime(2026, 7, 10, 5, 0, tzinfo=TZ)
 DAY = date(2026, 7, 10)
 
-def _install_import_stubs() -> None:
-
-    # ``battery_state`` imports ``HomeAssistant`` only for annotations; stubbing
-    # it lets the real horizon simulator load.
-    core_mod = stub_module("homeassistant.core")
-    if not hasattr(core_mod, "HomeAssistant"):
-        core_mod.HomeAssistant = object
-    util_pkg = stub_module("homeassistant.util")
-    dt_mod = stub_ha_dt()
-    util_pkg.dt = dt_mod
-
-
-_install_import_stubs()
-
-from custom_components.helman.automation.config import OptimizerInstanceConfig  # noqa: E402
-from custom_components.helman.automation.fields import AutomationConfigError  # noqa: E402
-from custom_components.helman.const import SCHEDULE_SLOT_MINUTES  # noqa: E402
-from custom_components.helman.automation.day_context import (  # noqa: E402
+from custom_components.helman.automation.config import OptimizerInstanceConfig
+from custom_components.helman.automation.fields import AutomationConfigError
+from custom_components.helman.const import SCHEDULE_SLOT_MINUTES
+from custom_components.helman.automation.day_context import (
     DayContext,
     ImportBand,
 )
-from custom_components.helman.automation.optimizers.battery_reserve import (  # noqa: E402
+from custom_components.helman.automation.optimizers.battery_reserve import (
     _build_import_band_timeline,
     build_battery_reserve_optimizer,
 )
-from _fakes import make_optimization_context  # noqa: E402
-from custom_components.helman.automation.snapshot import (  # noqa: E402
+from _fakes import make_optimization_context
+from custom_components.helman.automation.snapshot import (
     OptimizationSnapshot,
 )
-from custom_components.helman.scheduling.schedule import (  # noqa: E402
+from custom_components.helman.scheduling.schedule import (
     ScheduleAction,
     ScheduleDocument,
     build_controllable_actions,
     inverter_action,
 )
-from custom_components.helman.appliances.state import AppliancesRuntimeRegistry  # noqa: E402
-from automation_config_builders import make_optimizer_config  # noqa: E402
-from automation_trace_contract import (  # noqa: E402
+from custom_components.helman.appliances.state import AppliancesRuntimeRegistry
+from automation_config_builders import make_optimizer_config
+from automation_pipeline_support import _at, _gate, _node, _slot_id, _slots_by_id
+from automation_trace_contract import (
     assert_trace_contract,
     explanation_rows,
     run_optimizer_with_trace,
 )
-
-
-def _slots_by_id(trace) -> dict:
-    return {slot["slotId"]: slot for slot in explanation_rows(trace)["slots"]}
-
-
-def _gate(slot, key: str):
-    return next((gate for gate in slot["gates"] if gate["key"] == key), None)
-
-
-def _node(slot, key: str, group_index: int = 0):
-    group = next(group for group in slot["groups"] if group["index"] == group_index)
-    return next(node for node in group["conditions"] if node["key"] == key)
-
-
-def _at(hour: int, minute: int = 0) -> datetime:
-    return datetime(2026, 7, 10, hour, minute, tzinfo=TZ)
-
-
-def _slot_id(hour: int, minute: int = 0) -> str:
-    return _at(hour, minute).isoformat(timespec="seconds")
 
 
 def _soc_series(soc_by_hour: dict[int, float]) -> list[dict[str, object]]:

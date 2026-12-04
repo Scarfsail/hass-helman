@@ -22,60 +22,25 @@ Four things earn a test here, per the issue's working agreement:
 
 from __future__ import annotations
 
-from homeassistant.util import dt as dt_util
-
 import unittest
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
-from _ha_stubs import stub_module
+from _fakes import FakeRecorder
+from homeassistant.util import dt as dt_util
 
-TZ = ZoneInfo("Europe/Prague")
-UTC = timezone.utc
-DAY = datetime(2026, 3, 10, 0, 0, tzinfo=TZ)
-ENTITY_ID = "sensor.house_energy"
-
-
-def _install_import_stubs() -> None:
-
-    core_mod = stub_module("homeassistant.core")
-    if not hasattr(core_mod, "HomeAssistant"):
-        core_mod.HomeAssistant = type("HomeAssistant", (), {})
-
-    recorder_mod = stub_module("homeassistant.components.recorder")
-    if not hasattr(recorder_mod, "get_instance"):
-        recorder_mod.get_instance = lambda hass: None
-
-    history_mod = stub_module("homeassistant.components.recorder.history")
-    if not hasattr(history_mod, "state_changes_during_period"):
-        history_mod.state_changes_during_period = lambda *args, **kwargs: {}
-    if not hasattr(history_mod, "get_significant_states"):
-        history_mod.get_significant_states = lambda *args, **kwargs: {}
-
-    util_pkg = stub_module("homeassistant.util")
-    dt_mod = stub_module("homeassistant.util.dt")
-    if not hasattr(dt_mod, "as_local"):
-        dt_mod.as_local = lambda value: value
-    if not hasattr(dt_mod, "as_utc"):
-        dt_mod.as_utc = lambda value: value
-    util_pkg.dt = dt_mod
-
-
-
-
-_install_import_stubs()
-
-from custom_components.helman import (  # noqa: E402
+from custom_components.helman import (
     recorder_slot_energy,
     slot_grid,
     today_slot_readers,
 )
 
-
-async def _inline_executor_job(func, *args):
-    return func(*args)
+TZ = ZoneInfo("Europe/Prague")
+UTC = timezone.utc
+DAY = datetime(2026, 3, 10, 0, 0, tzinfo=TZ)
+ENTITY_ID = "sensor.house_energy"
 
 
 def _state(local_time: datetime, value_kwh: float) -> SimpleNamespace:
@@ -104,60 +69,6 @@ def _climbing_states(
     return states
 
 
-def _replay_window(
-    states: list[SimpleNamespace], start: datetime, end: datetime
-) -> list[SimpleNamespace]:
-    """What a real recorder hands back for a window.
-
-    ``include_start_time_state`` replays the value in force when the window
-    opens, stamped with the window start -- the erasure decision 4 works
-    around. The rest of the states are the real rows inside the window.
-    """
-    window = [state for state in states if start <= state.last_updated < end]
-    earlier = [state for state in states if state.last_updated < start]
-    if earlier:
-        window.insert(
-            0,
-            SimpleNamespace(
-                state=earlier[-1].state,
-                attributes=earlier[-1].attributes,
-                last_updated=start,
-            ),
-        )
-    return window
-
-
-class _Recorder:
-    """A recorder holding one entity's states, honouring the real window bounds."""
-
-    def __init__(self, states: list[SimpleNamespace]) -> None:
-        self.states = states
-        self.windows: list[tuple[datetime, datetime]] = []
-
-    def state_changes_during_period(self, _hass, start, end, entity_id, *_args):
-        self.windows.append((start, end))
-        return {entity_id: _replay_window(self.states, start, end)}
-
-
-class _BatchRecorder:
-    """A recorder holding several entities' states, for the batched read.
-
-    ``get_significant_states`` takes a list of entity ids and is called with
-    keywords, which is the only way it differs from the singular fake above.
-    """
-
-    def __init__(self, states_by_entity: dict[str, list[SimpleNamespace]]) -> None:
-        self.states_by_entity = states_by_entity
-        self.windows: list[tuple[datetime, datetime]] = []
-
-    def get_significant_states(self, _hass, start, end, *, entity_ids, **_kwargs):
-        self.windows.append((start, end))
-        return {
-            entity_id: _replay_window(self.states_by_entity.get(entity_id, []), start, end)
-            for entity_id in entity_ids
-        }
-
-
 def _make_hass() -> SimpleNamespace:
     return SimpleNamespace(
         states=SimpleNamespace(
@@ -169,48 +80,31 @@ def _make_hass() -> SimpleNamespace:
 
 
 class _RecorderPatchMixin:
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls._dt_patchers = [
-            patch.object(recorder_slot_energy, "dt_util", dt_util),
-            patch.object(today_slot_readers, "dt_util", dt_util),
-            patch.object(slot_grid, "dt_util", dt_util),
-        ]
-        for p in cls._dt_patchers:
-            p.start()
-
-    @classmethod
-    def tearDownClass(cls) -> None:
-        for p in cls._dt_patchers:
-            p.stop()
-
-    def _patches(self, recorder: _Recorder):
-        instance = SimpleNamespace(async_add_executor_job=_inline_executor_job)
+    def _patches(self, recorder: FakeRecorder):
         return (
             patch.multiple(
                 recorder_slot_energy,
                 state_changes_during_period=recorder.state_changes_during_period,
-                get_instance=lambda hass: instance,
+                get_instance=lambda hass: recorder,
             ),
             patch.multiple(
                 today_slot_readers,
                 state_changes_during_period=recorder.state_changes_during_period,
-                get_instance=lambda hass: instance,
+                get_instance=lambda hass: recorder,
             ),
         )
 
-    def _batch_patches(self, recorder: _BatchRecorder):
-        instance = SimpleNamespace(async_add_executor_job=_inline_executor_job)
+    def _batch_patches(self, recorder: FakeRecorder):
         return (
             patch.multiple(
                 recorder_slot_energy,
                 get_significant_states=recorder.get_significant_states,
-                get_instance=lambda hass: instance,
+                get_instance=lambda hass: recorder,
             ),
             patch.multiple(
                 today_slot_readers,
                 get_significant_states=recorder.get_significant_states,
-                get_instance=lambda hass: instance,
+                get_instance=lambda hass: recorder,
             ),
         )
 
@@ -245,7 +139,7 @@ class GapDropsRatherThanZeroesTests(_RecorderPatchMixin, unittest.IsolatedAsynci
         self,
     ) -> None:
         states = self._day_with_a_gap()
-        recorder = _Recorder(states)
+        recorder = FakeRecorder({ENTITY_ID: states})
         read_patch, instance_patch = self._patches(recorder)
 
         with read_patch, instance_patch:
@@ -308,7 +202,7 @@ class QuietOnChangeMeterTests(_RecorderPatchMixin, unittest.IsolatedAsyncioTestC
             _state(DAY + timedelta(hours=11, minutes=7), 50.0),
             _state(DAY + timedelta(hours=11, minutes=15), 50.1),
         ]
-        recorder = _Recorder(states)
+        recorder = FakeRecorder({ENTITY_ID: states})
         read_patch, instance_patch = self._patches(recorder)
 
         with read_patch, instance_patch:
@@ -346,7 +240,7 @@ class LookbackCatchesAPreWindowGapTests(_RecorderPatchMixin, unittest.IsolatedAs
             _state(DAY + timedelta(hours=10, minutes=40), 106.0),
             _state(DAY + timedelta(hours=10, minutes=45), 106.3),
         ]
-        recorder = _Recorder(states)
+        recorder = FakeRecorder({ENTITY_ID: states})
         read_patch, instance_patch = self._patches(recorder)
 
         with read_patch, instance_patch:
@@ -400,7 +294,7 @@ class ResumedReadMatchesColdReadTests(_RecorderPatchMixin, unittest.IsolatedAsyn
         self,
     ) -> None:
         states = self._day_with_a_gap()
-        warm_recorder = _Recorder(states)
+        warm_recorder = FakeRecorder({ENTITY_ID: states})
         reader = today_slot_readers.TodaySlotEnergyReader(_make_hass())
 
         reference_time = DAY + timedelta(minutes=15)
@@ -413,7 +307,7 @@ class ResumedReadMatchesColdReadTests(_RecorderPatchMixin, unittest.IsolatedAsyn
                     interval_minutes=15,
                 )
 
-            cold_recorder = _Recorder(states)
+            cold_recorder = FakeRecorder({ENTITY_ID: states})
             read_patch, instance_patch = self._patches(cold_recorder)
             with read_patch, instance_patch:
                 cold = await recorder_slot_energy.query_cumulative_slot_energy_changes(
@@ -463,7 +357,7 @@ class QuietMeterInALiveBatchTests(_RecorderPatchMixin, unittest.IsolatedAsyncioT
     """Issue #208: a meter quiet inside a live recorder keeps its zero slots."""
 
     async def _read(self, states_by_entity: dict[str, list[SimpleNamespace]]):
-        recorder = _BatchRecorder(states_by_entity)
+        recorder = FakeRecorder(states_by_entity)
         read_patch, instance_patch = self._batch_patches(recorder)
         with read_patch, instance_patch:
             return await recorder_slot_energy.query_cumulative_slot_energy_changes_for_entities(
@@ -583,7 +477,7 @@ class SolarPathBorrowsTheBatchTraceTests(
         ]
 
     async def _read(self, liveness_instants):
-        recorder = _Recorder(self._predawn_solar_states())
+        recorder = FakeRecorder({ENTITY_ID: self._predawn_solar_states()})
         read_patch, instance_patch = self._patches(recorder)
         with read_patch, instance_patch:
             return await recorder_slot_energy.query_cumulative_slot_energy_changes(

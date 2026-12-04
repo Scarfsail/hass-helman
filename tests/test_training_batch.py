@@ -1,32 +1,20 @@
 from __future__ import annotations
 
 import asyncio
-import importlib
 import unittest
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from homeassistant.core import HassJobType, get_hassjob_callable_job_type
 
+from custom_components.helman import consumption_forecast_profiles as profiles_module
+from custom_components.helman.solar_bias_correction import service as service_module
+from custom_components.helman.training import batch as batch_module
+from custom_components.helman.training import house_consumption as house_module
+from custom_components.helman.training.solar_bias import SolarBiasTrainingJob
 
 REFERENCE_TIME = datetime.fromisoformat("2026-08-02T03:00:00+02:00")
-
-
-
-batch_module = importlib.import_module("custom_components.helman.training.batch")
-house_module = importlib.import_module(
-    "custom_components.helman.training.house_consumption"
-)
-service_module = importlib.import_module(
-    "custom_components.helman.solar_bias_correction.service"
-)
-solar_bias_job_mod = importlib.import_module(
-    "custom_components.helman.training.solar_bias"
-)
-SolarBiasTrainingJob = solar_bias_job_mod.SolarBiasTrainingJob
-profiles_module = importlib.import_module(
-    "custom_components.helman.consumption_forecast_profiles"
-)
 
 
 class _FakeStore:
@@ -544,12 +532,10 @@ class TrainingBatchTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIsNone(batch.next_scheduled_at)
 
-        original = batch_module.async_track_time_change
-        batch_module.async_track_time_change = lambda *_a, **_k: lambda: None
-        try:
+        with patch.object(
+            batch_module, "async_track_time_change", lambda *_a, **_k: lambda: None
+        ):
             batch.schedule("03:15")
-        finally:
-            batch_module.async_track_time_change = original
 
         self.assertEqual(
             batch.next_scheduled_at,
@@ -584,12 +570,8 @@ class TrainingBatchTests(unittest.IsolatedAsyncioTestCase):
             appliance_energy_job=_StubApplianceEnergyJob(),
             on_job_finished=lambda: None,
         )
-        original = batch_module.async_track_time_change
-        batch_module.async_track_time_change = _track_time_change
-        try:
+        with patch.object(batch_module, "async_track_time_change", _track_time_change):
             batch.schedule("03:15")
-        finally:
-            batch_module.async_track_time_change = original
 
         self.assertEqual(captured["kwargs"], {"hour": 3, "minute": 15, "second": 0})
         self.assertIs(

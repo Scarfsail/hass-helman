@@ -13,21 +13,20 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-
-import voluptuous as vol  # noqa: E402
-from homeassistant.core import SupportsResponse  # noqa: E402
-from homeassistant.exceptions import (  # noqa: E402
+import voluptuous as vol
+from _fakes import FakeConfigEntries, FakeHass, FakeServices, loaded_config_entries
+from homeassistant.core import SupportsResponse
+from homeassistant.exceptions import (
     HomeAssistantError,
     ServiceValidationError,
 )
 
-from custom_components.helman import group_services  # noqa: E402
-from custom_components.helman.const import DOMAIN  # noqa: E402
-from custom_components.helman.controllables.config import (  # noqa: E402
+from custom_components.helman import group_services
+from custom_components.helman.const import DOMAIN
+from custom_components.helman.controllables.config import (
     group_exists,
     group_member_entities,
 )
-from tests._fakes import FakeConfigEntries, loaded_config_entries  # noqa: E402
 
 
 def _switch(entity_id: str) -> dict:
@@ -149,10 +148,13 @@ class GroupResolverTests(unittest.TestCase):
 CALLER_CONTEXT = object()
 
 
-class FakeServices:
-    def __init__(self, failing: set[str] = frozenset()) -> None:
+class GroupServices(FakeServices):
+    """Registers Helman's services, records each call's context and fails the
+    calls on the ``failing`` entities, after recording them."""
+
+    def __init__(self, hass: FakeHass, failing: set[str] = frozenset()) -> None:
+        super().__init__(hass)
         self.registered: dict[str, tuple] = {}
-        self.calls: list[tuple[str, str, dict]] = []
         self.contexts: list[object] = []
         self._failing = failing
 
@@ -162,31 +164,23 @@ class FakeServices:
         assert domain == DOMAIN
         self.registered[service] = (handler, schema, supports_response)
 
-    async def async_call(self, domain, service, data, *, blocking, context) -> None:
-        self.calls.append((domain, service, data))
+    async def async_call(self, domain, service, data, *, blocking, context=None) -> None:
         self.contexts.append(context)
+        await super().async_call(domain, service, data, blocking=blocking, context=context)
         if data["entity_id"] in self._failing:
             raise HomeAssistantError("boom")
 
 
 class GroupServicesTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.services = FakeServices()
         self._register()
 
-    def _register(self) -> None:
+    def _register(self, failing: set[str] = frozenset()) -> None:
         # Schedule execution disabled: the services must not care.
         self.storage = SimpleNamespace(config=CONFIG, execution_enabled=False)
-
-        async def run_in_executor(func, *args):
-            return func(*args)
-
-        self.hass = SimpleNamespace(
-            data={DOMAIN: {"storage": self.storage}},
-            config_entries=FakeConfigEntries(),
-            services=self.services,
-            async_add_executor_job=run_in_executor,
-        )
+        self.hass = FakeHass()
+        self.hass.data[DOMAIN] = {"storage": self.storage}
+        self.services = self.hass.services = GroupServices(self.hass, failing)
         self.schemas: dict[str, dict] = {}
 
         def set_schema(hass, domain, service, schema) -> None:
@@ -306,9 +300,9 @@ class GroupServicesTests(unittest.TestCase):
         self.assertEqual(
             self.services.calls,
             [
-                ("switch", "toggle", {"entity_id": "switch.boiler"}),
-                ("light", "toggle", {"entity_id": "light.boiler"}),
-                ("climate", "toggle", {"entity_id": "climate.ac"}),
+                ("switch", "toggle", {"entity_id": "switch.boiler"}, True),
+                ("light", "toggle", {"entity_id": "light.boiler"}, True),
+                ("climate", "toggle", {"entity_id": "climate.ac"}, True),
             ],
         )
         self.assertEqual(sleeps, [0.5, 0.5])
@@ -342,8 +336,7 @@ class GroupServicesTests(unittest.TestCase):
         )
 
     def test_failing_entity_is_logged_and_the_action_succeeds_by_default(self) -> None:
-        self.services = FakeServices(failing={"light.boiler"})
-        self._register()
+        self._register(failing={"light.boiler"})
         with patch.object(group_services.asyncio, "sleep", AsyncMock()):
             self._call("group_action", grouping="power", group="night", action="turn_on")
         self.assertEqual(
@@ -351,8 +344,7 @@ class GroupServicesTests(unittest.TestCase):
         )
 
     def test_failing_entity_does_not_stop_the_rest(self) -> None:
-        self.services = FakeServices(failing={"light.boiler"})
-        self._register()
+        self._register(failing={"light.boiler"})
         with (
             patch.object(group_services.asyncio, "sleep", AsyncMock()),
             self.assertRaises(HomeAssistantError) as raised,

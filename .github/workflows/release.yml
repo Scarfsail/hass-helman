@@ -21,10 +21,7 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements-test.txt
       - name: Run backend tests
-        # Runs each test file in its own process (see tests/conftest.py),
-        # several files at once: modules install conflicting sys.modules stubs
-        # at import time, so a single pytest process would cross-pollute.
-        run: bash scripts/run_tests.sh
+        run: python -m pytest -n auto tests/
 
   frontend-tests:
     runs-on: ubuntu-latest

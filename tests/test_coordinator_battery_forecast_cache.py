@@ -1,5 +1,4 @@
 from __future__ import annotations
-from tests._fakes import hold_pipeline, make_coordinator
 
 import asyncio
 import threading
@@ -11,20 +10,20 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
-REFERENCE_TIME = datetime.fromisoformat("2026-03-20T21:07:00+01:00")
-
-
-from custom_components.helman.coordinator import HelmanCoordinator  # noqa: E402
+from _fakes import hold_pipeline, make_coordinator
+from custom_components.helman.coordinator import HelmanCoordinator
 from custom_components.helman import coordinator as coordinator_module
 from custom_components.helman.forecast import service as forecast_module
-from custom_components.helman.const import SLOT_ALIGNED_REFRESH_REASON  # noqa: E402
-from custom_components.helman.forecast import assembly  # noqa: E402
-from custom_components.helman.scheduling.schedule import (  # noqa: E402
+from custom_components.helman.const import SLOT_ALIGNED_REFRESH_REASON
+from custom_components.helman.forecast import assembly
+from custom_components.helman.scheduling.schedule import (
     ScheduleAction,
     ScheduleControlConfig,
     ScheduleDocument,
     build_controllable_actions,
 )
+
+REFERENCE_TIME = datetime.fromisoformat("2026-03-20T21:07:00+01:00")
 
 
 @pytest.fixture(autouse=True)
@@ -47,8 +46,6 @@ def _make_coordinator(test: unittest.TestCase) -> HelmanCoordinator:
         async_save_schedule_document=AsyncMock(),
     )
     coordinator = make_coordinator(_storage=storage, _active_config={})
-    coordinator._hass = SimpleNamespace(async_add_executor_job=_inline_executor_job)
-    coordinator.forecast._hass = coordinator._hass
     # The tests store documents, not their dicts.
     coordinator.schedule.load = lambda: storage.schedule_document
     coordinator._appliances_registry.current = forecast_module.AppliancesRuntimeRegistry()
@@ -65,11 +62,6 @@ def _make_coordinator(test: unittest.TestCase) -> HelmanCoordinator:
         )
     )
     return coordinator
-
-
-async def _inline_executor_job(func, *args):
-    """Run an executor hop inline, so the offloaded pure cores stay testable."""
-    return func(*args)
 
 
 async def _read_pipeline(
@@ -303,7 +295,7 @@ class CoordinatorBatteryForecastCacheTests(unittest.IsolatedAsyncioTestCase):
             ScheduleAction,
             ScheduleSlot,
         )
-        from tests._fakes import (
+        from _fakes import (
             CURRENT_SLOT_ID,
             FakeExecutor,
             FakeHass,
@@ -784,15 +776,13 @@ class SlotAlignedRefreshBeatTests(unittest.TestCase):
         )
 
         registered = []
-        original = forecast_module.async_track_time_change
-        forecast_module.async_track_time_change = (
+        with patch.object(
+            forecast_module,
+            "async_track_time_change",
             lambda hass, action, **kwargs: registered.append((action, kwargs))
-            or (lambda: None)
-        )
-        try:
+            or (lambda: None),
+        ):
             coordinator.forecast._start_forecast_refresh()
-        finally:
-            forecast_module.async_track_time_change = original
 
         (on_interval, kwargs) = registered[0]
         self.assertEqual(kwargs, {"minute": [0, 15, 30, 45], "second": 0})

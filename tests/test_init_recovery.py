@@ -1,11 +1,13 @@
 from __future__ import annotations
 
-from _fakes import FakeHass as SharedFakeHass
-
-import importlib
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
+
+from _fakes import FakeHass as SharedFakeHass
+
+from custom_components import helman as helman_init
+from custom_components.helman import recorder_statistics_span as span_mod
 from custom_components.helman.const import DATA_CHANGED_KIND_CONFIG, EVENT_DATA_CHANGED
 from custom_components.helman.storage import config_revision
 
@@ -59,14 +61,13 @@ class FakeConfigEntries:
 class FakeHass(SharedFakeHass):
     def __init__(self) -> None:
         super().__init__()
-        self.data: dict = {}
         self.config_entries = FakeConfigEntries()
         self.is_running = False
 
 
 class InitRecoveryTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
-        self.helman_init = importlib.import_module("custom_components.helman")
+        self.helman_init = helman_init
         self.panel_mod = SimpleNamespace(register_calls=0)
         self.websockets_mod = SimpleNamespace(register_calls=0)
         self.group_services_mod = SimpleNamespace(register_calls=0, schema_updates=0)
@@ -188,9 +189,6 @@ class InitRecoveryTests(unittest.IsolatedAsyncioTestCase):
         configuration takes effect, and the entities being asked about may not
         be the same ones any more.
         """
-        span_mod = importlib.import_module(
-            "custom_components.helman.recorder_statistics_span"
-        )
         hass = FakeHass()
         await self.helman_init.async_setup(hass, {})
         entry = FakeConfigEntry()

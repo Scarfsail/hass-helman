@@ -3,22 +3,9 @@ from __future__ import annotations
 import unittest
 from datetime import datetime, timedelta, timezone
 
-from _ha_stubs import stub_ha_dt, stub_module
-
+from custom_components.helman.automation.slot_ranking import rank_slots_contiguous
 
 TZ = timezone(timedelta(hours=1))
-
-
-def _install_import_stubs() -> None:
-    util_pkg = stub_module("homeassistant.util")
-    util_pkg.dt = stub_ha_dt()
-
-
-_install_import_stubs()
-
-from custom_components.helman.automation.slot_ranking import (  # noqa: E402
-    rank_slots_contiguous,
-)
 
 
 def _slot_id(hour: int, minute: int = 0) -> str:

@@ -14,32 +14,19 @@ numbers rather than against the shape of the call site.
 
 from __future__ import annotations
 
-import sys
-import types
 import unittest
-
-import pytest
 from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
+from _fakes import FakeRecorder
+from homeassistant.util import dt as dt_util
+
+from custom_components.helman import recorder_slot_energy as recorder_series
+from custom_components.helman.solar_bias_correction import actuals, models
 
 UTC = timezone.utc
-
-
-
-
-import importlib  # noqa: E402
-
-recorder_series = importlib.import_module(
-    "custom_components.helman.recorder_slot_energy"
-)
-actuals = importlib.import_module(
-    "custom_components.helman.solar_bias_correction.actuals"
-)
-models = importlib.import_module(
-    "custom_components.helman.solar_bias_correction.models"
-)
 
 METER = "sensor.solar_total"
 DAY = date(2026, 4, 16)
@@ -50,12 +37,10 @@ HASS = SimpleNamespace(states=SimpleNamespace(get=lambda entity_id: None))
 
 
 @pytest.fixture(autouse=True)
-def _fixed_now(monkeypatch):
-    from homeassistant.util import dt as dt_util
-
+def _fixed_now(freeze_now):
     previous_time_zone = dt_util.DEFAULT_TIME_ZONE
     dt_util.set_default_time_zone(UTC)
-    monkeypatch.setattr(dt_util, "now", lambda: NOW)
+    freeze_now(NOW)
     yield
     dt_util.set_default_time_zone(previous_time_zone)
 
@@ -85,37 +70,15 @@ def _serving(rows_by_entity: dict[str, list[_State]]):
     """Serve each entity's rows to both readers, windowed the way the recorder does.
 
     ``include_start_time_state`` is what both callers pass, so the last row
-    before the window comes back stamped at the window start; rows are kept from
-    the start inclusive to the end exclusive.
+    before the window comes back stamped at the window start; rows are kept up
+    to the end exclusive.
     """
-
-    def _window(entity_id, start, end):
-        rows = rows_by_entity.get(entity_id) or []
-        inside = [row for row in rows if start <= row.last_updated < end]
-        before = [row for row in rows if row.last_updated < start]
-        if before:
-            return [_State(start, before[-1].state), *inside]
-        return inside
-
-    def _per_entity(hass, start, end, entity_id, *args, **kwargs):
-        return {entity_id: _window(entity_id, start, end)}
-
-    def _batched(hass, start, end, entity_ids=None, *args, **kwargs):
-        return {
-            entity_id: _window(entity_id, start, end)
-            for entity_id in entity_ids or []
-        }
-
-    class _Recorder:
-        @staticmethod
-        async def async_add_executor_job(func, *args):
-            return func(*args)
-
+    recorder = FakeRecorder(states=rows_by_entity)
     return patch.multiple(
         recorder_series,
-        state_changes_during_period=_per_entity,
-        get_significant_states=_batched,
-        get_instance=lambda hass: _Recorder(),
+        state_changes_during_period=recorder.state_changes_during_period,
+        get_significant_states=recorder.get_significant_states,
+        get_instance=lambda hass: recorder,
     )
 
 

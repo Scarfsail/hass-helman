@@ -1,6 +1,6 @@
 from __future__ import annotations
 from custom_components.helman.const import SIGNAL_FORECAST_PUBLISHED
-from tests._fakes import FakeConfigEntry, FakeHass, capture_signal, make_coordinator
+from _fakes import FakeConfigEntry, FakeHass, capture_signal, make_coordinator
 
 import importlib
 import asyncio

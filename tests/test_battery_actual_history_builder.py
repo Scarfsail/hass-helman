@@ -6,60 +6,16 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from zoneinfo import ZoneInfo
 
-from _ha_stubs import stub_module
 from homeassistant.util import dt as dt_util
+
+from custom_components.helman import battery_actual_history_builder
 
 REFERENCE_TIME = datetime.fromisoformat("2026-03-20T21:07:00+01:00")
 TZ = ZoneInfo("Europe/Prague")
 UTC = timezone.utc
 
 
-def _install_import_stubs() -> None:
-
-    core_mod = stub_module("homeassistant.core")
-    if not hasattr(core_mod, "HomeAssistant"):
-        core_mod.HomeAssistant = type("HomeAssistant", (), {})
-
-    recorder_mod = stub_module("homeassistant.components.recorder")
-    if not hasattr(recorder_mod, "get_instance"):
-        recorder_mod.get_instance = lambda hass: None
-
-    history_mod = stub_module("homeassistant.components.recorder.history")
-    if not hasattr(history_mod, "state_changes_during_period"):
-        history_mod.state_changes_during_period = lambda *args, **kwargs: {}
-    if not hasattr(history_mod, "get_significant_states"):
-        history_mod.get_significant_states = lambda *args, **kwargs: {}
-
-    util_pkg = stub_module("homeassistant.util")
-    dt_mod = stub_module("homeassistant.util.dt")
-    if not hasattr(dt_mod, "as_local"):
-        dt_mod.as_local = lambda value: value
-    if not hasattr(dt_mod, "as_utc"):
-        dt_mod.as_utc = lambda value: value
-    util_pkg.dt = dt_mod
-
-
-
-
-_install_import_stubs()
-
-from custom_components.helman import battery_actual_history_builder  # noqa: E402
-
-
 class BatteryActualHistoryBuilderTests(unittest.IsolatedAsyncioTestCase):
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls._dt_patcher = patch.object(
-            battery_actual_history_builder,
-            "dt_util",
-            dt_util,
-        )
-        cls._dt_patcher.start()
-
-    @classmethod
-    def tearDownClass(cls) -> None:
-        cls._dt_patcher.stop()
-
     @staticmethod
     def _reader(query_mock: AsyncMock) -> SimpleNamespace:
         """A stand-in for the coordinator's shared boundary reader."""

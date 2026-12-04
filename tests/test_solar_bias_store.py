@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import asyncio
-import importlib
 from datetime import datetime
+
+from custom_components.helman import storage as storage_mod
+from custom_components.helman.solar_bias_correction import models as models_mod
+from custom_components.helman.solar_bias_correction import service as service_mod
 
 # Tests for SolarBiasCorrectionStore (TDD: start with failing tests)
 
@@ -82,15 +85,9 @@ def _make_versioned_fake_store_backend():
     return FakeStore, storage_data
 
 
-def _load_service_module():
-    return importlib.import_module("custom_components.helman.solar_bias_correction.service")
-
-
 def test_initial_profile_is_none_after_load(monkeypatch):
     async def _inner():
-        # Import module under test and monkeypatch the underlying HA storage.Store
-        storage_mod = importlib.import_module("custom_components.helman.storage")
-        # Ensure we have the latest module implementation (tests may import it earlier)
+        # Monkeypatch the underlying HA storage.Store
 
         FakeStore = _make_fake_store_backend()
         monkeypatch.setattr(storage_mod.storage, "Store", FakeStore)
@@ -107,7 +104,6 @@ def test_initial_profile_is_none_after_load(monkeypatch):
 
 def test_save_and_reload_roundtrip(monkeypatch):
     async def _inner():
-        storage_mod = importlib.import_module("custom_components.helman.storage")
         FakeStore = _make_fake_store_backend()
         monkeypatch.setattr(storage_mod.storage, "Store", FakeStore)
 
@@ -136,7 +132,6 @@ def test_save_and_reload_roundtrip(monkeypatch):
 
 def test_load_accepts_v1_payload(monkeypatch):
     async def _inner():
-        storage_mod = importlib.import_module("custom_components.helman.storage")
         FakeStore = _make_fake_store_backend()
         monkeypatch.setattr(storage_mod.storage, "Store", FakeStore)
 
@@ -166,7 +161,6 @@ def test_load_accepts_v1_payload(monkeypatch):
 
 def test_load_migrates_outer_store_version_1_to_2(monkeypatch):
     async def _inner():
-        storage_mod = importlib.import_module("custom_components.helman.storage")
         FakeStore, storage_data = _make_versioned_fake_store_backend()
         monkeypatch.setattr(storage_mod.storage, "Store", FakeStore)
 
@@ -198,8 +192,6 @@ def test_load_migrates_outer_store_version_1_to_2(monkeypatch):
 
 def test_store_init_uses_constructor_supported_by_home_assistant_core(monkeypatch):
     async def _inner():
-        storage_mod = importlib.import_module("custom_components.helman.storage")
-
         class StrictStore:
             def __init__(self, hass, version, key):
                 self.hass = hass
@@ -229,7 +221,6 @@ def test_store_init_uses_constructor_supported_by_home_assistant_core(monkeypatc
 
 def test_unsupported_version_is_treated_as_no_profile(monkeypatch):
     async def _inner():
-        storage_mod = importlib.import_module("custom_components.helman.storage")
         FakeStore = _make_fake_store_backend()
         monkeypatch.setattr(storage_mod.storage, "Store", FakeStore)
 
@@ -255,8 +246,6 @@ def test_unsupported_version_is_treated_as_no_profile(monkeypatch):
 
 
 def test_metadata_from_dict_defaults_missing_invalidation_fields(monkeypatch):
-    service_mod = _load_service_module()
-
     metadata = service_mod._metadata_from_dict(
         {
             "trained_at": "2026-04-24T03:00:04+02:00",
@@ -278,8 +267,6 @@ def test_metadata_from_dict_defaults_missing_invalidation_fields(monkeypatch):
 
 
 def test_metadata_from_dict_reads_invalidation_fields(monkeypatch):
-    service_mod = _load_service_module()
-
     metadata = service_mod._metadata_from_dict(
         {
             "trained_at": "2026-04-24T03:00:04+02:00",
@@ -309,11 +296,6 @@ def test_metadata_from_dict_reads_invalidation_fields(monkeypatch):
 
 
 def test_serialize_state_writes_version_2(monkeypatch):
-    service_mod = _load_service_module()
-    models_mod = importlib.import_module(
-        "custom_components.helman.solar_bias_correction.models"
-    )
-
     class _DummyStore:
         profile = None
 
@@ -360,8 +342,6 @@ def test_serialize_state_writes_version_2(monkeypatch):
 
 
 def test_training_explainability_from_dict_parses_valid_snapshot(monkeypatch):
-    service_mod = _load_service_module()
-
     parsed = service_mod._training_explainability_from_dict(
         {
             "trainedAt": "2026-04-25T03:00:00+02:00",
@@ -395,8 +375,6 @@ def test_training_explainability_from_dict_parses_valid_snapshot(monkeypatch):
 
 
 def test_training_explainability_from_dict_preserves_interpolation_metadata(monkeypatch):
-    service_mod = _load_service_module()
-
     parsed = service_mod._training_explainability_from_dict(
         {
             "trainedAt": "2026-04-25T03:00:00+02:00",
@@ -432,18 +410,11 @@ def test_training_explainability_from_dict_preserves_interpolation_metadata(monk
 
 
 def test_training_explainability_from_dict_returns_none_for_missing_snapshot(monkeypatch):
-    service_mod = _load_service_module()
-
     assert service_mod._training_explainability_from_dict(None) is None
 
 
-def test_async_train_saves_version_2_payload(monkeypatch):
+def test_async_train_saves_version_2_payload(freeze_now, monkeypatch):
     async def _inner():
-        service_mod = _load_service_module()
-        models_mod = importlib.import_module(
-            "custom_components.helman.solar_bias_correction.models"
-        )
-
         class _DummyStore:
             profile = None
 
@@ -477,16 +448,10 @@ def test_async_train_saves_version_2_payload(monkeypatch):
         async def _actuals(*args, **kwargs):
             return object()
 
-        old_samples = service_mod.load_trainer_samples
-        old_actuals = service_mod.load_actuals_window
-        old_train = service_mod.train
-        old_now = service_mod.dt_util.now
-        service_mod.load_trainer_samples = _samples
-        service_mod.load_actuals_window = _actuals
-        service_mod.dt_util.now = lambda: datetime.fromisoformat(
-            "2026-04-24T03:00:04+02:00"
-        )
-        service_mod.train = lambda *args, **kwargs: models_mod.TrainingOutcome(
+        monkeypatch.setattr(service_mod, "load_trainer_samples", _samples)
+        monkeypatch.setattr(service_mod, "load_actuals_window", _actuals)
+        freeze_now(datetime.fromisoformat("2026-04-24T03:00:04+02:00"))
+        outcome = models_mod.TrainingOutcome(
             profile=models_mod.SolarBiasProfile(
                 factors={"08:00": 1.12},
                 omitted_slots=["08:15"],
@@ -506,13 +471,8 @@ def test_async_train_saves_version_2_payload(monkeypatch):
                 error_reason=None,
             ),
         )
-        try:
-            await service.async_train()
-        finally:
-            service_mod.load_trainer_samples = old_samples
-            service_mod.load_actuals_window = old_actuals
-            service_mod.train = old_train
-            service_mod.dt_util.now = old_now
+        monkeypatch.setattr(service_mod, "train", lambda *args, **kwargs: outcome)
+        await service.async_train()
 
         assert store.saved_payloads[-1]["version"] == 2
 

@@ -16,14 +16,13 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
+from _fakes import FakeRecorder
+
+from custom_components.helman import recorder_slot_energy
 
 PRAGUE = ZoneInfo("Europe/Prague")
 UTC = timezone.utc
 METER = "sensor.solar_total_energy"
-
-
-
-from custom_components.helman import recorder_slot_energy  # noqa: E402
 
 
 class _FakeState:
@@ -34,8 +33,8 @@ class _FakeState:
         self.attributes = {"unit_of_measurement": "kWh"}
 
 
-class _Recorder:
-    """One meter's raw states, and a count of every read of them.
+class _Recorder(FakeRecorder):
+    """One meter's raw states; ``windows`` records every read of them.
 
     The modelled meter ticks every five minutes, is quiet through one night,
     and is replaced part-way through the window -- the counter drops back to
@@ -44,8 +43,7 @@ class _Recorder:
     """
 
     def __init__(self, *, first_day: datetime, days: int) -> None:
-        self.reads: list[tuple[datetime, datetime]] = []
-        self.states: list[_FakeState] = []
+        super().__init__({METER: []})
         total = 500.0
         cursor = first_day.astimezone(UTC)
         end = (first_day + timedelta(days=days)).astimezone(UTC)
@@ -56,35 +54,12 @@ class _Recorder:
                 if local.date().day == first_day.day + 3 and local.hour == 11:
                     # The meter was swapped: the counter restarts near zero.
                     total = 0.0
-                self.states.append(_FakeState(round(total, 4), cursor))
+                self.states[METER].append(_FakeState(round(total, 4), cursor))
             # The meter keeps creeping overnight, so the row stamped exactly on
             # a day boundary carries a different reading from the one before it
             # and a window that took the wrong side of the boundary would show.
             total += 0.05 if 7 <= local.hour <= 18 else 0.002
             cursor += timedelta(minutes=5)
-
-    async def async_add_executor_job(self, func, *args):
-        return func(*args)
-
-    def state_changes_during_period(
-        self, hass, start_time, end_time, entity_id, *args, **kwargs
-    ):
-        self.reads.append((start_time, end_time))
-        if entity_id != METER:
-            return {}
-        within = [
-            state
-            for state in self.states
-            if start_time < state.last_updated < end_time
-        ]
-        before = [
-            state for state in self.states if state.last_updated < start_time
-        ]
-        if before:
-            # What ``include_start_time_state`` does: the row before the window,
-            # restamped to the window start.
-            within.insert(0, _FakeState(float(before[-1].state), start_time))
-        return {METER: within} if within else {}
 
 
 def _day_windows(first_day: datetime, days: int) -> list[tuple[datetime, datetime]]:
@@ -166,24 +141,24 @@ class ChunkedWindowReadTests(unittest.IsolatedAsyncioTestCase):
 
         per_day_recorder = _Recorder(first_day=self.FIRST_DAY, days=self.DAYS)
         await self._read_one_by_one(per_day_recorder, windows)
-        self.assertEqual(len(per_day_recorder.reads), self.DAYS)
+        self.assertEqual(len(per_day_recorder.windows), self.DAYS)
 
         for chunk_size in (1, 3, 7, self.DAYS, self.DAYS * 2):
             with self.subTest(chunk_size=chunk_size):
                 recorder = _Recorder(first_day=self.FIRST_DAY, days=self.DAYS)
                 await self._read(recorder, windows=windows, chunk_size=chunk_size)
                 self.assertEqual(
-                    len(recorder.reads),
+                    len(recorder.windows),
                     math.ceil(self.DAYS / min(chunk_size, self.DAYS)),
                 )
 
     async def test_each_chunk_keeps_its_opening_replay(self) -> None:
         windows = _day_windows(self.FIRST_DAY, 4)
         recorder = _Recorder(first_day=self.FIRST_DAY, days=4)
-        recorder.states = []
+        recorder.states[METER] = []
         for index, (start, _) in enumerate(windows):
             start = start.astimezone(UTC)
-            recorder.states.extend(
+            recorder.states[METER].extend(
                 [
                     _FakeState(10 + index * 3, start - timedelta(hours=1)),
                     _FakeState(11 + index * 3, start + timedelta(minutes=5)),
@@ -206,12 +181,12 @@ class ChunkedWindowReadTests(unittest.IsolatedAsyncioTestCase):
         windows = _day_windows(self.FIRST_DAY, self.DAYS)
         await self._read(recorder, windows=windows, chunk_size=4)
 
-        first_start = min(start for start, _ in recorder.reads)
+        first_start = min(start for start, _ in recorder.windows)
         self.assertEqual(
             first_start,
             windows[0][0].astimezone(UTC) - timedelta(minutes=30),
         )
-        last_end = max(end for _, end in recorder.reads)
+        last_end = max(end for _, end in recorder.windows)
         self.assertEqual(last_end, windows[-1][1].astimezone(UTC))
 
     async def test_windows_with_no_slots_come_back_empty(self) -> None:
@@ -227,7 +202,7 @@ class ChunkedWindowReadTests(unittest.IsolatedAsyncioTestCase):
     async def test_no_windows_asks_the_recorder_nothing(self) -> None:
         recorder = _Recorder(first_day=self.FIRST_DAY, days=1)
         self.assertEqual(await self._read(recorder, windows=[]), [])
-        self.assertEqual(recorder.reads, [])
+        self.assertEqual(recorder.windows, [])
 
 
 if __name__ == "__main__":

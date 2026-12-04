@@ -12,14 +12,14 @@ import unittest
 from datetime import datetime, timedelta
 
 node_history = importlib.import_module("custom_components.helman.device_reports.node_history")
-from tests._fakes import (  # noqa: E402
+from _fakes import (  # noqa: E402
     DISHWASHER_ENERGY,
     DISHWASHER_KWH,
     DISHWASHER_POWER,
     KITCHEN_ENERGY,
     KITCHEN_OWN_KW,
 )
-from tests.test_device_report_dataset import (  # noqa: E402
+from test_device_report_dataset import (  # noqa: E402
     PRAGUE,
     START,
     WASHER,

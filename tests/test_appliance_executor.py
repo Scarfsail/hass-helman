@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from _fakes import FakeHass as SharedFakeHass
-
 import asyncio
 import unittest
 from dataclasses import replace
@@ -9,54 +7,45 @@ from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from _fakes import FakeHass, FakeState
 
-
-REFERENCE_TIME = datetime.fromisoformat("2026-03-20T21:07:00+01:00")
-CURRENT_SLOT_ID = "2026-03-20T21:00:00+01:00"
-
-
-def _install_import_stubs() -> None:
-
-    import homeassistant.core  # type: ignore  # noqa: F401
-    import homeassistant.util.dt  # type: ignore  # noqa: F401
-
-
-_install_import_stubs()
-
-from custom_components.helman.appliances._read import ProjectionConfig  # noqa: E402
-from custom_components.helman.appliances.climate_appliance import (  # noqa: E402
+from custom_components.helman.appliances._read import ProjectionConfig
+from custom_components.helman.appliances.climate_appliance import (
     ClimateApplianceRuntime,
 )
-from custom_components.helman.appliances.ev_charger import (  # noqa: E402
+from custom_components.helman.appliances.ev_charger import (
     EvChargerApplianceRuntime,
     EvChargerEcoGearRuntime,
     EvChargerUseModeRuntime,
     EvVehicleRuntime,
     read_ev_charger_appliance,
 )
-from custom_components.helman.appliances.generic_appliance import (  # noqa: E402
+from custom_components.helman.appliances.generic_appliance import (
     GenericApplianceRuntime,
 )
-from custom_components.helman.appliances.drivers import (  # noqa: E402
+from custom_components.helman.appliances.drivers import (
     ClimateApplianceDriver,
     EvChargerDriver,
     GenericApplianceDriver,
 )
-from custom_components.helman.appliances.execution import (  # noqa: E402
+from custom_components.helman.appliances.execution import (
     ApplianceExecutionMemory,
     ApplianceExecutor,
 )
-from custom_components.helman.scheduling.actuation import (  # noqa: E402
+from custom_components.helman.scheduling.actuation import (
     ScheduleActuator,
 )
-from custom_components.helman.scheduling.slots import (  # noqa: E402
+from custom_components.helman.scheduling.slots import (
     ScheduleChargeNotAcceptedError,
 )
-from custom_components.helman.vendors import resolve_vendor_config  # noqa: E402
+from custom_components.helman.vendors import resolve_vendor_config
+
+REFERENCE_TIME = datetime.fromisoformat("2026-03-20T21:07:00+01:00")
+CURRENT_SLOT_ID = "2026-03-20T21:00:00+01:00"
 
 
 def _actuator(
-    hass: "FakeHass",
+    hass: FakeHass,
     *,
     enabled: bool = True,
     service_call_timeout_seconds: float = 30.0,
@@ -66,62 +55,6 @@ def _actuator(
         is_execution_enabled=lambda: enabled,
         service_call_timeout_seconds=service_call_timeout_seconds,
     )
-
-
-class FakeState:
-    def __init__(self, state: str, *, attributes: dict | None = None) -> None:
-        self.state = state
-        self.attributes = attributes or {}
-
-
-class FakeStates:
-    def __init__(self, states: dict[str, FakeState]) -> None:
-        self._states = states
-
-    def get(self, entity_id: str) -> FakeState | None:
-        return self._states.get(entity_id)
-
-
-class FakeServices:
-    def __init__(self, hass: "FakeHass") -> None:
-        self._hass = hass
-        self.calls: list[tuple[str, str, dict, bool]] = []
-        self.error: Exception | None = None
-        # (domain, service) pairs that never return -- a stalled integration.
-        self.stalled: set[tuple[str, str]] = set()
-
-    async def async_call(
-        self,
-        domain: str,
-        service: str,
-        data: dict,
-        *,
-        blocking: bool,
-        context=None,
-    ) -> None:
-        if self.error is not None:
-            raise self.error
-        self.calls.append((domain, service, data, blocking))
-        if (domain, service) in self.stalled:
-            await asyncio.Event().wait()
-        entity_id = data["entity_id"]
-        if domain == "switch" and service == "turn_on":
-            if self._hass.auto_turn_on:
-                self._hass.states._states[entity_id].state = "on"
-        elif domain == "switch" and service == "turn_off":
-            self._hass.states._states[entity_id].state = "off"
-        elif domain == "climate" and service == "set_hvac_mode":
-            self._hass.states._states[entity_id].state = data["hvac_mode"]
-        elif service == "select_option":
-            self._hass.states._states[entity_id].state = data["option"]
-
-
-class FakeHass(SharedFakeHass):
-    def __init__(self, states: dict[str, FakeState], *, auto_turn_on: bool = True) -> None:
-        super().__init__()
-        self.states = FakeStates(states)
-        self.auto_turn_on = auto_turn_on
-        self.services = FakeServices(self)
 
 
 def _build_appliance() -> EvChargerApplianceRuntime:
@@ -590,7 +523,7 @@ class ApplianceExecutorTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_stalled_ev_switch_call_times_out_as_not_accepting(self) -> None:
         hass = FakeHass({"switch.ev_nabijeni": FakeState("off")})
-        hass.services.stalled.add(("switch", "turn_on"))
+        hass.services.release = asyncio.Event()
         executor = ApplianceExecutor(
             _actuator(hass, service_call_timeout_seconds=0.01),
             EvChargerDriver(),
@@ -611,10 +544,11 @@ class ApplianceExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(runtime.message)
         # A timed-out service call stops that path: no charge-state polling.
         self.assertEqual(len(hass.services.calls), 1)
+        self.assertEqual(hass.services.calls[0][:2], ("switch", "turn_on"))
         self.assertIsNotNone(memory.not_accepting)
 
         # The charge switch changing state clears the latch.
-        hass.services.stalled.clear()
+        hass.services.release = None
         hass.states._states["switch.ev_nabijeni"].state = "on"
         retry_runtime, retry_memory = await executor.async_execute(
             appliance=_build_appliance(),
@@ -640,7 +574,7 @@ class ApplianceExecutorTests(unittest.IsolatedAsyncioTestCase):
                 ),
             }
         )
-        hass.services.stalled.add(("select", "select_option"))
+        hass.services.release = asyncio.Event()
         executor = ApplianceExecutor(
             _actuator(hass, service_call_timeout_seconds=0.01),
             EvChargerDriver(),
@@ -1167,9 +1101,9 @@ class ApplianceExecutorTests(unittest.IsolatedAsyncioTestCase):
                     "6A",
                     attributes={"options": ["6A", "10A"]},
                 ),
-            },
-            auto_turn_on=False,
+            }
         )
+        hass.services.auto_turn_on = False
 
         async def _sleep(_delay: float) -> None:
             return None
@@ -1212,9 +1146,9 @@ class EvNotAcceptingLatchTests(unittest.IsolatedAsyncioTestCase):
             {
                 "switch.ev_nabijeni": FakeState("off"),
                 CHARGE_LIMIT_ENTITY_ID: FakeState("80"),
-            },
-            auto_turn_on=False,
+            }
         )
+        self.hass.services.auto_turn_on = False
         self.appliance = _build_appliance()
         self.appliance = replace(
             self.appliance,
@@ -1302,7 +1236,7 @@ class EvNotAcceptingLatchTests(unittest.IsolatedAsyncioTestCase):
     async def test_charge_limit_change_clears_the_latch_and_retries(self) -> None:
         memory = await self._latched_memory()
         self.hass.states._states[CHARGE_LIMIT_ENTITY_ID].state = "90"
-        self.hass.auto_turn_on = True
+        self.hass.services.auto_turn_on = True
 
         runtime, memory = await self._execute(memory, slot_id=NEXT_SLOT_ID)
 

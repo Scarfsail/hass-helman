@@ -1,15 +1,15 @@
 from __future__ import annotations
 
 import asyncio
-import importlib
 from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
 from _fakes import DummyStore as _DummyStore
+from _fakes import frozen_now
 
-models = importlib.import_module("custom_components.helman.solar_bias_correction.models")
-service_mod = importlib.import_module("custom_components.helman.solar_bias_correction.service")
+from custom_components.helman.solar_bias_correction import models
+from custom_components.helman.solar_bias_correction import service as service_mod
 
 NOW = datetime.fromisoformat("2026-04-24T10:00:00+02:00")
 
@@ -384,7 +384,7 @@ def test_runtime_profile_is_usable():
     assert service._profile.omitted_slots == ["11:30"]
 
 
-def test_get_status_payload_includes_invalidated_slot_count():
+def test_get_status_payload_includes_invalidated_slot_count(freeze_now):
     service = service_mod.SolarBiasCorrectionService(
         _make_hass(),
         _DummyStore(),
@@ -404,19 +404,12 @@ def test_get_status_payload_includes_invalidated_slot_count():
         error_reason=None,
     )
 
-    old_now = service_mod.dt_util.now
-    try:
-        from datetime import datetime
 
-        service_mod.dt_util.now = lambda: datetime.fromisoformat(
-            "2026-04-24T03:00:00+02:00"
-        )
-        assert service.get_status_payload()["invalidatedSlotCount"] == 4
-    finally:
-        service_mod.dt_util.now = old_now
+    freeze_now(datetime.fromisoformat("2026-04-24T03:00:00+02:00"))
+    assert service.get_status_payload()["invalidatedSlotCount"] == 4
 
 
-def test_get_status_payload_reports_slot_invalidation_enabled():
+def test_get_status_payload_reports_slot_invalidation_enabled(freeze_now):
     service = service_mod.SolarBiasCorrectionService(
         _make_hass(),
         _DummyStore(),
@@ -426,16 +419,9 @@ def test_get_status_payload_reports_slot_invalidation_enabled():
         
     )
 
-    old_now = service_mod.dt_util.now
-    try:
-        from datetime import datetime
 
-        service_mod.dt_util.now = lambda: datetime.fromisoformat(
-            "2026-04-24T03:00:00+02:00"
-        )
-        payload = service.get_status_payload()
-    finally:
-        service_mod.dt_util.now = old_now
+    freeze_now(datetime.fromisoformat("2026-04-24T03:00:00+02:00"))
+    payload = service.get_status_payload()
 
     assert payload["slotInvalidationEnabled"] is True
 
@@ -475,7 +461,7 @@ def test_reloaded_insufficient_history_payload_keeps_profile_unavailable():
     asyncio.run(_inner())
 
 
-def test_failed_first_training_does_not_persist_phantom_profile_after_reload():
+def test_failed_first_training_does_not_persist_phantom_profile_after_reload(freeze_now, monkeypatch):
     class _SavingStore:
         profile = None
 
@@ -494,29 +480,20 @@ def test_failed_first_training_does_not_persist_phantom_profile_after_reload():
             _make_cfg(),
          )
 
-        old_now = service_mod.dt_util.now
-        old_samples = service_mod.load_trainer_samples
-        old_actuals = service_mod.load_actuals_window
-        try:
-            from datetime import datetime
 
-            now = datetime.fromisoformat("2026-04-24T03:00:00+02:00")
-            service_mod.dt_util.now = lambda: now
+        now = datetime.fromisoformat("2026-04-24T03:00:00+02:00")
+        freeze_now(now)
 
-            async def _samples(*args, **kwargs):
-                return ["sample"]
+        async def _samples(*args, **kwargs):
+            return ["sample"]
 
-            async def _actuals(*args, **kwargs):
-                raise RuntimeError("boom")
+        async def _actuals(*args, **kwargs):
+            raise RuntimeError("boom")
 
-            service_mod.load_trainer_samples = _samples
-            service_mod.load_actuals_window = _actuals
+        monkeypatch.setattr(service_mod, "load_trainer_samples", _samples)
+        monkeypatch.setattr(service_mod, "load_actuals_window", _actuals)
 
-            payload = await service.async_train()
-        finally:
-            service_mod.dt_util.now = old_now
-            service_mod.load_trainer_samples = old_samples
-            service_mod.load_actuals_window = old_actuals
+        payload = await service.async_train()
 
         reloaded = service_mod.SolarBiasCorrectionService(
             _make_hass(),
@@ -529,18 +506,14 @@ def test_failed_first_training_does_not_persist_phantom_profile_after_reload():
         assert payload["status"] == "training_failed"
         assert payload["effectiveVariant"] == "raw"
         assert reloaded._profile is None
-        service_mod.dt_util.now = lambda: now
-        try:
-            reloaded_status = reloaded.get_status_payload()
-        finally:
-            service_mod.dt_util.now = old_now
+        reloaded_status = reloaded.get_status_payload()
         assert reloaded_status["status"] == "training_failed"
         assert reloaded_status["effectiveVariant"] == "raw"
 
     asyncio.run(_inner())
 
 
-def test_insufficient_history_placeholder_is_not_preserved_after_failed_retrain():
+def test_insufficient_history_placeholder_is_not_preserved_after_failed_retrain(freeze_now, monkeypatch):
     class _SavingStore:
         profile = None
 
@@ -576,29 +549,20 @@ def test_insufficient_history_placeholder_is_not_preserved_after_failed_retrain(
             error_reason=None,
         )
 
-        old_now = service_mod.dt_util.now
-        old_samples = service_mod.load_trainer_samples
-        old_actuals = service_mod.load_actuals_window
-        try:
-            from datetime import datetime
 
-            now = datetime.fromisoformat("2026-04-25T03:00:00+02:00")
-            service_mod.dt_util.now = lambda: now
+        now = datetime.fromisoformat("2026-04-25T03:00:00+02:00")
+        freeze_now(now)
 
-            async def _samples(*args, **kwargs):
-                return ["sample"]
+        async def _samples(*args, **kwargs):
+            return ["sample"]
 
-            async def _actuals(*args, **kwargs):
-                raise RuntimeError("boom")
+        async def _actuals(*args, **kwargs):
+            raise RuntimeError("boom")
 
-            service_mod.load_trainer_samples = _samples
-            service_mod.load_actuals_window = _actuals
+        monkeypatch.setattr(service_mod, "load_trainer_samples", _samples)
+        monkeypatch.setattr(service_mod, "load_actuals_window", _actuals)
 
-            payload = await service.async_train()
-        finally:
-            service_mod.dt_util.now = old_now
-            service_mod.load_trainer_samples = old_samples
-            service_mod.load_actuals_window = old_actuals
+        payload = await service.async_train()
 
         reloaded = service_mod.SolarBiasCorrectionService(
             _make_hass(),
@@ -613,18 +577,14 @@ def test_insufficient_history_placeholder_is_not_preserved_after_failed_retrain(
         assert store.saved_payloads[-1]["profile"] is None
         assert reloaded._profile is None
 
-        service_mod.dt_util.now = lambda: now
-        try:
-            reloaded_status = reloaded.get_status_payload()
-        finally:
-            service_mod.dt_util.now = old_now
+        reloaded_status = reloaded.get_status_payload()
         assert reloaded_status["status"] == "training_failed"
         assert reloaded_status["effectiveVariant"] == "raw"
 
     asyncio.run(_inner())
 
 
-def test_failed_retrain_keeps_original_trained_at_for_preserved_profile():
+def test_failed_retrain_keeps_original_trained_at_for_preserved_profile(freeze_now, monkeypatch):
     class _SavingStore:
         profile = None
 
@@ -659,29 +619,20 @@ def test_failed_retrain_keeps_original_trained_at_for_preserved_profile():
             error_reason=None,
         )
 
-        old_now = service_mod.dt_util.now
-        old_samples = service_mod.load_trainer_samples
-        old_actuals = service_mod.load_actuals_window
-        try:
-            from datetime import datetime
 
-            now = datetime.fromisoformat("2026-04-25T03:00:00+02:00")
-            service_mod.dt_util.now = lambda: now
+        now = datetime.fromisoformat("2026-04-25T03:00:00+02:00")
+        freeze_now(now)
 
-            async def _samples(*args, **kwargs):
-                return ["sample"]
+        async def _samples(*args, **kwargs):
+            return ["sample"]
 
-            async def _actuals(*args, **kwargs):
-                raise RuntimeError("boom")
+        async def _actuals(*args, **kwargs):
+            raise RuntimeError("boom")
 
-            service_mod.load_trainer_samples = _samples
-            service_mod.load_actuals_window = _actuals
+        monkeypatch.setattr(service_mod, "load_trainer_samples", _samples)
+        monkeypatch.setattr(service_mod, "load_actuals_window", _actuals)
 
-            payload = await service.async_train()
-        finally:
-            service_mod.dt_util.now = old_now
-            service_mod.load_trainer_samples = old_samples
-            service_mod.load_actuals_window = old_actuals
+        payload = await service.async_train()
 
         assert payload["status"] == "training_failed"
         assert payload["effectiveVariant"] == "adjusted"
@@ -707,17 +658,9 @@ def test_failed_retrain_keeps_original_trained_at_for_preserved_profile():
 
 
 def _status_payload(service):
-    """The status payload under a real clock; the stubbed one returns None."""
-    from datetime import datetime
-
-    old_now = service_mod.dt_util.now
-    service_mod.dt_util.now = lambda: datetime.fromisoformat(
-        "2026-04-25T12:00:00+02:00"
-    )
-    try:
+    """The status payload at a fixed clock."""
+    with frozen_now(datetime.fromisoformat("2026-04-25T12:00:00+02:00")):
         return service.get_status_payload()
-    finally:
-        service_mod.dt_util.now = old_now
 
 
 def test_a_legacy_metadata_document_loads_without_an_attempt_time():
@@ -769,7 +712,7 @@ def test_the_fingerprint_covers_the_input_entities_in_configured_order():
         assert service_mod.compute_fingerprint(cfg) != base, label
 
 
-def test_async_train_uses_configured_max_training_window_days_for_actuals():
+def test_async_train_uses_configured_max_training_window_days_for_actuals(freeze_now, monkeypatch):
     class _SavingStore:
         profile = None
 
@@ -785,57 +728,46 @@ def test_async_train_uses_configured_max_training_window_days_for_actuals():
             cfg,
          )
 
-        old_now = service_mod.dt_util.now
-        old_samples = service_mod.load_trainer_samples
-        old_actuals = service_mod.load_actuals_window
-        old_train = service_mod.train
-        try:
-            from datetime import datetime
 
-            now = datetime.fromisoformat("2026-04-24T03:00:00+02:00")
-            service_mod.dt_util.now = lambda: now
+        now = datetime.fromisoformat("2026-04-24T03:00:00+02:00")
+        freeze_now(now)
 
-            async def _samples(*args, **kwargs):
-                return []
+        async def _samples(*args, **kwargs):
+            return []
 
-            async def _actuals(hass, cfg_arg, days, **kwargs):
-                assert days == 12
-                return models.SolarActualsWindow(slot_actuals_by_date={})
+        async def _actuals(hass, cfg_arg, days, **kwargs):
+            assert days == 12
+            return models.SolarActualsWindow(slot_actuals_by_date={})
 
-            def _train(samples, actuals, cfg_arg, now):
-                return models.TrainingOutcome(
-                    profile=models.SolarBiasProfile(factors={}, omitted_slots=[]),
-                    metadata=models.SolarBiasMetadata(
-                        trained_at=now.isoformat(),
-                        training_config_fingerprint=service_mod.compute_fingerprint(cfg_arg),
-                        usable_days=cfg_arg.max_training_window_days,
-                        dropped_days=[],
-                        factor_min=None,
-                        factor_max=None,
-                        factor_median=None,
-                        omitted_slot_count=0,
-                        last_outcome="profile_trained",
-                        error_reason=None,
-                    ),
-                )
+        def _train(samples, actuals, cfg_arg, now):
+            return models.TrainingOutcome(
+                profile=models.SolarBiasProfile(factors={}, omitted_slots=[]),
+                metadata=models.SolarBiasMetadata(
+                    trained_at=now.isoformat(),
+                    training_config_fingerprint=service_mod.compute_fingerprint(cfg_arg),
+                    usable_days=cfg_arg.max_training_window_days,
+                    dropped_days=[],
+                    factor_min=None,
+                    factor_max=None,
+                    factor_median=None,
+                    omitted_slot_count=0,
+                    last_outcome="profile_trained",
+                    error_reason=None,
+                ),
+            )
 
-            service_mod.load_trainer_samples = _samples
-            service_mod.load_actuals_window = _actuals
-            service_mod.train = _train
+        monkeypatch.setattr(service_mod, "load_trainer_samples", _samples)
+        monkeypatch.setattr(service_mod, "load_actuals_window", _actuals)
+        monkeypatch.setattr(service_mod, "train", _train)
 
-            payload = await service.async_train()
-        finally:
-            service_mod.dt_util.now = old_now
-            service_mod.load_trainer_samples = old_samples
-            service_mod.load_actuals_window = old_actuals
-            service_mod.train = old_train
+        payload = await service.async_train()
 
         assert payload["usableDays"] == 12
 
     asyncio.run(_inner())
 
 
-def test_async_train_save_failure_keeps_previous_profile_active():
+def test_async_train_save_failure_keeps_previous_profile_active(freeze_now, monkeypatch):
     class _FailingThenSavingStore:
         profile = None
 
@@ -870,55 +802,42 @@ def test_async_train_save_failure_keeps_previous_profile_active():
             error_reason=None,
         )
 
-        old_now = service_mod.dt_util.now
-        old_samples = service_mod.load_trainer_samples
-        old_actuals = service_mod.load_actuals_window
-        old_train = service_mod.train
-        try:
-            from datetime import datetime
 
-            service_mod.dt_util.now = lambda: datetime.fromisoformat(
-                "2026-04-24T03:00:00+02:00"
+        freeze_now(datetime.fromisoformat("2026-04-24T03:00:00+02:00"))
+
+        async def _samples(*args, **kwargs):
+            return ["sample"]
+
+        async def _actuals(*args, **kwargs):
+            return "actuals"
+
+        def _train(samples, actuals, cfg, now):
+            assert samples == ["sample"]
+            assert actuals == "actuals"
+            return models.TrainingOutcome(
+                profile=models.SolarBiasProfile(
+                    factors={"12:00": 5.0},
+                    omitted_slots=[],
+                ),
+                metadata=models.SolarBiasMetadata(
+                    trained_at=now.isoformat(),
+                    training_config_fingerprint=service_mod.compute_fingerprint(cfg),
+                    usable_days=20,
+                    dropped_days=[],
+                    factor_min=5.0,
+                    factor_max=5.0,
+                    factor_median=5.0,
+                    omitted_slot_count=0,
+                    last_outcome="profile_trained",
+                    error_reason=None,
+                ),
             )
 
-            async def _samples(*args, **kwargs):
-                return ["sample"]
+        monkeypatch.setattr(service_mod, "load_trainer_samples", _samples)
+        monkeypatch.setattr(service_mod, "load_actuals_window", _actuals)
+        monkeypatch.setattr(service_mod, "train", _train)
 
-            async def _actuals(*args, **kwargs):
-                return "actuals"
-
-            def _train(samples, actuals, cfg, now):
-                assert samples == ["sample"]
-                assert actuals == "actuals"
-                return models.TrainingOutcome(
-                    profile=models.SolarBiasProfile(
-                        factors={"12:00": 5.0},
-                        omitted_slots=[],
-                    ),
-                    metadata=models.SolarBiasMetadata(
-                        trained_at=now.isoformat(),
-                        training_config_fingerprint=service_mod.compute_fingerprint(cfg),
-                        usable_days=20,
-                        dropped_days=[],
-                        factor_min=5.0,
-                        factor_max=5.0,
-                        factor_median=5.0,
-                        omitted_slot_count=0,
-                        last_outcome="profile_trained",
-                        error_reason=None,
-                    ),
-                )
-
-            service_mod.load_trainer_samples = _samples
-            service_mod.load_actuals_window = _actuals
-            service_mod.train = _train
-
-            payload = await service.async_train()
-        finally:
-            service_mod.dt_util.now = old_now
-            service_mod.load_trainer_samples = old_samples
-            service_mod.load_actuals_window = old_actuals
-            service_mod.train = old_train
+        payload = await service.async_train()
 
         result = service.build_adjustment_result(
             [{"timestamp": "2026-04-24T12:00:00+02:00", "value": 10.0}],
@@ -937,7 +856,7 @@ def test_async_train_save_failure_keeps_previous_profile_active():
     asyncio.run(_inner())
 
 
-def test_async_train_runs_the_fit_on_the_executor():
+def test_async_train_runs_the_fit_on_the_executor(freeze_now, monkeypatch):
     """The fit is pure arithmetic and must not hold the event loop (#241)."""
 
     class _Store:
@@ -959,29 +878,20 @@ def test_async_train_runs_the_fit_on_the_executor():
         )
         service = service_mod.SolarBiasCorrectionService(hass, _Store(), _make_cfg(), )
 
-        old_now = service_mod.dt_util.now
-        old_samples = service_mod.load_trainer_samples
-        old_actuals = service_mod.load_actuals_window
-        try:
-            from datetime import datetime
 
-            now = datetime.fromisoformat("2026-04-24T03:00:00+02:00")
-            service_mod.dt_util.now = lambda: now
+        now = datetime.fromisoformat("2026-04-24T03:00:00+02:00")
+        freeze_now(now)
 
-            async def _samples(*args, **kwargs):
-                return []
+        async def _samples(*args, **kwargs):
+            return []
 
-            async def _actuals(*args, **kwargs):
-                return models.SolarActualsWindow(slot_actuals_by_date={})
+        async def _actuals(*args, **kwargs):
+            return models.SolarActualsWindow(slot_actuals_by_date={})
 
-            service_mod.load_trainer_samples = _samples
-            service_mod.load_actuals_window = _actuals
+        monkeypatch.setattr(service_mod, "load_trainer_samples", _samples)
+        monkeypatch.setattr(service_mod, "load_actuals_window", _actuals)
 
-            payload = await service.async_train()
-        finally:
-            service_mod.dt_util.now = old_now
-            service_mod.load_trainer_samples = old_samples
-            service_mod.load_actuals_window = old_actuals
+        payload = await service.async_train()
 
         assert executor_jobs == [service_mod.train]
         assert payload["lastOutcome"] == "insufficient_history"

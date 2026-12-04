@@ -27,13 +27,20 @@ from contextlib import contextmanager
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
+from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 import pytest
 from _fakes import DummyStore as _DummyStore
-from _fakes import FakeInspectorLiveSources, _bias_service_config
+from _fakes import FakeInspectorLiveSources, _bias_service_config, frozen_now
 from homeassistant.components import recorder
-from homeassistant.util import dt as dt_util
+from homeassistant.components.recorder import history
+
+from custom_components.helman import grid_price_forecast_builder as price_builder
+from custom_components.helman import recorder_slot_energy as recorder_series_mod
+from custom_components.helman import recorder_statistics_span as span_mod
+from custom_components.helman.solar_bias_correction import models
+from custom_components.helman.solar_inspector import service as service_mod
 
 #: Every ``statistics_during_period`` call the fake recorder saw, in order.
 STATISTICS_CALLS: list[dict] = []
@@ -97,12 +104,10 @@ def _fake_statistics_during_period(
 PRAGUE = ZoneInfo("Europe/Prague")
 NOW = datetime(2026, 5, 25, 10, 0, tzinfo=PRAGUE)
 RECORDER_STUB = SimpleNamespace(async_add_executor_job=_run_in_executor)
-DT_STUB = dt_util
 
 
 @pytest.fixture(autouse=True)
-def _recorder(monkeypatch):
-    from homeassistant.components.recorder import history
+def _recorder(monkeypatch, freeze_now):
     monkeypatch.setattr(recorder, "get_instance", lambda hass: RECORDER_STUB)
     monkeypatch.setattr(span_mod, "get_instance", lambda hass: RECORDER_STUB)
     monkeypatch.setattr(recorder_series_mod, "get_instance", lambda hass: RECORDER_STUB)
@@ -111,7 +116,7 @@ def _recorder(monkeypatch):
     monkeypatch.setattr(span_mod, "statistics_during_period", _fake_statistics_during_period)
     monkeypatch.setattr(history, "state_changes_during_period", lambda *args, **kwargs: {})
     monkeypatch.setattr(history, "get_significant_states", lambda *args, **kwargs: {})
-    monkeypatch.setattr(DT_STUB, "now", lambda: NOW)
+    freeze_now(NOW)
 
 
 def _solar_meter_batch(by_slot_wh: dict[str, float]):
@@ -149,21 +154,6 @@ def _purging_after(keep_days: int, *, auto_purge: bool = True):
         del RECORDER_STUB.keep_days
         del RECORDER_STUB.auto_purge
 
-import importlib
-
-service_mod = importlib.import_module(
-    "custom_components.helman.solar_inspector.service"
-)
-models = importlib.import_module(
-    "custom_components.helman.solar_bias_correction.models"
-)
-price_builder = importlib.import_module(
-    "custom_components.helman.grid_price_forecast_builder"
-)
-span_mod = importlib.import_module("custom_components.helman.recorder_statistics_span")
-recorder_series_mod = importlib.import_module(
-    "custom_components.helman.recorder_slot_energy"
-)
 
 SOLAR_METER = "sensor.solar_total"
 HOUSE_METER = "sensor.house_energy"
@@ -663,7 +653,9 @@ class TestHouseBreakdown(unittest.IsolatedAsyncioTestCase):
         self.assertIn(FRIDGE_METER, _calls("hour")[0]["statistic_ids"])
 
     async def test_day_and_span_rosters_share_tree_descriptors_and_deduplicated_reads(self):
-        from custom_components.helman.house_device_consumers import extract_house_device_consumers
+        from custom_components.helman.house_device_consumers import (
+                extract_house_device_consumers,
+        )
         service = _make_service()
         tree = {"consumers": [{"id": "house", "children": [{
             "energyEntityId": FRIDGE_METER, "displayName": "Circuit",
@@ -1500,9 +1492,7 @@ class TestTailRead(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload["days"][0]["solarWh"], 8000.0)
 
     async def test_just_after_midnight_the_day_is_drawn_from_the_tail_alone(self):
-        original_now = DT_STUB.now
-        DT_STUB.now = lambda: datetime(2026, 5, 25, 0, 20, tzinfo=PRAGUE)
-        try:
+        with frozen_now(datetime(2026, 5, 25, 0, 20, tzinfo=PRAGUE)):
             _set_rows(
                 {
                     # The last compiled hour is yesterday's; today has none, and
@@ -1525,8 +1515,6 @@ class TestTailRead(unittest.IsolatedAsyncioTestCase):
             service = _make_service()
 
             payload = await service.async_get_span_aggregates("2026-05-25", "2026-05-25")
-        finally:
-            DT_STUB.now = original_now
 
         day = payload["days"][0]
         self.assertEqual(day["solarWh"], 4000.0)
@@ -1679,20 +1667,16 @@ class TestHistoryFloor(unittest.IsolatedAsyncioTestCase):
     async def test_the_floor_is_probed_once_until_the_ttl_expires(self):
         _set_rows({}, month={SOLAR_METER: [_month_row(_hour("2024-03-01T00:00:00+01:00"))]})
         service = _make_service()
-        original_now = DT_STUB.now
-        try:
-            await service.async_get_span_aggregates("2026-05-25", "2026-05-25")
-            await service.async_get_span_aggregates("2026-05-24", "2026-05-24")
-            self.assertEqual(len(_calls("month")), 1)
+        await service.async_get_span_aggregates("2026-05-25", "2026-05-25")
+        await service.async_get_span_aggregates("2026-05-24", "2026-05-24")
+        self.assertEqual(len(_calls("month")), 1)
 
-            # Past the TTL the question is asked again -- a purge moves the true
-            # floor forward and a back-fill moves it back, and neither should go
-            # unnoticed for the life of the process.
-            DT_STUB.now = lambda: NOW + service_mod._HISTORY_FLOOR_TTL
+        # Past the TTL the question is asked again -- a purge moves the true
+        # floor forward and a back-fill moves it back, and neither should go
+        # unnoticed for the life of the process.
+        with frozen_now(NOW + service_mod._HISTORY_FLOOR_TTL):
             await service.async_get_span_aggregates("2026-05-23", "2026-05-23")
-            self.assertEqual(len(_calls("month")), 2)
-        finally:
-            DT_STUB.now = original_now
+        self.assertEqual(len(_calls("month")), 2)
 
     async def test_a_recorder_that_raises_leaves_the_trainer_window_standing(self):
         _set_rows({}, month={})
@@ -1701,12 +1685,8 @@ class TestHistoryFloor(unittest.IsolatedAsyncioTestCase):
         def _explode(*args, **kwargs):
             raise RuntimeError("recorder is down")
 
-        original = span_mod.statistics_during_period
-        span_mod.statistics_during_period = _explode
-        try:
+        with patch.object(span_mod, "statistics_during_period", _explode):
             payload = await service.async_get_span_aggregates("2026-05-25", "2026-05-25")
-        finally:
-            span_mod.statistics_during_period = original
 
         self.assertEqual(payload["range"]["minDate"], "2026-05-13")
 
@@ -1722,29 +1702,21 @@ class TestHistoryFloor(unittest.IsolatedAsyncioTestCase):
         def _explode(*args, **kwargs):
             raise RuntimeError("recorder is down")
 
-        original_now = DT_STUB.now
-        original = span_mod.statistics_during_period
-        span_mod.statistics_during_period = _explode
-        try:
+        with patch.object(span_mod, "statistics_during_period", _explode):
             first = await service.async_get_span_aggregates("2026-05-25", "2026-05-25")
-        finally:
-            span_mod.statistics_during_period = original
         self.assertEqual(first["range"]["minDate"], "2026-05-13")
         failed_probes = len(_calls("month"))
 
-        try:
-            # Inside the retry window the failure stands, and costs nothing.
-            during = await service.async_get_span_aggregates("2026-05-24", "2026-05-24")
-            self.assertEqual(during["range"]["minDate"], "2026-05-13")
-            self.assertEqual(len(_calls("month")), failed_probes)
+        # Inside the retry window the failure stands, and costs nothing.
+        during = await service.async_get_span_aggregates("2026-05-24", "2026-05-24")
+        self.assertEqual(during["range"]["minDate"], "2026-05-13")
+        self.assertEqual(len(_calls("month")), failed_probes)
 
-            # Past it the recorder is asked again, and its answer lands -- well
-            # inside the six hours a successful probe would have been trusted for.
-            DT_STUB.now = lambda: NOW + service_mod._HISTORY_FLOOR_RETRY
+        # Past it the recorder is asked again, and its answer lands -- well
+        # inside the six hours a successful probe would have been trusted for.
+        with frozen_now(NOW + service_mod._HISTORY_FLOOR_RETRY):
             after = await service.async_get_span_aggregates("2026-05-23", "2026-05-23")
-            self.assertEqual(after["range"]["minDate"], "2024-03-01")
-        finally:
-            DT_STUB.now = original_now
+        self.assertEqual(after["range"]["minDate"], "2024-03-01")
 
     async def test_a_failure_does_not_narrow_a_floor_already_learned(self):
         # A recorder that has stopped answering is no reason to pull the range in
@@ -1759,15 +1731,10 @@ class TestHistoryFloor(unittest.IsolatedAsyncioTestCase):
         def _explode(*args, **kwargs):
             raise RuntimeError("recorder is down")
 
-        original_now = DT_STUB.now
-        original = span_mod.statistics_during_period
-        span_mod.statistics_during_period = _explode
-        DT_STUB.now = lambda: NOW + service_mod._HISTORY_FLOOR_TTL
-        try:
+        with patch.object(span_mod, "statistics_during_period", _explode), frozen_now(
+            NOW + service_mod._HISTORY_FLOOR_TTL
+        ):
             after = await service.async_get_span_aggregates("2026-05-24", "2026-05-24")
-        finally:
-            span_mod.statistics_during_period = original
-            DT_STUB.now = original_now
 
         self.assertEqual(after["range"]["minDate"], "2024-03-01")
 

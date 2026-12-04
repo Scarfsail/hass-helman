@@ -8,37 +8,31 @@ the short-circuit. A ``hass`` with states and a bus is all the built-in
 """
 
 from __future__ import annotations
-from custom_components.helman.automation.config import read_automation_config
-
-from homeassistant.exceptions import Unauthorized
-
-from _fakes import (
-    FakeConfigEntries,
-    FakeHass as SharedFakeHass,
-    loaded_config_entries,
-    make_coordinator,
-)
-
-from _fakes import FakeConnection as SharedFakeConnection
 
 import json
 import unittest
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-ROOT = Path(__file__).resolve().parents[1]
+from homeassistant.core import State
+from homeassistant.exceptions import Unauthorized
 
-from homeassistant.core import State  # noqa: E402
+from _fakes import (
+    FakeConnection as SharedFakeConnection,
+    FakeHass as SharedFakeHass,
+    hass_with_coordinator,
+    make_coordinator,
+)
 
-from custom_components.helman.automation.condition_trace import (  # noqa: E402
+from custom_components.helman.automation.condition_trace import (
     evaluate_traced,
     extract_entity_ids,
     read_entity_params,
     stamp_params,
 )
-from custom_components.helman.coordinator import HelmanCoordinator  # noqa: E402
-from custom_components.helman.websockets import ws_get_condition_trace  # noqa: E402
+from custom_components.helman.automation.config import read_automation_config
+from custom_components.helman.coordinator import HelmanCoordinator
+from custom_components.helman.websockets import ws_get_condition_trace
 
 
 class FakeBus:
@@ -51,32 +45,19 @@ class FakeBus:
         return lambda: None
 
 
-class FakeStates:
-    def __init__(self, states: dict[str, State]) -> None:
-        self._states = states
-
-    def get(self, entity_id: str) -> State | None:
-        return self._states.get(entity_id)
-
-
 class FakeHass(SharedFakeHass):
     def __init__(
         self,
         states: dict[str, str] | None = None,
         attributes: dict[str, dict] | None = None,
     ) -> None:
-        super().__init__()
-        self.bus = FakeBus()
-        self.states = FakeStates(
+        super().__init__(
             {
                 entity_id: State(entity_id, value, (attributes or {}).get(entity_id))
                 for entity_id, value in (states or {}).items()
             }
         )
-        self.data: dict = {}
-        self.config = SimpleNamespace(
-            time_zone="Europe/Prague", config_dir=str(ROOT / ".pytest-hass")
-        )
+        self.bus = FakeBus()
 
 
 class FakeStorage:
@@ -89,7 +70,6 @@ class FakeConnection(SharedFakeConnection):
     def __init__(self, *, is_admin: bool = True) -> None:
         super().__init__()
         self.user = SimpleNamespace(is_admin=is_admin)
-
 
 
 def _optimizer(*groups: dict) -> dict:
@@ -680,8 +660,8 @@ class ConditionTraceWebsocketTests(unittest.IsolatedAsyncioTestCase):
     }
 
     @staticmethod
-    def _hass(coordinator: object) -> SimpleNamespace:
-        return SimpleNamespace(data={}, config_entries=loaded_config_entries(coordinator))
+    def _hass(coordinator: object) -> SharedFakeHass:
+        return hass_with_coordinator(coordinator)
 
     async def test_returns_the_record_for_the_requested_group(self) -> None:
         hass = FakeHass({"sensor.soc": "42.0"})
@@ -735,7 +715,7 @@ class ConditionTraceWebsocketTests(unittest.IsolatedAsyncioTestCase):
         connection = FakeConnection()
 
         ws_get_condition_trace(
-            SimpleNamespace(data={}, config_entries=FakeConfigEntries()),
+            SharedFakeHass(),
             connection,
             dict(self.MESSAGE),
         )

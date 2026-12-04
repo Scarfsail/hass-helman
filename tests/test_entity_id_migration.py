@@ -3,9 +3,7 @@
 the old ones (version 1 -> 2), and #458's move of the consumer-side total off
 ``house_consumption_power`` (version 2 -> 3).
 
-Reuses ``test_init_recovery.py``'s pattern of stubbing out Helman's heavier
-submodules (frontend/panel/websockets/storage/coordinator) so importing
-``custom_components.helman`` stays cheap. Keeps the real
+Keeps the real
 ``homeassistant.helpers.entity_registry`` module (much of HA's own import
 graph runs through it) and patches only the three functions the migration
 calls against it, so the test drives a small fake registry without standing
@@ -14,13 +12,12 @@ up HA's full registry machinery.
 
 from __future__ import annotations
 
-from _fakes import FakeHass as SharedFakeHass
-
-import importlib
 import unittest
 from unittest.mock import patch
 
+from _fakes import FakeHass as SharedFakeHass
 
+from custom_components import helman as helman_init
 
 ENTRY_ID = "entry-1"
 
@@ -90,14 +87,13 @@ class FakeConfigEntries:
 class FakeHass(SharedFakeHass):
     def __init__(self, registry: FakeEntityRegistry) -> None:
         super().__init__()
-        self.data: dict = {}
         self.config_entries = FakeConfigEntries()
         self._fake_registry = registry
 
 
 class EntityIdMigrationTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
-        self.helman_init = importlib.import_module("custom_components.helman")
+        self.helman_init = helman_init
 
     def _patch_registry(self, registry: FakeEntityRegistry) -> None:
         # The module under test calls the module-level ``er.async_get`` /

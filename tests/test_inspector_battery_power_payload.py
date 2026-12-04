@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import importlib
 import unittest
 from datetime import date, datetime
 from types import SimpleNamespace
@@ -10,12 +9,11 @@ from zoneinfo import ZoneInfo
 from _fakes import DummyStore as _DummyStore
 from _fakes import _bias_service_config
 
-service_mod = importlib.import_module(
-    "custom_components.helman.solar_inspector.service"
+from custom_components.helman.solar_bias_correction import (
+    battery_forecast_history as battery_history,
 )
-models = importlib.import_module(
-    "custom_components.helman.solar_bias_correction.models"
-)
+from custom_components.helman.solar_bias_correction import models
+from custom_components.helman.solar_inspector import service as service_mod
 
 PRAGUE = ZoneInfo("Europe/Prague")
 
@@ -273,11 +271,6 @@ class TestRecordedBatteryForecastPoints(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([p["wh"] for p in battery], [9.0])
 
 
-class _SyncRecorderInstance:
-    async def async_add_executor_job(self, func):
-        return func()
-
-
 def _forecast_state(value: float, ts_iso: str):
     return SimpleNamespace(
         state=str(value), last_changed=datetime.fromisoformat(ts_iso)
@@ -300,9 +293,6 @@ class TestLoadBatteryForecastPointsForDay(unittest.IsolatedAsyncioTestCase):
     """
 
     async def _load(self, states_by_entity):
-        battery_history = importlib.import_module(
-            "custom_components.helman.solar_bias_correction.battery_forecast_history"
-        )
         with patch.object(
             battery_history, "read_states", AsyncMock(return_value=states_by_entity)
         ):
@@ -313,9 +303,6 @@ class TestLoadBatteryForecastPointsForDay(unittest.IsolatedAsyncioTestCase):
             )
 
     async def test_a_write_late_in_its_slot_is_that_slots_value(self):
-        battery_history = importlib.import_module(
-            "custom_components.helman.solar_bias_correction.battery_forecast_history"
-        )
         soc_entity = battery_history.BATTERY_SOC_FORECAST_CURRENT_ENTITY
         net_entity = battery_history.GRID_NET_FORECAST_CURRENT_ENTITY
         soc, grid_net, *_ = await self._load(
@@ -343,9 +330,6 @@ class TestLoadBatteryForecastPointsForDay(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(net_by_slot["10:15"], 20.0)
 
     async def test_a_later_write_in_the_same_slot_is_a_revision_and_ignored(self):
-        battery_history = importlib.import_module(
-            "custom_components.helman.solar_bias_correction.battery_forecast_history"
-        )
         soc_entity = battery_history.BATTERY_SOC_FORECAST_CURRENT_ENTITY
         soc, *_ = await self._load(
             {
@@ -362,9 +346,6 @@ class TestLoadBatteryForecastPointsForDay(unittest.IsolatedAsyncioTestCase):
     async def test_unavailable_ends_the_hold_leaving_a_gap(self):
         # All five entities share ``_hold_forward``, so one non-numeric row
         # proves the rule for the group: SoC and one Wh series both gap.
-        battery_history = importlib.import_module(
-            "custom_components.helman.solar_bias_correction.battery_forecast_history"
-        )
         soc_entity = battery_history.BATTERY_SOC_FORECAST_CURRENT_ENTITY
         net_entity = battery_history.GRID_NET_FORECAST_CURRENT_ENTITY
         soc, grid_net, *_ = await self._load(
@@ -398,9 +379,6 @@ class TestLoadBatteryForecastPointsForDay(unittest.IsolatedAsyncioTestCase):
         # The frequent NULL/restore pair a live instance produces must not
         # blank a slot with a real boundary write, nor break the hold
         # that follows it.
-        battery_history = importlib.import_module(
-            "custom_components.helman.solar_bias_correction.battery_forecast_history"
-        )
         soc_entity = battery_history.BATTERY_SOC_FORECAST_CURRENT_ENTITY
         net_entity = battery_history.GRID_NET_FORECAST_CURRENT_ENTITY
         soc, grid_net, *_ = await self._load(

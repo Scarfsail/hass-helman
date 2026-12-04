@@ -16,11 +16,10 @@ from custom_components.helman.const import (
     BATTERY_TIME_TO_FULL_ENTITY_ID,
     SIGNAL_LIVE_TICK,
 )
-from tests._fakes import FakeHass, capture_signal, make_live_tracker
+from _fakes import FakeHass, FakeState, capture_signal, make_live_tracker
 
 import unittest
 from datetime import datetime
-from types import SimpleNamespace
 
 BATTERY = "sensor.battery_power"
 HOUSE = "sensor.house_power"
@@ -36,22 +35,12 @@ TREE = {
 }
 
 
-class _FakeStates:
-    def __init__(self, mapping: dict[str, str]) -> None:
-        self._mapping = mapping
-
-    def get(self, entity_id: str):
-        raw = self._mapping.get(entity_id)
-        return None if raw is None else SimpleNamespace(state=raw)
-
-
 def _make_tracker(battery_power: str, polarity: str | None):
     entities = {"power": BATTERY}
     if polarity is not None:
         entities["power_polarity"] = polarity
 
-    hass = FakeHass()
-    hass.states = _FakeStates({BATTERY: battery_power, HOUSE: "1000"})
+    hass = FakeHass({BATTERY: FakeState(battery_power), HOUSE: FakeState("1000")})
     c = make_live_tracker(
         hass,
         {

@@ -369,14 +369,14 @@ def test_a_failing_bootstrap_is_not_retried(monkeypatch, caplog):
     assert caplog.text.count("the bootstrap failed") == 1
 
 
-def test_a_stale_saved_state_closes_its_episode_where_tracking_stopped(monkeypatch):
+def test_a_stale_saved_state_closes_its_episode_where_tracking_stopped(freeze_now):
     service = _service([])
     asyncio.run(service.async_set(_at("27T08:00")))
     _update(service, _at("27T09:00"), _points(_at("27T09:00"), [0.0] * 4))
 
     reloaded = _service([])
     reloaded._store = service._store
-    monkeypatch.setattr(service_mod.dt_util, "now", lambda: _at("29T09:00"))
+    freeze_now(_at("29T09:00"))
     asyncio.run(reloaded.async_setup())
 
     assert reloaded.state.episode is None
@@ -384,14 +384,14 @@ def test_a_stale_saved_state_closes_its_episode_where_tracking_stopped(monkeypat
     assert reloaded.training_spans(_at("29T09:00")) == [(_at("27T08:00"), _at("27T09:00"))]
 
 
-def test_a_recent_saved_state_keeps_its_episode(monkeypatch):
+def test_a_recent_saved_state_keeps_its_episode(freeze_now):
     service = _service([])
     asyncio.run(service.async_set(_at("27T08:00")))
     _update(service, _at("27T09:00"), _points(_at("27T09:00"), [0.0] * 4))
 
     reloaded = _service([])
     reloaded._store = service._store
-    monkeypatch.setattr(service_mod.dt_util, "now", lambda: _at("27T12:00"))
+    freeze_now(_at("27T12:00"))
     asyncio.run(reloaded.async_setup())
 
     assert reloaded.state.episode is not None

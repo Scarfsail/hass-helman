@@ -3,11 +3,12 @@
 # Idempotently create/refresh the local test virtualenv (Option A).
 #
 # Creates ``.venv`` at the repo root and installs the backend test dependencies
-# (``requirements-test.txt``: Home Assistant + pytest). Safe to run repeatedly --
-# it reuses an existing ``.venv`` and just re-syncs the dependencies.
+# (``requirements-test.txt``: Home Assistant, pytest and pytest-xdist). Safe to
+# run repeatedly -- it reuses an existing ``.venv`` and just re-syncs the
+# dependencies.
 #
 # After this, run the suite with:
-#   PYTHON=.venv/bin/python scripts/run_tests.sh
+#   .venv/bin/python -m pytest -n auto tests/
 #
 # Config (env vars):
 #   PYTHON_BIN   interpreter used to create the venv   (default: python3)
@@ -50,4 +51,4 @@ echo "Installing test dependencies from requirements-test.txt ..."
 echo
 echo "Done. Home Assistant $("$VENV_PY" -c 'from homeassistant.const import __version__; print(__version__)') ready in $VENV_DIR."
 echo "Run the suite with:"
-echo "    PYTHON=$VENV_PY scripts/run_tests.sh"
+echo "    $VENV_PY -m pytest -n auto tests/"

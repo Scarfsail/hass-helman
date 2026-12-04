@@ -4,32 +4,19 @@ import unittest
 from datetime import date, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
+from zoneinfo import ZoneInfo
 
 from _fakes import DummyStore as _DummyStore
-from _fakes import FakeInspectorLiveSources, _bias_service_config
+from _fakes import FakeInspectorLiveSources, _bias_service_config, frozen_now
+
+from custom_components.helman.recorder_slot_energy import SlotEnergyBatch
+from custom_components.helman.solar_bias_correction import models
+from custom_components.helman.solar_inspector import day as day_mod
+from custom_components.helman.solar_inspector import service as service_mod
 
 NOW = "2026-05-11T10:07:00+02:00"
 TODAY = "2026-05-11"
 PAST_DAY = "2026-05-10"
-
-
-
-
-
-import importlib
-
-service_mod = importlib.import_module(
-    "custom_components.helman.solar_inspector.service"
-)
-day_mod = importlib.import_module(
-    "custom_components.helman.solar_inspector.day"
-)
-models = importlib.import_module("custom_components.helman.solar_bias_correction.models")
-SlotEnergyBatch = importlib.import_module(
-    "custom_components.helman.recorder_slot_energy"
-).SlotEnergyBatch
-
-from zoneinfo import ZoneInfo
 
 PRAGUE = ZoneInfo("Europe/Prague")
 
@@ -175,7 +162,6 @@ class _InspectorHarness(unittest.IsolatedAsyncioTestCase):
     ):
         effective_now = now or NOW
         current_slot, day_current_slot, next_slot = _pinned_slot_helpers()
-        old_now = service_mod.dt_util.now
         # The day's solar actuals are the meter batch's solar column, so a test
         # that wants actuals seeds them there rather than stubbing a read of
         # their own. Slot keys are local ``HH:MM`` on the day under test; the
@@ -187,55 +173,51 @@ class _InspectorHarness(unittest.IsolatedAsyncioTestCase):
                 for slot, wh in (actuals_by_slot or {}).items()
             },
         }
-        try:
-            service_mod.dt_util.now = lambda: datetime.fromisoformat(effective_now)
-            with current_slot, day_current_slot, next_slot, patch.object(
-                service,
-                "_load_slot_energy_kwh_for_entities",
-                # Non-empty so an elapsed day with no stated purge horizon stays
-                # on raw states rather than falling back to hourly statistics --
-                # these tests are about the raw-state readers.
-                AsyncMock(
-                    return_value=SlotEnergyBatch(
-                        by_entity=meter_batch,
-                        liveness_instants=[],
-                    )
-                ),
-            ), patch.object(
-                service_mod,
-                "load_battery_forecast_points_for_day",
-                AsyncMock(return_value=archived_points or ([], [], [], [], [])),
-            ), patch.object(
-                service_mod,
-                "load_house_forecast_points_for_day",
-                AsyncMock(return_value=house_forecast_points or []),
-            ), patch.object(
-                service,
-                "_load_house_actual_for_date",
-                AsyncMock(return_value=house_actual or []),
-            ), patch.object(
-                service,
-                "_load_numeric_history_by_slot_for_entities",
-                AsyncMock(
-                    return_value={
-                        "sensor.battery_soc": {
-                            point["slot"]: point["pct"]
-                            for point in battery_soc_actual or []
-                        }
+        with frozen_now(datetime.fromisoformat(effective_now)), current_slot, day_current_slot, next_slot, patch.object(
+            service,
+            "_load_slot_energy_kwh_for_entities",
+            # Non-empty so an elapsed day with no stated purge horizon stays
+            # on raw states rather than falling back to hourly statistics --
+            # these tests are about the raw-state readers.
+            AsyncMock(
+                return_value=SlotEnergyBatch(
+                    by_entity=meter_batch,
+                    liveness_instants=[],
+                )
+            ),
+        ), patch.object(
+            service_mod,
+            "load_battery_forecast_points_for_day",
+            AsyncMock(return_value=archived_points or ([], [], [], [], [])),
+        ), patch.object(
+            service_mod,
+            "load_house_forecast_points_for_day",
+            AsyncMock(return_value=house_forecast_points or []),
+        ), patch.object(
+            service,
+            "_load_house_actual_for_date",
+            AsyncMock(return_value=house_actual or []),
+        ), patch.object(
+            service,
+            "_load_numeric_history_by_slot_for_entities",
+            AsyncMock(
+                return_value={
+                    "sensor.battery_soc": {
+                        point["slot"]: point["pct"]
+                        for point in battery_soc_actual or []
                     }
-                ),
-            ), patch.object(
-                service,
-                "_load_grid_actual_for_date",
-                AsyncMock(return_value=(grid_actual or [], [], [])),
-            ), patch.object(
-                service,
-                "_load_battery_actual_for_date",
-                AsyncMock(return_value=battery_actual or []),
-            ):
-                return await service.async_get_inspector_day(target_date)
-        finally:
-            service_mod.dt_util.now = old_now
+                }
+            ),
+        ), patch.object(
+            service,
+            "_load_grid_actual_for_date",
+            AsyncMock(return_value=(grid_actual or [], [], [])),
+        ), patch.object(
+            service,
+            "_load_battery_actual_for_date",
+            AsyncMock(return_value=battery_actual or []),
+        ):
+            return await service.async_get_inspector_day(target_date)
 
     async def test_past_day_serves_the_whole_recorded_day(self):
         archived = _archived_points(

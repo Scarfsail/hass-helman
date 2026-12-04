@@ -16,22 +16,18 @@ across it.
 
 from __future__ import annotations
 
-import importlib
 import unittest
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
+from _fakes import FakeHass
+from homeassistant.components.recorder import history as history_mod
 
-
-
-span_mod = importlib.import_module("custom_components.helman.recorder_statistics_span")
-series_mod = importlib.import_module("custom_components.helman.recorder_slot_energy")
-house_module = importlib.import_module(
-    "custom_components.helman.training.house_consumption"
-)
-history_mod = importlib.import_module("homeassistant.components.recorder.history")
+from custom_components.helman import recorder_slot_energy as series_mod
+from custom_components.helman import recorder_statistics_span as span_mod
+from custom_components.helman.training import house_consumption as house_module
 
 PRAGUE = ZoneInfo("Europe/Prague")
 #: The clock every test runs against.
@@ -153,19 +149,6 @@ def _hours_ago(days: int, *, hour: int = 0) -> datetime:
             - timedelta(days=days)) + timedelta(hours=hour)
 
 
-def _make_hass():
-    async def _executor_job(func, *args):
-        return func(*args)
-
-    # ``data`` is where the oldest-state probe's cache lives, and a fresh one
-    # per call is what keeps every splice here probing for itself.
-    return SimpleNamespace(
-        states=SimpleNamespace(get=lambda entity_id: None),
-        async_add_executor_job=_executor_job,
-        data={},
-    )
-
-
 def _with_recorder(recorder: _FakeRecorder):
     """Point both readers at the fake recorder for the duration of a block."""
     return [
@@ -188,8 +171,10 @@ async def _spliced(recorder: _FakeRecorder, entity_ids, *, local_start, local_en
     for item in patches:
         item.start()
     try:
+        # A fresh hass per call is a fresh ``data``, where the oldest-state
+        # probe's cache lives: every splice here probes for itself.
         return await span_mod.query_spliced_hourly_energy(
-            _make_hass(),
+            FakeHass(),
             entity_ids,
             local_start=local_start,
             local_end=local_end or NOW.replace(minute=0, second=0, microsecond=0),
@@ -371,14 +356,9 @@ class HouseTrainingOnASplicedWindowTests(unittest.IsolatedAsyncioTestCase):
     """The trainer's own answer, end to end, on the two-table recorder."""
 
     def _make_job(self, recorder: _FakeRecorder, *, store, consumers=()):
-        hass = SimpleNamespace(
-            states=SimpleNamespace(
-                get=lambda entity_id: SimpleNamespace(
-                    attributes={"unit_of_measurement": "kWh"}
-                )
-            ),
-            async_add_executor_job=recorder.async_add_executor_job,
-            data={},
+        hass = FakeHass()
+        hass.states = SimpleNamespace(
+            get=lambda entity_id: SimpleNamespace(attributes={"unit_of_measurement": "kWh"})
         )
         request = house_module.HouseTrainingRequest(
             total_energy_entity_id=HOUSE_METER,

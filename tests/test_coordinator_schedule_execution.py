@@ -1,39 +1,33 @@
 from __future__ import annotations
-from custom_components.helman.automation.config import read_automation_config
-from custom_components.helman.forecast.assembly import build_battery_forecast_schedule_signature
-from tests._fakes import make_coordinator
 
 import asyncio
-import sys
 import types
 import unittest
 from datetime import datetime
 from unittest.mock import AsyncMock, Mock, patch
 
-from _ha_stubs import stub_module
 from _fakes import (FakeHass, FakeState, FakeStorage, FakeExecutor, _domains_payload,
-    CURRENT_SLOT_ID, REFERENCE_TIME)
+    CURRENT_SLOT_ID, REFERENCE_TIME, make_coordinator)
 
-
-
-
-from custom_components.helman.const import (  # noqa: E402
+from custom_components.helman.automation.config import read_automation_config
+from custom_components.helman.forecast.assembly import build_battery_forecast_schedule_signature
+from custom_components.helman.const import (
     SCHEDULE_ACTION_STOP_CHARGING,
     SCHEDULE_SLOT_MINUTES,
 )
-from custom_components.helman.appliances.config import build_appliances_runtime_registry  # noqa: E402
-from custom_components.helman.automation.compute_inputs import (  # noqa: E402
+from custom_components.helman.appliances.config import build_appliances_runtime_registry
+from custom_components.helman.automation.compute_inputs import (
     CustomConditionGroupResult,
     condition_met_map,
 )
-from custom_components.helman import coordinator as coordinator_module  # noqa: E402
-from custom_components.helman.coordinator import (  # noqa: E402
+from custom_components.helman import coordinator as coordinator_module
+from custom_components.helman.coordinator import (
     HelmanCoordinator,
 )
-from custom_components.helman.scheduling import (  # noqa: E402
+from custom_components.helman.scheduling import (
     schedule_executor as schedule_executor_module,
 )
-from custom_components.helman.scheduling.schedule import (  # noqa: E402
+from custom_components.helman.scheduling.schedule import (
     ScheduleAction,
     ScheduleActionError,
     ScheduleDocument,
@@ -43,13 +37,11 @@ from custom_components.helman.scheduling.schedule import (  # noqa: E402
     inverter_action,
     ScheduleSlot,
 )
-from custom_components.helman.scheduling.runtime_status import (  # noqa: E402
+from custom_components.helman.scheduling.runtime_status import (
     ActiveSlotRuntimeStatus,
     InverterRuntimeStatus,
     ScheduleExecutionStatus,
 )
-
-
 
 
 def _slot_runtime_from_inverter(*, reconciled_at=None, **kwargs):
@@ -2226,7 +2218,7 @@ class EvHoldExecutionTests(unittest.IsolatedAsyncioTestCase):
     def _inverter_options(self) -> list[str]:
         return [
             data["option"]
-            for domain, _service, data in self.hass.services.calls
+            for domain, _service, data, _blocking in self.hass.services.calls
             if domain == "input_select" and data["entity_id"] == self.MODE
         ]
 
@@ -2373,6 +2365,7 @@ class SolaxProfileScheduleExecutionTests(unittest.IsolatedAsyncioTestCase):
                     "select",
                     "select_option",
                     {"entity_id": "select.helman_inverter_mode", "option": "stop_charging"},
+                    True,
                 )
             ],
         )

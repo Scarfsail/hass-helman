@@ -19,7 +19,7 @@ from custom_components.helman import sensor as sensor_module
 from custom_components.helman import switch as switch_module
 from custom_components.helman.tree_builder import TreeIndex
 from custom_components.helman.vendors import PROFILES, VendorDevice
-from tests._fakes import FakeConfigEntry, FakeHass, make_coordinator
+from _fakes import FakeConfigEntry, FakeHass, make_coordinator
 
 ENTRY_ID = "entry-1"
 

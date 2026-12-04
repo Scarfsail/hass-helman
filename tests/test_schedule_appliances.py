@@ -3,20 +3,6 @@ from __future__ import annotations
 import unittest
 from datetime import datetime
 
-
-
-REFERENCE_TIME = datetime.fromisoformat("2026-03-20T21:07:00+01:00")
-CURRENT_SLOT_ID = "2026-03-20T21:00:00+01:00"
-
-
-def _install_import_stubs() -> None:
-
-    import homeassistant.util.dt  # type: ignore  # noqa: F401
-    import homeassistant.core  # type: ignore  # noqa: F401
-
-
-_install_import_stubs()
-
 from custom_components.helman.appliances._read import ProjectionConfig
 from custom_components.helman.appliances.state import AppliancesRuntimeRegistry
 from custom_components.helman.appliances.climate_appliance import ClimateApplianceRuntime
@@ -36,6 +22,9 @@ from custom_components.helman.scheduling.schedule import (
     schedule_document_to_dict,
     slot_from_dict,
 )
+
+REFERENCE_TIME = datetime.fromisoformat("2026-03-20T21:07:00+01:00")
+CURRENT_SLOT_ID = "2026-03-20T21:00:00+01:00"
 
 
 def _valid_config(

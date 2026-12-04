@@ -1,9 +1,6 @@
 from __future__ import annotations
 
-from _fakes import FakeState, FakeHass as BaseFakeHass, make_coordinator
-
 import asyncio
-import importlib
 import types
 import unittest
 import pytest
@@ -11,24 +8,24 @@ from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+from _fakes import DummyStore, FakeState, FakeHass as BaseFakeHass, make_coordinator
+from automation_pipeline_support import clock_at_reference_time  # noqa: F401  (autouse)
+from custom_components.helman.automation import day_context_store
+from custom_components.helman.automation import pipeline as pipeline_module
+from custom_components.helman.automation import triggers as triggers_module
+from custom_components.helman import coordinator as coordinator_module
+from custom_components.helman.forecast import service as forecast_module
+from custom_components.helman import const as const_module
+from custom_components.helman.scheduling import runtime_status as runtime_status_module
+from custom_components.helman.scheduling import schedule as schedule_module
+
 REFERENCE_TIME = datetime.fromisoformat("2026-03-20T21:07:00+01:00")
 CURRENT_SLOT_ID = "2026-03-20T21:00:00+01:00"
 NEXT_SLOT_ID = "2026-03-20T21:30:00+01:00"
-pipeline_module = importlib.import_module("custom_components.helman.automation.pipeline")
-triggers_module = importlib.import_module("custom_components.helman.automation.triggers")
-coordinator_module = importlib.import_module("custom_components.helman.coordinator")
-forecast_module = importlib.import_module("custom_components.helman.forecast.service")
-const_module = importlib.import_module("custom_components.helman.const")
-runtime_status_module = importlib.import_module("custom_components.helman.scheduling.runtime_status")
-schedule_module = importlib.import_module("custom_components.helman.scheduling.schedule")
 
 
 @pytest.fixture(autouse=True)
-def _clock(monkeypatch):
-    from homeassistant.util import dt as dt_util
-    from custom_components.helman.automation import day_context_store
-    from _fakes import DummyStore
-    monkeypatch.setattr(dt_util, "now", lambda: REFERENCE_TIME)
+def _day_band_store(monkeypatch):
     monkeypatch.setattr(day_context_store, "_DayBandStore", DummyStore)
 
 

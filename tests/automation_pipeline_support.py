@@ -1,5 +1,4 @@
 from __future__ import annotations
-from tests._fakes import make_coordinator
 
 import ast
 import asyncio
@@ -15,8 +14,15 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
-from _ha_stubs import stub_ha_dt, stub_module
-from _fakes import FakeConnection as SharedFakeConnection, FakeHass as SharedFakeHass, loaded_config_entries
+import pytest
+
+from _fakes import (
+    FakeConnection as SharedFakeConnection,
+    hass_with_coordinator,
+    make_coordinator,
+    make_optimization_context,
+)
+from automation_trace_contract import explanation_rows
 
 
 REFERENCE_TIME = datetime.fromisoformat("2026-03-20T21:07:00+01:00")
@@ -49,7 +55,6 @@ from custom_components.helman.automation.pipeline import (
     _PipelineExecutionResult,
     run_optimizer_loop_pure,
 )
-from _fakes import make_optimization_context
 from custom_components.helman.automation.snapshot import (
     OptimizationSnapshot,
 )
@@ -415,11 +420,44 @@ class _FakeConnection(SharedFakeConnection):
         self.user = SimpleNamespace(is_admin=is_admin)
 
 
-class _FakeHass(SharedFakeHass):
-    def __init__(self, coordinator) -> None:
-        super().__init__()
-        self.config_entries = loaded_config_entries(coordinator)
+@pytest.fixture(autouse=True)
+def clock_at_reference_time(request, freeze_now) -> None:
+    """Hold the clock at the requesting module's own ``REFERENCE_TIME``.
+
+    Autouse, so a module opts in by importing it by name. It is left out of
+    ``__all__``: the star-importing pipeline tests keep the real clock.
+    """
+    freeze_now(request.module.REFERENCE_TIME)
 
 
+# Slot helpers of the optimizer scenario tests, which all plan 2026-07-10 in
+# summer time (+02:00).
+_OPTIMIZER_TZ = timezone(timedelta(hours=2))
 
-__all__ = [name for name in globals() if not name.startswith("__")]
+
+def _at(hour: int, minute: int = 0) -> datetime:
+    return datetime(2026, 7, 10, hour, minute, tzinfo=_OPTIMIZER_TZ)
+
+
+def _slot_id(hour: int, minute: int = 0) -> str:
+    return _at(hour, minute).isoformat(timespec="seconds")
+
+
+def _slots_by_id(trace) -> dict:
+    return {slot["slotId"]: slot for slot in explanation_rows(trace)["slots"]}
+
+
+def _gate(slot, key: str):
+    return next((gate for gate in slot["gates"] if gate["key"] == key), None)
+
+
+def _node(slot, key: str, group_index: int = 0):
+    group = next(group for group in slot["groups"] if group["index"] == group_index)
+    return next(node for node in group["conditions"] if node["key"] == key)
+
+
+__all__ = [
+    name
+    for name in globals()
+    if not name.startswith("__") and name != "clock_at_reference_time"
+]

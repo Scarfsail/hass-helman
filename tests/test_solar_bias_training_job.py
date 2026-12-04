@@ -7,7 +7,7 @@ import importlib
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from tests._fakes import DummyStore, FakeHass, make_coordinator
+from _fakes import DummyStore, FakeHass, make_coordinator
 
 service_mod = importlib.import_module(
     "custom_components.helman.solar_bias_correction.service"

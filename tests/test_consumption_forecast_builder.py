@@ -1,18 +1,21 @@
 from __future__ import annotations
 
-from homeassistant.util import dt as dt_util
-
-import importlib
 import unittest
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from zoneinfo import ZoneInfo
 
-from _ha_stubs import stub_module
 from _fakes import (
     DISHWASHER_ENERGY, DISHWASHER_KWH, KITCHEN_OWN_KW,
-    KITCHEN_REMAINDER_KWH, kitchen_config,
+    KITCHEN_REMAINDER_KWH, FakeHass, FakeRecorder, kitchen_config,
+)
+from homeassistant.util import dt as dt_util
+
+from custom_components.helman import (
+    consumption_forecast_builder,
+    consumption_forecast_profiles,
+    today_slot_readers,
 )
 from custom_components.helman.controllables.config import read_carved_meters
 
@@ -21,75 +24,13 @@ TZ = ZoneInfo("Europe/Prague")
 UTC = timezone.utc
 
 
-async def _inline_executor_job(func, *args):
-    """Run the offloaded callable inline so tests don't need a real executor."""
-    return func(*args)
-
-
-def _make_hass() -> SimpleNamespace:
-    return SimpleNamespace(
-        config=SimpleNamespace(time_zone="Europe/Prague"),
-        states=SimpleNamespace(
-            get=lambda entity_id: SimpleNamespace(
-                attributes={"unit_of_measurement": "kWh"}
-            )
-        ),
-        async_add_executor_job=_inline_executor_job,
+def _make_hass() -> FakeHass:
+    hass = FakeHass()
+    hass.states = SimpleNamespace(
+        get=lambda entity_id: SimpleNamespace(attributes={"unit_of_measurement": "kWh"})
     )
+    return hass
 
-
-def _replay_window(
-    states: list[SimpleNamespace], start: datetime, end: datetime
-) -> list[SimpleNamespace]:
-    """What the recorder hands back for [start, end): the end bound is
-    exclusive, and include_start_time_state replays the value in force at the
-    start of the window, stamped with the start."""
-    window = [state for state in states if start <= state.last_updated < end]
-    earlier = [state for state in states if state.last_updated < start]
-    if earlier:
-        window.insert(
-            0,
-            SimpleNamespace(
-                state=earlier[-1].state,
-                attributes=earlier[-1].attributes,
-                last_updated=start,
-            ),
-        )
-    return window
-
-
-def _install_import_stubs() -> None:
-
-    core_mod = stub_module("homeassistant.core")
-    if not hasattr(core_mod, "HomeAssistant"):
-        core_mod.HomeAssistant = type("HomeAssistant", (), {})
-
-    recorder_mod = stub_module("homeassistant.components.recorder")
-    if not hasattr(recorder_mod, "get_instance"):
-        recorder_mod.get_instance = lambda hass: None
-
-    history_mod = stub_module("homeassistant.components.recorder.history")
-    if not hasattr(history_mod, "state_changes_during_period"):
-        history_mod.state_changes_during_period = lambda *args, **kwargs: {}
-    if not hasattr(history_mod, "get_significant_states"):
-        history_mod.get_significant_states = lambda *args, **kwargs: {}
-
-    util_pkg = stub_module("homeassistant.util")
-    dt_mod = stub_module("homeassistant.util.dt")
-    if not hasattr(dt_mod, "as_local"):
-        dt_mod.as_local = lambda value: value
-    if not hasattr(dt_mod, "as_utc"):
-        dt_mod.as_utc = lambda value: value
-    if not hasattr(dt_mod, "now"):
-        dt_mod.now = lambda: REFERENCE_TIME
-    if not hasattr(dt_mod, "utc_from_timestamp"):
-        dt_mod.utc_from_timestamp = lambda ts: datetime.fromtimestamp(ts, tz=UTC)
-    util_pkg.dt = dt_mod
-
-
-
-
-_install_import_stubs()
 
 
 class _RecordingSlotHistory:
@@ -112,17 +53,9 @@ class _RecordingSlotHistory:
 
 class ConsumptionForecastBuilderTests(unittest.IsolatedAsyncioTestCase):
     def _make_builder(self, *, min_history_days: int = 14, training_window_days: int = 56):
-        recorder_module = importlib.reload(
-            importlib.import_module("custom_components.helman.today_slot_readers")
-        )
-        consumption_module = importlib.reload(
-            importlib.import_module("custom_components.helman.consumption_forecast_builder")
-        )
-        hass = SimpleNamespace(
-            config=SimpleNamespace(time_zone="Europe/Prague"),
-            states=SimpleNamespace(get=lambda entity_id: None),
-            async_add_executor_job=_inline_executor_job,
-        )
+        recorder_module = today_slot_readers
+        consumption_module = consumption_forecast_builder
+        hass = FakeHass()
         config = {
             "energy_nodes": {
                 "house": {
@@ -236,22 +169,18 @@ class ConsumptionForecastBuilderTests(unittest.IsolatedAsyncioTestCase):
     ) -> dict:
         consumption_module, recorder_module, builder = self._make_builder()
 
-        with (
-            patch.object(consumption_module, "dt_util", dt_util),
-            patch.object(recorder_module, "dt_util", dt_util),
-        ):
-            return builder.assemble(
-                self._flat_profile(consumption_module, consumers=consumers),
-                local_now=dt_util.as_local(reference_time),
-                consumers_config=[
-                    {"energy_entity_id": "sensor.washer_energy", "label": "Washer"}
-                ],
-                actual_history=[],
-                forecast_days=forecast_days,
-                training_window_days=56,
-                min_history_days=14,
-                config_fingerprint="fingerprint",
-            )
+        return builder.assemble(
+            self._flat_profile(consumption_module, consumers=consumers),
+            local_now=dt_util.as_local(reference_time),
+            consumers_config=[
+                {"energy_entity_id": "sensor.washer_energy", "label": "Washer"}
+            ],
+            actual_history=[],
+            forecast_days=forecast_days,
+            training_window_days=56,
+            min_history_days=14,
+            config_fingerprint="fingerprint",
+        )
 
     async def test_build_reports_insufficient_history_below_the_minimum(self) -> None:
         """A profile fitted from three days against a 14-day minimum: no model,
@@ -265,8 +194,6 @@ class ConsumptionForecastBuilderTests(unittest.IsolatedAsyncioTestCase):
         )
 
         with (
-            patch.object(consumption_module, "dt_util", dt_util),
-            patch.object(recorder_module, "dt_util", dt_util),
             patch.object(
                 builder,
                 "_build_actual_history",
@@ -300,8 +227,6 @@ class ConsumptionForecastBuilderTests(unittest.IsolatedAsyncioTestCase):
         )
 
         with (
-            patch.object(consumption_module, "dt_util", dt_util),
-            patch.object(recorder_module, "dt_util", dt_util),
             patch.object(
                 builder,
                 "_build_actual_history",
@@ -325,15 +250,11 @@ class ConsumptionForecastBuilderTests(unittest.IsolatedAsyncioTestCase):
         not reach for the recorder at all, let alone for a training window."""
         consumption_module, recorder_module, builder = self._make_builder()
 
-        with (
-            patch.object(consumption_module, "dt_util", dt_util),
-            patch.object(recorder_module, "dt_util", dt_util),
-        ):
-            payload = await builder.build(
-                reference_time=REFERENCE_TIME,
-                profile=None,
-                forecast_days=1,
-            )
+        payload = await builder.build(
+            reference_time=REFERENCE_TIME,
+            profile=None,
+            forecast_days=1,
+        )
 
         self.assertEqual(payload["status"], "unavailable")
         self.assertEqual(payload["series"], [])
@@ -345,7 +266,7 @@ class ConsumptionForecastBuilderTests(unittest.IsolatedAsyncioTestCase):
         """The coordinator's read path trusts this: a snapshot the refresh
         stores always passes ``_has_matching_forecast_snapshot`` for the config
         it was built from, so the getter carries no fingerprint check."""
-        from tests._fakes import make_coordinator
+        from _fakes import make_coordinator
 
         consumption_module, recorder_module, builder = self._make_builder()
         unconfigured = consumption_module.ConsumptionForecastBuilder(
@@ -358,13 +279,9 @@ class ConsumptionForecastBuilderTests(unittest.IsolatedAsyncioTestCase):
         )
 
         for case_builder, profile in cases:
-            with (
-                patch.object(consumption_module, "dt_util", dt_util),
-                patch.object(recorder_module, "dt_util", dt_util),
-            ):
-                payload = await case_builder.build(
-                    reference_time=REFERENCE_TIME, profile=profile
-                )
+            payload = await case_builder.build(
+                reference_time=REFERENCE_TIME, profile=profile
+            )
             request = consumption_module.read_house_forecast_request(
                 case_builder._config
             )
@@ -390,15 +307,11 @@ class ConsumptionForecastBuilderTests(unittest.IsolatedAsyncioTestCase):
             "the multi-day query belongs to the training job, not the builder",
         )
 
-        with (
-            patch.object(consumption_module, "dt_util", dt_util),
-            patch.object(recorder_module, "dt_util", dt_util),
-        ):
-            payload = await builder.build(
-                reference_time=REFERENCE_TIME,
-                profile=self._flat_profile(consumption_module),
-                forecast_days=1,
-            )
+        payload = await builder.build(
+            reference_time=REFERENCE_TIME,
+            profile=self._flat_profile(consumption_module),
+            forecast_days=1,
+        )
 
         self.assertEqual(payload["status"], "available")
         # Both queries are the today-scoped slot query, one per entity.
@@ -411,8 +324,6 @@ class ConsumptionForecastBuilderTests(unittest.IsolatedAsyncioTestCase):
         consumption_module, recorder_module, builder = self._make_builder()
 
         with (
-            patch.object(consumption_module, "dt_util", dt_util),
-            patch.object(recorder_module, "dt_util", dt_util),
             patch.object(
                 builder, "_build_actual_history", AsyncMock(return_value=[])
             ),
@@ -643,19 +554,13 @@ class ConsumptionForecastBuilderTests(unittest.IsolatedAsyncioTestCase):
                 )
 
     def test_assemble_is_pure_no_hass_no_await(self) -> None:
-        consumption_module = importlib.import_module(
-            "custom_components.helman.consumption_forecast_builder"
-        )
         self._assert_pure(
-            consumption_module.ConsumptionForecastBuilder.assemble,
+            consumption_forecast_builder.ConsumptionForecastBuilder.assemble,
             "assembly",
         )
 
     def test_fit_house_profile_is_pure_no_hass_no_await(self) -> None:
-        profiles_module = importlib.import_module(
-            "custom_components.helman.consumption_forecast_profiles"
-        )
-        self._assert_pure(profiles_module.fit_house_profile, "the fit")
+        self._assert_pure(consumption_forecast_profiles.fit_house_profile, "the fit")
 
 
 class ConsumptionForecastBuilderCacheTests(unittest.IsolatedAsyncioTestCase):
@@ -670,13 +575,7 @@ class ConsumptionForecastBuilderCacheTests(unittest.IsolatedAsyncioTestCase):
     ENTITY_ID = "sensor.a"
 
     def _make_modules(self):
-        recorder_module = importlib.reload(
-            importlib.import_module("custom_components.helman.today_slot_readers")
-        )
-        consumption_module = importlib.reload(
-            importlib.import_module("custom_components.helman.consumption_forecast_builder")
-        )
-        return consumption_module, recorder_module
+        return consumption_forecast_builder, today_slot_readers
 
     @staticmethod
     def _states() -> list[SimpleNamespace]:
@@ -703,34 +602,23 @@ class ConsumptionForecastBuilderCacheTests(unittest.IsolatedAsyncioTestCase):
         windows: list[tuple[datetime, datetime]],
     ) -> dict:
         """One production-shaped refresh: a brand new builder, the same reader."""
-        states = self._states()
-
-        def _fake_state_changes_during_period(hass, start, end, entity_id, *args):
-            windows.append((start, end))
-            return {entity_id: _replay_window(states, start, end)}
-
+        recorder = FakeRecorder({self.ENTITY_ID: self._states()})
         builder = consumption_module.ConsumptionForecastBuilder(
             _make_hass(), {}, reader
         )
         consumers = [{"energy_entity_id": self.ENTITY_ID, "label": "A"}]
         with (
-            patch.object(recorder_module, "dt_util", dt_util),
             patch.object(
                 recorder_module,
                 "state_changes_during_period",
-                _fake_state_changes_during_period,
+                recorder.state_changes_during_period,
             ),
-            patch.object(
-                recorder_module,
-                "get_instance",
-                lambda hass: SimpleNamespace(
-                    async_add_executor_job=_inline_executor_job
-                ),
-            ),
+            patch.object(recorder_module, "get_instance", lambda hass: recorder),
         ):
             histories = await builder._query_consumer_slot_histories(
                 consumers, reference_time=reference_time
             )
+        windows.extend(recorder.windows)
         return histories[0].values_by_slot
 
     async def test_a_later_refresh_reads_only_the_unsettled_tail(self) -> None:

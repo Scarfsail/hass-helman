@@ -1,56 +1,19 @@
 from __future__ import annotations
 
-import importlib
 import unittest
 from datetime import date, datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from zoneinfo import ZoneInfo
 
-from _ha_stubs import stub_module
+from _fakes import FakeStates
 from homeassistant.util import dt as dt_util
+
+from custom_components.helman import forecast_builder
 
 REFERENCE_TIME = datetime.fromisoformat("2026-03-20T21:07:00+01:00")
 TZ = ZoneInfo("Europe/Prague")
 UTC = timezone.utc
-
-
-def _install_import_stubs() -> None:
-
-    core_mod = stub_module("homeassistant.core")
-    if not hasattr(core_mod, "HomeAssistant"):
-        core_mod.HomeAssistant = type("HomeAssistant", (), {})
-
-    recorder_mod = stub_module("homeassistant.components.recorder")
-    if not hasattr(recorder_mod, "get_instance"):
-        recorder_mod.get_instance = lambda hass: None
-
-    history_mod = stub_module("homeassistant.components.recorder.history")
-    if not hasattr(history_mod, "state_changes_during_period"):
-        history_mod.state_changes_during_period = lambda *args, **kwargs: {}
-    if not hasattr(history_mod, "get_significant_states"):
-        history_mod.get_significant_states = lambda *args, **kwargs: {}
-
-    util_pkg = stub_module("homeassistant.util")
-    dt_mod = stub_module("homeassistant.util.dt")
-    if not hasattr(dt_mod, "as_local"):
-        dt_mod.as_local = lambda value: value
-    if not hasattr(dt_mod, "as_utc"):
-        dt_mod.as_utc = lambda value: value
-    util_pkg.dt = dt_mod
-
-
-
-
-class _FakeStateMachine:
-    def __init__(self, states: dict[str, object] | None = None) -> None:
-        self._states = states or {}
-
-    def get(self, entity_id: str):
-        return self._states.get(entity_id)
-
-
-_install_import_stubs()
 
 
 class ForecastBuilderActualHistoryTests(unittest.IsolatedAsyncioTestCase):
@@ -61,12 +24,10 @@ class ForecastBuilderActualHistoryTests(unittest.IsolatedAsyncioTestCase):
         query_mock: AsyncMock | None = None,
     ):
         """A builder over a stand-in for the coordinator's shared slot reader."""
-        forecast_builder_module = importlib.reload(
-            importlib.import_module("custom_components.helman.forecast_builder")
-        )
+        forecast_builder_module = forecast_builder
         hass = SimpleNamespace(
             config=SimpleNamespace(time_zone="Europe/Prague"),
-            states=_FakeStateMachine(states),
+            states=FakeStates(states),
         )
         slot_history = SimpleNamespace(
             async_query_slot_energy_changes=query_mock or AsyncMock(return_value={})
@@ -91,10 +52,6 @@ class ForecastBuilderActualHistoryTests(unittest.IsolatedAsyncioTestCase):
                 builder,
                 "_read_solar_actual_energy_entity_id",
                 return_value="sensor.solar_actual",
-            ),
-            patch.dict(
-                forecast_builder_module.HelmanForecastBuilder._build_solar_actual_history.__globals__,
-                {"dt_util": dt_util},
             ),
         ):
             actual_history = await builder._build_solar_actual_history(REFERENCE_TIME, interval_minutes=60)
@@ -130,10 +87,6 @@ class ForecastBuilderActualHistoryTests(unittest.IsolatedAsyncioTestCase):
                 "_read_solar_actual_energy_entity_id",
                 return_value="sensor.solar_actual",
             ),
-            patch.dict(
-                forecast_builder_module.HelmanForecastBuilder._build_solar_actual_history.__globals__,
-                {"dt_util": dt_util},
-            ),
         ):
             actual_history = await builder._build_solar_actual_history(
                 REFERENCE_TIME,
@@ -168,10 +121,6 @@ class ForecastBuilderActualHistoryTests(unittest.IsolatedAsyncioTestCase):
                 builder,
                 "_read_solar_actual_energy_entity_id",
                 return_value=None,
-            ),
-            patch.dict(
-                forecast_builder_module.HelmanForecastBuilder._build_solar_actual_history.__globals__,
-                {"dt_util": dt_util},
             ),
         ):
             actual_history = await builder._build_solar_actual_history(REFERENCE_TIME, interval_minutes=60)
@@ -234,8 +183,7 @@ class ForecastBuilderActualHistoryTests(unittest.IsolatedAsyncioTestCase):
             }
         )
 
-        with patch.object(forecast_builder_module, "dt_util", dt_util):
-            points = builder._extract_solar_points(entity_id, date(2026, 3, 30))
+        points = builder._extract_solar_points(entity_id, date(2026, 3, 30))
 
         self.assertEqual(len(points), 96)
         self.assertEqual(points[0][0].isoformat(), "2026-03-30T00:00:00+02:00")
@@ -259,8 +207,7 @@ class ForecastBuilderActualHistoryTests(unittest.IsolatedAsyncioTestCase):
             }
         )
 
-        with patch.object(forecast_builder_module, "dt_util", dt_util):
-            points = builder._extract_solar_points(entity_id, date(2026, 3, 29))
+        points = builder._extract_solar_points(entity_id, date(2026, 3, 29))
 
         # 23 real local hours on a spring-forward day.
         self.assertEqual(len(points), 92)
@@ -293,8 +240,7 @@ class ForecastBuilderActualHistoryTests(unittest.IsolatedAsyncioTestCase):
             }
         )
 
-        with patch.object(forecast_builder_module, "dt_util", dt_util):
-            points = builder._extract_solar_points(entity_id, date(2026, 3, 30))
+        points = builder._extract_solar_points(entity_id, date(2026, 3, 30))
 
         self.assertEqual(len(points), 96)
         self.assertEqual(points[0][1]["value"], 0.0)
@@ -320,8 +266,7 @@ class ForecastBuilderActualHistoryTests(unittest.IsolatedAsyncioTestCase):
             }
         )
 
-        with patch.object(forecast_builder_module, "dt_util", dt_util):
-            points = builder._extract_solar_points(entity_id, date(2026, 3, 30))
+        points = builder._extract_solar_points(entity_id, date(2026, 3, 30))
 
         self.assertEqual([point["value"] for _, point in points[:4]], [0.0, 0.0, 100.0, 0.0])
 
@@ -342,8 +287,7 @@ class ForecastBuilderActualHistoryTests(unittest.IsolatedAsyncioTestCase):
             }
         )
 
-        with patch.object(forecast_builder_module, "dt_util", dt_util):
-            points = builder._extract_solar_points(entity_id, date(2026, 3, 30))
+        points = builder._extract_solar_points(entity_id, date(2026, 3, 30))
 
         self.assertEqual([point["value"] for _, point in points[:4]], [25.0, 25.0, 25.0, 25.0])
 
@@ -359,8 +303,7 @@ class ForecastBuilderActualHistoryTests(unittest.IsolatedAsyncioTestCase):
             }
         )
 
-        with patch.object(forecast_builder_module, "dt_util", dt_util):
-            points = builder._extract_solar_points(entity_id, date(2026, 10, 25))
+        points = builder._extract_solar_points(entity_id, date(2026, 10, 25))
 
         self.assertEqual(len(points), 100)
         # 00:00..01:45
@@ -406,8 +349,7 @@ class ForecastBuilderActualHistoryTests(unittest.IsolatedAsyncioTestCase):
             }
         )
 
-        with patch.object(forecast_builder_module, "dt_util", dt_util):
-            points = builder._extract_solar_points(entity_id, date(2026, 10, 25))
+        points = builder._extract_solar_points(entity_id, date(2026, 10, 25))
 
         self.assertEqual(len(points), 100)
         self.assertEqual(points[8][0].isoformat(), "2026-10-25T02:00:00+02:00")
@@ -440,8 +382,7 @@ class ForecastBuilderActualHistoryTests(unittest.IsolatedAsyncioTestCase):
             }
         )
 
-        with patch.object(forecast_builder_module, "dt_util", dt_util):
-            points = builder._extract_solar_points(entity_id, date(2026, 10, 25))
+        points = builder._extract_solar_points(entity_id, date(2026, 10, 25))
 
         self.assertEqual(len(points), 100)
         self.assertEqual(points[8][1]["value"], 8.0)
@@ -462,8 +403,7 @@ class ForecastBuilderActualHistoryTests(unittest.IsolatedAsyncioTestCase):
             }
         )
 
-        with patch.object(forecast_builder_module, "dt_util", dt_util):
-            points = builder._extract_solar_points(entity_id, date(2026, 3, 29))
+        points = builder._extract_solar_points(entity_id, date(2026, 3, 29))
 
         self.assertEqual(len(points), 92)
         self.assertEqual(points[0][1]["value"], 0.0)
@@ -482,8 +422,7 @@ class ForecastBuilderActualHistoryTests(unittest.IsolatedAsyncioTestCase):
             }
         )
 
-        with patch.object(forecast_builder_module, "dt_util", dt_util):
-            points = builder._extract_solar_points(entity_id, date(2026, 10, 25))
+        points = builder._extract_solar_points(entity_id, date(2026, 10, 25))
 
         self.assertEqual(len(points), 50)
 

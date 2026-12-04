@@ -25,7 +25,7 @@ from custom_components.helman.ev_sessions.service import EvSessionService, Track
 from custom_components.helman.ev_sessions.ledger import charging_power
 from custom_components.helman.node_details.ev_charger import charging_intervals, charging_runs, run_mode_charging
 from custom_components.helman.vendors import PROFILES
-from tests._fakes import DummyStore
+from _fakes import DummyStore
 
 PRAGUE = ZoneInfo("Europe/Prague")
 UTC = timezone.utc

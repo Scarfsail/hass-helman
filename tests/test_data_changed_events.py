@@ -9,7 +9,7 @@ Shared coordinator test helpers provide the schedule fixtures used here.
 """
 
 from __future__ import annotations
-from tests._fakes import make_coordinator
+from _fakes import make_coordinator
 
 import unittest
 

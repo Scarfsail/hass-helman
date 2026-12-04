@@ -1,14 +1,15 @@
 from __future__ import annotations
 
-import importlib
 import unittest
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from _fakes import FakeConnection as SharedFakeConnection
-from _fakes import FakeHass as SharedFakeHass, loaded_config_entries
+from _fakes import hass_with_coordinator
 
+from custom_components.helman import websockets
 from custom_components.helman.const import DOMAIN
+from custom_components.helman.solar_bias_correction import websocket as solar_bias_websocket
 
 
 class FakeConnection(SharedFakeConnection):
@@ -18,22 +19,9 @@ class FakeConnection(SharedFakeConnection):
 
 
 
-class FakeHass(SharedFakeHass):
-    def __init__(self, coordinator) -> None:
-        super().__init__()
-        self.config_entries = loaded_config_entries(coordinator)
-
-
-def _load_websocket_modules():
-    return (
-        importlib.import_module("custom_components.helman.solar_bias_correction.websocket"),
-        importlib.import_module("custom_components.helman.websockets"),
-    )
-
-
 class SolarBiasWebsocketTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
-        self.solar_bias_ws, self.websockets_mod = _load_websocket_modules()
+        self.solar_bias_ws, self.websockets_mod = solar_bias_websocket, websockets
 
     async def test_inspector_returns_not_loaded_when_service_or_coordinator_missing(
         self,
@@ -60,7 +48,7 @@ class SolarBiasWebsocketTests(unittest.IsolatedAsyncioTestCase):
                 connection = FakeConnection()
 
                 await self.solar_bias_ws.ws_get_solar_bias_inspector.__wrapped__(
-                    FakeHass(coordinator),
+                    hass_with_coordinator(coordinator),
                     connection,
                     {"id": 1, "type": "helman/solar_bias/inspector", "date": "2026-04-25"},
                 )
@@ -81,7 +69,7 @@ class SolarBiasWebsocketTests(unittest.IsolatedAsyncioTestCase):
         connection = FakeConnection()
 
         await self.solar_bias_ws.ws_get_solar_bias_inspector.__wrapped__(
-            FakeHass(coordinator),
+            hass_with_coordinator(coordinator),
             connection,
             {"id": 1, "type": "helman/solar_bias/inspector", "date": "2026-04-25"},
         )
@@ -103,7 +91,7 @@ class SolarBiasWebsocketTests(unittest.IsolatedAsyncioTestCase):
         connection = FakeConnection(is_admin=False)
 
         await self.solar_bias_ws.ws_get_solar_bias_inspector.__wrapped__(
-            FakeHass(coordinator),
+            hass_with_coordinator(coordinator),
             connection,
             {"id": 1, "type": "helman/solar_bias/inspector", "date": "2026-04-25"},
         )
@@ -120,7 +108,7 @@ class SolarBiasWebsocketTests(unittest.IsolatedAsyncioTestCase):
                 connection = FakeConnection()
 
                 await self.solar_bias_ws.ws_get_solar_bias_inspector.__wrapped__(
-                    FakeHass(coordinator),
+                    hass_with_coordinator(coordinator),
                     connection,
                     {
                         "id": 1,
@@ -146,7 +134,7 @@ class SolarBiasWebsocketTests(unittest.IsolatedAsyncioTestCase):
                 connection = FakeConnection(is_admin=False)
 
                 await self.solar_bias_ws.ws_get_solar_bias_explainability.__wrapped__(
-                    FakeHass(coordinator),
+                    hass_with_coordinator(coordinator),
                     connection,
                     {"id": 1, "type": "helman/solar_bias/explainability"},
                 )
@@ -163,7 +151,7 @@ class SolarBiasWebsocketTests(unittest.IsolatedAsyncioTestCase):
         connection = FakeConnection()
 
         await self.solar_bias_ws.ws_get_solar_bias_day_aggregates.__wrapped__(
-            FakeHass(coordinator),
+            hass_with_coordinator(coordinator),
             connection,
             {
                 "id": 1,
@@ -191,7 +179,7 @@ class SolarBiasWebsocketTests(unittest.IsolatedAsyncioTestCase):
         connection = FakeConnection()
 
         await self.solar_bias_ws.ws_get_solar_bias_day_aggregates.__wrapped__(
-            FakeHass(coordinator),
+            hass_with_coordinator(coordinator),
             connection,
             {
                 "id": 1,
@@ -220,7 +208,7 @@ class SolarBiasWebsocketTests(unittest.IsolatedAsyncioTestCase):
         connection = FakeConnection()
 
         await self.solar_bias_ws.ws_get_solar_bias_day_aggregates.__wrapped__(
-            FakeHass(coordinator),
+            hass_with_coordinator(coordinator),
             connection,
             {
                 "id": 1,
@@ -251,7 +239,7 @@ class SolarBiasWebsocketTests(unittest.IsolatedAsyncioTestCase):
         connection = FakeConnection()
 
         await self.solar_bias_ws.ws_get_solar_bias_day_aggregates.__wrapped__(
-            FakeHass(coordinator),
+            hass_with_coordinator(coordinator),
             connection,
             {
                 "id": 1,
@@ -273,7 +261,7 @@ class SolarBiasWebsocketTests(unittest.IsolatedAsyncioTestCase):
         connection = FakeConnection()
 
         await self.solar_bias_ws.ws_get_solar_bias_day_aggregates.__wrapped__(
-            FakeHass(coordinator),
+            hass_with_coordinator(coordinator),
             connection,
             {
                 "id": 1,
@@ -291,11 +279,12 @@ class SolarBiasWebsocketTests(unittest.IsolatedAsyncioTestCase):
 
     def test_registration_wiring_includes_solar_bias_handlers(self) -> None:
         registered: list[object] = []
-        self.websockets_mod.async_register_command = lambda hass, command: registered.append(
-            command
-        )
-
-        self.websockets_mod.async_register_websocket_commands(object())
+        with patch.object(
+            websockets,
+            "async_register_command",
+            lambda hass, command: registered.append(command),
+        ):
+            websockets.async_register_websocket_commands(object())
 
         self.assertIn(self.solar_bias_ws.ws_get_solar_bias_inspector, registered)
         self.assertIn(self.solar_bias_ws.ws_get_solar_bias_explainability, registered)

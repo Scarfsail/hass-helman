@@ -19,7 +19,7 @@ from zoneinfo import ZoneInfo
 model = importlib.import_module("custom_components.helman.span_history_model")
 dataset_mod = importlib.import_module("custom_components.helman.device_reports.dataset")
 reports_mod = importlib.import_module("custom_components.helman.device_reports.reports")
-from tests._fakes import (  # noqa: E402
+from _fakes import (  # noqa: E402
     DISHWASHER_ENERGY,
     DISHWASHER_KWH,
     DISHWASHER_POWER,

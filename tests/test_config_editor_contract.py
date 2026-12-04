@@ -1,18 +1,15 @@
 from __future__ import annotations
 
-from homeassistant.exceptions import Unauthorized
-
-from _fakes import FakeHass as SharedFakeHass
-
-from _fakes import FakeBus, FakeConnection as SharedFakeConnection
-
 import unittest
 import asyncio
-import importlib
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+from homeassistant.exceptions import Unauthorized
 
+from _fakes import FakeConnection as SharedFakeConnection, FakeHass as SharedFakeHass
+
+from custom_components import helman as helman_init
 from custom_components.helman.automation import config as automation_config_module
 from custom_components.helman.const import CONFIG_DOCUMENT_VERSION, DOMAIN
 from custom_components.helman.config_defaults import CONFIG_FIELD_DEFAULTS
@@ -113,8 +110,6 @@ class FakeConfigEntries:
         return self.reload_result
 
 
-
-
 class FakeHass(SharedFakeHass):
     def __init__(
         self,
@@ -128,7 +123,6 @@ class FakeHass(SharedFakeHass):
             domain_data["storage"] = storage
         self.data = {DOMAIN: domain_data}
         self.config_entries = config_entries or FakeConfigEntries()
-        self.bus = FakeBus()
 
 
 class ConfigEditorContractTests(unittest.IsolatedAsyncioTestCase):
@@ -141,13 +135,10 @@ class ConfigEditorContractTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(patcher.stop)
 
     def _set_known_optimizer_kinds(self, *kinds: str) -> None:
-        original = automation_config_module.KNOWN_OPTIMIZER_KINDS
-        automation_config_module.KNOWN_OPTIMIZER_KINDS = frozenset(kinds)
-        self.addCleanup(
-            setattr,
-            automation_config_module,
-            "KNOWN_OPTIMIZER_KINDS",
-            original,
+        self.enterContext(
+            patch.object(
+                automation_config_module, "KNOWN_OPTIMIZER_KINDS", frozenset(kinds)
+            )
         )
 
     @staticmethod
@@ -589,7 +580,6 @@ class ConfigEditorContractTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["revision"], config_revision(storage.config))
 
     async def test_save_config_reloaded_entry_announces_config_once(self) -> None:
-        helman_init = importlib.import_module("custom_components.helman")
         storage = FakeStorage()
         hass = FakeHass(storage)
         hass.is_running = True

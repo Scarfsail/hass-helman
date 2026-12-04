@@ -9,67 +9,47 @@ TZ = timezone(timedelta(hours=2))
 REFERENCE_TIME = datetime(2026, 7, 10, 5, 0, tzinfo=TZ)
 DAY = date(2026, 7, 10)
 
-from custom_components.helman.appliances._read import ProjectionConfig  # noqa: E402
-from custom_components.helman.const import SCHEDULE_SLOT_MINUTES  # noqa: E402
-from custom_components.helman.appliances.climate_appliance import ClimateApplianceRuntime  # noqa: E402
-from custom_components.helman.appliances.generic_appliance import GenericApplianceRuntime  # noqa: E402
-from custom_components.helman.appliances.state import AppliancesRuntimeRegistry  # noqa: E402
-from custom_components.helman.automation.config import (  # noqa: E402
+from custom_components.helman.appliances._read import ProjectionConfig
+from custom_components.helman.const import SCHEDULE_SLOT_MINUTES
+from custom_components.helman.appliances.climate_appliance import ClimateApplianceRuntime
+from custom_components.helman.appliances.generic_appliance import GenericApplianceRuntime
+from custom_components.helman.appliances.state import AppliancesRuntimeRegistry
+from custom_components.helman.automation.config import (
     AutomationConfigError,
     OptimizerInstanceConfig,
 )
-from custom_components.helman.automation.conditions.types import (  # noqa: E402
+from custom_components.helman.automation.conditions.types import (
     ConditionRailsUnavailable,
 )
-from custom_components.helman.automation.day_context import DayContext  # noqa: E402
-from custom_components.helman.battery_state import BatteryLiveState  # noqa: E402
-from custom_components.helman.automation.optimizers.appliance_runtime import (  # noqa: E402
+from custom_components.helman.automation.day_context import DayContext
+from custom_components.helman.battery_state import BatteryLiveState
+from custom_components.helman.automation.optimizers.appliance_runtime import (
     _DayPlan,
     _SelfSustainabilityGate,
     build_appliance_runtime_optimizer,
 )
-from _fakes import make_optimization_context  # noqa: E402
-from custom_components.helman.automation.snapshot import (  # noqa: E402
+from _fakes import make_optimization_context
+from custom_components.helman.automation.snapshot import (
     OptimizationSnapshot,
 )
-from custom_components.helman.scheduling.forecast_overlay import (  # noqa: E402
+from custom_components.helman.scheduling.forecast_overlay import (
     ScheduleForecastOverlay,
 )
-from custom_components.helman.scheduling.schedule import (  # noqa: E402
+from custom_components.helman.scheduling.schedule import (
     ScheduleAction,
     ScheduleDocument,
     ScheduleSlot,
     iter_horizon_slot_ids,
     slot_action_to_dict,
 )
-from custom_components.helman.automation.trace import OptimizerTrace  # noqa: E402
-from automation_config_builders import make_appliance_member_config  # noqa: E402
-from automation_trace_contract import (  # noqa: E402
+from custom_components.helman.automation.trace import OptimizerTrace
+from automation_config_builders import make_appliance_member_config
+from automation_pipeline_support import _at, _gate, _node, _slot_id, _slots_by_id
+from automation_trace_contract import (
     assert_trace_contract,
     explanation_rows,
     run_optimizer_with_trace,
 )
-
-
-def _slots_by_id(trace) -> dict:
-    return {slot["slotId"]: slot for slot in explanation_rows(trace)["slots"]}
-
-
-def _gate(slot, key: str):
-    return next((gate for gate in slot["gates"] if gate["key"] == key), None)
-
-
-def _node(slot, key: str, group_index: int = 0):
-    group = next(group for group in slot["groups"] if group["index"] == group_index)
-    return next(node for node in group["conditions"] if node["key"] == key)
-
-
-def _at(hour: int, minute: int = 0) -> datetime:
-    return datetime(2026, 7, 10, hour, minute, tzinfo=TZ)
-
-
-def _slot_id(hour: int, minute: int = 0) -> str:
-    return _at(hour, minute).isoformat(timespec="seconds")
 
 
 #: What one slot of running draws. The self-sustainability scenarios are

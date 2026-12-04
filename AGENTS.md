@@ -28,3 +28,15 @@ How to write it:
 - Screenshots (`docs/assets/images/`) are English UI, dark theme, with device names translated to English. Replace any screenshot that a UI change makes wrong.
 
 Before pushing, check the build: `python3 -m mkdocs build --strict` (broken links and anchors fail it, as in CI). To preview with live reload: `scripts/docs_serve.sh`, which serves on http://127.0.0.1:8100/hass-helman/.
+
+## Tests
+
+- Test each behaviour once, at the cheapest layer that can see it: pure logic in backend unit tests (`tests/`, pytest or `unittest`; each file keeps its own style), websocket and coordinator wiring in backend tests through the real handlers, rendering and interaction in the Playwright specs (`frontend/tests/`).
+- Reuse the shared builders and fakes before writing a new one: `tests/_fakes.py` (`FakeHass`, `FakeStates`, `FakeServices`, `FakeRecorder`, `make_coordinator`, the `frozen_now`/`freeze_now` clock), `tests/automation_pipeline_support.py` and `tests/automation_config_builders.py` for automation, `frontend/tests/support/` for the frontend. Extend a shared one rather than copying it into a test file.
+- Cases that vary by data only are one table-driven test: `pytest.mark.parametrize` or `subTest`, a loop over cases in Playwright.
+- Assert the property that matters, not a whole payload. At most one contract or golden snapshot per response.
+- Tests read state only through public API or public read-only getters, and feed input only through real inputs: fake hass states, mocked websocket replies, the fake clock. No reads or writes of private fields.
+- Every patch is undone: `patch`, `patch.object`, `monkeypatch` or `frozen_now`/`freeze_now`, never a bare `module.attr = …`. The backend suite runs in one process (`python -m pytest -n auto tests/`); a test that leaks into another is fixed in the leaking test.
+- No fixed sleeps or `waitForTimeout`: wait for the event, state or element itself.
+- No migrations, and no tests, for config shapes older than the current version.
+- A PR that removes a test names the test that still covers that behaviour, or says the behaviour is gone.

@@ -13,20 +13,18 @@ The shared test fakes provide the Home Assistant and connection behavior used he
 
 from __future__ import annotations
 
-from _fakes import FakeHass as SharedFakeHass
-
-from _fakes import FakeConnection as SharedFakeConnection
-
 import unittest
 
-from custom_components.helman import websockets as websockets_module
+from _fakes import FakeConnection as SharedFakeConnection, FakeHass as SharedFakeHass
 
-from custom_components.helman.const import (  # noqa: E402
+from custom_components.helman import websockets as websockets_module
+from custom_components.helman.const import (
     DATA_CHANGED_KIND_PLAN,
     EVENT_DATA_CHANGED,
 )
 
 ws_subscribe_updates = websockets_module.ws_subscribe_updates
+
 
 class FakeEvent:
     def __init__(self, data: dict) -> None:
@@ -66,12 +64,10 @@ class FakeConnection(SharedFakeConnection):
         self.messages.append(message)
 
 
-
 class FakeHass(SharedFakeHass):
     def __init__(self) -> None:
         super().__init__()
         self.bus = FakeBus()
-        self.data = {}
 
 
 class DataChangedSubscriptionTests(unittest.TestCase):

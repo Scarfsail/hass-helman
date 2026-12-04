@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import importlib
 import unittest
 from datetime import date, datetime
 from types import SimpleNamespace
@@ -8,14 +7,10 @@ from unittest.mock import AsyncMock, patch
 from zoneinfo import ZoneInfo
 
 from _fakes import DummyStore as _DummyStore
-from _fakes import _bias_service_config
+from _fakes import _bias_service_config, frozen_now
 
-service_mod = importlib.import_module(
-    "custom_components.helman.solar_inspector.service"
-)
-models = importlib.import_module(
-    "custom_components.helman.solar_bias_correction.models"
-)
+from custom_components.helman.solar_bias_correction import models
+from custom_components.helman.solar_inspector import service as service_mod
 
 PRAGUE = ZoneInfo("Europe/Prague")
 TARGET_DATE = "2026-05-10"
@@ -316,31 +311,24 @@ class TestInspectorGridPayload(unittest.IsolatedAsyncioTestCase):
             {"timestamp": _slot(12).isoformat(), "wh": 800.0},
         ]
 
-        old_now = service_mod.dt_util.now
-        try:
-            service_mod.dt_util.now = lambda: datetime.fromisoformat(
-                "2026-05-11T10:00:00+02:00"
-            )
-            with patch.object(
-                service_mod,
-                "load_house_forecast_points_for_day",
-                AsyncMock(return_value=[]),
-            ), patch.object(
-                service, "_load_house_actual_for_date", AsyncMock(return_value=[])
-            ), patch.object(
-                service,
-                "_load_numeric_history_by_slot_for_entities",
-                AsyncMock(return_value={}),
-            ), patch.object(
-                service,
-                "_load_grid_actual_for_date",
-                AsyncMock(
-                    return_value=(grid_actual, grid_import_actual, grid_export_actual)
-                ),
-            ):
-                payload = await service.async_get_inspector_day(TARGET_DATE)
-        finally:
-            service_mod.dt_util.now = old_now
+        with frozen_now(datetime.fromisoformat("2026-05-11T10:00:00+02:00")), patch.object(
+            service_mod,
+            "load_house_forecast_points_for_day",
+            AsyncMock(return_value=[]),
+        ), patch.object(
+            service, "_load_house_actual_for_date", AsyncMock(return_value=[])
+        ), patch.object(
+            service,
+            "_load_numeric_history_by_slot_for_entities",
+            AsyncMock(return_value={}),
+        ), patch.object(
+            service,
+            "_load_grid_actual_for_date",
+            AsyncMock(
+                return_value=(grid_actual, grid_import_actual, grid_export_actual)
+            ),
+        ):
+            payload = await service.async_get_inspector_day(TARGET_DATE)
 
         self.assertEqual(
             [p["valueWh"] for p in payload["series"]["gridActual"]], [-300.0, 800.0]

@@ -1,7 +1,5 @@
 """Build optimizer configs for tests *through the real reader*.
 
-Import AFTER a test module has installed its ``custom_components`` import stubs.
-
 Constructing ``OptimizerInstanceConfig`` by hand lets a test assert against a
 config the reader would have rejected — resolved params that never got their
 defaults, a group that skipped cross-field validation, a key that moved. Going

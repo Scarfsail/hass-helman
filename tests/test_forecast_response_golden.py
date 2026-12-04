@@ -1,34 +1,16 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
 import unittest
+from datetime import timezone
 from zoneinfo import ZoneInfo
-
-from homeassistant.util import dt as dt_util
-
-from _ha_stubs import stub_module
-
-TZ = ZoneInfo("Europe/Prague")
-UTC = timezone.utc
-
-core_mod = stub_module("homeassistant.core")
-if not hasattr(core_mod, "HomeAssistant"):
-    core_mod.HomeAssistant = type("HomeAssistant", (), {})
-
-util_pkg = stub_module("homeassistant.util")
-dt_mod = stub_module("homeassistant.util.dt")
-if not hasattr(dt_mod, "as_local"):
-    dt_mod.as_local = lambda value: value
-if not hasattr(dt_mod, "as_utc"):
-    dt_mod.as_utc = lambda value: value
-if not hasattr(dt_mod, "parse_datetime"):
-    dt_mod.parse_datetime = datetime.fromisoformat
-util_pkg.dt = dt_mod
 
 from custom_components.helman.battery_forecast_response import build_battery_forecast_response
 from custom_components.helman.grid_flow_forecast_response import build_grid_flow_forecast_response
 from custom_components.helman.house_forecast_response import build_house_forecast_response
 from custom_components.helman.point_forecast_response import build_solar_forecast_response
+
+TZ = ZoneInfo("Europe/Prague")
+UTC = timezone.utc
 
 
 class ForecastResponseGoldenTests(unittest.TestCase):

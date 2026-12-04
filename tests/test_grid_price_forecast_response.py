@@ -1,51 +1,16 @@
 from __future__ import annotations
 
-from homeassistant.util import dt as dt_util
-
 import unittest
-from datetime import datetime, timezone
-from unittest.mock import patch
+from datetime import timezone
 from zoneinfo import ZoneInfo
 
-from _ha_stubs import stub_module
+from custom_components.helman import grid_price_forecast_response
 
 TZ = ZoneInfo("Europe/Prague")
 UTC = timezone.utc
 
 
-def _install_import_stubs() -> None:
-
-    util_pkg = stub_module("homeassistant.util")
-    dt_mod = stub_module("homeassistant.util.dt")
-    if not hasattr(dt_mod, "as_local"):
-        dt_mod.as_local = lambda value: value
-    if not hasattr(dt_mod, "as_utc"):
-        dt_mod.as_utc = lambda value: value
-    if not hasattr(dt_mod, "parse_datetime"):
-        dt_mod.parse_datetime = datetime.fromisoformat
-    util_pkg.dt = dt_mod
-
-
-
-
-_install_import_stubs()
-
-from custom_components.helman import (  # noqa: E402
-    forecast_response,
-    grid_price_forecast_response,
-)
-
-
 class GridPriceForecastResponseTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls._dt_patcher = patch.object(forecast_response, "dt_util", dt_util)
-        cls._dt_patcher.start()
-
-    @classmethod
-    def tearDownClass(cls) -> None:
-        cls._dt_patcher.stop()
-
     def test_response_shapes_export_and_import_prices_on_the_canonical_grid(self) -> None:
         response = grid_price_forecast_response.build_grid_price_forecast_response(
             {

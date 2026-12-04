@@ -1,28 +1,21 @@
 from __future__ import annotations
 
-from homeassistant.util import dt as dt_util
-
-import importlib
 import unittest
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
-from _ha_stubs import stub_module
+from _fakes import FakeStates
+
+from custom_components.helman import (
+    grid_price_forecast_builder,
+    grid_price_forecast_response,
+)
 
 REFERENCE_TIME = datetime.fromisoformat("2026-03-20T21:07:00+01:00")
 SPRING_FORWARD_REFERENCE_TIME = datetime.fromisoformat("2026-03-29T01:30:00+01:00")
 TZ = ZoneInfo("Europe/Prague")
 UTC = timezone.utc
-
-
-class _FakeStateMachine:
-    def __init__(self, states: dict[str, object] | None = None) -> None:
-        self._states = states or {}
-
-    def get(self, entity_id: str):
-        return self._states.get(entity_id)
 
 
 class GridPriceForecastBuilderTests(unittest.TestCase):
@@ -32,10 +25,10 @@ class GridPriceForecastBuilderTests(unittest.TestCase):
         config: dict | None = None,
         states: dict[str, object] | None = None,
     ):
-        module = importlib.import_module("custom_components.helman.grid_price_forecast_builder")
+        module = grid_price_forecast_builder
         hass = SimpleNamespace(
             config=SimpleNamespace(time_zone="Europe/Prague"),
-            states=_FakeStateMachine(states),
+            states=FakeStates(states),
         )
         return module, module.GridPriceForecastBuilder(hass, config or {})
 
@@ -67,11 +60,10 @@ class GridPriceForecastBuilderTests(unittest.TestCase):
             },
         )
 
-        with patch.object(module, "dt_util", dt_util):
-            snapshot = builder.build(
-                reference_time=REFERENCE_TIME,
-                export_snapshot=builder.build_export_price_snapshot(),
-            )
+        snapshot = builder.build(
+            reference_time=REFERENCE_TIME,
+            export_snapshot=builder.build_export_price_snapshot(),
+        )
 
         self.assertEqual(snapshot["export"]["status"], "available")
         self.assertEqual(snapshot["export"]["currentPrice"], 2.5)
@@ -111,9 +103,7 @@ class GridPriceForecastBuilderTests(unittest.TestCase):
         # The tariff's own minimum is the cheap reference for import bands.
         self.assertEqual(snapshot["import"]["dailyMinPrice"], 5.0)
         # It is internal: the public response picks its fields explicitly.
-        response_module = importlib.import_module(
-            "custom_components.helman.grid_price_forecast_response"
-        )
+        response_module = grid_price_forecast_response
         self.assertEqual(
             set(
                 response_module.build_grid_price_forecast_response(
@@ -151,8 +141,7 @@ class GridPriceForecastBuilderTests(unittest.TestCase):
             },
         )
 
-        with patch.object(module, "dt_util", dt_util):
-            channel = builder.build_export_price_snapshot()
+        channel = builder.build_export_price_snapshot()
 
         self.assertIsNone(channel["currentPrice"])
         self.assertEqual(channel["status"], "partial")
@@ -190,8 +179,7 @@ class GridPriceForecastBuilderTests(unittest.TestCase):
             },
         )
 
-        with patch.object(module, "dt_util", dt_util):
-            channel = builder.build_export_price_snapshot()
+        channel = builder.build_export_price_snapshot()
 
         self.assertEqual(channel["status"], "available")
         self.assertEqual(channel["unit"], "CZK/kWh")
@@ -224,8 +212,7 @@ class GridPriceForecastBuilderTests(unittest.TestCase):
     def test_export_ingestion_reports_nothing_when_unconfigured(self) -> None:
         module, builder = self._make_builder(config={})
 
-        with patch.object(module, "dt_util", dt_util):
-            channel = builder.build_export_price_snapshot()
+        channel = builder.build_export_price_snapshot()
 
         self.assertEqual(channel["status"], "not_configured")
         self.assertEqual(channel["schedule"], {})
@@ -247,8 +234,7 @@ class GridPriceForecastBuilderTests(unittest.TestCase):
             },
         )
 
-        with patch.object(module, "dt_util", dt_util):
-            channel = builder.build_export_price_snapshot()
+        channel = builder.build_export_price_snapshot()
 
         self.assertEqual(channel["status"], "partial")
         self.assertIsNone(channel["currentPrice"])
@@ -279,11 +265,10 @@ class GridPriceForecastBuilderTests(unittest.TestCase):
         )
         owned_channel = {"status": "available", "currentPrice": 2.5, "points": []}
 
-        with patch.object(module, "dt_util", dt_util):
-            snapshot = builder.build(
-                reference_time=REFERENCE_TIME,
-                export_snapshot=owned_channel,
-            )
+        snapshot = builder.build(
+            reference_time=REFERENCE_TIME,
+            export_snapshot=owned_channel,
+        )
 
         # The supplied channel is served through untouched -- the source right
         # there in the state machine is not consulted a second time.
@@ -307,11 +292,10 @@ class GridPriceForecastBuilderTests(unittest.TestCase):
             }
         )
 
-        with patch.object(module, "dt_util", dt_util):
-            snapshot = builder.build(
-                reference_time=REFERENCE_TIME,
-                export_snapshot=builder.build_export_price_snapshot(),
-            )
+        snapshot = builder.build(
+            reference_time=REFERENCE_TIME,
+            export_snapshot=builder.build_export_price_snapshot(),
+        )
 
         self.assertEqual(snapshot["import"]["status"], "invalid_config")
         self.assertEqual(snapshot["import"]["unit"], None)
@@ -338,11 +322,10 @@ class GridPriceForecastBuilderTests(unittest.TestCase):
                     }
                 )
 
-                with patch.object(module, "dt_util", dt_util):
-                    snapshot = builder.build(
-                        reference_time=REFERENCE_TIME,
-                        export_snapshot=builder.build_export_price_snapshot(),
-                    )
+                snapshot = builder.build(
+                    reference_time=REFERENCE_TIME,
+                    export_snapshot=builder.build_export_price_snapshot(),
+                )
 
                 self.assertEqual(snapshot["import"]["status"], "invalid_config")
                 self.assertEqual(snapshot["import"]["points"], [])
@@ -365,11 +348,10 @@ class GridPriceForecastBuilderTests(unittest.TestCase):
             }
         )
 
-        with patch.object(module, "dt_util", dt_util):
-            snapshot = builder.build(
-                reference_time=REFERENCE_TIME,
-                export_snapshot=builder.build_export_price_snapshot(),
-            )
+        snapshot = builder.build(
+            reference_time=REFERENCE_TIME,
+            export_snapshot=builder.build_export_price_snapshot(),
+        )
 
         self.assertEqual(snapshot["import"]["status"], "invalid_config")
         self.assertEqual(snapshot["import"]["unit"], None)
@@ -393,11 +375,10 @@ class GridPriceForecastBuilderTests(unittest.TestCase):
             }
         )
 
-        with patch.object(module, "dt_util", dt_util):
-            snapshot = builder.build(
-                reference_time=REFERENCE_TIME,
-                export_snapshot=builder.build_export_price_snapshot(),
-            )
+        snapshot = builder.build(
+            reference_time=REFERENCE_TIME,
+            export_snapshot=builder.build_export_price_snapshot(),
+        )
 
         self.assertEqual(snapshot["import"]["status"], "invalid_config")
         self.assertEqual(snapshot["import"]["unit"], None)
@@ -421,11 +402,10 @@ class GridPriceForecastBuilderTests(unittest.TestCase):
             }
         )
 
-        with patch.object(module, "dt_util", dt_util):
-            snapshot = builder.build(
-                reference_time=SPRING_FORWARD_REFERENCE_TIME,
-                export_snapshot=builder.build_export_price_snapshot(),
-            )
+        snapshot = builder.build(
+            reference_time=SPRING_FORWARD_REFERENCE_TIME,
+            export_snapshot=builder.build_export_price_snapshot(),
+        )
 
         first_day_points = [
             point
