@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import unittest
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
@@ -66,6 +67,47 @@ def _make_solar_forecast(points: dict[datetime, float]) -> dict:
     }
 
 
+@contextmanager
+def _battery_configured(module, *, max_charge_power_w: float = 10000.0):
+    """A configured battery: lossless, 10 kW each way unless charging is narrowed."""
+    with (
+        patch.object(
+            module,
+            "read_battery_entity_config",
+            return_value=BatteryEntityConfig(
+                remaining_energy_entity_id="sensor.remaining",
+                capacity_entity_id="sensor.capacity",
+                min_soc_entity_id="sensor.min_soc",
+                max_soc_entity_id="sensor.max_soc",
+            ),
+        ),
+        patch.object(
+            module,
+            "read_battery_forecast_settings",
+            return_value=module.BatteryForecastSettings(
+                charge_efficiency=1.0,
+                discharge_efficiency=1.0,
+                max_charge_power_w=max_charge_power_w,
+                max_discharge_power_w=10000.0,
+            ),
+        ),
+    ):
+        yield
+
+
+def _live_state(module, *, soc: float = 50.0):
+    """A 10 kWh battery at ``soc`` percent, its whole 0-100 % window usable."""
+    return module.BatteryLiveState(
+        current_remaining_energy_kwh=soc / 10,
+        current_soc=soc,
+        min_soc=0.0,
+        max_soc=100.0,
+        nominal_capacity_kwh=10.0,
+        min_energy_kwh=0.0,
+        max_energy_kwh=10.0,
+    )
+
+
 class _FakeScheduleOverlay:
     def __init__(
         self,
@@ -103,38 +145,9 @@ class BatteryCapacityForecastBuilderTests(unittest.IsolatedAsyncioTestCase):
                 datetime(2026, 3, 20, 21, 45, tzinfo=TZ): 400.0,
             }
         )
-        with (
-            patch.object(
-                module,
-                "read_battery_entity_config",
-                return_value=BatteryEntityConfig(
-                    remaining_energy_entity_id="sensor.remaining",
-                    capacity_entity_id="sensor.capacity",
-                    min_soc_entity_id="sensor.min_soc",
-                    max_soc_entity_id="sensor.max_soc",
-                ),
-            ),
-            patch.object(
-                module,
-                "read_battery_forecast_settings",
-                return_value=module.BatteryForecastSettings(
-                    charge_efficiency=1.0,
-                    discharge_efficiency=1.0,
-                    max_charge_power_w=10000.0,
-                    max_discharge_power_w=10000.0,
-                ),
-            ),
-        ):
+        with _battery_configured(module):
             payload = builder.build_with_history(
-                live_state=module.BatteryLiveState(
-                    current_remaining_energy_kwh=5.0,
-                    current_soc=50.0,
-                    min_soc=0.0,
-                    max_soc=100.0,
-                    nominal_capacity_kwh=10.0,
-                    min_energy_kwh=0.0,
-                    max_energy_kwh=10.0,
-                ),
+                live_state=_live_state(module),
                 actual_history=[{"timestamp": "history"}],
                 solar_forecast=solar_forecast,
                 house_forecast=house_forecast,
@@ -171,38 +184,9 @@ class BatteryCapacityForecastBuilderTests(unittest.IsolatedAsyncioTestCase):
             }
         )
 
-        with (
-            patch.object(
-                module,
-                "read_battery_entity_config",
-                return_value=BatteryEntityConfig(
-                    remaining_energy_entity_id="sensor.remaining",
-                    capacity_entity_id="sensor.capacity",
-                    min_soc_entity_id="sensor.min_soc",
-                    max_soc_entity_id="sensor.max_soc",
-                ),
-            ),
-            patch.object(
-                module,
-                "read_battery_forecast_settings",
-                return_value=module.BatteryForecastSettings(
-                    charge_efficiency=1.0,
-                    discharge_efficiency=1.0,
-                    max_charge_power_w=10000.0,
-                    max_discharge_power_w=10000.0,
-                ),
-            ),
-        ):
+        with _battery_configured(module):
             payload = builder.build_with_history(
-                live_state=module.BatteryLiveState(
-                    current_remaining_energy_kwh=5.0,
-                    current_soc=50.0,
-                    min_soc=0.0,
-                    max_soc=100.0,
-                    nominal_capacity_kwh=10.0,
-                    min_energy_kwh=0.0,
-                    max_energy_kwh=10.0,
-                ),
+                live_state=_live_state(module),
                 actual_history=[],
                 solar_forecast=solar_forecast,
                 house_forecast=house_forecast,
@@ -227,38 +211,9 @@ class BatteryCapacityForecastBuilderTests(unittest.IsolatedAsyncioTestCase):
                 datetime(2026, 3, 20, 21, 15, tzinfo=TZ): 100.0,
             }
         )
-        with (
-            patch.object(
-                module,
-                "read_battery_entity_config",
-                return_value=BatteryEntityConfig(
-                    remaining_energy_entity_id="sensor.remaining",
-                    capacity_entity_id="sensor.capacity",
-                    min_soc_entity_id="sensor.min_soc",
-                    max_soc_entity_id="sensor.max_soc",
-                ),
-            ),
-            patch.object(
-                module,
-                "read_battery_forecast_settings",
-                return_value=module.BatteryForecastSettings(
-                    charge_efficiency=1.0,
-                    discharge_efficiency=1.0,
-                    max_charge_power_w=10000.0,
-                    max_discharge_power_w=10000.0,
-                ),
-            ),
-        ):
+        with _battery_configured(module):
             return builder.build_with_history(
-                live_state=module.BatteryLiveState(
-                    current_remaining_energy_kwh=5.0,
-                    current_soc=50.0,
-                    min_soc=0.0,
-                    max_soc=100.0,
-                    nominal_capacity_kwh=10.0,
-                    min_energy_kwh=0.0,
-                    max_energy_kwh=10.0,
-                ),
+                live_state=_live_state(module),
                 actual_history=[],
                 solar_forecast=solar_forecast,
                 house_forecast=house_forecast,
@@ -316,38 +271,9 @@ class BatteryCapacityForecastBuilderTests(unittest.IsolatedAsyncioTestCase):
             }
         )
 
-        with (
-            patch.object(
-                module,
-                "read_battery_entity_config",
-                return_value=BatteryEntityConfig(
-                    remaining_energy_entity_id="sensor.remaining",
-                    capacity_entity_id="sensor.capacity",
-                    min_soc_entity_id="sensor.min_soc",
-                    max_soc_entity_id="sensor.max_soc",
-                ),
-            ),
-            patch.object(
-                module,
-                "read_battery_forecast_settings",
-                return_value=module.BatteryForecastSettings(
-                    charge_efficiency=1.0,
-                    discharge_efficiency=1.0,
-                    max_charge_power_w=10000.0,
-                    max_discharge_power_w=10000.0,
-                ),
-            ),
-        ):
+        with _battery_configured(module):
             payload = builder.build_with_history(
-                live_state=module.BatteryLiveState(
-                    current_remaining_energy_kwh=5.0,
-                    current_soc=50.0,
-                    min_soc=0.0,
-                    max_soc=100.0,
-                    nominal_capacity_kwh=10.0,
-                    min_energy_kwh=0.0,
-                    max_energy_kwh=10.0,
-                ),
+                live_state=_live_state(module),
                 actual_history=[],
                 solar_forecast=solar_forecast,
                 house_forecast=house_forecast,
@@ -375,38 +301,9 @@ class BatteryCapacityForecastBuilderTests(unittest.IsolatedAsyncioTestCase):
             }
         )
 
-        with (
-            patch.object(
-                module,
-                "read_battery_entity_config",
-                return_value=BatteryEntityConfig(
-                    remaining_energy_entity_id="sensor.remaining",
-                    capacity_entity_id="sensor.capacity",
-                    min_soc_entity_id="sensor.min_soc",
-                    max_soc_entity_id="sensor.max_soc",
-                ),
-            ),
-            patch.object(
-                module,
-                "read_battery_forecast_settings",
-                return_value=module.BatteryForecastSettings(
-                    charge_efficiency=1.0,
-                    discharge_efficiency=1.0,
-                    max_charge_power_w=10000.0,
-                    max_discharge_power_w=10000.0,
-                ),
-            ),
-        ):
+        with _battery_configured(module):
             payload = builder.build_with_history(
-                live_state=module.BatteryLiveState(
-                    current_remaining_energy_kwh=5.0,
-                    current_soc=50.0,
-                    min_soc=0.0,
-                    max_soc=100.0,
-                    nominal_capacity_kwh=10.0,
-                    min_energy_kwh=0.0,
-                    max_energy_kwh=10.0,
-                ),
+                live_state=_live_state(module),
                 actual_history=[],
                 solar_forecast=solar_forecast,
                 house_forecast=house_forecast,
@@ -445,38 +342,9 @@ class BatteryCapacityForecastBuilderTests(unittest.IsolatedAsyncioTestCase):
             },
         )
 
-        with (
-            patch.object(
-                module,
-                "read_battery_entity_config",
-                return_value=BatteryEntityConfig(
-                    remaining_energy_entity_id="sensor.remaining",
-                    capacity_entity_id="sensor.capacity",
-                    min_soc_entity_id="sensor.min_soc",
-                    max_soc_entity_id="sensor.max_soc",
-                ),
-            ),
-            patch.object(
-                module,
-                "read_battery_forecast_settings",
-                return_value=module.BatteryForecastSettings(
-                    charge_efficiency=1.0,
-                    discharge_efficiency=1.0,
-                    max_charge_power_w=10000.0,
-                    max_discharge_power_w=10000.0,
-                ),
-            ),
-        ):
+        with _battery_configured(module):
             payload = builder.build_with_history(
-                live_state=module.BatteryLiveState(
-                    current_remaining_energy_kwh=5.0,
-                    current_soc=50.0,
-                    min_soc=0.0,
-                    max_soc=100.0,
-                    nominal_capacity_kwh=10.0,
-                    min_energy_kwh=0.0,
-                    max_energy_kwh=10.0,
-                ),
+                live_state=_live_state(module),
                 actual_history=[],
                 solar_forecast=solar_forecast,
                 house_forecast=house_forecast,
@@ -526,38 +394,9 @@ class BatteryCapacityForecastBuilderTests(unittest.IsolatedAsyncioTestCase):
             },
         )
 
-        with (
-            patch.object(
-                module,
-                "read_battery_entity_config",
-                return_value=BatteryEntityConfig(
-                    remaining_energy_entity_id="sensor.remaining",
-                    capacity_entity_id="sensor.capacity",
-                    min_soc_entity_id="sensor.min_soc",
-                    max_soc_entity_id="sensor.max_soc",
-                ),
-            ),
-            patch.object(
-                module,
-                "read_battery_forecast_settings",
-                return_value=module.BatteryForecastSettings(
-                    charge_efficiency=1.0,
-                    discharge_efficiency=1.0,
-                    max_charge_power_w=100.0,
-                    max_discharge_power_w=10000.0,
-                ),
-            ),
-        ):
+        with _battery_configured(module, max_charge_power_w=100.0):
             payload = builder.build_with_history(
-                live_state=module.BatteryLiveState(
-                    current_remaining_energy_kwh=5.0,
-                    current_soc=50.0,
-                    min_soc=0.0,
-                    max_soc=100.0,
-                    nominal_capacity_kwh=10.0,
-                    min_energy_kwh=0.0,
-                    max_energy_kwh=10.0,
-                ),
+                live_state=_live_state(module),
                 actual_history=[],
                 solar_forecast=solar_forecast,
                 house_forecast=house_forecast,
@@ -596,38 +435,9 @@ class BatteryCapacityForecastBuilderTests(unittest.IsolatedAsyncioTestCase):
             },
         )
 
-        with (
-            patch.object(
-                module,
-                "read_battery_entity_config",
-                return_value=BatteryEntityConfig(
-                    remaining_energy_entity_id="sensor.remaining",
-                    capacity_entity_id="sensor.capacity",
-                    min_soc_entity_id="sensor.min_soc",
-                    max_soc_entity_id="sensor.max_soc",
-                ),
-            ),
-            patch.object(
-                module,
-                "read_battery_forecast_settings",
-                return_value=module.BatteryForecastSettings(
-                    charge_efficiency=1.0,
-                    discharge_efficiency=1.0,
-                    max_charge_power_w=10000.0,
-                    max_discharge_power_w=10000.0,
-                ),
-            ),
-        ):
+        with _battery_configured(module):
             payload = builder.build_with_history(
-                live_state=module.BatteryLiveState(
-                    current_remaining_energy_kwh=10.0,
-                    current_soc=100.0,
-                    min_soc=0.0,
-                    max_soc=100.0,
-                    nominal_capacity_kwh=10.0,
-                    min_energy_kwh=0.0,
-                    max_energy_kwh=10.0,
-                ),
+                live_state=_live_state(module, soc=100.0),
                 actual_history=[],
                 solar_forecast=solar_forecast,
                 house_forecast=house_forecast,
@@ -661,38 +471,9 @@ class BatteryCapacityForecastBuilderTests(unittest.IsolatedAsyncioTestCase):
             horizon_end=datetime(2026, 3, 22, 21, 0, tzinfo=TZ),
         )
 
-        with (
-            patch.object(
-                module,
-                "read_battery_entity_config",
-                return_value=BatteryEntityConfig(
-                    remaining_energy_entity_id="sensor.remaining",
-                    capacity_entity_id="sensor.capacity",
-                    min_soc_entity_id="sensor.min_soc",
-                    max_soc_entity_id="sensor.max_soc",
-                ),
-            ),
-            patch.object(
-                module,
-                "read_battery_forecast_settings",
-                return_value=module.BatteryForecastSettings(
-                    charge_efficiency=1.0,
-                    discharge_efficiency=1.0,
-                    max_charge_power_w=10000.0,
-                    max_discharge_power_w=10000.0,
-                ),
-            ),
-        ):
+        with _battery_configured(module):
             payload = builder.build_with_history(
-                live_state=module.BatteryLiveState(
-                    current_remaining_energy_kwh=5.0,
-                    current_soc=50.0,
-                    min_soc=0.0,
-                    max_soc=100.0,
-                    nominal_capacity_kwh=10.0,
-                    min_energy_kwh=0.0,
-                    max_energy_kwh=10.0,
-                ),
+                live_state=_live_state(module),
                 actual_history=[],
                 solar_forecast=solar_forecast,
                 house_forecast=house_forecast,
@@ -732,38 +513,9 @@ class BatteryCapacityForecastBuilderTests(unittest.IsolatedAsyncioTestCase):
             },
         )
 
-        with (
-            patch.object(
-                module,
-                "read_battery_entity_config",
-                return_value=BatteryEntityConfig(
-                    remaining_energy_entity_id="sensor.remaining",
-                    capacity_entity_id="sensor.capacity",
-                    min_soc_entity_id="sensor.min_soc",
-                    max_soc_entity_id="sensor.max_soc",
-                ),
-            ),
-            patch.object(
-                module,
-                "read_battery_forecast_settings",
-                return_value=module.BatteryForecastSettings(
-                    charge_efficiency=1.0,
-                    discharge_efficiency=1.0,
-                    max_charge_power_w=10000.0,
-                    max_discharge_power_w=10000.0,
-                ),
-            ),
-        ):
+        with _battery_configured(module):
             payload = builder.build_with_history(
-                live_state=module.BatteryLiveState(
-                    current_remaining_energy_kwh=5.0,
-                    current_soc=50.0,
-                    min_soc=0.0,
-                    max_soc=100.0,
-                    nominal_capacity_kwh=10.0,
-                    min_energy_kwh=0.0,
-                    max_energy_kwh=10.0,
-                ),
+                live_state=_live_state(module),
                 actual_history=[],
                 solar_forecast=solar_forecast,
                 house_forecast=house_forecast,
@@ -811,38 +563,9 @@ class BatteryCapacityForecastBuilderTests(unittest.IsolatedAsyncioTestCase):
             },
         )
 
-        with (
-            patch.object(
-                module,
-                "read_battery_entity_config",
-                return_value=BatteryEntityConfig(
-                    remaining_energy_entity_id="sensor.remaining",
-                    capacity_entity_id="sensor.capacity",
-                    min_soc_entity_id="sensor.min_soc",
-                    max_soc_entity_id="sensor.max_soc",
-                ),
-            ),
-            patch.object(
-                module,
-                "read_battery_forecast_settings",
-                return_value=module.BatteryForecastSettings(
-                    charge_efficiency=1.0,
-                    discharge_efficiency=1.0,
-                    max_charge_power_w=10000.0,
-                    max_discharge_power_w=10000.0,
-                ),
-            ),
-        ):
+        with _battery_configured(module):
             payload = builder.build_with_history(
-                live_state=module.BatteryLiveState(
-                    current_remaining_energy_kwh=5.0,
-                    current_soc=50.0,
-                    min_soc=0.0,
-                    max_soc=100.0,
-                    nominal_capacity_kwh=10.0,
-                    min_energy_kwh=0.0,
-                    max_energy_kwh=10.0,
-                ),
+                live_state=_live_state(module),
                 actual_history=[],
                 solar_forecast=solar_forecast,
                 house_forecast=house_forecast,
@@ -888,38 +611,9 @@ class BatteryCapacityForecastBuilderTests(unittest.IsolatedAsyncioTestCase):
             },
         )
 
-        with (
-            patch.object(
-                module,
-                "read_battery_entity_config",
-                return_value=BatteryEntityConfig(
-                    remaining_energy_entity_id="sensor.remaining",
-                    capacity_entity_id="sensor.capacity",
-                    min_soc_entity_id="sensor.min_soc",
-                    max_soc_entity_id="sensor.max_soc",
-                ),
-            ),
-            patch.object(
-                module,
-                "read_battery_forecast_settings",
-                return_value=module.BatteryForecastSettings(
-                    charge_efficiency=1.0,
-                    discharge_efficiency=1.0,
-                    max_charge_power_w=10000.0,
-                    max_discharge_power_w=10000.0,
-                ),
-            ),
-        ):
+        with _battery_configured(module):
             payload = builder.build_with_history(
-                live_state=module.BatteryLiveState(
-                    current_remaining_energy_kwh=5.0,
-                    current_soc=50.0,
-                    min_soc=0.0,
-                    max_soc=100.0,
-                    nominal_capacity_kwh=10.0,
-                    min_energy_kwh=0.0,
-                    max_energy_kwh=10.0,
-                ),
+                live_state=_live_state(module),
                 actual_history=[],
                 solar_forecast=solar_forecast,
                 house_forecast=house_forecast,
@@ -934,294 +628,117 @@ class BatteryCapacityForecastBuilderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload["series"][1]["remainingEnergyKwh"], 7.0)
         self.assertEqual(payload["series"][1]["baselineRemainingEnergyKwh"], 5.2)
 
-    async def test_build_with_charge_target_overlay_resolves_slot_start_target_hit(
+    async def test_build_with_target_overlay_resolves_slot_start_target_hit(
         self,
     ) -> None:
+        # The battery already sits at the target when the slot starts.
+        # (action, house kWh, solar W, SoC = target, expected first entry)
+        cases = (
+            (
+                "charge_to_target_soc", 0.3, 100.0, 70,
+                {
+                    "chargedKwh": 0.0,
+                    "dischargedKwh": 0.0,
+                    "importedFromGridKwh": 0.2,
+                    "remainingEnergyKwh": 7.0,
+                    "baselineRemainingEnergyKwh": 6.8,
+                },
+            ),
+            (
+                "discharge_to_target_soc", 0.1, 300.0, 30,
+                {
+                    "chargedKwh": 0.0,
+                    "exportedToGridKwh": 0.2,
+                    "availableSurplusKwh": 0.2,
+                    "remainingEnergyKwh": 3.0,
+                    "baselineRemainingEnergyKwh": 3.2,
+                },
+            ),
+        )
         module, builder = self._make_builder()
         started_at = datetime(2026, 3, 20, 21, 0, tzinfo=TZ)
-        house_forecast = _make_house_forecast(
-            current_slot_start=started_at,
-            current_slot_value=0.3,
-            future_values=[0.0, 0.0],
-        )
-        solar_forecast = _make_solar_forecast(
-            {
-                started_at: 100.0,
-                datetime(2026, 3, 20, 21, 15, tzinfo=TZ): 0.0,
-            }
-        )
-        schedule_overlay = _FakeScheduleOverlay(
-            horizon_end=datetime(2026, 3, 22, 21, 0, tzinfo=TZ),
-            actions_by_slot={
-                started_at: ScheduleAction(kind="charge_to_target_soc", target_soc=70)
-            },
-        )
+        for kind, house_kwh, solar_w, target_soc, expected in cases:
+            with self.subTest(kind=kind):
+                with _battery_configured(module):
+                    payload = builder.build_with_history(
+                        live_state=_live_state(module, soc=float(target_soc)),
+                        actual_history=[],
+                        solar_forecast=_make_solar_forecast(
+                            {
+                                started_at: solar_w,
+                                datetime(2026, 3, 20, 21, 15, tzinfo=TZ): 0.0,
+                            }
+                        ),
+                        house_forecast=_make_house_forecast(
+                            current_slot_start=started_at,
+                            current_slot_value=house_kwh,
+                            future_values=[0.0, 0.0],
+                        ),
+                        started_at=started_at,
+                        schedule_overlay=_FakeScheduleOverlay(
+                            horizon_end=datetime(2026, 3, 22, 21, 0, tzinfo=TZ),
+                            actions_by_slot={
+                                started_at: ScheduleAction(kind=kind, target_soc=target_soc)
+                            },
+                        ),
+                    )
 
-        with (
-            patch.object(
-                module,
-                "read_battery_entity_config",
-                return_value=BatteryEntityConfig(
-                    remaining_energy_entity_id="sensor.remaining",
-                    capacity_entity_id="sensor.capacity",
-                    min_soc_entity_id="sensor.min_soc",
-                    max_soc_entity_id="sensor.max_soc",
-                ),
-            ),
-            patch.object(
-                module,
-                "read_battery_forecast_settings",
-                return_value=module.BatteryForecastSettings(
-                    charge_efficiency=1.0,
-                    discharge_efficiency=1.0,
-                    max_charge_power_w=10000.0,
-                    max_discharge_power_w=10000.0,
-                ),
-            ),
-        ):
-            payload = builder.build_with_history(
-                live_state=module.BatteryLiveState(
-                    current_remaining_energy_kwh=7.0,
-                    current_soc=70.0,
-                    min_soc=0.0,
-                    max_soc=100.0,
-                    nominal_capacity_kwh=10.0,
-                    min_energy_kwh=0.0,
-                    max_energy_kwh=10.0,
-                ),
-                actual_history=[],
-                solar_forecast=solar_forecast,
-                house_forecast=house_forecast,
-                started_at=started_at,
-                schedule_overlay=schedule_overlay,
-            )
+                self.assertTrue(payload["scheduleAdjusted"])
+                first = payload["series"][0]
+                self.assertEqual({key: first[key] for key in expected}, expected)
 
-        self.assertTrue(payload["scheduleAdjusted"])
-        self.assertEqual(payload["series"][0]["chargedKwh"], 0.0)
-        self.assertEqual(payload["series"][0]["dischargedKwh"], 0.0)
-        self.assertEqual(payload["series"][0]["importedFromGridKwh"], 0.2)
-        self.assertEqual(payload["series"][0]["remainingEnergyKwh"], 7.0)
-        self.assertEqual(payload["series"][0]["baselineRemainingEnergyKwh"], 6.8)
-
-    async def test_build_with_charge_target_overlay_splits_fractional_first_slot(
+    async def test_build_with_target_overlay_splits_fractional_first_slot(
         self,
     ) -> None:
+        # Started 8 of the slot's 15 minutes from its end, at 50 %: the target
+        # is 1 kWh away, all of it moved through the grid.
+        cases = (
+            (
+                "charge_to_target_soc", 60,
+                {"chargedKwh": 1.0, "importedFromGridKwh": 1.0, "remainingEnergyKwh": 6.0},
+            ),
+            (
+                "discharge_to_target_soc", 40,
+                {"dischargedKwh": 1.0, "exportedToGridKwh": 1.0, "remainingEnergyKwh": 4.0},
+            ),
+        )
         module, builder = self._make_builder()
         started_at = datetime(2026, 3, 20, 21, 7, tzinfo=TZ)
         current_slot_start = datetime(2026, 3, 20, 21, 0, tzinfo=TZ)
-        house_forecast = _make_house_forecast(
-            current_slot_start=current_slot_start,
-            current_slot_value=0.0,
-            future_values=[0.0, 0.0],
-        )
-        solar_forecast = _make_solar_forecast(
-            {
-                current_slot_start: 0.0,
-                datetime(2026, 3, 20, 21, 15, tzinfo=TZ): 0.0,
-            }
-        )
-        schedule_overlay = _FakeScheduleOverlay(
-            horizon_end=datetime(2026, 3, 22, 21, 0, tzinfo=TZ),
-            actions_by_slot={
-                current_slot_start: ScheduleAction(
-                    kind="charge_to_target_soc",
-                    target_soc=60,
-                )
-            },
-        )
+        for kind, target_soc, expected in cases:
+            with self.subTest(kind=kind):
+                with _battery_configured(module):
+                    payload = builder.build_with_history(
+                        live_state=_live_state(module),
+                        actual_history=[],
+                        solar_forecast=_make_solar_forecast(
+                            {
+                                current_slot_start: 0.0,
+                                datetime(2026, 3, 20, 21, 15, tzinfo=TZ): 0.0,
+                            }
+                        ),
+                        house_forecast=_make_house_forecast(
+                            current_slot_start=current_slot_start,
+                            current_slot_value=0.0,
+                            future_values=[0.0, 0.0],
+                        ),
+                        started_at=started_at,
+                        schedule_overlay=_FakeScheduleOverlay(
+                            horizon_end=datetime(2026, 3, 22, 21, 0, tzinfo=TZ),
+                            actions_by_slot={
+                                current_slot_start: ScheduleAction(
+                                    kind=kind, target_soc=target_soc
+                                )
+                            },
+                        ),
+                    )
 
-        with (
-            patch.object(
-                module,
-                "read_battery_entity_config",
-                return_value=BatteryEntityConfig(
-                    remaining_energy_entity_id="sensor.remaining",
-                    capacity_entity_id="sensor.capacity",
-                    min_soc_entity_id="sensor.min_soc",
-                    max_soc_entity_id="sensor.max_soc",
-                ),
-            ),
-            patch.object(
-                module,
-                "read_battery_forecast_settings",
-                return_value=module.BatteryForecastSettings(
-                    charge_efficiency=1.0,
-                    discharge_efficiency=1.0,
-                    max_charge_power_w=10000.0,
-                    max_discharge_power_w=10000.0,
-                ),
-            ),
-        ):
-            payload = builder.build_with_history(
-                live_state=module.BatteryLiveState(
-                    current_remaining_energy_kwh=5.0,
-                    current_soc=50.0,
-                    min_soc=0.0,
-                    max_soc=100.0,
-                    nominal_capacity_kwh=10.0,
-                    min_energy_kwh=0.0,
-                    max_energy_kwh=10.0,
-                ),
-                actual_history=[],
-                solar_forecast=solar_forecast,
-                house_forecast=house_forecast,
-                started_at=started_at,
-                schedule_overlay=schedule_overlay,
-            )
-
-        self.assertTrue(payload["scheduleAdjusted"])
-        self.assertEqual(payload["series"][0]["durationHours"], 0.1333)
-        self.assertEqual(payload["series"][0]["chargedKwh"], 1.0)
-        self.assertEqual(payload["series"][0]["importedFromGridKwh"], 1.0)
-        self.assertEqual(payload["series"][0]["availableSurplusKwh"], 0.0)
-        self.assertEqual(payload["series"][0]["remainingEnergyKwh"], 6.0)
-        self.assertEqual(payload["series"][0]["baselineRemainingEnergyKwh"], 5.0)
-
-    async def test_build_with_discharge_target_overlay_resolves_slot_start_target_hit(
-        self,
-    ) -> None:
-        module, builder = self._make_builder()
-        started_at = datetime(2026, 3, 20, 21, 0, tzinfo=TZ)
-        house_forecast = _make_house_forecast(
-            current_slot_start=started_at,
-            current_slot_value=0.1,
-            future_values=[0.0, 0.0],
-        )
-        solar_forecast = _make_solar_forecast(
-            {
-                started_at: 300.0,
-                datetime(2026, 3, 20, 21, 15, tzinfo=TZ): 0.0,
-            }
-        )
-        schedule_overlay = _FakeScheduleOverlay(
-            horizon_end=datetime(2026, 3, 22, 21, 0, tzinfo=TZ),
-            actions_by_slot={
-                started_at: ScheduleAction(
-                    kind="discharge_to_target_soc",
-                    target_soc=30,
-                )
-            },
-        )
-
-        with (
-            patch.object(
-                module,
-                "read_battery_entity_config",
-                return_value=BatteryEntityConfig(
-                    remaining_energy_entity_id="sensor.remaining",
-                    capacity_entity_id="sensor.capacity",
-                    min_soc_entity_id="sensor.min_soc",
-                    max_soc_entity_id="sensor.max_soc",
-                ),
-            ),
-            patch.object(
-                module,
-                "read_battery_forecast_settings",
-                return_value=module.BatteryForecastSettings(
-                    charge_efficiency=1.0,
-                    discharge_efficiency=1.0,
-                    max_charge_power_w=10000.0,
-                    max_discharge_power_w=10000.0,
-                ),
-            ),
-        ):
-            payload = builder.build_with_history(
-                live_state=module.BatteryLiveState(
-                    current_remaining_energy_kwh=3.0,
-                    current_soc=30.0,
-                    min_soc=0.0,
-                    max_soc=100.0,
-                    nominal_capacity_kwh=10.0,
-                    min_energy_kwh=0.0,
-                    max_energy_kwh=10.0,
-                ),
-                actual_history=[],
-                solar_forecast=solar_forecast,
-                house_forecast=house_forecast,
-                started_at=started_at,
-                schedule_overlay=schedule_overlay,
-            )
-
-        self.assertTrue(payload["scheduleAdjusted"])
-        self.assertEqual(payload["series"][0]["chargedKwh"], 0.0)
-        self.assertEqual(payload["series"][0]["exportedToGridKwh"], 0.2)
-        self.assertEqual(payload["series"][0]["availableSurplusKwh"], 0.2)
-        self.assertEqual(payload["series"][0]["remainingEnergyKwh"], 3.0)
-        self.assertEqual(payload["series"][0]["baselineRemainingEnergyKwh"], 3.2)
-
-    async def test_build_with_discharge_target_overlay_splits_fractional_first_slot(
-        self,
-    ) -> None:
-        module, builder = self._make_builder()
-        started_at = datetime(2026, 3, 20, 21, 7, tzinfo=TZ)
-        current_slot_start = datetime(2026, 3, 20, 21, 0, tzinfo=TZ)
-        house_forecast = _make_house_forecast(
-            current_slot_start=current_slot_start,
-            current_slot_value=0.0,
-            future_values=[0.0, 0.0],
-        )
-        solar_forecast = _make_solar_forecast(
-            {
-                current_slot_start: 0.0,
-                datetime(2026, 3, 20, 21, 15, tzinfo=TZ): 0.0,
-            }
-        )
-        schedule_overlay = _FakeScheduleOverlay(
-            horizon_end=datetime(2026, 3, 22, 21, 0, tzinfo=TZ),
-            actions_by_slot={
-                current_slot_start: ScheduleAction(
-                    kind="discharge_to_target_soc",
-                    target_soc=40,
-                )
-            },
-        )
-
-        with (
-            patch.object(
-                module,
-                "read_battery_entity_config",
-                return_value=BatteryEntityConfig(
-                    remaining_energy_entity_id="sensor.remaining",
-                    capacity_entity_id="sensor.capacity",
-                    min_soc_entity_id="sensor.min_soc",
-                    max_soc_entity_id="sensor.max_soc",
-                ),
-            ),
-            patch.object(
-                module,
-                "read_battery_forecast_settings",
-                return_value=module.BatteryForecastSettings(
-                    charge_efficiency=1.0,
-                    discharge_efficiency=1.0,
-                    max_charge_power_w=10000.0,
-                    max_discharge_power_w=10000.0,
-                ),
-            ),
-        ):
-            payload = builder.build_with_history(
-                live_state=module.BatteryLiveState(
-                    current_remaining_energy_kwh=5.0,
-                    current_soc=50.0,
-                    min_soc=0.0,
-                    max_soc=100.0,
-                    nominal_capacity_kwh=10.0,
-                    min_energy_kwh=0.0,
-                    max_energy_kwh=10.0,
-                ),
-                actual_history=[],
-                solar_forecast=solar_forecast,
-                house_forecast=house_forecast,
-                started_at=started_at,
-                schedule_overlay=schedule_overlay,
-            )
-
-        self.assertTrue(payload["scheduleAdjusted"])
-        self.assertEqual(payload["series"][0]["durationHours"], 0.1333)
-        self.assertEqual(payload["series"][0]["dischargedKwh"], 1.0)
-        self.assertEqual(payload["series"][0]["exportedToGridKwh"], 1.0)
-        self.assertEqual(payload["series"][0]["availableSurplusKwh"], 0.0)
-        self.assertEqual(payload["series"][0]["remainingEnergyKwh"], 4.0)
-        self.assertEqual(payload["series"][0]["baselineRemainingEnergyKwh"], 5.0)
+                self.assertTrue(payload["scheduleAdjusted"])
+                first = payload["series"][0]
+                self.assertEqual(first["durationHours"], 0.1333)
+                self.assertEqual(first["availableSurplusKwh"], 0.0)
+                self.assertEqual(first["baselineRemainingEnergyKwh"], 5.0)
+                self.assertEqual({key: first[key] for key in expected}, expected)
 
     async def test_build_keeps_normal_carryover_after_schedule_horizon(self) -> None:
         module, builder = self._make_builder()
@@ -1245,38 +762,9 @@ class BatteryCapacityForecastBuilderTests(unittest.IsolatedAsyncioTestCase):
             },
         )
 
-        with (
-            patch.object(
-                module,
-                "read_battery_entity_config",
-                return_value=BatteryEntityConfig(
-                    remaining_energy_entity_id="sensor.remaining",
-                    capacity_entity_id="sensor.capacity",
-                    min_soc_entity_id="sensor.min_soc",
-                    max_soc_entity_id="sensor.max_soc",
-                ),
-            ),
-            patch.object(
-                module,
-                "read_battery_forecast_settings",
-                return_value=module.BatteryForecastSettings(
-                    charge_efficiency=1.0,
-                    discharge_efficiency=1.0,
-                    max_charge_power_w=10000.0,
-                    max_discharge_power_w=10000.0,
-                ),
-            ),
-        ):
+        with _battery_configured(module):
             payload = builder.build_with_history(
-                live_state=module.BatteryLiveState(
-                    current_remaining_energy_kwh=5.0,
-                    current_soc=50.0,
-                    min_soc=0.0,
-                    max_soc=100.0,
-                    nominal_capacity_kwh=10.0,
-                    min_energy_kwh=0.0,
-                    max_energy_kwh=10.0,
-                ),
+                live_state=_live_state(module),
                 actual_history=[],
                 solar_forecast=solar_forecast,
                 house_forecast=house_forecast,
@@ -1320,38 +808,9 @@ class BatteryCapacityForecastBuilderTests(unittest.IsolatedAsyncioTestCase):
             },
         )
 
-        with (
-            patch.object(
-                module,
-                "read_battery_entity_config",
-                return_value=BatteryEntityConfig(
-                    remaining_energy_entity_id="sensor.remaining",
-                    capacity_entity_id="sensor.capacity",
-                    min_soc_entity_id="sensor.min_soc",
-                    max_soc_entity_id="sensor.max_soc",
-                ),
-            ),
-            patch.object(
-                module,
-                "read_battery_forecast_settings",
-                return_value=module.BatteryForecastSettings(
-                    charge_efficiency=1.0,
-                    discharge_efficiency=1.0,
-                    max_charge_power_w=10000.0,
-                    max_discharge_power_w=10000.0,
-                ),
-            ),
-        ):
+        with _battery_configured(module):
             payload = builder.build_with_history(
-                live_state=module.BatteryLiveState(
-                    current_remaining_energy_kwh=5.0,
-                    current_soc=50.0,
-                    min_soc=0.0,
-                    max_soc=100.0,
-                    nominal_capacity_kwh=10.0,
-                    min_energy_kwh=0.0,
-                    max_energy_kwh=10.0,
-                ),
+                live_state=_live_state(module),
                 actual_history=[],
                 solar_forecast=solar_forecast,
                 house_forecast=house_forecast,

@@ -258,79 +258,36 @@ class ScheduleContractTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(connection.results, [(1, SCHEDULE_RESPONSE)])
         self.assertEqual(connection.errors, [])
 
-    async def test_set_schedule_forwards_climate_appliance_action(self) -> None:
-        coordinator = FakeCoordinator()
-        connection = FakeConnection()
-        msg = {
-            "id": 1,
-            **SET_SCHEDULE_REQUEST_SCHEMA(
-                {
-                    "type": "helman/set_schedule",
-                    "slots": [
+    async def test_set_schedule_forwards_climate_mode_actions(self) -> None:
+        for mode in ("heat", "off"):
+            with self.subTest(mode=mode):
+                coordinator = FakeCoordinator()
+                connection = FakeConnection()
+                msg = {
+                    "id": 1,
+                    **SET_SCHEDULE_REQUEST_SCHEMA(
                         {
-                            "id": CURRENT_SLOT_ID,
-                            "controllables": {
-                                "living-room-hvac": {
-                                        "mode": "heat",
-                                    },
-                            },
+                            "type": "helman/set_schedule",
+                            "slots": [
+                                {
+                                    "id": CURRENT_SLOT_ID,
+                                    "controllables": {"living-room-hvac": {"mode": mode}},
+                                }
+                            ],
                         }
-                    ],
+                    ),
                 }
-            ),
-        }
 
-        await ws_set_schedule(hass_with_coordinator(coordinator), connection, msg)
+                await ws_set_schedule(hass_with_coordinator(coordinator), connection, msg)
 
-        slot = coordinator.schedule_calls[0]["slots"][0]
-        self.assertEqual(
-            appliance_actions(slot.controllables),
-            {
-                "living-room-hvac": {
-                    "mode": "heat",
-                }
-            },
-        )
-        self.assertEqual(coordinator.schedule_calls[0]["set_by"], "user")
-        self.assertEqual(connection.results, [(1, SCHEDULE_RESPONSE)])
-        self.assertEqual(connection.errors, [])
-
-    async def test_set_schedule_forwards_climate_off_action(self) -> None:
-        coordinator = FakeCoordinator()
-        connection = FakeConnection()
-        msg = {
-            "id": 1,
-            **SET_SCHEDULE_REQUEST_SCHEMA(
-                {
-                    "type": "helman/set_schedule",
-                    "slots": [
-                        {
-                            "id": CURRENT_SLOT_ID,
-                            "controllables": {
-                                "living-room-hvac": {
-                                        "mode": "off",
-                                    },
-                            },
-                        }
-                    ],
-                }
-            ),
-        }
-
-        await ws_set_schedule(hass_with_coordinator(coordinator), connection, msg)
-
-        slot = coordinator.schedule_calls[0]["slots"][0]
-        self.assertEqual(
-            appliance_actions(slot.controllables),
-            {
-                "living-room-hvac": {
-                    "mode": "off",
-                }
-            },
-        )
-        self.assertEqual(coordinator.schedule_calls[0]["set_by"], "user")
-        self.assertEqual(connection.results, [(1, SCHEDULE_RESPONSE)])
-        self.assertEqual(connection.errors, [])
+                slot = coordinator.schedule_calls[0]["slots"][0]
+                self.assertEqual(
+                    appliance_actions(slot.controllables),
+                    {"living-room-hvac": {"mode": mode}},
+                )
+                self.assertEqual(coordinator.schedule_calls[0]["set_by"], "user")
+                self.assertEqual(connection.results, [(1, SCHEDULE_RESPONSE)])
+                self.assertEqual(connection.errors, [])
 
     async def test_set_schedule_websocket_writes_as_user(
         self,

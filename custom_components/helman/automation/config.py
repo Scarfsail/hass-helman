@@ -32,6 +32,7 @@ __all__ = [
     "OptimizerInstanceConfig",
     "assign_missing_optimizer_ids",
     "read_automation_config",
+    "reject_unknown_automation_keys",
 ]
 
 _AUTOMATION_KEYS = frozenset(
@@ -146,7 +147,6 @@ class AutomationConfig:
         path: str = "automation",
     ) -> AutomationConfig:
         data = _read_mapping(value, path=path)
-        _reject_unknown_keys(data, allowed=_AUTOMATION_KEYS, path=path)
         enabled = _read_bool(
             data.get("enabled", True),
             path=f"{path}.enabled",
@@ -202,6 +202,16 @@ def read_automation_config(
     if "automation" not in config:
         return None
     return AutomationConfig.from_dict(config["automation"])
+
+
+def reject_unknown_automation_keys(config: Mapping[str, Any]) -> None:
+    """Refuse a key the ``automation`` block does not have, on save only.
+
+    Runtime parsing ignores unknown keys, so a stored document that an older
+    release saved with one still loads.
+    """
+    data = _read_mapping(config["automation"], path="automation")
+    _reject_unknown_keys(data, allowed=_AUTOMATION_KEYS, path="automation")
 
 
 def _read_day_context(

@@ -857,6 +857,7 @@ class DailyRuntimePriceConditionTests(unittest.TestCase):
 
         placed = _placed_slots(self._optimize(cfg, snapshot, appliance), appliance.id)
 
+        # 1h delivered against a 3h minimum: short, but not yet due a forced run.
         self.assertEqual(set(placed), cheap)
 
     def test_an_absent_threshold_leaves_the_whole_window_placeable(self) -> None:
@@ -874,24 +875,6 @@ class DailyRuntimePriceConditionTests(unittest.TestCase):
         placed = _placed_slots(self._optimize(cfg, snapshot, appliance), appliance.id)
 
         self.assertEqual(len(placed), 3 * SLOTS_PER_HOUR)
-
-    def test_a_day_short_on_eligible_slots_still_places_what_it_can(self) -> None:
-        appliance = _generic()
-        cheap = _hour_slots(12)
-        cfg = _config(
-            appliance_id=appliance.id,
-            min_hours_per_day=3,
-            max_consecutive_skips=1,
-            groups=[{"run_when": ["tight"], "max_run_price": 2.0}],
-        )
-        snapshot = _make_snapshot(
-            appliance=appliance, export_points=_export_points(cheap)
-        )
-
-        placed = _placed_slots(self._optimize(cfg, snapshot, appliance), appliance.id)
-
-        # 1h delivered against a 3h minimum: short, but not yet due a forced run.
-        self.assertEqual(set(placed), cheap)
 
     def test_too_few_eligible_slots_eventually_forces_a_full_run(self) -> None:
         """The escape hatch fires for a priced-out day, not only an unmatched one.
@@ -1054,48 +1037,40 @@ class SolarCoverageConditionTests(unittest.TestCase):
             **kwargs,
         )
 
-    def test_a_slot_below_the_threshold_is_gated_out(self) -> None:
-        appliance = _generic()
-        cfg = self._config_with(appliance, 80)
-        snapshot = _make_snapshot(
-            appliance=appliance,
-            when_active={appliance.id: 0.4},
-            grid_series=_surplus_series(
-                {_slot_id(12, 0): 0.081, _slot_id(12, 30): 0.079}
+    def test_only_slots_clearing_the_coverage_threshold_are_taken(self) -> None:
+        # (threshold %, grid surplus by slot, slots taken)
+        cases = {
+            # 81 % clears an 80 % floor; 79 % does not.
+            "a slot below the threshold is gated out": (
+                80,
+                {_slot_id(12, 0): 0.081, _slot_id(12, 30): 0.079},
+                {_slot_id(12, 0)},
             ),
-        )
-
-        placed = _placed_slots(self._optimize(cfg, snapshot, appliance), appliance.id)
-
-        # 81 % clears an 80 % floor; 79 % does not.
-        self.assertEqual(set(placed), {_slot_id(12, 0)})
-
-    def test_a_slot_clearing_in_every_bucket_is_taken(self) -> None:
-        appliance = _generic()
-        cfg = self._config_with(appliance, 80)
-        snapshot = _make_snapshot(
-            appliance=appliance,
-            when_active={appliance.id: 0.4},
-            grid_series=_surplus_series({_slot_id(13, 0): 0.2}),
-        )
-
-        placed = _placed_slots(self._optimize(cfg, snapshot, appliance), appliance.id)
-
-        self.assertEqual(set(placed), {_slot_id(13, 0)})
-
-    def test_full_coverage_is_reachable_at_a_hundred(self) -> None:
-        appliance = _generic()
-        cfg = self._config_with(appliance, 100)
-        snapshot = _make_snapshot(
-            appliance=appliance,
-            when_active={appliance.id: 0.4},
+            "a slot clearing in every bucket is taken": (
+                80, {_slot_id(13, 0): 0.2}, {_slot_id(13, 0)}
+            ),
             # Exactly the bucket demand: 100 % is "at least", not "more than".
-            grid_series=_surplus_series({_slot_id(9, 0): 0.1, _slot_id(9, 30): 0.099}),
-        )
+            "full coverage is reachable at a hundred": (
+                100,
+                {_slot_id(9, 0): 0.1, _slot_id(9, 30): 0.099},
+                {_slot_id(9, 0)},
+            ),
+        }
+        for name, (threshold, surplus, taken) in cases.items():
+            with self.subTest(name):
+                appliance = _generic()
+                cfg = self._config_with(appliance, threshold)
+                snapshot = _make_snapshot(
+                    appliance=appliance,
+                    when_active={appliance.id: 0.4},
+                    grid_series=_surplus_series(surplus),
+                )
 
-        placed = _placed_slots(self._optimize(cfg, snapshot, appliance), appliance.id)
+                placed = _placed_slots(
+                    self._optimize(cfg, snapshot, appliance), appliance.id
+                )
 
-        self.assertEqual(set(placed), {_slot_id(9, 0)})
+                self.assertEqual(set(placed), taken)
 
     # --- rails must raise, never fail closed --------------------------------
     #

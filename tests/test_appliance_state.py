@@ -3,63 +3,12 @@ from __future__ import annotations
 import unittest
 
 
-
-
 from custom_components.helman.appliances._read import ProjectionConfig
 from custom_components.helman.appliances.state import AppliancesRuntimeRegistry
 from custom_components.helman.appliances.climate_appliance import ClimateApplianceRuntime
 from custom_components.helman.appliances.dto import build_appliances_response
 from custom_components.helman.appliances.config import build_appliances_runtime_registry
-
-
-def _valid_config() -> dict:
-    return {
-        "devices": {"consumers": [
-            {
-                "kind": "ev_charger",
-                "schedulable": True,
-                "id": "garage-ev",
-                "name": "Garage EV",
-                "limits": {
-                    "max_charging_power_kw": 11.0,
-                },
-                "controls": {
-                    "charge": {
-                        "entity_id": "switch.ev_nabijeni",
-                    },
-                    "use_mode": {
-                        "entity_id": "select.solax_ev_charger_charger_use_mode",
-                        "values": {
-                            "Fast": {"behavior": "fixed_max_power"},
-                            "ECO": {"behavior": "surplus_aware"},
-                        },
-                    },
-                    "eco_gear": {
-                        "entity_id": "select.solax_ev_charger_eco_gear",
-                        "values": {
-                            "6A": {"min_power_kw": 1.4},
-                            "10A": {"min_power_kw": 2.3},
-                            "16A": {"min_power_kw": 3.7},
-                        },
-                    },
-                },
-                "vehicles": [
-                    {
-                        "id": "kona",
-                        "name": "Kona",
-                        "telemetry": {
-                            "soc_entity_id": "sensor.kona_ev_battery_level",
-                            "charge_limit_entity_id": "number.kona_ac_charging_limit",
-                        },
-                        "limits": {
-                            "battery_capacity_kwh": 64.0,
-                            "max_charging_power_kw": 11.0,
-                        },
-                    }
-                ],
-            }
-        ]}
-    }
+from _fakes import ev_charger_config as _valid_config
 
 
 def _generic_appliance() -> dict:

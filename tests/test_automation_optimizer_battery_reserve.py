@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import types
 import unittest
 from copy import deepcopy
@@ -24,6 +25,7 @@ from custom_components.helman.automation.optimizers.battery_reserve import (
     build_battery_reserve_optimizer,
 )
 from _fakes import make_optimization_context
+from custom_components.helman.automation.trace import ReserveFloorObservation
 from custom_components.helman.automation.snapshot import (
     OptimizationSnapshot,
 )
@@ -1559,7 +1561,6 @@ class BatteryReserveCheapWindowFloorTests(unittest.TestCase):
 
         result, trace = self._run_overnight(soc=60.0, house=house, bands=bands)
 
-        print("DBG", result.slots and list(result.slots.items())[:3], [ (o) for o in trace.reserve_floor_observations])
         self.assertTrue(_charge_slots(result))
         self.assertEqual(set(_charge_slots(result).values()), {70})
         (observation,) = trace.reserve_floor_observations
@@ -1776,6 +1777,107 @@ class BatteryReserveTraceContractTests(unittest.TestCase):
         untouched = slots[_slot_id(20, 0)]
         self.assertEqual(_node(untouched, "reserve_floor_soc")["state"], "not_evaluated")
         self.assertIsNone(_gate(untouched, "window_soc_known"))
+
+    def test_reserve_floor_observation_records_a_capacity_bound_bridge(
+        self,
+    ) -> None:
+        # The window dips to 5 % against a 30 % floor: entering it at 40 %
+        # needs a 65 % target, two cheap slots' worth of charge from 45 %,
+        # but the user owns every cheap slot except 07:00.
+        soc = _soc_series({0: 45, 6: 45, 7: 40, 9: 5, 10: 60})
+        prices = _import_points({6: 3.0, 8: 6.0})
+        every_cheap_slot_but_07_00 = ScheduleDocument(
+            execution_enabled=True,
+            slots={
+                _slot_id(hour, minute): build_controllable_actions(
+                    inverter=ScheduleAction(kind="normal", set_by="user")
+                )
+                for hour, minute in (
+                    (6, 0), (6, 15), (6, 30), (6, 45), (7, 15), (7, 30), (7, 45)
+                )
+            },
+        )
+        _result, trace = run_optimizer_with_trace(
+            build_battery_reserve_optimizer(_make_config()),
+            _make_snapshot(
+                soc_series=soc,
+                import_points=prices,
+                bands=_BANDS,
+                schedule_document=every_cheap_slot_but_07_00,
+            ),
+            _make_config(),
+            reference_time=REFERENCE_TIME,
+        )
+
+        (observation,) = trace.reserve_floor_observations
+        self.assertEqual(observation.limit, "capacity")
+        self.assertTrue(observation.bridge_written)
+
+    def test_reserve_floor_observations_record_each_overlapping_window(self) -> None:
+        # Two expensive bands overlap at 09:00-10:00: the trace keeps one raw
+        # observation per evaluated window, not one per slot.  The first
+        # group's condition is off, so the second group answers.
+        bands = _BANDS + (ImportBand(level="expensive", start=_at(9), end=_at(11)),)
+        soc = _soc_series({0: 45, 6: 45, 7: 40, 9: 5, 10: 60, 11: 60})
+        prices = _import_points({6: 3.0, 8: 6.0})
+        config = _make_config(
+            conditions=[
+                {
+                    "reserve_floor_soc": 50,
+                    "custom": [
+                        {"condition": "state", "entity_id": "input_boolean.away", "state": "on"}
+                    ],
+                },
+                {"reserve_floor_soc": 30},
+            ]
+        )
+
+        _result, trace = run_optimizer_with_trace(
+            build_battery_reserve_optimizer(config),
+            _make_snapshot(
+                soc_series=soc,
+                import_points=prices,
+                bands=bands,
+                condition_met_by_optimizer_id={config.id: (False, True)},
+            ),
+            config,
+            reference_time=REFERENCE_TIME,
+        )
+
+        self.assertEqual(
+            trace.reserve_floor_observations,
+            tuple(
+                ReserveFloorObservation(
+                    optimizer_id=config.id,
+                    group_index=1,
+                    window=window,
+                    reserve_floor_soc=30,
+                    conditions_active=True,
+                    projected_min_soc=5.0,
+                    bridge_written=True,
+                    limit=None,
+                )
+                for window in ((_slot_id(8), _slot_id(10)), (_slot_id(9), _slot_id(11)))
+            ),
+        )
+
+    def test_reserve_floor_observations_never_reach_the_payload(self) -> None:
+        # They are a diagnostic collector only: neither the trace rows nor the
+        # optimizer explanations carry them to the wire or the inspector.
+        soc = _soc_series({0: 45, 6: 45, 8: 40, 9: 20, 10: 60})
+        prices = _import_points({6: 3.0, 8: 6.0})
+
+        _result, trace = run_optimizer_with_trace(
+            build_battery_reserve_optimizer(_make_config()),
+            _make_snapshot(soc_series=soc, import_points=prices, bands=_BANDS),
+            _make_config(),
+            reference_time=REFERENCE_TIME,
+        )
+
+        self.assertEqual(len(trace.reserve_floor_observations), 1)
+        self.assertNotIn("reserveFloorObservation", json.dumps(trace_rows_payload(trace)))
+        for explanation in trace.optimizer_explanations():
+            self.assertNotIn("reserveFloor", json.dumps(explanation.to_rows()))
 
     def test_battery_params_missing_is_a_skipped_step(self) -> None:
         soc = _soc_series({0: 45, 6: 45, 8: 40, 9: 20, 10: 60})

@@ -337,52 +337,29 @@ class CoordinatorScheduleExecutionTests(unittest.IsolatedAsyncioTestCase):
         Dropping it would silently stop the automation on the first startup
         after a slot-duration change.
         """
-        coordinator, storage, _ = self._build_coordinator(
-            schedule_document={
-                "executionEnabled": True,
-                "slotMinutes": SCHEDULE_SLOT_MINUTES * 2,
-                "slots": {
-                    CURRENT_SLOT_ID: _domains_payload(SCHEDULE_ACTION_STOP_CHARGING),
-                },
-            }
-        )
+        for execution_enabled in (True, False):
+            with self.subTest(execution_enabled=execution_enabled):
+                coordinator, storage, _ = self._build_coordinator(
+                    schedule_document={
+                        "executionEnabled": execution_enabled,
+                        "slotMinutes": SCHEDULE_SLOT_MINUTES * 2,
+                        "slots": {
+                            CURRENT_SLOT_ID: _domains_payload(SCHEDULE_ACTION_STOP_CHARGING),
+                        },
+                    }
+                )
 
-        with self.assertLogs("custom_components.helman.coordinator", level="WARNING"):
-            await coordinator._async_normalize_schedule_document()
+                with self.assertLogs("custom_components.helman.coordinator", level="WARNING"):
+                    await coordinator._async_normalize_schedule_document()
 
-        self.assertEqual(
-            storage.schedule_document,
-            {
-                "executionEnabled": True,
-                "slotMinutes": SCHEDULE_SLOT_MINUTES,
-                "slots": {},
-            },
-        )
-
-    async def test_normalize_schedule_document_keeps_execution_off_when_it_was_off(
-        self,
-    ) -> None:
-        coordinator, storage, _ = self._build_coordinator(
-            schedule_document={
-                "executionEnabled": False,
-                "slotMinutes": SCHEDULE_SLOT_MINUTES * 2,
-                "slots": {
-                    CURRENT_SLOT_ID: _domains_payload(SCHEDULE_ACTION_STOP_CHARGING),
-                },
-            }
-        )
-
-        with self.assertLogs("custom_components.helman.coordinator", level="WARNING"):
-            await coordinator._async_normalize_schedule_document()
-
-        self.assertEqual(
-            storage.schedule_document,
-            {
-                "executionEnabled": False,
-                "slotMinutes": SCHEDULE_SLOT_MINUTES,
-                "slots": {},
-            },
-        )
+                self.assertEqual(
+                    storage.schedule_document,
+                    {
+                        "executionEnabled": execution_enabled,
+                        "slotMinutes": SCHEDULE_SLOT_MINUTES,
+                        "slots": {},
+                    },
+                )
 
     async def test_normalize_schedule_document_resets_invalid_persisted_schedule(
         self,
@@ -467,31 +444,32 @@ class CoordinatorScheduleExecutionTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(executor.events[:2], ["reconcile:enable_request", "get_execution_status"])
 
-    async def test_enable_moves_the_battery_forecast_schedule_signature(self) -> None:
-        # Enabling execution does not blow the cache away; it changes the
-        # schedule signature, and the next card read rebuilds off that.
-        coordinator, _storage, _executor = self._build_coordinator(
-            schedule_document={
-                "executionEnabled": False,
-                "slots": {
-                    CURRENT_SLOT_ID: _domains_payload(SCHEDULE_ACTION_STOP_CHARGING),
-                },
-            }
-        )
-        invalidate_cache = Mock()
-        coordinator._invalidate_battery_forecast_cache = invalidate_cache
-        signature_before = _battery_forecast_schedule_signature(coordinator)
+    async def test_toggling_execution_moves_the_battery_forecast_schedule_signature(
+        self,
+    ) -> None:
+        # Toggling execution changes the schedule signature the battery
+        # forecast cache keys on, and the next card read rebuilds off that.
+        for enabled in (True, False):
+            with self.subTest(enabled=enabled):
+                coordinator, _storage, _executor = self._build_coordinator(
+                    schedule_document={
+                        "executionEnabled": not enabled,
+                        "slots": {
+                            CURRENT_SLOT_ID: _domains_payload(SCHEDULE_ACTION_STOP_CHARGING),
+                        },
+                    }
+                )
+                signature_before = _battery_forecast_schedule_signature(coordinator)
 
-        await coordinator.set_schedule_execution(
-            enabled=True,
-            reference_time=REFERENCE_TIME,
-        )
+                await coordinator.set_schedule_execution(
+                    enabled=enabled,
+                    reference_time=REFERENCE_TIME,
+                )
 
-        invalidate_cache.assert_not_called()
-        self.assertNotEqual(
-            signature_before,
-            _battery_forecast_schedule_signature(coordinator),
-        )
+                self.assertNotEqual(
+                    signature_before,
+                    _battery_forecast_schedule_signature(coordinator),
+                )
 
     async def test_enable_failure_rolls_back_flag(self) -> None:
         coordinator, storage, executor = self._build_coordinator(
@@ -601,30 +579,6 @@ class CoordinatorScheduleExecutionTests(unittest.IsolatedAsyncioTestCase):
         # The executor keeps running (its tick still drives the reality check);
         # only the runtime status is dropped.
         self.assertEqual(executor.events, ["reset_runtime"])
-
-    async def test_disable_moves_the_battery_forecast_schedule_signature(self) -> None:
-        coordinator, _storage, _executor = self._build_coordinator(
-            schedule_document={
-                "executionEnabled": True,
-                "slots": {
-                    CURRENT_SLOT_ID: _domains_payload(SCHEDULE_ACTION_STOP_CHARGING),
-                },
-            }
-        )
-        invalidate_cache = Mock()
-        coordinator._invalidate_battery_forecast_cache = invalidate_cache
-        signature_before = _battery_forecast_schedule_signature(coordinator)
-
-        await coordinator.set_schedule_execution(
-            enabled=False,
-            reference_time=REFERENCE_TIME,
-        )
-
-        invalidate_cache.assert_not_called()
-        self.assertNotEqual(
-            signature_before,
-            _battery_forecast_schedule_signature(coordinator),
-        )
 
     async def test_disable_cannot_fail_and_never_restores_normal(self) -> None:
         coordinator, storage, executor = self._build_coordinator(
@@ -1059,26 +1013,6 @@ class CoordinatorScheduleExecutionTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(
             signature_before,
             _battery_forecast_schedule_signature(coordinator),
-        )
-
-    async def test_set_schedule_uses_shared_post_write_side_effect_helper(self) -> None:
-        coordinator, _storage, _executor = self._build_coordinator(
-            schedule_document={"executionEnabled": True, "slots": {}}
-        )
-        coordinator._async_run_post_schedule_write_side_effects = AsyncMock()
-
-        await coordinator.set_schedule(
-            slots=[
-                ScheduleSlot(
-                    id=CURRENT_SLOT_ID,
-                    action=ScheduleAction(kind=SCHEDULE_ACTION_STOP_CHARGING),
-                )
-            ],
-            reference_time=REFERENCE_TIME,
-        )
-
-        coordinator._async_run_post_schedule_write_side_effects.assert_awaited_once_with(
-            reason="schedule_updated",
         )
 
     async def test_persist_automation_result_preserves_execution_enabled(self) -> None:

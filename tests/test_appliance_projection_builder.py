@@ -7,7 +7,7 @@ import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from _fakes import FakeHass as _FakeHass, FakeState as _FakeState
+from _fakes import FakeHass as _FakeHass, FakeState as _FakeState, ev_charger_config
 
 ROOT = Path(__file__).resolve().parents[1]
 REFERENCE_TIME = datetime.fromisoformat("2026-03-20T21:07:00+01:00")
@@ -42,6 +42,20 @@ inverter_action = schedule_module.inverter_action
 appliance_actions = schedule_module.appliance_actions
 
 
+def _valid_config() -> dict:
+    """The shared EV charger with a second vehicle (``tesla``)."""
+    config = ev_charger_config()
+    config["devices"]["consumers"][0]["vehicles"].append(
+        {
+            "id": "tesla",
+            "name": "Tesla",
+            "telemetry": {"soc_entity_id": "sensor.tesla_soc"},
+            "limits": {"battery_capacity_kwh": 82.0, "max_charging_power_kw": 7.4},
+        }
+    )
+    return config
+
+
 def _slots_spanning(action: dict, *slot_ids: str) -> dict:
     """The same appliance action on each of ``slot_ids``.
 
@@ -51,59 +65,6 @@ def _slots_spanning(action: dict, *slot_ids: str) -> dict:
     return {
         slot_id: build_controllable_actions(appliances=action)
         for slot_id in slot_ids
-    }
-
-
-def _valid_config() -> dict:
-    return {
-        "devices": {"consumers": [
-            {
-                "kind": "ev_charger",
-                "schedulable": True,
-                "id": "garage-ev",
-                "name": "Garage EV",
-                "limits": {"max_charging_power_kw": 11.0},
-                "controls": {
-                    "charge": {
-                        "entity_id": "switch.ev_nabijeni",
-                    },
-                    "use_mode": {
-                        "entity_id": "select.solax_ev_charger_charger_use_mode",
-                        "values": {
-                            "Fast": {"behavior": "fixed_max_power"},
-                            "ECO": {"behavior": "surplus_aware"},
-                        },
-                    },
-                    "eco_gear": {
-                        "entity_id": "select.solax_ev_charger_eco_gear",
-                        "values": {
-                            "6A": {"min_power_kw": 1.4},
-                            "10A": {"min_power_kw": 2.3},
-                        },
-                    },
-                },
-                "vehicles": [
-                    {
-                        "id": "kona",
-                        "name": "Kona",
-                        "telemetry": {"soc_entity_id": "sensor.kona_ev_battery_level"},
-                        "limits": {
-                            "battery_capacity_kwh": 64.0,
-                            "max_charging_power_kw": 11.0,
-                        },
-                    },
-                    {
-                        "id": "tesla",
-                        "name": "Tesla",
-                        "telemetry": {"soc_entity_id": "sensor.tesla_soc"},
-                        "limits": {
-                            "battery_capacity_kwh": 82.0,
-                            "max_charging_power_kw": 7.4,
-                        },
-                    },
-                ],
-            }
-        ]}
     }
 
 
@@ -599,31 +560,54 @@ class ApplianceProjectionBuilderTests(unittest.TestCase):
             ],
         )
 
-    def test_generic_history_projection_prefers_estimate(self) -> None:
-        registry = build_appliances_runtime_registry(
-            {"devices": {"consumers": [_generic_appliance(strategy="history_average")]}}
-        )
-
-        plan = build_appliance_projection_plan(
-            generated_at=REFERENCE_TIME.isoformat(),
-            registry=registry,
-            hass=None,
-            schedule_document=ScheduleDocument(
-                slots={
-                    "2026-03-20T21:00:00+01:00": build_controllable_actions(
-                        appliances={"dishwasher": {"on": True}}
-                    )
-                }
+    def test_history_projection_prefers_the_estimate_and_falls_back_without_one(
+        self,
+    ) -> None:
+        # (device, its id, action, hourly estimate, expected point fields)
+        cases = (
+            (
+                _generic_appliance, "dishwasher", {"on": True}, 0.8,
+                {"energy_kwh": 0.1067, "projection_method": "history_average"},
             ),
-            inputs=None,
-            reference_time=REFERENCE_TIME,
-            when_active_hourly_energy_kwh_by_appliance_id={"dishwasher": 0.8},
+            (
+                _generic_appliance, "dishwasher", {"on": True}, None,
+                {"energy_kwh": 0.16, "projection_method": "fixed_fallback"},
+            ),
+            (
+                _climate_appliance, "living-room-hvac", {"mode": "cool"}, 0.9,
+                {"energy_kwh": 0.12, "mode": "cool", "projection_method": "history_average"},
+            ),
+            (
+                _climate_appliance, "living-room-hvac", {"mode": "heat"}, None,
+                {"energy_kwh": 0.2, "mode": "heat", "projection_method": "fixed_fallback"},
+            ),
         )
+        for device, appliance_id, action, estimate, expected in cases:
+            with self.subTest(appliance_id=appliance_id, estimate=estimate):
+                registry = build_appliances_runtime_registry(
+                    {"devices": {"consumers": [device(strategy="history_average")]}}
+                )
 
-        series = plan.appliances_by_id["dishwasher"].points
-        self.assertEqual(len(series), 1)
-        self.assertEqual(series[0].energy_kwh, 0.1067)
-        self.assertEqual(series[0].projection_method, "history_average")
+                plan = build_appliance_projection_plan(
+                    generated_at=REFERENCE_TIME.isoformat(),
+                    registry=registry,
+                    hass=None,
+                    schedule_document=ScheduleDocument(
+                        slots={
+                            "2026-03-20T21:00:00+01:00": build_controllable_actions(
+                                appliances={appliance_id: action}
+                            )
+                        }
+                    ),
+                    inputs=None,
+                    reference_time=REFERENCE_TIME,
+                    when_active_hourly_energy_kwh_by_appliance_id={appliance_id: estimate},
+                )
+
+                [point] = plan.appliances_by_id[appliance_id].points
+                self.assertEqual(
+                    {key: getattr(point, key) for key in expected}, expected
+                )
 
     def test_resolved_input_demand_profile_matches_projection_plan_demand_points(self) -> None:
         registry = build_appliances_runtime_registry(
@@ -667,32 +651,6 @@ class ApplianceProjectionBuilderTests(unittest.TestCase):
                 for demand_slice in demand_slices
             ],
         )
-
-    def test_generic_history_projection_falls_back_without_estimate(self) -> None:
-        registry = build_appliances_runtime_registry(
-            {"devices": {"consumers": [_generic_appliance(strategy="history_average")]}}
-        )
-
-        plan = build_appliance_projection_plan(
-            generated_at=REFERENCE_TIME.isoformat(),
-            registry=registry,
-            hass=None,
-            schedule_document=ScheduleDocument(
-                slots={
-                    "2026-03-20T21:00:00+01:00": build_controllable_actions(
-                        appliances={"dishwasher": {"on": True}}
-                    )
-                }
-            ),
-            inputs=None,
-            reference_time=REFERENCE_TIME,
-            when_active_hourly_energy_kwh_by_appliance_id={"dishwasher": None},
-        )
-
-        series = plan.appliances_by_id["dishwasher"].points
-        self.assertEqual(len(series), 1)
-        self.assertEqual(series[0].energy_kwh, 0.16)
-        self.assertEqual(series[0].projection_method, "fixed_fallback")
 
     def test_climate_fixed_projection_prorates_slot_duration_and_emits_mode(self) -> None:
         registry = build_appliances_runtime_registry({"devices": {"consumers": [_climate_appliance()]}})
@@ -743,59 +701,6 @@ class ApplianceProjectionBuilderTests(unittest.TestCase):
         self.assertEqual(plan.appliances_by_id, {})
         self.assertEqual(plan.demand_points, ())
 
-    def test_climate_history_projection_prefers_estimate(self) -> None:
-        registry = build_appliances_runtime_registry(
-            {"devices": {"consumers": [_climate_appliance(strategy="history_average")]}}
-        )
-
-        plan = build_appliance_projection_plan(
-            generated_at=REFERENCE_TIME.isoformat(),
-            registry=registry,
-            hass=None,
-            schedule_document=ScheduleDocument(
-                slots={
-                    "2026-03-20T21:00:00+01:00": build_controllable_actions(
-                        appliances={"living-room-hvac": {"mode": "cool"}}
-                    )
-                }
-            ),
-            inputs=None,
-            reference_time=REFERENCE_TIME,
-            when_active_hourly_energy_kwh_by_appliance_id={"living-room-hvac": 0.9},
-        )
-
-        series = plan.appliances_by_id["living-room-hvac"].points
-        self.assertEqual(len(series), 1)
-        self.assertEqual(series[0].energy_kwh, 0.12)
-        self.assertEqual(series[0].mode, "cool")
-        self.assertEqual(series[0].projection_method, "history_average")
-
-    def test_climate_history_projection_falls_back_without_estimate(self) -> None:
-        registry = build_appliances_runtime_registry(
-            {"devices": {"consumers": [_climate_appliance(strategy="history_average")]}}
-        )
-
-        plan = build_appliance_projection_plan(
-            generated_at=REFERENCE_TIME.isoformat(),
-            registry=registry,
-            hass=None,
-            schedule_document=ScheduleDocument(
-                slots={
-                    "2026-03-20T21:00:00+01:00": build_controllable_actions(
-                        appliances={"living-room-hvac": {"mode": "heat"}}
-                    )
-                }
-            ),
-            inputs=None,
-            reference_time=REFERENCE_TIME,
-            when_active_hourly_energy_kwh_by_appliance_id={"living-room-hvac": None},
-        )
-
-        series = plan.appliances_by_id["living-room-hvac"].points
-        self.assertEqual(len(series), 1)
-        self.assertEqual(series[0].energy_kwh, 0.2)
-        self.assertEqual(series[0].mode, "heat")
-        self.assertEqual(series[0].projection_method, "fixed_fallback")
 
 
 def _registry_with_charge_limit() -> AppliancesRuntimeRegistry:

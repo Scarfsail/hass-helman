@@ -74,69 +74,67 @@ def test_inspector_day_serializes_frontend_contract():
         )
     )
 
-    assert payload == {
-        "date": "2026-04-25",
-        "timezone": "Europe/Prague",
-        "dataGranularityMinutes": 15,
-        "status": "applied",
-        "effectiveVariant": "adjusted",
-        "trainedAt": "2026-04-25T03:00:04+02:00",
-        "range": {
-            "minDate": "2026-04-18",
-            "maxDate": "2026-04-27",
-            "canGoPrevious": True,
-            "canGoNext": True,
-            "isToday": True,
-            "isFuture": False,
-        },
-        "series": {
-            "raw": [{"slot": "08:00", "valueWh": 420.0}],
-            "profiled": [{"slot": "08:00", "valueWh": 508.0}],
-            "snowAware": [{"slot": "08:00", "valueWh": 254.0}],
-            "corrected": [{"slot": "08:00", "valueWh": 510.0}],
-            "actual": [{"slot": "08:00", "valueWh": 480.0}],
-            "invalidated": [],
-            "factors": [{"slot": "08:00", "factor": 1.21}],
-            "impact": [],
-            "houseForecast": [],
-            "houseActual": [],
-            "houseActualBreakdown": [],
-            "houseForecastBreakdown": [],
-            "batterySocForecast": [],
-            "batterySocActual": [],
-            "gridForecast": [],
-            "gridActual": [],
-            "batteryForecast": [],
-            "batteryActual": [],
-            "importPrice": [],
-            "exportPrice": [],
-            "moneyActual": [],
-            "moneyForecast": [],
-        },
-        "totals": {
-            "rawWh": 420.0,
-            "correctedWh": 510.0,
-            "profiledWh": 508.0,
-            "snowAwareWh": 254.0,
-            "finalWh": 510.0,
-            "actualWh": 480.0,
-            "houseForecastWh": None,
-            "houseActualWh": None,
-            "gridForecastWh": None,
-            "gridActualWh": None,
-            "batteryForecastWh": None,
-            "batteryActualWh": None,
-            "moneyActual": None,
-            "moneyForecast": None,
-        },
-        "availability": {
-            "hasProfile": True,
-        },
-        "priceUnit": None,
-        "layersStored": False,
-        "unrecordedLayerSlots": [],
-        "batterySocBounds": [],
+    # The whole payload's shape is the golden snapshot in test_inspector_golden.py;
+    # this checks each model field lands under its camelCase key.
+    # Every key is present and nothing else leaks onto the wire.
+    assert set(payload) == {
+        "availability", "batterySocBounds", "dataGranularityMinutes", "date",
+        "effectiveVariant", "layersStored", "priceUnit", "range", "series",
+        "status", "timezone", "totals", "trainedAt", "unrecordedLayerSlots",
     }
+    assert set(payload["series"]) == {
+        "actual", "batteryActual", "batteryForecast", "batterySocActual",
+        "batterySocForecast", "corrected", "exportPrice", "factors",
+        "gridActual", "gridForecast", "houseActual", "houseActualBreakdown",
+        "houseForecast", "houseForecastBreakdown", "impact", "importPrice",
+        "invalidated", "moneyActual", "moneyForecast", "profiled", "raw",
+        "snowAware",
+    }
+    assert set(payload["totals"]) == {
+        "actualWh", "batteryActualWh", "batteryForecastWh", "correctedWh",
+        "finalWh", "gridActualWh", "gridForecastWh", "houseActualWh",
+        "houseForecastWh", "moneyActual", "moneyForecast", "profiledWh",
+        "rawWh", "snowAwareWh",
+    }
+    assert payload["date"] == "2026-04-25"
+    assert payload["timezone"] == "Europe/Prague"
+    assert payload["dataGranularityMinutes"] == 15
+    assert payload["status"] == "applied"
+    assert payload["effectiveVariant"] == "adjusted"
+    assert payload["trainedAt"] == "2026-04-25T03:00:04+02:00"
+    assert payload["range"] == {
+        "minDate": "2026-04-18",
+        "maxDate": "2026-04-27",
+        "canGoPrevious": True,
+        "canGoNext": True,
+        "isToday": True,
+        "isFuture": False,
+    }
+    series = payload["series"]
+    assert series["raw"] == [{"slot": "08:00", "valueWh": 420.0}]
+    assert series["profiled"] == [{"slot": "08:00", "valueWh": 508.0}]
+    assert series["snowAware"] == [{"slot": "08:00", "valueWh": 254.0}]
+    assert series["corrected"] == [{"slot": "08:00", "valueWh": 510.0}]
+    assert series["actual"] == [{"slot": "08:00", "valueWh": 480.0}]
+    assert series["factors"] == [{"slot": "08:00", "factor": 1.21}]
+    # A series the model was not given is an empty list, never missing.
+    assert series["invalidated"] == series["impact"] == series["houseForecast"] == []
+    totals = payload["totals"]
+    assert (
+        totals["rawWh"],
+        totals["correctedWh"],
+        totals["profiledWh"],
+        totals["snowAwareWh"],
+        totals["finalWh"],
+        totals["actualWh"],
+    ) == (420.0, 510.0, 508.0, 254.0, 510.0, 480.0)
+    # A total the model was not given is None, never missing.
+    assert totals["houseForecastWh"] is None
+    assert payload["availability"] == {"hasProfile": True}
+    assert payload["priceUnit"] is None
+    assert payload["layersStored"] is False
+    assert payload["unrecordedLayerSlots"] == []
+    assert payload["batterySocBounds"] == []
 
 
 def test_inspector_day_serializes_battery_soc_bounds():
@@ -501,23 +499,12 @@ def test_inspector_day_applies_current_profile_and_totals(freeze_now):
         {"slot": "08:00", "factor": 1.5},
         {"slot": "09:00", "factor": 0.5},
     ]
-    assert payload["totals"] == {
-        "rawWh": 300.0,
-        "correctedWh": 287.5,
-        # No slot had its layers recorded, so there is nothing to sum them over.
-        "profiledWh": None,
-        "snowAwareWh": None,
-        "finalWh": None,
-        "actualWh": 90.0,
-        "houseForecastWh": None,
-        "houseActualWh": None,
-        "gridForecastWh": None,
-        "gridActualWh": None,
-        "batteryForecastWh": None,
-        "batteryActualWh": None,
-        "moneyActual": None,
-        "moneyForecast": None,
-    }
+    totals = payload["totals"]
+    assert (totals["rawWh"], totals["correctedWh"], totals["actualWh"]) == (300.0, 287.5, 90.0)
+    # No slot had its layers recorded, so there is nothing to sum them over.
+    assert totals["profiledWh"] is None
+    assert totals["snowAwareWh"] is None
+    assert totals["finalWh"] is None
     assert payload["range"]["minDate"] == "2026-04-13"
     assert payload["range"]["isToday"] is True
     assert payload["layersStored"] is False

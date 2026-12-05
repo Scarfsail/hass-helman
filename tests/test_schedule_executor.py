@@ -423,39 +423,52 @@ async def _start_with_captured_ticks(executor: ScheduleExecutor) -> list:
 
 
 class ScheduleExecutorTests(unittest.IsolatedAsyncioTestCase):
-    async def test_reconcile_uses_input_select_service_for_stop_charging(self) -> None:
-        executor, hass, _store = _build_executor(
-            entity_id="input_select.mode",
-            state=_select_state(
-                "Normal",
-                options=["Normal", "Stop Charging", "Stop Discharging"],
-            ),
-            document=ScheduleDocument(
-                execution_enabled=True,
-                slots={
-                    CURRENT_SLOT_ID: build_controllable_actions(
-                        inverter=ScheduleAction(kind=SCHEDULE_ACTION_STOP_CHARGING)
-                    )
-                },
-            ),
+    async def test_reconcile_selects_the_option_through_the_entitys_domain(
+        self,
+    ) -> None:
+        cases = (
+            ("input_select.mode", SCHEDULE_ACTION_STOP_CHARGING, "Stop Charging"),
+            ("select.mode", SCHEDULE_ACTION_STOP_DISCHARGING, "Stop Discharging"),
+            ("select.mode", SCHEDULE_ACTION_STOP_EXPORT, "Stop Export"),
         )
-
-        await executor.async_reconcile(reason="test", reference_time=REFERENCE_TIME)
-
-        self.assertEqual(
-            hass.services.calls,
-            [
-                (
-                    "input_select",
-                    "select_option",
-                    {
-                        "entity_id": "input_select.mode",
-                        "option": "Stop Charging",
-                    },
-                    True,
+        for entity_id, kind, option in cases:
+            with self.subTest(entity_id=entity_id, kind=kind):
+                executor, hass, _store = _build_executor(
+                    entity_id=entity_id,
+                    state=_select_state(
+                        "Normal",
+                        options=[
+                            "Normal",
+                            "Stop Charging",
+                            "Stop Discharging",
+                            "Stop Export",
+                        ],
+                    ),
+                    document=ScheduleDocument(
+                        execution_enabled=True,
+                        slots={
+                            CURRENT_SLOT_ID: build_controllable_actions(
+                                inverter=ScheduleAction(kind=kind)
+                            )
+                        },
+                    ),
                 )
-            ],
-        )
+
+                await executor.async_reconcile(
+                    reason="test", reference_time=REFERENCE_TIME
+                )
+
+                self.assertEqual(
+                    hass.services.calls,
+                    [
+                        (
+                            entity_id.split(".")[0],
+                            "select_option",
+                            {"entity_id": entity_id, "option": option},
+                            True,
+                        )
+                    ],
+                )
 
     async def test_reconcile_touches_nothing_while_execution_is_disabled(self) -> None:
         # The restart-while-disabled guarantee: a plan is present and the
@@ -534,6 +547,7 @@ class ScheduleExecutorTests(unittest.IsolatedAsyncioTestCase):
         await executor.async_reconcile(reason="test", reference_time=REFERENCE_TIME)
 
         check.assert_awaited_once()
+        self.assertEqual(_picked_options(hass), ["Stop Charging"])
 
     async def test_reconcile_skips_candidate_inverter_action(self) -> None:
         executor, hass, _store = _build_executor(
@@ -562,74 +576,6 @@ class ScheduleExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(hass.services.calls, [])
         self.assertEqual(
             executor.runtime.last_applied_action.kind, SCHEDULE_ACTION_EMPTY
-        )
-
-    async def test_reconcile_uses_select_service_for_stop_discharging(self) -> None:
-        executor, hass, _store = _build_executor(
-            entity_id="select.mode",
-            state=_select_state(
-                "Normal",
-                options=["Normal", "Stop Charging", "Stop Discharging"],
-            ),
-            document=ScheduleDocument(
-                execution_enabled=True,
-                slots={
-                    CURRENT_SLOT_ID: build_controllable_actions(
-                        inverter=ScheduleAction(
-                            kind=SCHEDULE_ACTION_STOP_DISCHARGING
-                        )
-                    )
-                },
-            ),
-        )
-
-        await executor.async_reconcile(reason="test", reference_time=REFERENCE_TIME)
-
-        self.assertEqual(
-            hass.services.calls,
-            [
-                (
-                    "select",
-                    "select_option",
-                    {
-                        "entity_id": "select.mode",
-                        "option": "Stop Discharging",
-                    },
-                    True,
-                )
-            ],
-        )
-
-    async def test_reconcile_uses_select_service_for_stop_export(self) -> None:
-        executor, hass, _store = _build_executor(
-            entity_id="select.mode",
-            state=_select_state(
-                "Normal",
-                options=["Normal", "Stop Charging", "Stop Discharging", "Stop Export"],
-            ),
-            document=ScheduleDocument(
-                execution_enabled=True,
-                slots={CURRENT_SLOT_ID: build_controllable_actions(
-                    inverter=ScheduleAction(kind=SCHEDULE_ACTION_STOP_EXPORT)
-                )},
-            ),
-        )
-
-        await executor.async_reconcile(reason="test", reference_time=REFERENCE_TIME)
-
-        self.assertEqual(
-            hass.services.calls,
-            [
-                (
-                    "select",
-                    "select_option",
-                    {
-                        "entity_id": "select.mode",
-                        "option": "Stop Export",
-                    },
-                    True,
-                )
-            ],
         )
 
     async def test_reconcile_leaves_implicit_empty_slot_untouched(self) -> None:
@@ -1063,190 +1009,65 @@ class ScheduleExecutorTests(unittest.IsolatedAsyncioTestCase):
             ],
         )
 
-    async def test_reconcile_executes_charge_target_option_when_target_not_reached(
+    async def test_reconcile_executes_target_option_until_the_target_is_reached(
         self,
     ) -> None:
-        executor, hass, _store = _build_executor(
-            entity_id="input_select.mode",
-            state=_select_state(
-                "Normal",
-                options=_build_mode_options(),
-            ),
-            document=ScheduleDocument(
-                execution_enabled=True,
-                slots={
-                    CURRENT_SLOT_ID: build_controllable_actions(
-                        inverter=ScheduleAction(
-                            kind=SCHEDULE_ACTION_CHARGE_TO_TARGET_SOC,
-                            target_soc=80,
-                        )
-                    )
-                },
-            ),
-            battery_state=_build_battery_state(current_soc=72),
-        )
-
-        await executor.async_reconcile(reason="test", reference_time=REFERENCE_TIME)
-
-        self.assertEqual(
-            hass.services.calls[0][2]["option"],
-            "Charge To Target",
-        )
-        self.assertEqual(
-            executor.runtime.last_applied_action,
-            ScheduleAction(
-                kind=SCHEDULE_ACTION_CHARGE_TO_TARGET_SOC,
-                target_soc=80,
-            ),
-        )
-        self.assertEqual(
-            executor.runtime.execution_status.active_slot_runtime.inverter.reason,
-            "scheduled",
-        )
-        self.assertEqual(
-            executor.runtime.execution_status.active_slot_runtime.inverter.outcome,
-            "success",
-        )
-
-    async def test_reconcile_executes_stop_discharging_when_charge_target_reached(
-        self,
-    ) -> None:
-        executor, hass, store = _build_executor(
-            entity_id="input_select.mode",
-            state=_select_state(
+        # (action kind, target, current SoC, mode before, option written,
+        #  action applied, inverter reason)
+        cases = (
+            (
+                SCHEDULE_ACTION_CHARGE_TO_TARGET_SOC, 80, 72, "Normal",
                 "Charge To Target",
-                options=_build_mode_options(),
+                ScheduleAction(kind=SCHEDULE_ACTION_CHARGE_TO_TARGET_SOC, target_soc=80),
+                "scheduled",
             ),
-            document=ScheduleDocument(
-                execution_enabled=True,
-                slots={
-                    CURRENT_SLOT_ID: build_controllable_actions(
-                        inverter=ScheduleAction(
-                            kind=SCHEDULE_ACTION_CHARGE_TO_TARGET_SOC,
-                            target_soc=80,
-                        )
-                    )
-                },
+            (
+                SCHEDULE_ACTION_CHARGE_TO_TARGET_SOC, 80, 80, "Charge To Target",
+                "Stop Discharging",
+                ScheduleAction(kind=SCHEDULE_ACTION_STOP_DISCHARGING),
+                "target_soc_reached",
             ),
-            battery_state=_build_battery_state(current_soc=80),
-        )
-
-        await executor.async_reconcile(reason="test", reference_time=REFERENCE_TIME)
-
-        self.assertEqual(
-            hass.services.calls[0][2]["option"],
-            "Stop Discharging",
-        )
-        self.assertEqual(executor.runtime.last_active_slot_id, CURRENT_SLOT_ID)
-        self.assertEqual(
-            executor.runtime.last_applied_action.kind,
-            SCHEDULE_ACTION_STOP_DISCHARGING,
-        )
-        self.assertEqual(
-            executor.runtime.execution_status.active_slot_runtime.executed_action.kind,
-            SCHEDULE_ACTION_STOP_DISCHARGING,
-        )
-        self.assertEqual(
-            executor.runtime.execution_status.active_slot_runtime.inverter.reason,
-            "target_soc_reached",
-        )
-        self.assertEqual(
-            executor.runtime.execution_status.active_slot_runtime.inverter.outcome,
-            "success",
-        )
-        self.assertEqual(store.saved_documents, [])
-
-    async def test_reconcile_executes_discharge_target_option_when_target_not_reached(
-        self,
-    ) -> None:
-        executor, hass, _store = _build_executor(
-            entity_id="input_select.mode",
-            state=_select_state(
-                "Normal",
-                options=_build_mode_options(),
-            ),
-            document=ScheduleDocument(
-                execution_enabled=True,
-                slots={
-                    CURRENT_SLOT_ID: build_controllable_actions(
-                        inverter=ScheduleAction(
-                            kind=SCHEDULE_ACTION_DISCHARGE_TO_TARGET_SOC,
-                            target_soc=30,
-                        )
-                    )
-                },
-            ),
-            battery_state=_build_battery_state(current_soc=40),
-        )
-
-        await executor.async_reconcile(reason="test", reference_time=REFERENCE_TIME)
-
-        self.assertEqual(
-            hass.services.calls[0][2]["option"],
-            "Discharge To Target",
-        )
-        self.assertEqual(
-            executor.runtime.last_applied_action,
-            ScheduleAction(
-                kind=SCHEDULE_ACTION_DISCHARGE_TO_TARGET_SOC,
-                target_soc=30,
-            ),
-        )
-        self.assertEqual(
-            executor.runtime.execution_status.active_slot_runtime.inverter.reason,
-            "scheduled",
-        )
-        self.assertEqual(
-            executor.runtime.execution_status.active_slot_runtime.inverter.outcome,
-            "success",
-        )
-
-    async def test_reconcile_executes_stop_charging_when_discharge_target_reached(
-        self,
-    ) -> None:
-        executor, hass, store = _build_executor(
-            entity_id="input_select.mode",
-            state=_select_state(
+            (
+                SCHEDULE_ACTION_DISCHARGE_TO_TARGET_SOC, 30, 40, "Normal",
                 "Discharge To Target",
-                options=_build_mode_options(),
+                ScheduleAction(kind=SCHEDULE_ACTION_DISCHARGE_TO_TARGET_SOC, target_soc=30),
+                "scheduled",
             ),
-            document=ScheduleDocument(
-                execution_enabled=True,
-                slots={
-                    CURRENT_SLOT_ID: build_controllable_actions(
-                        inverter=ScheduleAction(
-                            kind=SCHEDULE_ACTION_DISCHARGE_TO_TARGET_SOC,
-                            target_soc=30,
-                        )
-                    )
-                },
+            (
+                SCHEDULE_ACTION_DISCHARGE_TO_TARGET_SOC, 30, 30, "Discharge To Target",
+                "Stop Charging",
+                ScheduleAction(kind=SCHEDULE_ACTION_STOP_CHARGING),
+                "target_soc_reached",
             ),
-            battery_state=_build_battery_state(current_soc=30),
         )
+        for kind, target_soc, current_soc, mode, option, applied, reason in cases:
+            with self.subTest(kind=kind, current_soc=current_soc):
+                executor, hass, store = _build_executor(
+                    entity_id="input_select.mode",
+                    state=_select_state(mode, options=_build_mode_options()),
+                    document=ScheduleDocument(
+                        execution_enabled=True,
+                        slots={
+                            CURRENT_SLOT_ID: build_controllable_actions(
+                                inverter=ScheduleAction(kind=kind, target_soc=target_soc)
+                            )
+                        },
+                    ),
+                    battery_state=_build_battery_state(current_soc=current_soc),
+                )
 
-        await executor.async_reconcile(reason="test", reference_time=REFERENCE_TIME)
+                await executor.async_reconcile(
+                    reason="test", reference_time=REFERENCE_TIME
+                )
 
-        self.assertEqual(
-            hass.services.calls[0][2]["option"],
-            "Stop Charging",
-        )
-        self.assertEqual(
-            executor.runtime.last_applied_action.kind,
-            SCHEDULE_ACTION_STOP_CHARGING,
-        )
-        self.assertEqual(
-            executor.runtime.execution_status.active_slot_runtime.executed_action.kind,
-            SCHEDULE_ACTION_STOP_CHARGING,
-        )
-        self.assertEqual(
-            executor.runtime.execution_status.active_slot_runtime.inverter.reason,
-            "target_soc_reached",
-        )
-        self.assertEqual(
-            executor.runtime.execution_status.active_slot_runtime.inverter.outcome,
-            "success",
-        )
-        self.assertEqual(store.saved_documents, [])
+                status = executor.runtime.execution_status.active_slot_runtime
+                self.assertEqual(hass.services.calls[0][2]["option"], option)
+                self.assertEqual(executor.runtime.last_active_slot_id, CURRENT_SLOT_ID)
+                self.assertEqual(executor.runtime.last_applied_action, applied)
+                self.assertEqual(status.executed_action.kind, applied.kind)
+                self.assertEqual(status.inverter.reason, reason)
+                self.assertEqual(status.inverter.outcome, "success")
+                self.assertEqual(store.saved_documents, [])
 
     async def test_reconcile_raises_when_active_target_battery_state_is_unavailable(
         self,

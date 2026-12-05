@@ -149,11 +149,23 @@ class AutomationConfigTests(unittest.TestCase):
         self.assertIsNone(read_automation_config(None))
 
     def test_rejects_the_old_flat_optimizers_key(self) -> None:
-        with self.assertRaises(AutomationConfigError) as ctx:
-            AutomationConfig.from_dict({"optimizers": [_export_price()]})
+        report = validate_config_document(
+            {"automation": {"optimizers": [_export_price()]}}
+        )
 
-        self.assertEqual(ctx.exception.code, "unknown_key")
-        self.assertEqual(ctx.exception.path, "automation.optimizers")
+        self.assertEqual(
+            [(issue.code, issue.path) for issue in report.errors],
+            [("unknown_key", "automation.optimizers")],
+        )
+
+    def test_runtime_parsing_ignores_an_unknown_automation_key(self) -> None:
+        # Only save refuses it: a stored document an older release saved with
+        # one must still load.
+        parsed = AutomationConfig.from_dict(
+            {"optimizers": [_export_price()], "system_optimizers": [_export_price()]}
+        )
+
+        self.assertEqual([o.id for o in parsed.system_optimizers], ["export"])
 
     def test_rejects_a_system_kind_in_appliance_optimizers(self) -> None:
         with self.assertRaises(AutomationConfigError) as ctx:
@@ -441,26 +453,20 @@ class ParamOverrideTests(unittest.TestCase):
             optimizer.conditions[0].params_override, {"window": {"end": "14:00"}}
         )
 
-    def test_rejects_an_unknown_key_inside_a_nested_override(self) -> None:
-        with self.assertRaises(AutomationConfigError) as ctx:
-            self._hold_with_override({"battery_first": {"typo": 1}})
+    def test_a_group_override_is_validated_at_its_own_path(self) -> None:
+        prefix = "automation.system_optimizers[0].conditions[0].params"
+        for override, code, path in (
+            ({"battery_first": {"typo": 1}}, "unknown_key", f"{prefix}.battery_first.typo"),
+            # Master window is valid; only the resolved group window is inverted:
+            # cross-field validation runs against the resolved group params.
+            ({"window": {"end": "05:00"}}, "invalid_value", f"{prefix}.window.end"),
+        ):
+            with self.subTest(override=override):
+                with self.assertRaises(AutomationConfigError) as ctx:
+                    self._hold_with_override(override)
 
-        self.assertEqual(ctx.exception.code, "unknown_key")
-        self.assertEqual(
-            ctx.exception.path,
-            "automation.system_optimizers[0].conditions[0].params.battery_first.typo",
-        )
-
-    def test_cross_field_validation_runs_against_resolved_group_params(self) -> None:
-        # Master window is valid; only the resolved group window is inverted.
-        with self.assertRaises(AutomationConfigError) as ctx:
-            self._hold_with_override({"window": {"end": "05:00"}})
-
-        self.assertEqual(ctx.exception.code, "invalid_value")
-        self.assertEqual(
-            ctx.exception.path,
-            "automation.system_optimizers[0].conditions[0].params.window.end",
-        )
+                self.assertEqual(ctx.exception.code, code)
+                self.assertEqual(ctx.exception.path, path)
 
     def test_daily_runtime_window_width_is_checked_per_group(self) -> None:
         with self.assertRaises(AutomationConfigError) as ctx:

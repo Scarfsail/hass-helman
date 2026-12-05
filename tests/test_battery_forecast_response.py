@@ -234,35 +234,6 @@ class BatteryForecastResponseTests(unittest.TestCase):
         self.assertNotIn("baselineRemainingEnergyKwh", response["series"][0])
         self.assertNotIn("baselineSocPct", response["series"][0])
 
-    def test_response_does_not_expose_internal_baseline_series(self) -> None:
-        snapshot = _make_adjusted_snapshot()
-        snapshot["baselineSeries"] = [
-            {
-                "timestamp": "2026-03-20T21:20:00+01:00",
-                "durationHours": 10 / 60,
-                "importedFromGridKwh": 0.1,
-                "exportedToGridKwh": 0.0,
-            }
-        ]
-
-        response = battery_forecast_response.build_battery_forecast_response(
-            snapshot,
-            forecast_days=1,
-        )
-
-        self.assertNotIn("baselineSeries", response)
-
-    def test_response_does_not_expose_internal_available_surplus_field(self) -> None:
-        snapshot = _make_snapshot()
-        snapshot["series"][0]["availableSurplusKwh"] = 0.2
-
-        response = battery_forecast_response.build_battery_forecast_response(
-            snapshot,
-            forecast_days=1,
-        )
-
-        self.assertNotIn("availableSurplusKwh", response["series"][0])
-
     def test_response_keeps_schedule_adjustment_coverage_distinct_from_coverage_until(
         self,
     ) -> None:

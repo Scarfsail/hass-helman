@@ -71,6 +71,8 @@ CONFIG_DOCUMENT_VERSION = 32
 # The oldest stored document the load path still accepts. An older one is
 # refused with a repair issue, left untouched on disk.
 MINIMUM_CONFIG_DOCUMENT_VERSION = 32
+# The oldest config entry version ``async_migrate_entry`` still accepts.
+MINIMUM_CONFIG_ENTRY_VERSION = 3
 # A release that still migrates configs older than the minimum to v32, and
 # config entries below version 3: the repair issue points users to it.
 # Re-check it when the minimum moves.

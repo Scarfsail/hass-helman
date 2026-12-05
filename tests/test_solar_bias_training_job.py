@@ -27,33 +27,24 @@ class SolarBiasTrainingJobTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         self.SolarBiasTrainingJob = SolarBiasTrainingJob
 
-    async def test_async_train_success_calls_on_trained_and_returns_outcome(self) -> None:
-        service = MagicMock()
-        service.async_train = AsyncMock(
-            return_value={"lastOutcome": "profile_trained"}
-        )
-        on_trained = AsyncMock()
+    async def test_async_train_returns_the_services_outcome_and_calls_on_trained(
+        self,
+    ) -> None:
+        # A failure the service caught itself is an outcome like any other.
+        for last_outcome in ("profile_trained", "insufficient_history", "training_failed"):
+            with self.subTest(last_outcome=last_outcome):
+                service = MagicMock()
+                service.async_train = AsyncMock(
+                    return_value={"lastOutcome": last_outcome}
+                )
+                on_trained = AsyncMock()
 
-        job = self.SolarBiasTrainingJob(service, on_trained=on_trained)
-        outcome = await job.async_train()
+                job = self.SolarBiasTrainingJob(service, on_trained=on_trained)
+                outcome = await job.async_train()
 
-        self.assertEqual(outcome, "profile_trained")
-        service.async_train.assert_awaited_once()
-        on_trained.assert_awaited_once()
-
-    async def test_async_train_insufficient_history(self) -> None:
-        service = MagicMock()
-        service.async_train = AsyncMock(
-            return_value={"lastOutcome": "insufficient_history"}
-        )
-        on_trained = AsyncMock()
-
-        job = self.SolarBiasTrainingJob(service, on_trained=on_trained)
-        outcome = await job.async_train()
-
-        self.assertEqual(outcome, "insufficient_history")
-        service.async_train.assert_awaited_once()
-        on_trained.assert_awaited_once()
+                self.assertEqual(outcome, last_outcome)
+                service.async_train.assert_awaited_once()
+                on_trained.assert_awaited_once()
 
     async def test_async_train_disabled_returns_skipped_and_skips_callback(self) -> None:
         service = MagicMock()
@@ -68,20 +59,6 @@ class SolarBiasTrainingJobTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(outcome, "skipped_disabled")
         service.async_train.assert_awaited_once()
         on_trained.assert_not_awaited()
-
-    async def test_async_train_handles_service_caught_failure(self) -> None:
-        service = MagicMock()
-        service.async_train = AsyncMock(
-            return_value={"lastOutcome": "training_failed"}
-        )
-        on_trained = AsyncMock()
-
-        job = self.SolarBiasTrainingJob(service, on_trained=on_trained)
-        outcome = await job.async_train()
-
-        self.assertEqual(outcome, "training_failed")
-        service.async_train.assert_awaited_once()
-        on_trained.assert_awaited_once()
 
     async def test_async_train_propagates_unexpected_exception(self) -> None:
         service = MagicMock()
