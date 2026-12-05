@@ -5,7 +5,7 @@ import { formatPower } from "../cards/shared/format";
 import { IDLE_W, liveFlows } from "../cards/node-detail/live-flows";
 import { HA_DIALOG_STUB } from "./support/ha-dialog-stub";
 import { installFixedClock } from "./support/fixed-clock";
-import { CARD_BUNDLE } from "./support/card-page";
+import { CARD_BUNDLE, nextFrame } from "./support/card-page";
 import { flowRatio, flowSurges, flowThickness } from "../cards/shared/flow-style";
 
 /**
@@ -22,6 +22,12 @@ import { flowRatio, flowSurges, flowThickness } from "../cards/shared/flow-style
 
 const flows = (solarPower: number, housePower: number, batteryPower: number, gridPower: number) =>
     liveFlows({ solarPower, housePower, batteryPower, gridPower });
+
+/** Wait until every animation on the page has started, so a screenshot shows the flows moving. */
+async function animationsRunning(page: Page): Promise<void> {
+    await page.evaluate(() => Promise.all(document.getAnimations().map((animation) => animation.ready)));
+    await nextFrame(page);
+}
 
 test("power units follow magnitude across the signed kW threshold", () => {
     for (const [watts, display] of [
@@ -500,7 +506,7 @@ test.describe("simple card visual evidence", { tag: "@screens" }, () => {
                     }
                 }
             }, { dark, override });
-            await page.waitForTimeout(750);
+            await animationsRunning(page);
             await page.screenshot({ path: `${screens}/${name}.png` });
         });
     }
@@ -531,7 +537,7 @@ test.describe("simple card visual evidence", { tag: "@screens" }, () => {
             document.body.appendChild(second);
         });
         await expect.poll(() => page.locator("helman-simple-card").count()).toBe(2);
-        await page.waitForTimeout(750);
+        await animationsRunning(page);
         await page.screenshot({ path: `${screens}/standalone-and-two-cards.png`, fullPage: true });
     });
 });

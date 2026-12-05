@@ -1,6 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { prepareNodeDetailPage, mountSimpleCard } from "./support/node-detail-harness";
-import { treeNode, treePayload } from "./support/payload-builders";
+import { treeNode, treePayload, uiConfig } from "./support/payload-builders";
 import type { SchedulePayload } from "../cards/helman-api";
 
 /**
@@ -69,9 +69,7 @@ const FULL_CARD_TREE = treePayload({
         treeNode({ id: "battery", displayName: "Battery", powerSensorId: "sensor.battery", isSource: true, sourceType: "battery" }),
     ],
     consumers: [treeNode({ id: "house", displayName: "House", powerSensorId: "sensor.house" })],
-    consumptionTotalSensorId: null,
-    productionTotalSensorId: null,
-    uiConfig: { device_groupings: [], history_buckets: 3, history_bucket_duration: 5 },
+    uiConfig: uiConfig(),
 });
 
 interface Setup {
@@ -252,27 +250,25 @@ test.describe("your run in the Schedule section", () => {
         await expect(control(page).locator("[data-add]")).toBeDisabled();
     });
 
-    test("a run ending tomorrow ends at its time", async ({ page }) => {
-        await mount(page, { schedule: plan([["12:00", "2026-10-22T01:00:00Z", { inverter: user("stop_export") }]]) });
-        await openControl(page);
-        await expect(manualNow(page).locator(".when")).toHaveText("until 01:00");
-    });
-
-    test("a run carries differing user actions and stops at the first automation slot", async ({ page }) => {
-        await mount(page, { schedule: plan([
-            ["12:00", "12:30", { inverter: user("normal") }],
-            ["12:30", "13:00", { inverter: user("charge_to_target_soc", { targetSoc: 80 }) }],
-            ["13:15", "14:00", { inverter: user("stop_export") }],
-        ]) });
-        await openControl(page);
-        await expect(manualNow(page).locator(".when")).toHaveText("until 13:00");
-    });
-
-    test("a run stops at a gap in the schedule", async ({ page }) => {
-        await mount(page, { schedule: plan([["12:00", "14:00", { inverter: user("stop_export") }]], { skip: ["12:30"] }) });
-        await openControl(page);
-        await expect(manualNow(page).locator(".when")).toHaveText("until 12:30");
-    });
+    for (const c of [
+        { title: "a run ending tomorrow ends at its time", schedule: plan([["12:00", "2026-10-22T01:00:00Z", { inverter: user("stop_export") }]]), until: "until 01:00" },
+        {
+            title: "a run carries differing user actions and stops at the first automation slot",
+            schedule: plan([
+                ["12:00", "12:30", { inverter: user("normal") }],
+                ["12:30", "13:00", { inverter: user("charge_to_target_soc", { targetSoc: 80 }) }],
+                ["13:15", "14:00", { inverter: user("stop_export") }],
+            ]),
+            until: "until 13:00",
+        },
+        { title: "a run stops at a gap in the schedule", schedule: plan([["12:00", "14:00", { inverter: user("stop_export") }]], { skip: ["12:30"] }), until: "until 12:30" },
+    ]) {
+        test(c.title, async ({ page }) => {
+            await mount(page, { schedule: c.schedule });
+            await openControl(page);
+            await expect(manualNow(page).locator(".when")).toHaveText(c.until);
+        });
+    }
 
     test("the run in progress moves on at the slot boundary", async ({ page }) => {
         await mount(page, { schedule: plan([["12:00", "12:15", { inverter: user("stop_export") }]]) });
@@ -784,9 +780,7 @@ test.describe("Schedule lane icons in power card editor", () => {
                 ],
             }),
         ],
-        consumptionTotalSensorId: null,
-        productionTotalSensorId: null,
-        uiConfig: { device_groupings: [], history_buckets: 3, history_bucket_duration: 5 },
+        uiConfig: uiConfig(),
     });
 
     const openDayEditor = async (page: Page, card: string) => {

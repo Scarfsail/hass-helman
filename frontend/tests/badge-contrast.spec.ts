@@ -1,6 +1,6 @@
 import { configDoc } from "./support/payload-builders";
 import { test, expect, type Page } from "@playwright/test";
-import { EDITOR_BUNDLE, loadBundle } from "./support/card-page";
+import { mountConfigEditor } from "./support/config-editor";
 
 /**
  * Every badge in an entity group is legible, on a light theme and a dark one.
@@ -46,41 +46,10 @@ const PALETTES = {
 const AA_NORMAL_TEXT = 4.5;
 
 async function mountEditor(page: Page): Promise<void> {
-    await loadBundle(page, "helman-config-editor-panel", EDITOR_BUNDLE);
-
-    await page.evaluate(
-        ({ config, gridKey, facts }) => {
-            const element = document.createElement(
-                "helman-config-editor-panel",
-            ) as HTMLElement & Record<string, unknown>;
-            element.hass = {
-                language: "en",
-                locale: { language: "en" },
-                user: { is_admin: true },
-                connection: window.__mockHass().connection,
-                callWS: window.__mockHass({
-                    "helman/get_config": async (request: any) => {
-                        return JSON.parse(JSON.stringify(config));
-                    },
-                    "helman/inspect_entities": async (request: any) => {
-                        return {
-                            results: (request.targets ?? []).map((target: any) => ({
-                                key: target.key,
-                                draft: target.key === gridKey
-                                    ? {
-                                        entityId: "sensor.grid_power",
-                                        status: "ok",
-                                        facts,
-                                    }
-                                    : { entityId: null, status: "unset", facts: [] },
-                                saved: null,
-                            })),
-                        };
-                    }
-                }).callWS,
-            };
-            document.body.appendChild(element);
-
+    await mountConfigEditor(page, {
+        config: CONFIG,
+        arg: { gridKey: GRID_KEY, facts: FACTS },
+        replies: ({ gridKey, facts }) => {
             /**
              * The contrast of each badge's text against what is actually
              * behind it.
@@ -143,35 +112,21 @@ async function mountEditor(page: Page): Promise<void> {
                     host.style.setProperty(name, value);
                 }
             };
+
+            return {
+                "helman/inspect_entities": async (request: any) => ({
+                    results: (request.targets ?? []).map((target: any) => ({
+                        key: target.key,
+                        draft: target.key === gridKey
+                            ? { entityId: "sensor.grid_power", status: "ok", facts }
+                            : { entityId: null, status: "unset", facts: [] },
+                        saved: null,
+                    })),
+                }),
+            };
         },
-        { config: JSON.parse(JSON.stringify(CONFIG)), gridKey: GRID_KEY, facts: FACTS },
-    );
-
-    await expect
-        .poll(() =>
-            page.evaluate(() => {
-                const root = document.querySelector("helman-config-editor-panel")?.shadowRoot;
-                const tab = Array.from(root?.querySelectorAll("button") ?? []).find(
-                    (button) => button.textContent?.trim() === "Energy nodes",
-                );
-                if (!tab) return false;
-                tab.click();
-                return true;
-            }),
-        )
-        .toBe(true);
-
-    await expect
-        .poll(() =>
-            page.evaluate(() => {
-                const root = document.querySelector("helman-config-editor-panel")?.shadowRoot;
-                Array.from(root?.querySelectorAll("details") ?? []).forEach((section) =>
-                    section.setAttribute("open", ""),
-                );
-                return root?.querySelectorAll("helman-entity-group").length ?? 0;
-            }),
-        )
-        .toBeGreaterThan(0);
+        tab: "Energy nodes",
+    });
 
     await expect
         .poll(

@@ -9,7 +9,7 @@ import type {
     ScheduleExplanationPayload,
 } from "../../cards/shared/data/helman-commands";
 
-type InspectorDayOverrides = Omit<Partial<InspectorPayload>, "range" | "series" | "totals" | "availability"> & {
+export type InspectorDayOverrides = Omit<Partial<InspectorPayload>, "range" | "series" | "totals" | "availability"> & {
     range?: Partial<InspectorPayload["range"]>;
     series?: Partial<InspectorPayload["series"]>;
     totals?: Partial<InspectorPayload["totals"]>;
@@ -29,11 +29,44 @@ export function inspectorDay(overrides: InspectorDayOverrides = {}): InspectorPa
     };
 }
 
+type InspectorSeries = InspectorPayload["series"];
+
+/** A slot's label, `HH:MM`, from its minute of the day. */
+export function slotLabel(minute: number): string {
+    return `${String(Math.floor(minute / 60)).padStart(2, "0")}:${String(minute % 60).padStart(2, "0")}`;
+}
+
+/** A clear day's solar per 15-minute slot: 400 Wh at noon, nothing before 04:00 or after 20:00. */
+export function solarBell(minute: number): number {
+    return Math.max(0, 400 - Math.abs(minute - 720) / 2);
+}
+
+/**
+ * A whole day of slots for the inspector, 96 of 15 minutes unless
+ * `slotMinutes` says otherwise, in only the series a test names: each gets
+ * `fill(minute)` with its slot label, for every slot it does not answer
+ * `null` for. The rest stay empty, as `inspectorDay` leaves them.
+ */
+export function daySeries(
+    fill: { [K in keyof InspectorSeries]?: (minute: number) => Omit<InspectorSeries[K][number], "slot"> | null },
+    slotMinutes = 15,
+): Partial<InspectorSeries> {
+    const minutes = Array.from({ length: 1440 / slotMinutes }, (_, index) => index * slotMinutes);
+    return Object.fromEntries(Object.entries(fill).map(([key, point]) => [
+        key,
+        minutes.flatMap((minute) => {
+            const value = (point as (minute: number) => object | null)(minute);
+            return value === null ? [] : [{ slot: slotLabel(minute), ...value }];
+        }),
+    ]));
+}
+
 export function configDoc<T extends Partial<ConfigDocument>>(overrides: T): ConfigDocument & T;
 export function configDoc(): ConfigDocument;
 export function configDoc(overrides: Partial<ConfigDocument> = {}): ConfigDocument {
     return {
-        config_version: 29,
+        // CONFIG_DOCUMENT_VERSION in custom_components/helman/const.py: the backend refuses anything older.
+        config_version: 32,
         ...overrides,
     };
 }
@@ -88,6 +121,11 @@ export function treeNode(overrides: Partial<TreeItemDTO> = {}): TreeItemDTO {
         snowCoverEntityId: null,
         ...overrides,
     };
+}
+
+/** The card's display options in a tree payload: no groupings, three 5-second history buckets. */
+export function uiConfig(overrides: Partial<TreePayload["uiConfig"]> = {}): TreePayload["uiConfig"] {
+    return { device_groupings: [], history_buckets: 3, history_bucket_duration: 5, ...overrides };
 }
 
 export function treePayload(overrides: Partial<TreePayload> = {}): TreePayload {

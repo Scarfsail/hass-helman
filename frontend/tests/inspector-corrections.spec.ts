@@ -3,7 +3,9 @@ import type { CorrectionLayersDTO } from "../cards/helman-api";
 import { FIXED_TODAY, installFixedClock } from "./support/fixed-clock";
 import { installFakeHass } from "./support/mock-hass";
 import { loadBundle } from "./support/card-page";
-import { clickStop, loadCardBundle, mountInspector as mountAggregateInspector, STOP_MONTH_VIEW } from "./support/inspector-aggregate-harness";
+import { clickStop, loadCardBundle, mountAggregateInspector as mountAggregateInspector, STOP_MONTH_VIEW } from "./support/inspector-aggregate-harness";
+import { mountInspector } from "./support/inspector";
+import { slotLabel } from "./support/payload-builders";
 
 /**
  * The forecast corrections (#806, #812): the raw forecast leading the solar
@@ -61,13 +63,11 @@ const PARTIAL_DAY: Day = { ...SNOW_DAY, layersStored: false, unrecordedLayerSlot
 
 async function mountDay(page: Page, day: Day): Promise<void> {
     await loadBundle(page, "helman-solar-inspector");
-    await page.evaluate((day) => {
-        const slots: string[] = [];
-        for (let m = 8 * 60; m < 16 * 60; m += day.granularity ?? 15) {
-            slots.push(`${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`);
-        }
-        const series = (wh: number) => slots.map((slot) => ({ slot, valueWh: wh }));
-        const payload = window.__inspectorDay({
+    const slots: string[] = [];
+    for (let m = 8 * 60; m < 16 * 60; m += day.granularity ?? 15) slots.push(slotLabel(m));
+    const series = (wh: number) => slots.map((slot) => ({ slot, valueWh: wh }));
+    await mountInspector(page, {
+        day: {
             date: day.date ?? "2026-11-10",
             status: "applied",
             effectiveVariant: "adjusted",
@@ -92,23 +92,10 @@ async function mountDay(page: Page, day: Day): Promise<void> {
             layersStored: day.layersStored ?? true,
             unrecordedLayerSlots: day.unrecordedLayerSlots ?? [],
             ...(day.granularity ? { dataGranularityMinutes: day.granularity } : {}),
-        });
-        document.body.innerHTML = "";
-        const el = document.createElement("helman-solar-inspector") as any;
-        el.slotMinutesDefault = 15;
-        el.hass = {
-            language: "en",
-            locale: { language: "en" },
-            config: { time_zone: "UTC" },
-            connection: {},
-            callWS: window.__mockHass({
-                "helman/solar_bias/inspector": async (msg: { date: string }) => ({ ...payload, date: msg.date }),
-            }).callWS,
-        };
-        document.body.appendChild(el);
-    }, day);
-    await page.waitForFunction(() =>
-        !!(document.querySelector("helman-solar-inspector") as any)?.shadowRoot?.querySelector("[data-corrections]"));
+        },
+        props: { slotMinutesDefault: 15 },
+        ready: "[data-corrections]",
+    });
 }
 
 const inspector = (page: Page) => page.locator("helman-solar-inspector");

@@ -1,6 +1,6 @@
 import { configDoc } from "./support/payload-builders";
 import { test, expect, type Page } from "@playwright/test";
-import { EDITOR_BUNDLE, loadBundle } from "./support/card-page";
+import { mountConfigEditor, openEditorTab } from "./support/config-editor";
 
 /**
  * The Devices tab's groupings section (#363): `devices.groupings` edited in place.
@@ -54,39 +54,14 @@ declare global {
 }
 
 async function mountEditor(page: Page, groupings: Array<typeof BREAKERS> = [BREAKERS, MODES]): Promise<void> {
-    await loadBundle(page, "helman-config-editor-panel", EDITOR_BUNDLE);
-
-    await page.evaluate(
-        ({ config }) => {
-            const element = document.createElement(
-                "helman-config-editor-panel",
-            ) as HTMLElement & Record<string, unknown>;
-            window.__groupingsConfig = () => (element as unknown as { _config: any })._config;
-            element.hass = {
-                language: "en",
-                locale: { language: "en" },
-                user: { is_admin: true },
-                connection: window.__mockHass().connection,
-                callWS: window.__mockHass({
-                    "helman/get_config": async (request: {
-                        type: string;
-                    }) => {
-                        return JSON.parse(JSON.stringify(config));
-                    }
-                }).callWS,
-            };
-            document.body.appendChild(element);
+    await mountConfigEditor(page, {
+        config: configDoc({ devices: { groupings, consumers: [BOILER, WASHER] } }),
+        replies: () => {
+            window.__groupingsConfig = () => (document.querySelector("helman-config-editor-panel") as unknown as { _config: any })._config;
+            return {};
         },
-        {
-            config: JSON.parse(JSON.stringify(configDoc({
-
-                devices: { groupings, consumers: [BOILER, WASHER] },
-            }))),
-        },
-    );
-
-    const panel = page.locator("helman-config-editor-panel");
-    await panel.locator(".tabs").getByRole("button", { name: "Devices", exact: true }).click();
+    });
+    await openEditorTab(page, "Devices");
     await section(page).evaluate((details) => ((details as HTMLDetailsElement).open = true));
     // Every removal asks first; the tests answer yes.
     await openGroupings(page);

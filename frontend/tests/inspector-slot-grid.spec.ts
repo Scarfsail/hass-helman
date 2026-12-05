@@ -1,6 +1,7 @@
-import type { InspectorPayload } from "../cards/helman-api";
 import { test, expect, type Page } from "@playwright/test";
 import { loadBundle } from "./support/card-page";
+import { mountInspector } from "./support/inspector";
+import { daySeries, solarBell } from "./support/payload-builders";
 
 /**
  * The inspector's vertical time grid.
@@ -21,65 +22,19 @@ const DAY = "2026-07-18";
  * The inspector on a full-day axis with solar and a battery SoC forecast, so
  * both the main chart and the SoC strip are drawn and can be compared.
  */
-async function mountInspector(page: Page, slotMinutes: number): Promise<void> {
-    await page.evaluate(({ date, slot }) => {
-        const corrected: Array<{ slot: string; valueWh: number }> = [];
-        const impact: InspectorPayload["series"]["impact"] = [];
-        const soc: Array<{ slot: string; pct: number }> = [];
-        for (let m = 0; m < 1440; m += 15) {
-            const hh = String(Math.floor(m / 60)).padStart(2, "0");
-            const mm = String(m % 60).padStart(2, "0");
-            const v = Math.max(0, 400 - Math.abs(m - 720) / 2);
-            corrected.push({ slot: `${hh}:${mm}`, valueWh: v });
-            soc.push({ slot: `${hh}:${mm}`, pct: 40 });
-            impact.push({ slot: `${hh}:${mm}`, rawWh: v, correctedWh: v, impactWh: 0, factor: 1 });
-        }
-        const payload = window.__inspectorDay({ date,
-            timezone: "UTC",
-            status: "ok",
-            effectiveVariant: null,
-            trainedAt: null,
-            range: { minDate: date, maxDate: date, canGoPrevious: false, canGoNext: false,
-                isToday: true, isFuture: false,
-            },
-            series: { raw: [], profiled: [], snowAware: [], corrected, actual: [], invalidated: [], factors: [], impact,
-                houseForecast: [], houseActual: [],
-                batterySocForecast: soc, batterySocActual: [],
-                gridForecast: [], gridActual: [], batteryForecast: [], batteryActual: [],
-            },
-            totals: { rawWh: null, correctedWh: null, actualWh: null,
-                houseForecastWh: null, houseActualWh: null,
-                gridForecastWh: null, gridActualWh: null,
-                batteryForecastWh: null, batteryActualWh: null,
-            },
-            availability: {
-                hasProfile: true,
-            },
-            batterySocBounds: [],
-        });
-
-        document.body.innerHTML = "";
-        const el = document.createElement("helman-solar-inspector") as any;
-        el.daylightOnlyDefault = false;
-        el.slotMinutesDefault = slot;
-        el.hass = {
-            language: "en",
-            config: { time_zone: "UTC" },
-            connection: {},
-            callWS: window.__mockHass({
-                "helman/solar_bias/inspector": async (msg: {
-                    date: string;
-                }) => {
-                    return ({ ...payload, date: msg.date });
-                }
-            }).callWS,
-        };
-        document.body.appendChild(el);
-    }, { date: DAY, slot: slotMinutes });
-
-    await page.waitForFunction(() => {
-        const el = document.querySelector("helman-solar-inspector") as any;
-        return !!el?.shadowRoot?.querySelector("helman-solar-day-chart")?.shadowRoot?.querySelector(".chart-wrap svg");
+async function mount(page: Page, slotMinutes: number): Promise<void> {
+    await mountInspector(page, {
+        day: {
+            date: DAY, status: "ok",
+            range: { minDate: DAY, maxDate: DAY, isToday: true },
+            series: daySeries({
+                corrected: (m) => ({ valueWh: solarBell(m) }),
+                batterySocForecast: () => ({ pct: 40 }),
+                impact: (m) => ({ rawWh: solarBell(m), correctedWh: solarBell(m), impactWh: 0, factor: 1 }),
+            }),
+            availability: { hasProfile: true },
+        },
+        props: { daylightOnlyDefault: false, slotMinutesDefault: slotMinutes },
     });
 }
 
@@ -133,7 +88,7 @@ test.describe("solar inspector slot grid", () => {
 
     for (const slotMinutes of [15, 30, 60]) {
         test(`a line per ${slotMinutes}-minute slot, on the slot boundaries`, async ({ page }) => {
-            await mountInspector(page, slotMinutes);
+            await mount(page, slotMinutes);
             const lines = await gridLines(page, ".chart-wrap svg");
             // Every slot boundary of the day, both edges included.
             const expected: number[] = [];
@@ -145,7 +100,7 @@ test.describe("solar inspector slot grid", () => {
     }
 
     test("every hour is numbered when the width allows it", async ({ page }) => {
-        await mountInspector(page, 15);
+        await mount(page, 15);
         // Both edges of the day are drawn, so 00 and 24 are both numbered.
         expect(await hourLabels(page)).toEqual(
             Array.from({ length: 25 }, (_, hour) => String(hour).padStart(2, "0")),
@@ -157,14 +112,14 @@ test.describe("solar inspector slot grid", () => {
     test("a narrow card drops to every third hour rather than colliding", async ({ page }) => {
         await page.setViewportSize({ width: 380, height: 900 });
         await loadBundle(page, "helman-solar-inspector");
-        await mountInspector(page, 15);
+        await mount(page, 15);
         expect(await hourLabels(page)).toEqual(
             ["00", "03", "06", "09", "12", "15", "18", "21", "24"],
         );
     });
 
     test("the numbered lines are stronger than the rest", async ({ page }) => {
-        await mountInspector(page, 15);
+        await mount(page, 15);
         const lines = await gridLines(page, ".chart-wrap svg");
         const strong = lines.filter((line) => line.opacity === 0.55).map((line) => line.x);
         const muted = lines.filter((line) => line.opacity === 0.22).map((line) => line.x);
@@ -181,7 +136,7 @@ test.describe("solar inspector slot grid", () => {
     });
 
     test("the SoC strip is ruled by the same lines as the chart", async ({ page }) => {
-        await mountInspector(page, 30);
+        await mount(page, 30);
         const chart = await gridLines(page, ".chart-wrap svg");
         const soc = await gridLines(page, ".soc-strip-wrap svg");
         expect(soc).toEqual(chart);

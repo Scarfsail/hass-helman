@@ -1,6 +1,6 @@
 import { configDoc } from "./support/payload-builders";
 import { test, expect, type Page } from "@playwright/test";
-import { EDITOR_BUNDLE, loadBundle } from "./support/card-page";
+import { expandSections, mountConfigEditor, openEditorTab } from "./support/config-editor";
 
 /**
  * The shared sortable list, across every ordered list in the config editor.
@@ -104,10 +104,10 @@ declare global {
 }
 
 async function mountEditor(page: Page): Promise<void> {
-    await loadBundle(page, "helman-config-editor-panel", EDITOR_BUNDLE);
-
-    await page.evaluate(
-        ({ config, schema }) => {
+    await mountConfigEditor(page, {
+        config: CONFIG,
+        arg: SCHEMA,
+        replies: (schema) => {
             // The editor will not enter YAML mode until `ha-yaml-editor` is
             // defined -- in the real panel it walks HA's developer-tools chunk
             // for it, which does not exist here. A stub short-circuits that
@@ -115,44 +115,11 @@ async function mountEditor(page: Page): Promise<void> {
             if (!customElements.get("ha-yaml-editor")) {
                 customElements.define("ha-yaml-editor", class extends HTMLElement {});
             }
-            const element = document.createElement(
-                "helman-config-editor-panel",
-            ) as HTMLElement & Record<string, unknown>;
             window.__sortableConfig = () =>
-                (element as unknown as { _config: DraftDocument })._config;
-            element.hass = {
-                language: "en",
-                locale: { language: "en" },
-                user: { is_admin: true },
-                callWS: window.__mockHass({
-                    "helman/get_config": async (request: {
-                        type: string;
-                    }) => {
-                        return JSON.parse(JSON.stringify(config));
-                    },
-                    "helman/get_optimizer_schema": async (request: {
-                        type: string;
-                    }) => {
-                        return schema;
-                    }
-                }).callWS,
-            };
-            document.body.appendChild(element);
+                (document.querySelector("helman-config-editor-panel") as unknown as { _config: DraftDocument })._config;
+            return { "helman/get_optimizer_schema": schema };
         },
-        { config: JSON.parse(JSON.stringify(CONFIG)), schema: SCHEMA },
-    );
-}
-
-async function openTab(page: Page, label: string): Promise<void> {
-    const panel = page.locator("helman-config-editor-panel");
-    await panel.getByRole("button", { name: label, exact: true }).click();
-    // Every section of a tab starts collapsed.
-    await panel.locator("details.section-card").first().waitFor({ state: "attached" });
-    await panel
-        .locator("details.section-card")
-        .evaluateAll((sections) =>
-            sections.forEach((section) => ((section as HTMLDetailsElement).open = true)),
-        );
+    });
 }
 
 /**
@@ -203,7 +170,8 @@ async function moveItem(
 
 /** The one optimizer card, open, in the Automation tab. */
 async function openFirstOptimizer(page: Page): Promise<void> {
-    await openTab(page, "Automation");
+    await openEditorTab(page, "Automation");
+    await expandSections(page);
     const card = page.locator("helman-optimizer-editor").first().locator(".optimizer-card");
     await card.locator("summary").first().click();
     await expect(card).toHaveAttribute("open", "");
@@ -219,7 +187,8 @@ const optimizerIds = (page: Page) =>
 
 test("the devices list reorders from its own ha-sortable", async ({ page }) => {
     await mountEditor(page);
-    await openTab(page, "Devices");
+    await openEditorTab(page, "Devices");
+    await expandSections(page);
 
     await moveItem(page, "list-stack", 0, 1);
 
@@ -228,7 +197,8 @@ test("the devices list reorders from its own ha-sortable", async ({ page }) => {
 
 test("an optimizer bucket reorders from its own ha-sortable", async ({ page }) => {
     await mountEditor(page);
-    await openTab(page, "Automation");
+    await openEditorTab(page, "Automation");
+    await expandSections(page);
 
     // The system bucket's (empty) list comes first.
     await moveItem(page, "list-stack", 1, 0, 1);
@@ -280,7 +250,8 @@ test("a condition group move stays inside its own card", async ({ page }) => {
 
 test("removing an entry asks first, and cancelling keeps it", async ({ page }) => {
     await mountEditor(page);
-    await openTab(page, "Devices");
+    await openEditorTab(page, "Devices");
+    await expandSections(page);
 
     let accept = false;
     page.on("dialog", (dialog) => void (accept ? dialog.accept() : dialog.dismiss()));
@@ -300,7 +271,8 @@ test("removing an entry asks first, and cancelling keeps it", async ({ page }) =
 
 test("moving a device edited as YAML returns it to visual mode", async ({ page }) => {
     await mountEditor(page);
-    await openTab(page, "Devices");
+    await openEditorTab(page, "Devices");
+    await expandSections(page);
 
     const panel = page.locator("helman-config-editor-panel");
     const firstCard = panel.locator(".list-card.device-card").first();

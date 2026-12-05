@@ -18,7 +18,7 @@ import {
     loadCardBundle,
     spanPillsWithClass,
     unreachableDayPills,
-    mountInspector,
+    mountAggregateInspector,
     toggleMore,
     waitForAggregateChart,
     waitForDayChart,
@@ -67,7 +67,7 @@ const THEME_PRIMARY_RGB = "rgb(124, 58, 237)";
 
 /** The D view with the picker open: columns and pills showing the same month. */
 async function openDayColumnsWithPills(page: Page): Promise<void> {
-    await mountInspector(page, false, "", `${THIS_YEAR - 2}-01-01`);
+    await mountAggregateInspector(page, false, "", `${THIS_YEAR - 2}-01-01`);
     await waitForDayChart(page);
     await clickStop(page, STOP_MONTH_VIEW);
     await waitForAggregateChart(page);
@@ -246,7 +246,7 @@ test.describe("the day pills and the chart highlight together", () => {
     test("a month column lights no pill", async ({ page }) => {
         // Opened expanded, so "no day row at M" is the view's doing rather than
         // the picker merely being shut.
-        await mountInspector(page, false, "", `${THIS_YEAR - 2}-01-01`);
+        await mountAggregateInspector(page, false, "", `${THIS_YEAR - 2}-01-01`);
         await waitForDayChart(page);
         await toggleMore(page);
         await clickStop(page, STOP_YEAR_VIEW);
@@ -286,7 +286,7 @@ test.describe("where the correlation does and does not reach", () => {
     });
 
     test("a pill hover in the day view never reaches the card", async ({ page }) => {
-        await mountInspector(page, false, "", `${THIS_YEAR - 2}-01-01`);
+        await mountAggregateInspector(page, false, "", `${THIS_YEAR - 2}-01-01`);
         await waitForDayChart(page);
         await toggleMore(page);
 
@@ -324,7 +324,7 @@ test.describe("where the correlation does and does not reach", () => {
         // press picks a column instead, and the column exists either way -- so
         // the floor has nothing to say about it.
         const floorMonth = monthsBack(2);
-        await mountInspector(page, false, "", `${THIS_YEAR - 2}-01-01`, `${floorMonth}-10`);
+        await mountAggregateInspector(page, false, "", `${THIS_YEAR - 2}-01-01`, `${floorMonth}-10`);
         await waitForDayChart(page);
         await clickStop(page, STOP_MONTH_VIEW);
         await waitForAggregateChart(page);
@@ -371,7 +371,7 @@ test.describe("the month row and the month columns", () => {
 
     /** The M view, whose columns are months and whose month row matches them. */
     async function openMonthColumns(page: Page): Promise<void> {
-        await mountInspector(page, false, "", `${THIS_YEAR - 2}-01-01`);
+        await mountAggregateInspector(page, false, "", `${THIS_YEAR - 2}-01-01`);
         await waitForDayChart(page);
         await clickStop(page, STOP_YEAR_VIEW);
         await waitForAggregateChart(page);
@@ -451,7 +451,7 @@ test.describe("the pill row's border says which days have happened", () => {
     });
 
     test("a measured day is solid and a forecast day is dashed", async ({ page }) => {
-        await mountInspector(page, false, "", `${THIS_YEAR - 2}-01-01`);
+        await mountAggregateInspector(page, false, "", `${THIS_YEAR - 2}-01-01`);
         await waitForDayChart(page);
         // `border: 1px solid var(--divider-color)` is invalid at computed-value
         // time when the variable is unset, which collapses the whole shorthand
@@ -520,7 +520,7 @@ test.describe("what the hover colour promises", () => {
     });
 
     test("a day pill is blue in the day view and amber at D", async ({ page }) => {
-        await mountInspector(page, false, "", `${THIS_YEAR - 2}-01-01`);
+        await mountAggregateInspector(page, false, "", `${THIS_YEAR - 2}-01-01`);
         await waitForDayChart(page);
         await toggleMore(page);
 
@@ -542,7 +542,7 @@ test.describe("what the hover colour promises", () => {
     });
 
     test("a month pill is blue at D and amber at M", async ({ page }) => {
-        await mountInspector(page, false, "", `${THIS_YEAR - 2}-01-01`);
+        await mountAggregateInspector(page, false, "", `${THIS_YEAR - 2}-01-01`);
         await waitForDayChart(page);
         await clickStop(page, STOP_MONTH_VIEW);
         await waitForAggregateChart(page);
@@ -573,7 +573,7 @@ test.describe("what a minutes stop opens", () => {
         // view cannot open the start of.
         const floorMonth = monthsBack(2);
         const dayFloor = `${floorMonth}-10`;
-        await mountInspector(page, false, "", `${THIS_YEAR - 2}-01-01`, dayFloor);
+        await mountAggregateInspector(page, false, "", `${THIS_YEAR - 2}-01-01`, dayFloor);
         await waitForDayChart(page);
         await clickStop(page, STOP_YEAR_VIEW);
         await waitForAggregateChart(page);
@@ -626,7 +626,7 @@ test.describe("what a change of granularity carries across", () => {
     });
 
     test("a month picked at M is the month D opens", async ({ page }) => {
-        await mountInspector(page, false, "", `${THIS_YEAR - 2}-01-01`);
+        await mountAggregateInspector(page, false, "", `${THIS_YEAR - 2}-01-01`);
         await waitForDayChart(page);
         await clickStop(page, STOP_YEAR_VIEW);
         await waitForAggregateChart(page);
@@ -649,7 +649,7 @@ test.describe("what a change of granularity carries across", () => {
     });
 
     test("the day being read at 15/30/60 arrives at D already picked", async ({ page }) => {
-        await mountInspector(page, false, "", `${THIS_YEAR - 2}-01-01`);
+        await mountAggregateInspector(page, false, "", `${THIS_YEAR - 2}-01-01`);
         await waitForDayChart(page);
         await toggleMore(page);
         // A day that is not today, so the carry is visible.
@@ -696,7 +696,7 @@ test.describe("the days the calendar may offer", () => {
         // answers for the whole month. The rule holds either way -- a pill is
         // takeable exactly when there is a column for it to pick, which is what
         // stops a press lighting a pill whose panel does not exist.
-        await mountInspector(page, false, "", `${THIS_YEAR - 2}-01-01`);
+        await mountAggregateInspector(page, false, "", `${THIS_YEAR - 2}-01-01`);
         await waitForDayChart(page);
         await toggleMore(page);
         await clickStop(page, STOP_MONTH_VIEW);
@@ -715,7 +715,7 @@ test.describe("the days the calendar may offer", () => {
     test("the pointer's hover is withheld from a pill that cannot be pressed", async ({ page }) => {
         // The day view, where the recorder's floor disables pills.
         const floorMonth = monthsBack(2);
-        await mountInspector(page, false, "", `${THIS_YEAR - 2}-01-01`, `${floorMonth}-10`);
+        await mountAggregateInspector(page, false, "", `${THIS_YEAR - 2}-01-01`, `${floorMonth}-10`);
         await waitForDayChart(page);
         await page.evaluate(() => {
             (document.querySelector("helman-solar-inspector") as HTMLElement)

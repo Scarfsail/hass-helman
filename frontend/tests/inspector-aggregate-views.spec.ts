@@ -22,7 +22,7 @@ import {
     stopGroups,
     toggleMore,
     loadCardBundle,
-    mountInspector,
+    mountAggregateInspector,
     pageBack,
     pageBackAndWait,
     sectionMetrics,
@@ -51,7 +51,7 @@ import { FIXED_NOW_ISO, FIXED_TODAY } from "./support/fixed-clock";
 test.describe("solar inspector aggregate views", () => {
     test.beforeEach(async ({ page }) => {
         await loadCardBundle(page);
-        await mountInspector(page);
+        await mountAggregateInspector(page);
     });
 
     test("the month view draws one column per day of the month", async ({ page }) => {
@@ -101,7 +101,7 @@ test.describe("solar inspector aggregate views", () => {
      */
     test("the year view steps back a year at a time to the oldest data", async ({ page }) => {
         const thisYear = new Date(FIXED_NOW_ISO).getUTCFullYear();
-        await mountInspector(page, false, "", `${thisYear - 3}-06-15`);
+        await mountAggregateInspector(page, false, "", `${thisYear - 3}-06-15`);
         await clickStop(page, STOP_YEAR_VIEW);
         await waitForAggregateChart(page);
 
@@ -129,7 +129,7 @@ test.describe("solar inspector aggregate views", () => {
         // nothing; a row that only draws the years it has cannot make that
         // claim in the first place.
         const thisYear = new Date(FIXED_NOW_ISO).getUTCFullYear();
-        await mountInspector(page, false, "", `${thisYear}-02-01`);
+        await mountAggregateInspector(page, false, "", `${thisYear}-02-01`);
         await clickStop(page, STOP_YEAR_VIEW);
         await waitForAggregateChart(page);
 
@@ -142,7 +142,7 @@ test.describe("solar inspector aggregate views", () => {
         floor.setUTCDate(1);
         floor.setUTCMonth(floor.getUTCMonth() - 14);
         const floorIso = floor.toISOString().slice(0, 10);
-        await mountInspector(page, false, "", floorIso);
+        await mountAggregateInspector(page, false, "", floorIso);
         await clickStop(page, STOP_MONTH_VIEW);
         await waitForAggregateChart(page);
 
@@ -175,7 +175,7 @@ test.describe("solar inspector aggregate views", () => {
         };
         const thisYear = new Date(FIXED_NOW_ISO).getUTCFullYear();
         const dayFloor = iso(3);
-        await mountInspector(page, false, "", `${thisYear - 3}-06-15`, dayFloor);
+        await mountAggregateInspector(page, false, "", `${thisYear - 3}-06-15`, dayFloor);
 
         await clickStop(page, STOP_MONTH_VIEW);
         await waitForAggregateChart(page);
@@ -639,7 +639,7 @@ test.describe("solar inspector aggregate views", () => {
         // Half a range is not a range: drawing the known end alone would read as
         // a battery that never moved, which is the zero P1's null-not-0.0 rule
         // exists to keep off the screen.
-        await mountInspector(page, true);
+        await mountAggregateInspector(page, true);
         await clickStop(page, STOP_MONTH_VIEW);
         await waitForAggregateChart(page);
 
@@ -674,7 +674,7 @@ test.describe("solar inspector aggregate views", () => {
     });
 
     test("an unpriced bucket breaks the money row rather than costing nothing", async ({ page }) => {
-        await mountInspector(page, true);
+        await mountAggregateInspector(page, true);
         await clickStop(page, STOP_MONTH_VIEW);
         await waitForAggregateChart(page);
 
@@ -730,7 +730,7 @@ test.describe("solar inspector aggregate views", () => {
     });
 
     test("a bucket with no price and no SoC bounds says so rather than showing zero", async ({ page }) => {
-        await mountInspector(page, true);
+        await mountAggregateInspector(page, true);
         await clickStop(page, STOP_MONTH_VIEW);
         await waitForAggregateChart(page);
 
@@ -807,7 +807,7 @@ test.describe("solar inspector aggregate views", () => {
         // "earned nothing" is a claim the data does not support. Zero-filling it
         // here would print `0.00` and a net equal to the whole import bill --
         // the unsupported claim, restated by the card.
-        await mountInspector(page, false, "no-gain");
+        await mountAggregateInspector(page, false, "no-gain");
         await clickStop(page, STOP_MONTH_VIEW);
         await waitForAggregateChart(page);
 
@@ -835,7 +835,7 @@ test.describe("solar inspector aggregate views", () => {
     test("an out-of-range SoC reading is clamped to the row's own scale", async ({ page }) => {
         // Some BMS feeds round past 100 %. Unclamped, the range's top edge
         // leaves the plot and crosses the caption drawn in the margin above it.
-        await mountInspector(page, false, "over-soc");
+        await mountAggregateInspector(page, false, "over-soc");
         await clickStop(page, STOP_MONTH_VIEW);
         await waitForAggregateChart(page);
 
@@ -858,7 +858,7 @@ test.describe("solar inspector aggregate views", () => {
         // Those rows have their own data and their own null handling; bailing on
         // an empty energy stack would discard two panels that had something to
         // say. The energy chart stays too, because the hit rects live in it.
-        await mountInspector(page, false, "no-energy");
+        await mountAggregateInspector(page, false, "no-energy");
         await clickStop(page, STOP_MONTH_VIEW);
         await waitForAggregateChart(page);
 
@@ -1010,7 +1010,7 @@ async function bandFills(page: Page): Promise<string[]> {
 test.describe("the house composition at D and M", () => {
     test.beforeEach(async ({ page }) => {
         await loadCardBundle(page);
-        await mountInspector(page);
+        await mountAggregateInspector(page);
         await waitForDayChart(page);
     });
 
@@ -1148,7 +1148,7 @@ test.describe("the house composition at D and M", () => {
     test("a bucket the house meter missed shows no panel", async ({ page }) => {
         // The fifth bucket of a holed span has no readings at all, so there is
         // no house total to split and nothing honest to draw.
-        await mountInspector(page, true);
+        await mountAggregateInspector(page, true);
         await waitForDayChart(page);
         await clickStop(page, STOP_MONTH_VIEW);
         await waitForAggregateChart(page);
@@ -1194,7 +1194,7 @@ test.describe("the house composition at D and M", () => {
 test.describe("solar inspector drill-down", () => {
     test.beforeEach(async ({ page }) => {
         await loadCardBundle(page);
-        await mountInspector(page);
+        await mountAggregateInspector(page);
     });
 
     test("the width toggle groups its stops by what they read", async ({ page }) => {
@@ -1260,7 +1260,7 @@ test.describe("solar inspector drill-down", () => {
             return day.toISOString().slice(0, 10);
         };
         const thisYear = new Date(FIXED_NOW_ISO).getUTCFullYear();
-        await mountInspector(page, false, "", `${thisYear - 3}-06-15`, iso(3));
+        await mountAggregateInspector(page, false, "", `${thisYear - 3}-06-15`, iso(3));
 
         await clickStop(page, STOP_MONTH_VIEW);
         await waitForAggregateChart(page);

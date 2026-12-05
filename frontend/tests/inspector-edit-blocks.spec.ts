@@ -2,6 +2,8 @@ import { test, expect, type Page } from "@playwright/test";
 import { installFakeHass } from "./support/mock-hass";
 import { loadBundle } from "./support/card-page";
 import { HA_DIALOG_STUB } from "./support/ha-dialog-stub";
+import { treeNode, treePayload, uiConfig } from "./support/payload-builders";
+import type { TreeItemDTO } from "../cards/helman-api";
 
 /**
  * "Override" in a device detail the solar inspector opened.
@@ -22,7 +24,23 @@ async function mountInspector(page: Page, houseChildren?: unknown[]): Promise<vo
     await loadBundle(page, "helman-solar-inspector-card");
     await installFakeHass(page, { pillDays: 2 });
     await page.addScriptTag({ content: HA_DIALOG_STUB });
-    await page.evaluate((houseChildren) => {
+    const tree = treePayload({
+        consumers: [treeNode({
+            id: "house", displayName: "House", powerSensorId: "sensor.house",
+            children: (houseChildren ?? [{
+                id: "panel", displayName: "Panel", powerSensorId: "sensor.panel",
+                switchEntityId: "switch.panel", energyEntityId: "sensor.panel_energy",
+                children: [{
+                    id: "boiler", displayName: "Boiler", powerSensorId: "sensor.boiler",
+                    switchEntityId: "switch.boiler", controllableIds: ["boiler"],
+                    deviceKey: "sensor.boiler_energy", energyEntityId: "sensor.boiler_energy",
+                    children: [],
+                }],
+            }]) as TreeItemDTO[],
+        })],
+        uiConfig: uiConfig({ history_buckets: 1 }),
+    });
+    await page.evaluate((tree) => {
         const w = window as any;
         const hass = w.__fakeHass;
         const dayStart = Date.parse(`${new Date().toISOString().slice(0, 10)}T00:00:00Z`);
@@ -44,25 +62,7 @@ async function mountInspector(page: Page, houseChildren?: unknown[]): Promise<vo
             }] },
             "helman/get_entity_actual_history": { entities: {} },
             "helman/get_appliance_projections": { appliances: [] },
-            "helman/get_device_tree": {
-                sources: [],
-                consumers: [{
-                    id: "house", displayName: "House", powerSensorId: "sensor.house",
-                    children: houseChildren ?? [{
-                        id: "panel", displayName: "Panel", powerSensorId: "sensor.panel",
-                        switchEntityId: "switch.panel", energyEntityId: "sensor.panel_energy",
-                        children: [{
-                            id: "boiler", displayName: "Boiler", powerSensorId: "sensor.boiler",
-                            switchEntityId: "switch.boiler", controllableIds: ["boiler"],
-                            deviceKey: "sensor.boiler_energy", energyEntityId: "sensor.boiler_energy",
-                            children: [],
-                        }],
-                    }],
-                }],
-                consumptionTotalSensorId: null,
-                productionTotalSensorId: null,
-                uiConfig: { history_buckets: 1, history_bucket_duration: 5, device_groupings: [] },
-            },
+            "helman/get_device_tree": tree,
         };
         for (const [command, reply] of Object.entries(replies)) w.__setMockReply(hass, command, reply);
         w.__inspector = () => document.querySelector("helman-solar-inspector-card")
@@ -71,7 +71,7 @@ async function mountInspector(page: Page, houseChildren?: unknown[]): Promise<vo
         card.setConfig({ type: "custom:helman-solar-inspector-card" });
         card.hass = hass;
         document.body.appendChild(card);
-    }, houseChildren);
+    }, tree);
     await page.waitForFunction(() => (window as any).__pendingInspector() === 1);
     await page.evaluate(() => (window as any).__releaseInspector());
     await page.waitForFunction(() => !!(window as any).__inspector()?.shadowRoot?.querySelector(".body scheduling-day-editor-host"));

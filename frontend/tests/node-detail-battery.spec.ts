@@ -345,11 +345,11 @@ test("battery backs off retrying a failed inverter read and offers no mode picke
     const mode = content(page).locator("[data-mode-picker]");
     await expect(mode).toHaveCount(0);
     for (let i = 0; i < 3; i += 1) {
-        await page.evaluate((i) => {
+        await page.evaluate(async (i) => {
             const card = document.querySelector("helman-simple-card") as any;
             card.hass = { ...window.__BatteryHass, states: { ...window.__BatteryHass.states, "sensor.tick": { state: String(i), attributes: {} } } };
+            await card.updateComplete;
         }, i);
-        await page.waitForTimeout(100);
     }
     expect(await calls() - before).toBe(1);
     await expect(mode).toHaveCount(0);
@@ -442,23 +442,34 @@ test("battery Forecast header gives the lowest charge when the floor is never re
     await expect(section.locator("[data-row=floor] .value")).toHaveText("Not within the forecast");
 });
 
-test("battery Forecast header leaves out full when the plan never fills it", async ({ page }) => {
-    await mount(page, { socPath: [{ soc: 60 }, { soc: 50 }, { soc: 55 }] });
-    await openDetail(page);
-    const section = forecastSection(page);
-    await expect(section.locator("[slot=summary]")).toHaveText("Lowest 50 % at 12:30");
-    await openForecast(page);
-    await expect(section.locator("[data-row=full] .value")).toHaveText("Not within the forecast");
-});
+const FORECAST_HEADER_CASES: Array<{ title: string; variant: Variant; summary: string; row: string; value: string }> = [
+    {
+        title: "battery Forecast header leaves out full when the plan never fills it",
+        variant: { socPath: [{ soc: 60 }, { soc: 50 }, { soc: 55 }] },
+        summary: "Lowest 50 % at 12:30", row: "full", value: "Not within the forecast",
+    },
+    {
+        title: "battery Forecast header says full now when the battery is at its ceiling already",
+        variant: { currentSoc: 100, soc: "100", socPath: [{ soc: 100, max: true }, { soc: 90 }, { soc: 50 }] },
+        summary: "Full now · lowest 50 % at 12:45", row: "full", value: "now",
+    },
+    {
+        title: "battery Forecast header says at the floor now when the battery is at its floor already",
+        variant: { currentSoc: 10, soc: "10", socPath: [{ soc: 10, min: true }, { soc: 30 }, { soc: 100, max: true }] },
+        summary: "Full ≈ 12:45 · at the floor now", row: "floor", value: "now",
+    },
+];
 
-test("battery Forecast header says full now when the battery is at its ceiling already", async ({ page }) => {
-    await mount(page, { currentSoc: 100, soc: "100", socPath: [{ soc: 100, max: true }, { soc: 90 }, { soc: 50 }] });
-    await openDetail(page);
-    const section = forecastSection(page);
-    await expect(section.locator("[slot=summary]")).toHaveText("Full now · lowest 50 % at 12:45");
-    await openForecast(page);
-    await expect(section.locator("[data-row=full] .value")).toHaveText("now");
-});
+for (const c of FORECAST_HEADER_CASES) {
+    test(c.title, async ({ page }) => {
+        await mount(page, c.variant);
+        await openDetail(page);
+        const section = forecastSection(page);
+        await expect(section.locator("[slot=summary]")).toHaveText(c.summary);
+        await openForecast(page);
+        await expect(section.locator(`[data-row=${c.row}] .value`)).toHaveText(c.value);
+    });
+}
 
 test("battery Forecast lowest is the SoC now when the plan only charges", async ({ page }) => {
     await mount(page, { currentSoc: 20, soc: "20", socPath: [{ soc: 30 }, { soc: 40 }, { soc: 50 }] });
@@ -480,15 +491,6 @@ test("battery Forecast uses the live SoC for now, not the snapshot's", async ({ 
     await expect(section.locator("[data-row=lowest] .value")).toHaveText(/^30 % at /);
     const actual = await section.locator("helman-day-line-chart").evaluate((chart: any) => chart.series.find((line: any) => line.key === "actual").points.at(-1).v);
     expect(actual).toBe(35);
-});
-
-test("battery Forecast header says at the floor now when the battery is at its floor already", async ({ page }) => {
-    await mount(page, { currentSoc: 10, soc: "10", socPath: [{ soc: 10, min: true }, { soc: 30 }, { soc: 100, max: true }] });
-    await openDetail(page);
-    const section = forecastSection(page);
-    await expect(section.locator("[slot=summary]")).toHaveText("Full ≈ 12:45 · at the floor now");
-    await openForecast(page);
-    await expect(section.locator("[data-row=floor] .value")).toHaveText("now");
 });
 
 test("battery Forecast offers a retry when the forecast fails", async ({ page }) => {

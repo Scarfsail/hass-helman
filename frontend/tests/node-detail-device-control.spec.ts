@@ -1,6 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { prepareNodeDetailPage, mountSimpleCard, treeNode } from "./support/node-detail-harness";
-import { treePayload } from "./support/payload-builders";
+import { treePayload, uiConfig } from "./support/payload-builders";
 import type { SchedulePayload, TreeItemDTO } from "../cards/helman-api";
 
 /**
@@ -86,9 +86,7 @@ const TREE = treePayload({
             device("Meter", {}),
         ],
     })],
-    consumptionTotalSensorId: null,
-    productionTotalSensorId: null,
-    uiConfig: { device_groupings: [], history_buckets: 3, history_bucket_duration: 5 },
+    uiConfig: uiConfig(),
 });
 
 const generic = (id: string, name: string, supportsAuthoring = true) => ({
@@ -458,7 +456,8 @@ test.describe("direct control tiles", () => {
         await expect.poll(() => page.evaluate(() => window.__NodeDetailRequests.filter((r) => r.type === "call_service").length)).toBe(1);
         await tile.hover();
         await page.mouse.down();
-        await page.waitForTimeout(550);
+        // Past the tile's 500 ms hold, on the page's clock.
+        await page.clock.runFor(550);
         await page.mouse.up();
         expect(await page.evaluate(() => window.__moreInfo)).toContain("switch.lamp");
     });
@@ -523,7 +522,8 @@ test.describe("direct control tiles", () => {
         ]);
         await tile.hover();
         await page.mouse.down();
-        await page.waitForTimeout(550);
+        // Past the tile's 500 ms hold, on the page's clock.
+        await page.clock.runFor(550);
         await page.mouse.up();
         expect(await page.evaluate(() => window.__moreInfo)).toContain("climate.bedroom");
         await openDevice(page, "Meter");
@@ -658,8 +658,8 @@ test.describe("direct control tiles", () => {
         await mount(page);
         await openDevice(page, "Partial Cover");
         // Open, and it cannot close.
+        // A tap sends its call from the click itself, so none has gone out by now.
         await coverTile(page).click();
-        await page.waitForTimeout(200);
         expect(await serviceCalls(page)).toEqual([]);
     });
 
@@ -687,8 +687,8 @@ test.describe("direct control tiles", () => {
     test("an unavailable cover cannot be commanded", async ({ page }) => {
         await mount(page);
         await openDevice(page, "Broken Cover");
+        // A tap sends its call from the click itself, so none has gone out by now.
         await coverTile(page).click();
-        await page.waitForTimeout(200);
         expect(await serviceCalls(page)).toEqual([]);
     });
 

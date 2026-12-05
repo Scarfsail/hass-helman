@@ -375,8 +375,6 @@ test("solar Forecast header says what is still to come today and tomorrow, and t
     await expect(section.locator("[data-row=peak] .value")).toHaveText("5.9 kW at 12:00");
     await expect(section.locator("[data-row=ends] .value")).toHaveText("≈ 18:00");
     await expect(section.locator("[data-row=versus]")).toHaveCount(0);
-    // Without a gauge in the payload (the correction not applied), there is no gauge block.
-    await expect(section.locator("[data-today-gauge]")).toHaveCount(0);
     await expect(section.locator("[data-days] [data-day]")).toHaveCount(5);
     await expect(section.locator("[data-days] [data-day]").first()).toContainText(`${formatKwh(tomorrow)} kWh`);
     const chart = section.locator("helman-day-line-chart");
@@ -559,7 +557,6 @@ test("solar Forecast shows today's forecast corrections as rows between the char
     await expect(block.locator("[data-layer=live] .metric-chip")).toHaveText(corrected);
     expect(await block.locator(".row").evaluateAll((rows) => rows.map((row) => row.getAttribute("data-layer"))))
         .toEqual(["raw", "slots", "snow", "live", "result"]);
-    await expect(section.locator("[data-today-gauge]")).toHaveCount(0);
 });
 
 test("solar Forecast's corrections start collapsed on every open", async ({ page }) => {

@@ -1,7 +1,8 @@
-import { type Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 
-import { FIXED_TODAY, installFixedClock } from "./fixed-clock";
+import { FIXED_NOW_ISO, FIXED_TODAY, installFixedClock } from "./fixed-clock";
 import { loadBundle } from "./card-page";
+import { mountInspector } from "./inspector";
 
 /**
  * The harness the day-view pan specs mount against: three days -- yesterday,
@@ -28,7 +29,7 @@ export function solarHours(offset: number): { start: number; end: number } {
     return { start: 8 - 2 * offset, end: 16 + 2 * offset };
 }
 
-export async function mountInspector(
+export async function mountThreeDays(
     page: Page,
     options: {
         daylightOnly: boolean;
@@ -43,89 +44,64 @@ export async function mountInspector(
     await installFixedClock(page);
     if (options.nowIso !== undefined) await page.clock.setFixedTime(new Date(options.nowIso));
     await loadBundle(page, "helman-solar-inspector");
-    await page.evaluate(({ daylightOnly, slotMinutes, hourlyDates, today, yesterday, lastDay }) => {
-        const dayMs = 86_400_000;
-        const todayMs = Date.parse(`${today}T00:00:00Z`);
-        const offsetOf = (date: string) => Math.round((Date.parse(`${date}T00:00:00Z`) - todayMs) / dayMs);
-        const slotsOf = (minutes: number) => Array.from({ length: 1440 / minutes }, (_, index) =>
-            `${String(Math.floor((index * minutes) / 60)).padStart(2, "0")}:${String((index * minutes) % 60).padStart(2, "0")}`);
-        const payload = (date: string) => {
-            const offset = offsetOf(date);
-            // A day only the recorder's hourly statistics still hold: the same
-            // power, in a quarter as many buckets of four times the energy.
-            const granularity = hourlyDates.includes(date) ? 60 : 15;
-            const perBucket = granularity / 15;
-            const slots = slotsOf(granularity);
-            const firstHour = 8 - 2 * offset;
-            const lastHour = 16 + 2 * offset;
-            const sunny = (slot: string) => {
-                const hour = Number(slot.slice(0, 2));
-                return hour >= firstHour && hour < lastHour;
+    await mountInspector(page, {
+        replies: ({ hourlyDates, today, yesterday, lastDay }) => {
+            const dayMs = 86_400_000;
+            const todayMs = Date.parse(`${today}T00:00:00Z`);
+            const offsetOf = (date: string) => Math.round((Date.parse(`${date}T00:00:00Z`) - todayMs) / dayMs);
+            const slotsOf = (minutes: number) => Array.from({ length: 1440 / minutes }, (_, index) =>
+                `${String(Math.floor((index * minutes) / 60)).padStart(2, "0")}:${String((index * minutes) % 60).padStart(2, "0")}`);
+            const payload = (date: string) => {
+                const offset = offsetOf(date);
+                // A day only the recorder's hourly statistics still hold: the same
+                // power, in a quarter as many buckets of four times the energy.
+                const granularity = hourlyDates.includes(date) ? 60 : 15;
+                const perBucket = granularity / 15;
+                const slots = slotsOf(granularity);
+                const firstHour = 8 - 2 * offset;
+                const lastHour = 16 + 2 * offset;
+                const sunny = (slot: string) => {
+                    const hour = Number(slot.slice(0, 2));
+                    return hour >= firstHour && hour < lastHour;
+                };
+                return window.__inspectorDay({
+                    date,
+                    status: "ok",
+                    range: {
+                        minDate: yesterday,
+                        maxDate: lastDay,
+                        canGoPrevious: date > yesterday,
+                        canGoNext: date < lastDay,
+                        isToday: date === today,
+                        isFuture: date > today,
+                    },
+                    series: {
+                                                corrected: slots.map((slot) => ({ slot, valueWh: sunny(slot) ? 100 * (offset + 3) * perBucket : 0 })),
+                        batterySocForecast: slots.map((slot) => ({ slot, pct: 50 + 10 * offset })),
+                        importPrice: slots.map((slot) => ({ slot, value: 3 + offset })),
+                        exportPrice: slots.map((slot) => ({ slot, value: 1 })),
+                        moneyForecast: slots.map((slot) => ({ slot, cost: 0.2 * (offset + 2) * perBucket, gain: 0.1 * perBucket })),
+                    },
+                    totals: { correctedWh: 1000 * (offset + 5) },
+                    availability: { hasProfile: true },
+                    ...(granularity === 15 ? {} : { dataGranularityMinutes: granularity }),
+                    priceUnit: "CZK/kWh",
+                });
             };
-            return window.__inspectorDay({
-                date,
-                timezone: "UTC",
-                status: "ok",
-                effectiveVariant: null,
-                trainedAt: null,
-                range: {
-                    minDate: yesterday,
-                    maxDate: lastDay,
-                    canGoPrevious: date > yesterday,
-                    canGoNext: date < lastDay,
-                    isToday: date === today,
-                    isFuture: date > today,
-                },
-                series: {
-                    raw: [], profiled: [], snowAware: [], actual: [], invalidated: [], factors: [], impact: [],
-                    corrected: slots.map((slot) => ({ slot, valueWh: sunny(slot) ? 100 * (offset + 3) * perBucket : 0 })),
-                    houseForecast: [], houseActual: [], houseActualBreakdown: [],
-                    batterySocForecast: slots.map((slot) => ({ slot, pct: 50 + 10 * offset })),
-                    batterySocActual: [],
-                    gridForecast: [], gridActual: [], batteryForecast: [], batteryActual: [],
-                    importPrice: slots.map((slot) => ({ slot, value: 3 + offset })),
-                    exportPrice: slots.map((slot) => ({ slot, value: 1 })),
-                    moneyActual: [],
-                    moneyForecast: slots.map((slot) => ({ slot, cost: 0.2 * (offset + 2) * perBucket, gain: 0.1 * perBucket })),
-                },
-                totals: {
-                    rawWh: null, correctedWh: 1000 * (offset + 5), actualWh: null,
-                    houseForecastWh: null, houseActualWh: null, gridForecastWh: null, gridActualWh: null,
-                    batteryForecastWh: null, batteryActualWh: null, moneyActual: null, moneyForecast: null,
-                },
-                availability: { hasProfile: true },
-                ...(granularity === 15 ? {} : { dataGranularityMinutes: granularity }),
-                priceUnit: "CZK/kWh",
-                batterySocBounds: [],
+
+            // Two days of schedule with the boiler on in the evening today and in
+            // the small hours tomorrow, so the band has a run on each side of the
+            // midnight a drag carries into view.
+            const scheduleSlots = Array.from({ length: 2 * 96 }, (_, index) => {
+                const at = todayMs + index * 900_000;
+                const hour = Math.floor(index / 4);
+                const on = hour === 20 || hour === 27;
+                return { id: new Date(at).toISOString(), controllables: on ? { boiler: { on: true, setBy: "user" } } : {} };
             });
-        };
 
-        // Two days of schedule with the boiler on in the evening today and in
-        // the small hours tomorrow, so the band has a run on each side of the
-        // midnight a drag carries into view.
-        const scheduleSlots = Array.from({ length: 2 * 96 }, (_, index) => {
-            const at = todayMs + index * 900_000;
-            const hour = Math.floor(index / 4);
-            const on = hour === 20 || hour === 27;
-            return { id: new Date(at).toISOString(), controllables: on ? { boiler: { on: true, setBy: "user" } } : {} };
-        });
-
-        const requestedDates: string[] = [];
-        (window as unknown as Record<string, unknown>).__requestedDates = requestedDates;
-        const inspector = document.createElement("helman-solar-inspector") as unknown as HTMLElement & Record<string, unknown>;
-        inspector.daylightOnlyDefault = daylightOnly;
-        inspector.slotMinutesDefault = slotMinutes;
-        inspector.hass = {
-            language: "en",
-            locale: { language: "en" },
-            config: { time_zone: "UTC" },
-            states: {
-                "switch.boiler": {
-                    entity_id: "switch.boiler", state: "off",
-                    attributes: { friendly_name: "Boiler" }, last_changed: new Date().toISOString(),
-                },
-            },
-            ...window.__mockHass({
+            const requestedDates: string[] = [];
+            (window as unknown as Record<string, unknown>).__requestedDates = requestedDates;
+            return {
                 "helman/solar_bias/inspector": async (message: { date?: string }) => {
                     requestedDates.push(message.date ?? "");
                     return payload(message.date ?? "");
@@ -139,21 +115,23 @@ export async function mountInspector(
                 }] },
                 "helman/get_entity_actual_history": { entities: {} },
                 "helman/get_appliance_projections": { appliances: [] },
-            }),
-        };
-        document.body.appendChild(inspector);
-    }, {
-        daylightOnly: options.daylightOnly, slotMinutes: options.slotMinutes ?? 30, hourlyDates: options.hourlyDates ?? [],
-        today: TODAY, yesterday: YESTERDAY, lastDay: options.lastDay ?? TOMORROW,
+            };
+        },
+        arg: { hourlyDates: options.hourlyDates ?? [], today: TODAY, yesterday: YESTERDAY, lastDay: options.lastDay ?? TOMORROW },
+        props: { daylightOnlyDefault: options.daylightOnly, slotMinutesDefault: options.slotMinutes ?? 30 },
+        hass: {
+            states: {
+                "switch.boiler": {
+                    entity_id: "switch.boiler", state: "off",
+                    attributes: { friendly_name: "Boiler" }, last_changed: options.nowIso ?? FIXED_NOW_ISO,
+                },
+            },
+        },
+        ready: "helman-solar-day-chart .main-chart-wrap svg",
     });
-
-    await page.waitForFunction(() => {
-        const root = document.querySelector("helman-solar-inspector")?.shadowRoot;
-        return !!root?.querySelector("helman-solar-day-chart")?.shadowRoot?.querySelector(".main-chart-wrap svg")
-            && !!root.querySelector("helman-solar-day-pills")?.shadowRoot?.querySelector(".pill.selected")
-            && !!root.querySelector("helman-solar-schedule-band-strip")?.shadowRoot
-                ?.querySelector("scheduling-entity-day-band");
-    });
+    const inspector = page.locator("helman-solar-inspector");
+    await expect(inspector.locator("helman-solar-day-pills .pill.selected")).toBeAttached();
+    await expect(inspector.locator("helman-solar-schedule-band-strip scheduling-entity-day-band")).toBeAttached();
 }
 
 export type ViewState = {

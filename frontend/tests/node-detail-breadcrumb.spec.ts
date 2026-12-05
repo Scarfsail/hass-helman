@@ -1,6 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { prepareNodeDetailPage, mountSimpleCard, treeNode } from "./support/node-detail-harness";
-import { treePayload } from "./support/payload-builders";
+import { treePayload, uiConfig } from "./support/payload-builders";
 import type { TreeItemDTO } from "../cards/helman-api";
 
 /**
@@ -44,7 +44,7 @@ const TREE = treePayload({
             device("Lamp", { switchEntityId: "switch.lamp" }),
         ],
     })],
-    uiConfig: { device_groupings: [], history_buckets: 3, history_bucket_duration: 5 },
+    uiConfig: uiConfig(),
 });
 
 async function mount(page: Page): Promise<void> {

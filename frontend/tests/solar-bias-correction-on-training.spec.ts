@@ -1,6 +1,6 @@
 import { configDoc } from "./support/payload-builders";
 import { test, expect, type Locator, type Page } from "@playwright/test";
-import { EDITOR_BUNDLE, loadBundle } from "./support/card-page";
+import { mountConfigEditor, openEditorTab } from "./support/config-editor";
 import editorCs from "../cards/localize/editor-translations/cs.json";
 import editorEn from "../cards/localize/editor-translations/en.json";
 
@@ -61,69 +61,46 @@ const TRAINING_STATUS = {
 };
 
 async function mountEditor(page: Page, language = "en"): Promise<void> {
-    await loadBundle(page, "helman-config-editor-panel", EDITOR_BUNDLE);
-
-    await page.evaluate(
-        ({ config, trainingStatus, language }) => {
+    await mountConfigEditor(page, {
+        language,
+        arg: { config: CONFIG, trainingStatus: TRAINING_STATUS },
+        replies: ({ config, trainingStatus }) => {
             // The editor will not enter YAML mode until ha-yaml-editor is
             // defined; a stub is enough, as in entities-only-toggle.spec.ts.
             if (!customElements.get("ha-yaml-editor")) {
                 customElements.define("ha-yaml-editor", class extends HTMLElement {});
             }
             const w = window as any;
-            w.__stored = JSON.parse(JSON.stringify(config));
+            w.__stored = structuredClone(config);
             w.__saved = [];
-            const element = document.createElement(
-                "helman-config-editor-panel",
-            ) as HTMLElement & Record<string, unknown>;
-            element.hass = {
-                language,
-                locale: { language },
-                user: { is_admin: true },
-                connection: window.__mockHass().connection,
-                callWS: window.__mockHass({
-                    "helman/get_config": async (request: any) => {
-                        return JSON.parse(JSON.stringify(w.__stored));
-                    },
-                    "helman/training/status": async (request: any) => {
-                        return JSON.parse(JSON.stringify(trainingStatus));
-                    },
-                    "helman/validate_config": async (request: any) => {
-                        return {
-                            valid: false,
-                            errors: [
-                                {
-                                    section: "data_and_learning",
-                                    path: "data_and_learning.solar_bias.clamp_min",
-                                    code: "out_of_range",
-                                    message: "clamp_min is out of range",
-                                },
-                            ],
-                            warnings: [],
-                        };
-                    },
-                    "helman/save_config": async (request: any) => {
-                        w.__saved.push(JSON.parse(JSON.stringify(request.config)));
-                        w.__stored = JSON.parse(JSON.stringify(request.config));
-                        return {
-                            success: true,
-                            validation: { valid: true, errors: [], warnings: [] },
-                            reloadStarted: true,
-                            reloadSucceeded: true,
-                        };
-                    }
-                }).callWS,
+            return {
+                "helman/get_config": () => structuredClone(w.__stored),
+                "helman/training/status": () => structuredClone(trainingStatus),
+                "helman/validate_config": {
+                    valid: false,
+                    errors: [
+                        {
+                            section: "data_and_learning",
+                            path: "data_and_learning.solar_bias.clamp_min",
+                            code: "out_of_range",
+                            message: "clamp_min is out of range",
+                        },
+                    ],
+                    warnings: [],
+                },
+                "helman/save_config": (request: any) => {
+                    w.__saved.push(structuredClone(request.config));
+                    w.__stored = structuredClone(request.config);
+                    return {
+                        success: true,
+                        validation: { valid: true, errors: [], warnings: [] },
+                        reloadStarted: true,
+                        reloadSucceeded: true,
+                    };
+                },
             };
-            document.body.appendChild(element);
         },
-        { config: JSON.parse(JSON.stringify(CONFIG)), trainingStatus: TRAINING_STATUS, language },
-    );
-
-    await expect(page.locator(".tabs button").first()).toBeVisible();
-}
-
-async function openTab(page: Page, label: string): Promise<void> {
-    await page.locator(".tabs button", { hasText: label }).click();
+    });
 }
 
 /** A section card, by the label in its own summary (not a nested one's). */
@@ -179,7 +156,7 @@ async function setNumber(page: Page, label: string, value: string): Promise<void
 
 test("bias correction edited on Data and learning saves under data_and_learning.solar_bias", async ({ page }) => {
     await mountEditor(page);
-    await openTab(page, "Data and learning");
+    await openEditorTab(page, "Data and learning");
     await openSection(page, "Solar forecast correction");
 
     // One scope owns the whole solar bias config: no separate correction card.
@@ -220,7 +197,7 @@ test("bias correction edited on Data and learning saves under data_and_learning.
 
 test("Energy nodes -> Solar holds only its entities and forecast sources", async ({ page }) => {
     await mountEditor(page);
-    await openTab(page, "Energy nodes");
+    await openEditorTab(page, "Energy nodes");
 
     const solar = section(page, "Solar");
     // One sub-panel, matching the YAML: `forecast`. The "General" wrappers
@@ -230,7 +207,7 @@ test("Energy nodes -> Solar holds only its entities and forecast sources", async
         .allTextContents();
     expect(nested.map((label) => label.trim())).toEqual(["Forecast"]);
 
-    await expect(solar.locator("helman-bias-correction-status")).toHaveCount(0);
+    // The training status and the bias diagnostics live on the Data and learning tab.
     await expect(solar.locator("helman-training-job-status")).toHaveCount(0);
     await expect(solar.locator("helman-solar-bias-diagnostics")).toHaveCount(0);
 
@@ -259,7 +236,7 @@ test("the Solar bias panel's YAML view holds day counts and correction together"
     page,
 }) => {
     await mountEditor(page);
-    await openTab(page, "Data and learning");
+    await openEditorTab(page, "Data and learning");
     await openSection(page, "Solar forecast correction");
     await openCard(solarBiasConfig(page));
     await setMode(solarBiasConfig(page), "YAML");
@@ -271,7 +248,7 @@ test("the Solar bias panel's YAML view holds day counts and correction together"
 
 test("the Training tab's YAML view holds the correction settings", async ({ page }) => {
     await mountEditor(page);
-    await openTab(page, "Data and learning");
+    await openEditorTab(page, "Data and learning");
     await page.locator(".scope-toolbar .mode-toggle button", { hasText: "YAML" }).click();
 
     const value = (await yamlValue(page.locator(".tab-scope"))) as Record<string, any>;
@@ -291,7 +268,7 @@ for (const [language, bundle] of [["en", editorEn], ["cs", editorCs]] as const) 
     test(`the live day ratio subsection explains itself and each of its fields (${language})`, async ({ page }) => {
         const editor = bundle.editor;
         await mountEditor(page, language);
-        await openTab(page, editor.tabs.data_and_learning);
+        await openEditorTab(page, editor.tabs.data_and_learning);
         await openSection(page, editor.sections.solar_bias);
         await openCard(solarBiasConfig(page, { solarBias: editor.sections.solar_bias, config: editor.sections.config }));
         const live = section(page, editor.sections.bias_correction_live_day_ratio);

@@ -1,6 +1,7 @@
-import type { InspectorPayload } from "../cards/helman-api";
 import { test, expect, type Page } from "@playwright/test";
 import { loadBundle } from "./support/card-page";
+import { mountInspector } from "./support/inspector";
+import { daySeries, solarBell } from "./support/payload-builders";
 
 /**
  * The SoC strip at 30- and 60-minute widths.
@@ -19,80 +20,26 @@ const DAY = "2026-07-18";
 const CHARGE_FROM = 600;
 const CHARGE_UNTIL = 720;
 
-async function mountInspector(page: Page, slotMinutes: number): Promise<void> {
+async function mount(page: Page, slotMinutes: number): Promise<void> {
     await loadBundle(page, "helman-solar-inspector");
-
-    await page.evaluate(({ date, slot, chargeFrom, chargeUntil }) => {
-        const socForecast: Array<{ slot: string; pct: number }> = [];
-        const batteryForecast: Array<{ slot: string; valueWh: number }> = [];
-        const corrected: Array<{ slot: string; valueWh: number }> = [];
-        const impact: InspectorPayload["series"]["impact"] = [];
-        let pct = 40;
-        for (let m = 0; m < 1440; m += 15) {
-            const hh = String(Math.floor(m / 60)).padStart(2, "0");
-            const mm = String(m % 60).padStart(2, "0");
-            const charging = m >= chargeFrom && m < chargeUntil;
-            corrected.push({
-                slot: `${hh}:${mm}`,
-                valueWh: Math.max(0, 400 - Math.abs(m - 720) / 2),
-            });
-            // A slot only counts as selectable once the impact series names it.
-            impact.push({ slot: `${hh}:${mm}`, rawWh: 0, correctedWh: 0, impactWh: 0, factor: 1 });
-            // 5 points of SoC per charging quarter hour; the point stamped with
-            // the slot carries the level that slot *ends* at.
-            if (charging) pct += 5;
-            socForecast.push({ slot: `${hh}:${mm}`, pct });
-            batteryForecast.push({
-                slot: `${hh}:${mm}`,
-                valueWh: charging ? 500 : 0,
-            });
-        }
-        const payload = window.__inspectorDay({ date,
-            timezone: "UTC",
-            status: "ok",
-            effectiveVariant: null,
-            trainedAt: null,
-            range: { minDate: date, maxDate: date, canGoPrevious: false, canGoNext: false,
-                isToday: false, isFuture: true,
-            },
-            series: { raw: [], profiled: [], snowAware: [], corrected, actual: [], invalidated: [], factors: [], impact,
-                houseForecast: [], houseActual: [],
-                batterySocForecast: socForecast, batterySocActual: [],
-                gridForecast: [], gridActual: [], batteryForecast, batteryActual: [],
-            },
-            totals: { rawWh: null, correctedWh: null, actualWh: null,
-                houseForecastWh: null, houseActualWh: null,
-                gridForecastWh: null, gridActualWh: null,
-                batteryForecastWh: null, batteryActualWh: null,
-            },
-            availability: {
-                hasProfile: true,
-            },
-            batterySocBounds: [],
-        });
-
-        document.body.innerHTML = "";
-        const el = document.createElement("helman-solar-inspector") as any;
-        el.daylightOnlyDefault = false;
-        el.slotMinutesDefault = slot;
-        el.hass = {
-            language: "en",
-            config: { time_zone: "UTC" },
-            connection: {},
-            callWS: window.__mockHass({
-                "helman/solar_bias/inspector": async (msg: {
-                    date: string;
-                }) => {
-                    return ({ ...payload, date: msg.date });
-                }
-            }).callWS,
-        };
-        document.body.appendChild(el);
-    }, { date: DAY, slot: slotMinutes, chargeFrom: CHARGE_FROM, chargeUntil: CHARGE_UNTIL });
-
-    await page.waitForFunction(() => {
-        const el = document.querySelector("helman-solar-inspector") as any;
-        return !!el?.shadowRoot?.querySelector("helman-solar-day-chart")?.shadowRoot?.querySelector(".soc-strip-wrap svg");
+    const charging = (m: number) => m >= CHARGE_FROM && m < CHARGE_UNTIL;
+    await mountInspector(page, {
+        day: {
+            date: DAY, status: "ok",
+            range: { minDate: DAY, maxDate: DAY, isFuture: true },
+            series: daySeries({
+                corrected: (m) => ({ valueWh: solarBell(m) }),
+                // A slot only counts as selectable once the impact series names it.
+                impact: () => ({ rawWh: 0, correctedWh: 0, impactWh: 0, factor: 1 }),
+                // 5 points of SoC per charging quarter hour from 40; the point
+                // stamped with the slot carries the level that slot *ends* at.
+                batterySocForecast: (m) => ({ pct: 40 + 5 * Math.min(Math.max(0, (m - CHARGE_FROM) / 15 + 1), (CHARGE_UNTIL - CHARGE_FROM) / 15) }),
+                batteryForecast: (m) => ({ valueWh: charging(m) ? 500 : 0 }),
+            }),
+            availability: { hasProfile: true },
+        },
+        props: { daylightOnlyDefault: false, slotMinutesDefault: slotMinutes },
+        ready: "helman-solar-day-chart .soc-strip-wrap svg",
     });
 }
 
@@ -119,7 +66,7 @@ test.describe("solar inspector SoC strip grouping", () => {
 
     for (const slotMinutes of [15, 30, 60]) {
         test(`at ${slotMinutes} minutes only the charging slots read as charging`, async ({ page }) => {
-            await mountInspector(page, slotMinutes);
+            await mount(page, slotMinutes);
             const expected: number[] = [];
             for (let m = CHARGE_FROM; m < CHARGE_UNTIL; m += slotMinutes) expected.push(m);
             expect(await chargingColumnMinutes(page)).toEqual(expected);
@@ -127,7 +74,7 @@ test.describe("solar inspector SoC strip grouping", () => {
     }
 
     test("a 60-minute column is labelled with the level its hour ends at", async ({ page }) => {
-        await mountInspector(page, 60);
+        await mount(page, 60);
         const labels = await page.evaluate(() => {
             const el = document.querySelector("helman-solar-inspector") as any;
             const svg = el.shadowRoot.querySelector("helman-solar-day-chart")?.shadowRoot?.querySelector(".soc-strip-wrap svg") as SVGSVGElement;
@@ -151,7 +98,7 @@ test.describe("solar inspector SoC strip grouping", () => {
      * is a level from somewhere in its middle.
      */
     test("a multi-slot selection reports the level it ends at", async ({ page }) => {
-        await mountInspector(page, 15);
+        await mount(page, 15);
         const socMetric = async (slots: string[]) =>
             page.evaluate((selected) => {
                 const el = document.querySelector("helman-solar-inspector") as any;

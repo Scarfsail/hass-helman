@@ -5,10 +5,10 @@ import {
     clickStop,
     columns,
     loadCardBundle,
-    mountInspector as mountAggregateInspector,
+    mountAggregateInspector as mountAggregateInspector,
     pageBack,
 } from "./support/inspector-aggregate-harness";
-import { loadBundle } from "./support/card-page";
+import { loadBundle, nextFrame } from "./support/card-page";
 
 /**
  * #195 -- the card holds its height and its last drawn content across a load,
@@ -200,7 +200,7 @@ test.describe("aggregate view", () => {
         expect(inFlightFirst.isLoading).toBe(true);
         expect(inFlightFirst.overlayText.length).toBeGreaterThan(0);
 
-        await page.waitForTimeout(50);
+        await nextFrame(page);
         const inFlightLater = await readShell(page);
         expect(inFlightLater.bodyHeight).toBeCloseTo(inFlightFirst.bodyHeight, 0);
 

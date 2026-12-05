@@ -1,6 +1,7 @@
 import { configDoc } from "./support/payload-builders";
 import { test, expect, type Page } from "@playwright/test";
-import { EDITOR_BUNDLE, loadBundle } from "./support/card-page";
+import { expandSections, mountConfigEditor, openEditorTab } from "./support/config-editor";
+import { installFixedClock, pauseClock } from "./support/fixed-clock";
 
 /**
  * The entity group: a picker, the settings that qualify it, and a reading.
@@ -138,129 +139,65 @@ async function mountEditor(page: Page, options: MountOptions = {}): Promise<void
         },
     } = options;
 
-    await loadBundle(page, "helman-config-editor-panel", EDITOR_BUNDLE);
-
-    await page.evaluate(
-        ({ config, withSaved, gridKey, draftFacts, savedFacts, factsByKey, dependsOnByKey, savedKeys }) => {
-            const element = document.createElement(
-                "helman-config-editor-panel",
-            ) as HTMLElement & Record<string, unknown>;
+    await mountConfigEditor(page, {
+        config,
+        arg: { withSaved, gridKey: GRID_KEY, draftFacts: DRAFT_FACTS, savedFacts: SAVED_FACTS, factsByKey, dependsOnByKey, savedKeys },
+        replies: ({ withSaved, gridKey, draftFacts, savedFacts, factsByKey, dependsOnByKey, savedKeys }) => {
             const requests: unknown[] = [];
             (window as any).__inspectRequests = requests;
-            element.hass = {
-                language: "en",
-                locale: { language: "en" },
-                user: { is_admin: true },
-                connection: window.__mockHass().connection,
-                callWS: window.__mockHass({
-                    "helman/get_config": async (request: any) => {
-                        return JSON.parse(JSON.stringify(config));
-                    },
-                    "helman/inspect_entities": async (request: any) => {
-                        requests.push(JSON.parse(JSON.stringify(request)));
-                        const delay = (window as any).__inspectDelayMs ?? 0;
-                        if (delay > 0) {
-                            (window as any).__inspectDelayMs = 0;
-                            await new Promise((resolve) => setTimeout(resolve, delay));
+            return {
+                "helman/inspect_entities": async (request: any) => {
+                    requests.push(JSON.parse(JSON.stringify(request)));
+                    const delay = (window as any).__inspectDelayMs ?? 0;
+                    if (delay > 0) {
+                        (window as any).__inspectDelayMs = 0;
+                        await new Promise((resolve) => setTimeout(resolve, delay));
+                    }
+                    (window as any).__inspectAnswered = ((window as any).__inspectAnswered ?? 0) + 1;
+                    const polarity = request.config?.energy_nodes?.grid?.entities?.power_polarity;
+                    const gridFacts = draftFacts.map((fact: any) => fact.id === "reading"
+                        ? {
+                            ...fact,
+                            token: polarity === "positive_is_export"
+                                ? "power_reading.exporting"
+                                : "power_reading.importing",
                         }
-                        const polarity = request.config?.energy_nodes?.grid?.entities?.power_polarity;
-                        const gridFacts = draftFacts.map((fact: any) => fact.id === "reading"
-                            ? {
-                                ...fact,
-                                token: polarity === "positive_is_export"
-                                    ? "power_reading.exporting"
-                                    : "power_reading.importing",
-                            }
-                            : fact);
-                        return {
-                            results: (request.targets ?? []).map((target: any) => ({
-                                key: target.key,
-                                draft: target.key === gridKey
-                                    ? {
-                                        entityId: "sensor.grid_power",
-                                        status: "ok",
-                                        facts: gridFacts,
-                                        dependsOn: dependsOnByKey[gridKey],
-                                    }
-                                    : factsByKey[target.key]
-                                        ? {
-                                            entityId: "sensor.stub",
-                                            status: "ok",
-                                            facts: factsByKey[target.key],
-                                            dependsOn: dependsOnByKey[target.key],
-                                        }
-                                        : { entityId: null, status: "unsupported", facts: [] },
-                                saved: withSaved && (target.key === gridKey || savedKeys.includes(target.key))
+                        : fact);
+                    return {
+                        results: (request.targets ?? []).map((target: any) => ({
+                            key: target.key,
+                            draft: target.key === gridKey
+                                ? {
+                                    entityId: "sensor.grid_power",
+                                    status: "ok",
+                                    facts: gridFacts,
+                                    dependsOn: dependsOnByKey[gridKey],
+                                }
+                                : factsByKey[target.key]
                                     ? {
                                         entityId: "sensor.stub",
                                         status: "ok",
-                                        facts: savedFacts,
+                                        facts: factsByKey[target.key],
                                         dependsOn: dependsOnByKey[target.key],
                                     }
-                                    : null,
-                            })),
-                        };
-                    }
-                }).callWS,
+                                    : { entityId: null, status: "unsupported", facts: [] },
+                            saved: withSaved && (target.key === gridKey || savedKeys.includes(target.key))
+                                ? {
+                                    entityId: "sensor.stub",
+                                    status: "ok",
+                                    facts: savedFacts,
+                                    dependsOn: dependsOnByKey[target.key],
+                                }
+                                : null,
+                        })),
+                    };
+                },
             };
-            document.body.appendChild(element);
         },
-        {
-            config,
-            withSaved,
-            gridKey: GRID_KEY,
-            draftFacts: DRAFT_FACTS,
-            savedFacts: SAVED_FACTS,
-            factsByKey,
-            dependsOnByKey,
-            savedKeys,
-        },
-    );
-
-    // The power devices live behind their own tab, and every section ships
-    // collapsed; a collapsed <details> renders no group at all.
-    await expect
-        .poll(async () =>
-            page.evaluate(() => {
-                const root = document.querySelector("helman-config-editor-panel")?.shadowRoot;
-                const tab = Array.from(root?.querySelectorAll("button") ?? []).find(
-                    (button) => button.textContent?.trim() === "Energy nodes",
-                );
-                if (!tab) return false;
-                tab.click();
-                return true;
-            }),
-        )
-        .toBe(true);
-
-    await expect
-        .poll(async () =>
-            page.evaluate(() => {
-                const root = document.querySelector("helman-config-editor-panel")?.shadowRoot;
-                Array.from(root?.querySelectorAll("details") ?? []).forEach((section) =>
-                    section.setAttribute("open", ""),
-                );
-                return root?.querySelectorAll("helman-entity-group").length ?? 0;
-            }),
-        )
-        .toBeGreaterThan(0);
-}
-
-/** Click one of the editor's top-level tabs by its English label. */
-async function openTab(page: Page, label: string): Promise<void> {
-    await expect
-        .poll(async () =>
-            page.evaluate((tabLabel) => {
-                const root = document.querySelector("helman-config-editor-panel")?.shadowRoot;
-                const tab = Array.from(root?.querySelectorAll("button") ?? []).find(
-                    (button) => button.textContent?.trim() === tabLabel,
-                );
-                if (!tab) return false;
-                tab.click();
-                return true;
-            }, label),
-        )
-        .toBe(true);
+        // The power devices live behind their own tab, and every section ships
+        // collapsed; a collapsed <details> renders no group at all.
+        tab: "Energy nodes",
+    });
 }
 
 /** How many `helman/inspect_entities` calls the stub has answered so far. */
@@ -308,10 +245,26 @@ function readGroup(page: Page, key: string) {
     }, key);
 }
 
-/** Block until the idle timer fires, so the next assertion owns a whole interval. */
-async function waitForTick(page: Page): Promise<void> {
-    const before = await requestCount(page);
-    await expect.poll(() => requestCount(page), { timeout: 4000 }).toBeGreaterThan(before);
+/** The editor's idle poll interval and its re-read debounce window. */
+const TICK_MS = 2000;
+const DEBOUNCE_MS = 400;
+
+/**
+ * Take the page's timers away from the wall clock, mid-mount.
+ *
+ * Mounting the groups fires a leading-edge read that opens the debounce window,
+ * possibly with a trailing read queued. Pausing inside that window would freeze
+ * it, and an edit would then only queue a trailing read that never goes out.
+ * So run the clock past two windows (the open one and a trailing read's own),
+ * and wait until every read sent has been answered, before the test takes its
+ * baseline.
+ */
+async function pauseSettled(page: Page): Promise<void> {
+    await pauseClock(page);
+    await page.clock.runFor(2 * DEBOUNCE_MS + 100);
+    await expect.poll(() => page.evaluate(() => ((window as any).__inspectAnswered ?? 0) === (window as any).__inspectRequests.length))
+        .toBe(true);
+    await waitForFacts(page);
 }
 
 async function waitForFacts(page: Page) {
@@ -423,10 +376,11 @@ test("unmounting every group stops the polling", async ({ page }) => {
     // so the announcement never reached the panel and the collector kept
     // sending targets for groups that were gone, together with the whole
     // config document, for as long as the editor stayed open.
+    await installFixedClock(page, { timers: true });
     await mountEditor(page);
     await waitForFacts(page);
 
-    await openTab(page, "Automation");
+    await openEditorTab(page, "Automation");
     await expect
         .poll(async () =>
             page.evaluate(() => {
@@ -437,19 +391,16 @@ test("unmounting every group stops the polling", async ({ page }) => {
         .toBe(0);
 
     // Two full ticks with nothing mounted must produce no further calls.
+    await pauseClock(page);
     const before = await requestCount(page);
-    await page.waitForTimeout(2500);
+    await page.clock.runFor(2 * TICK_MS + DEBOUNCE_MS);
     expect(await requestCount(page)).toBe(before);
 
     // And coming back brings the readings straight back, so the fix did not
     // simply stop the poll for good.
-    await openTab(page, "Energy nodes");
-    await page.evaluate(() => {
-        const root = document.querySelector("helman-config-editor-panel")?.shadowRoot;
-        Array.from(root?.querySelectorAll("details") ?? []).forEach((section) =>
-            section.setAttribute("open", ""),
-        );
-    });
+    await page.clock.resume();
+    await openEditorTab(page, "Energy nodes");
+    await expandSections(page);
     const group = await waitForFacts(page);
     expect(group.facts).toEqual(["1400 W", "Importing from the grid"]);
 });
@@ -501,9 +452,11 @@ test("clearing a configured entity keeps the saved reading and its revert", asyn
 test("a tab with no groups at all never asks", async ({ page }) => {
     // The early return has to survive the widened filter: nothing picked and
     // nothing saved means no call, not a call with an empty target list.
+    await installFixedClock(page, { timers: true });
     await mountEditor(page, { config: configDoc({  }) });
-    await openTab(page, "Automation");
-    await page.waitForTimeout(2500);
+    await openEditorTab(page, "Automation");
+    await pauseClock(page);
+    await page.clock.runFor(2 * TICK_MS + DEBOUNCE_MS);
     expect(await requestCount(page)).toBe(0);
 });
 
@@ -512,15 +465,15 @@ test("changing a setting re-reads at once, without waiting for the timer", async
     // Regression: the timer was the only thing that polled, so flipping a
     // polarity left the old direction on screen for up to two seconds — a
     // control that visibly did nothing.
+    await installFixedClock(page, { timers: true });
     await mountEditor(page);
     const before = await waitForFacts(page);
     expect(before.facts).toEqual(["1400 W", "Importing from the grid"]);
 
-    // Sync to a tick before touching anything, so the assertion below owns a
-    // window the timer cannot close. Without this the spec passes against a
-    // build with no fix in it at all, whenever a tick happens to land inside
-    // the assertion's own timeout — which is most of the time.
-    await waitForTick(page);
+    // With the clock paused no timer can fire, so whatever goes out below was
+    // caused by the edit. Without that the spec passes against a build with no
+    // fix in it at all, whenever a tick lands inside the assertion's timeout.
+    await pauseSettled(page);
     const requestsBefore = await requestCount(page);
 
     await page.evaluate((groupKey) => {
@@ -533,21 +486,32 @@ test("changing a setting re-reads at once, without waiting for the timer", async
         select.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
     }, GRID_KEY);
 
-    // Well inside the interval the tick above just restarted.
+    // Still paused: the request and the repaint are the edit's own.
     await expect
-        .poll(async () => (await readGroup(page, GRID_KEY))?.facts ?? [], { timeout: 600 })
+        .poll(async () => page.evaluate((from) => (window as any).__inspectRequests.slice(from)
+            .map((request: any) => request.config?.energy_nodes?.grid?.entities?.power_polarity), requestsBefore))
+        .toContain("positive_is_export");
+    await expect
+        .poll(async () => (await readGroup(page, GRID_KEY))?.facts ?? [])
         .toEqual(["1400 W", "Exporting to the grid"]);
-    expect(await requestCount(page)).toBeGreaterThan(requestsBefore);
+
+    // And the timer still polls after it: past the edit's debounce window first, so a
+    // trailing read cannot pass for a tick.
+    await page.clock.runFor(DEBOUNCE_MS + 50);
+    const afterEdit = await requestCount(page);
+    await page.clock.runFor(TICK_MS);
+    await expect.poll(() => requestCount(page)).toBeGreaterThan(afterEdit);
 });
 
 test("typing does not send one request per keystroke", async ({ page }) => {
     // The other half of the trigger: leading edge for the discrete change,
     // coalesced for a burst. Ten writes in a row must not be ten documents on
     // the wire — and must still be more than none.
+    await installFixedClock(page, { timers: true });
     await mountEditor(page);
     await waitForFacts(page);
 
-    await waitForTick(page);
+    await pauseSettled(page);
     const before = await requestCount(page);
 
     await page.evaluate(() => {
@@ -557,12 +521,10 @@ test("typing does not send one request per keystroke", async ({ page }) => {
         }
     });
 
-    // One leading call plus at most one trailing call for the whole burst,
-    // all of it inside the interval the tick above restarted.
-    await page.waitForTimeout(600);
-    const sent = (await requestCount(page)) - before;
-    expect(sent).toBeGreaterThan(0);
-    expect(sent).toBeLessThanOrEqual(2);
+    // One leading call plus one trailing call for the whole burst, both inside
+    // the interval the leading call restarted.
+    await page.clock.runFor(DEBOUNCE_MS + 100);
+    await expect.poll(async () => (await requestCount(page)) - before).toBe(2);
 });
 
 test("a slow answer cannot repaint a reading the user has already cleared", async ({ page }) => {
@@ -575,17 +537,19 @@ test("a slow answer cannot repaint a reading the user has already cleared", asyn
     // Starting from a document with nothing at the path is what makes the
     // clear reach that branch at all: while the *stored* config still names an
     // entity, the poll rightly keeps asking so the saved reading can be shown.
+    await installFixedClock(page, { timers: true });
     await mountEditor(page, {
         config: configDoc({
 
             energy_nodes: { grid: { entities: { power: "", power_polarity: "positive_is_import" } } },
         }),
     });
-    // No tick sync here: with nothing at the path the poll rightly sends
-    // nothing at all, so there is no tick to sync to. Wait for the group to
-    // exist instead.
+    // With nothing at the path the poll rightly sends nothing at all, so wait
+    // for the group to exist instead of for a reading.
     await expect.poll(async () => !!(await readGroup(page, GRID_KEY))).toBe(true);
     expect((await readGroup(page, GRID_KEY))?.facts ?? []).toEqual([]);
+    await pauseClock(page);
+    await page.clock.runFor(2 * DEBOUNCE_MS + 100);
 
     await page.evaluate(() => {
         (window as any).__inspectDelayMs = 700;
@@ -593,16 +557,19 @@ test("a slow answer cannot repaint a reading the user has already cleared", asyn
         // The slow request goes out first, carrying the entity...
         editor.setValue(["energy_nodes", "grid", "entities", "power"], "sensor.grid_power");
     });
-    // ...and the clear lands while it is still out, with nothing left to ask
-    // about, so it takes the empty-targets path.
-    await page.waitForTimeout(450);
+    await expect.poll(() => requestCount(page)).toBe(1);
+    // ...and the clear lands once its debounce window has closed, while the
+    // slow request is still out, with nothing left to ask about, so it takes
+    // the empty-targets path.
+    await page.clock.runFor(DEBOUNCE_MS + 50);
     await page.evaluate(() => {
         const editor = document.querySelector("helman-config-editor-panel") as any;
         editor.setValue(["energy_nodes", "grid", "entities", "power"], "");
     });
 
     // The slow answer resolves inside this window. It must not come back.
-    await page.waitForTimeout(800);
+    await page.clock.runFor(700);
+    await expect.poll(() => page.evaluate(() => (window as any).__inspectAnswered)).toBe(1);
     expect((await readGroup(page, GRID_KEY))?.facts ?? []).toEqual([]);
 });
 
@@ -657,7 +624,7 @@ test("the day-count settings render on the Training tab instead", async ({ page 
         config: HISTORY_CONFIG,
         factsByKey: { [HOUSE_KEY]: historyFacts(41, 30, "ok") },
     });
-    await openTab(page, "Data and learning");
+    await openEditorTab(page, "Data and learning");
 
     // Both labels are shared with the solar-bias section -- the assertion is
     // that no field carrying either one renders inside a group.

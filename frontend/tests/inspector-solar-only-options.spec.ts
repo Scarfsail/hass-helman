@@ -5,6 +5,7 @@ import {
     SOLAR_INSPECTOR_EMBED_CONFIG,
 } from "../config-editor/solar-inspector-embed";
 import { loadBundle } from "./support/card-page";
+import { daySeries } from "./support/payload-builders";
 
 /**
  * The solar-only options on `helman-solar-inspector-card`:
@@ -20,6 +21,9 @@ import { loadBundle } from "./support/card-page";
  * The house consumption Diagnostics embed rides the same options plus two of
  * its own, `hide_aggregate_views` and `house_focus`; its config is covered at
  * the end of this file, for the same reason the solar one is covered here.
+ *
+ * Two options that only seed or soften what the card draws close the file:
+ * `show_bias_ratio` and `dim_incomplete_slots`.
  */
 
 /**
@@ -447,35 +451,31 @@ test("an actual-only pair places no chip for the forecast it dropped", async ({ 
 
 /** Seed a house breakdown with one schedulable consumer in every native slot. */
 async function seedHouseBreakdown(page: Page): Promise<void> {
-    await page.evaluate(async () => {
+    const { houseActualBreakdown } = daySeries({
+        houseActualBreakdown: () => ({
+            unmeasuredWh: 40,
+            appliances: [{
+                entityId: "sensor.boiler_power",
+                label: "Boiler",
+                wh: 60,
+                switchEntityId: "switch.boiler",
+                powerEntityId: "sensor.boiler_power",
+                deferrable: true,
+                controllableIds: ["boiler"],
+            }],
+        }),
+    });
+    await page.evaluate(async (slots) => {
         const root = (window as unknown as {
             __inspectorRoot: () => ShadowRoot | null | undefined;
         }).__inspectorRoot();
         const el = root?.host as any;
         const payload = JSON.parse(JSON.stringify(el._payload));
-        const slots: any[] = [];
-        for (let m = 0; m < 1440; m += 15) {
-            const hh = String(Math.floor(m / 60)).padStart(2, "0");
-            const mm = String(m % 60).padStart(2, "0");
-            slots.push({
-                slot: `${hh}:${mm}`,
-                unmeasuredWh: 40,
-                appliances: [{
-                    entityId: "sensor.boiler_power",
-                    label: "Boiler",
-                    wh: 60,
-                    switchEntityId: "switch.boiler",
-                    powerEntityId: "sensor.boiler_power",
-                    deferrable: true,
-                    controllableIds: ["boiler"],
-                }],
-            });
-        }
         payload.series.houseActualBreakdown = slots;
         el._payload = payload;
         el.requestUpdate();
         await el.updateComplete;
-    });
+    }, houseActualBreakdown);
 }
 
 test("a hidden schedule strip keeps the editor the house badges open", async ({ page }) => {
@@ -1006,3 +1006,70 @@ test("the forecast error needs both house series in the allowlist", async ({ pag
 
     expect(await metricLabels(page)).not.toContain("Forecast error");
 });
+
+/** The inspector inside the card. */
+function inspectorRoot(page: Page) {
+    return page.locator("helman-solar-inspector-card helman-solar-inspector");
+}
+
+/**
+ * `show_bias_ratio` seeds the card with the bias-correction diagnostics shown:
+ * the forecast before each correction as dashed lines, and the correction
+ * impact strip that rides with them. Unset, they wait for a click on the
+ * forecast-corrections tile, so the opening state is unchanged for every card
+ * that does not set it.
+ */
+for (const [config, shown] of [[{}, false], [{ show_bias_ratio: true }, true]] as const) {
+    test(`${JSON.stringify(config)} opens the card with the corrections ${shown ? "shown" : "hidden"}`, async ({ page }) => {
+        await mountCard(page, config);
+        const chart = inspectorRoot(page).locator("helman-solar-day-chart");
+        expect(await inspectorRoot(page).evaluate((el) => (el as unknown as { _correctionsShown: boolean })._correctionsShown)).toBe(shown);
+        await expect(chart.locator("[data-correction-line=raw]")).toHaveCount(shown ? 1 : 0);
+        await expect(chart.locator(".impact-strip-wrap")).toHaveCount(shown ? 1 : 0);
+    });
+}
+
+/**
+ * Give the day a house-actual series with a two-slot hole, and draw it at hour
+ * width so the 13:00 column is short of two of its four readings. After noon,
+ * the fixed clock's hour, so today's window -- which starts an hour before now
+ * -- has it on screen.
+ *
+ * Written rather than filtered: the fake backend serves this series empty, so
+ * there is nothing to punch a hole in until there is a series.
+ */
+async function punchHoleAtHourWidth(page: Page): Promise<void> {
+    const { houseActual } = daySeries({
+        houseActual: (minutes) => minutes === 795 || minutes === 810 ? null : { valueWh: -200 }, // 13:15, 13:30 missing
+    });
+    await page.evaluate(async (points) => {
+        const root = (window as unknown as {
+            __inspectorRoot: () => ShadowRoot | null | undefined;
+        }).__inspectorRoot();
+        const el = root?.host as any;
+        const payload = JSON.parse(JSON.stringify(el._payload));
+        payload.series.houseActual = points;
+        payload.totals.houseActualWh = -18000;
+        el._payload = payload;
+        el._slotMinutes = 60;
+        el.requestUpdate();
+        await el.updateComplete;
+    }, houseActual);
+}
+
+/**
+ * `dim_incomplete_slots` is the only incomplete-data mark with no runtime
+ * control -- there is no legend tile for it -- so the config is the one way to
+ * switch it off. What it must not switch off is the wording: the daily total of
+ * an incomplete series keeps its marker either way, since a total quietly
+ * reading low is a fact about the number, not a matter of taste.
+ */
+for (const [config, dimmed] of [[{}, 1], [{ dim_incomplete_slots: false }, 0]] as const) {
+    test(`${JSON.stringify(config)} dims ${dimmed} incomplete column and still marks the total`, async ({ page }) => {
+        await mountCard(page, config);
+        await punchHoleAtHourWidth(page);
+        const inspector = inspectorRoot(page);
+        await expect(inspector.locator("helman-solar-day-chart .chart-wrap svg g.partial-bucket-mark")).toHaveCount(dimmed);
+        await expect(inspector.locator(".metrics-section", { hasText: "Daily totals" }).locator(".incomplete-mark").first()).toBeAttached();
+    });
+}

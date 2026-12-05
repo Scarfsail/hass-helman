@@ -1,79 +1,36 @@
-import type { InspectorPayload } from "../cards/helman-api";
 import { test, expect, type Page } from "@playwright/test";
 import { loadBundle } from "./support/card-page";
+import { mountInspector } from "./support/inspector";
+import { daySeries } from "./support/payload-builders";
 
-async function mountInspector(page: Page): Promise<void> {
+async function mount(page: Page): Promise<void> {
     await loadBundle(page, "helman-solar-inspector");
-
-    await page.evaluate(() => {
-        const date = "2026-07-18";
-        const corrected: Array<{ slot: string; valueWh: number }> = [];
-        const impact: InspectorPayload["series"]["impact"] = [];
-        const batterySocForecast: Array<{ slot: string; pct: number }> = [];
-        const importPrice: Array<{ slot: string; value: number }> = [];
-        const exportPrice: Array<{ slot: string; value: number }> = [];
-        const moneyForecast: Array<{ slot: string; cost: number; gain: number }> = [];
-        for (let minutes = 0; minutes < 1440; minutes += 15) {
-            const hour = String(Math.floor(minutes / 60)).padStart(2, "0");
-            const minute = String(minutes % 60).padStart(2, "0");
-            const slot = `${hour}:${minute}`;
-            corrected.push({ slot, valueWh: 100 });
-            impact.push({ slot, rawWh: 0, correctedWh: 0, impactWh: 0, factor: 1 });
-            batterySocForecast.push({ slot, pct: 50 });
-            importPrice.push({ slot, value: 4 });
-            exportPrice.push({ slot, value: 1 });
-            moneyForecast.push({ slot, cost: 0.4, gain: 0.1 });
-        }
-        const payload = window.__inspectorDay({ date,
-            timezone: "UTC",
-            status: "ok",
-            effectiveVariant: null,
-            trainedAt: null,
-            range: { minDate: date, maxDate: date, canGoPrevious: false, canGoNext: false, isToday: false, isFuture: true },
-            series: { raw: [], profiled: [], snowAware: [], corrected, actual: [], invalidated: [], factors: [], impact,
-                houseForecast: [], houseActual: [], batterySocForecast, batterySocActual: [],
-                gridForecast: [], gridActual: [], batteryForecast: [], batteryActual: [],
-                importPrice, exportPrice, moneyActual: [], moneyForecast,
-            },
-            totals: { rawWh: null, correctedWh: null, actualWh: null, houseForecastWh: null,
-                houseActualWh: null, gridForecastWh: null, gridActualWh: null,
-                batteryForecastWh: null, batteryActualWh: null, moneyActual: null, moneyForecast: null,
-            },
-            availability: {
-                hasProfile: true,
-            },
-            priceUnit: "CZK/kWh",
-            batterySocBounds: [],
-        });
-        const inspector = document.createElement("helman-solar-inspector") as any;
-        inspector.daylightOnlyDefault = false;
-        inspector.hass = {
-            language: "en",
-            config: { time_zone: "UTC" },
-            connection: {},
-            callWS: window.__mockHass({
-                "helman/solar_bias/inspector": async (message: {
-                    date: string;
-                }) => {
-                    return ({ ...payload, date: message.date });
-                }
-            }).callWS,
-        };
-        document.body.appendChild(inspector);
+    const date = "2026-07-18";
+    await mountInspector(page, {
+        day: {
+            date, status: "ok", priceUnit: "CZK/kWh",
+            range: { minDate: date, maxDate: date, isFuture: true },
+            series: daySeries({
+                corrected: () => ({ valueWh: 100 }),
+                impact: () => ({ rawWh: 0, correctedWh: 0, impactWh: 0, factor: 1 }),
+                batterySocForecast: () => ({ pct: 50 }),
+                importPrice: () => ({ value: 4 }),
+                exportPrice: () => ({ value: 1 }),
+                moneyForecast: () => ({ cost: 0.4, gain: 0.1 }),
+            }),
+            availability: { hasProfile: true },
+        },
+        props: { daylightOnlyDefault: false },
     });
-
-    await page.waitForFunction(() => {
-        const root = (document.querySelector("helman-solar-inspector") as any)?.shadowRoot;
-        return !!root?.querySelector("helman-solar-day-chart")?.shadowRoot?.querySelector(".soc-strip-wrap svg")
-            && !!root.querySelector("helman-solar-price-strip")
-            && !!root.querySelector("helman-solar-money-strip")
-            && !!root.querySelector("helman-solar-schedule-band-strip");
-    });
+    const root = page.locator("helman-solar-inspector");
+    for (const strip of ["helman-solar-day-chart .soc-strip-wrap svg", "helman-solar-price-strip", "helman-solar-money-strip", "helman-solar-schedule-band-strip"]) {
+        await expect(root.locator(strip).first()).toBeAttached();
+    }
 }
 
 test.describe("solar inspector strip layout", () => {
     test("keeps every strip persistent while ordinary labels stay vertical", async ({ page }) => {
-        await mountInspector(page);
+        await mount(page);
         const layout = await page.evaluate(() => {
             const root = (document.querySelector("helman-solar-inspector") as any).shadowRoot;
             // The day chart draws its own rows above the strips, in its own shadow root.
@@ -161,7 +118,7 @@ test.describe("solar inspector strip layout", () => {
 // Review fixture: opt-in artifacts alongside the existing node-detail captures.
 test("screenshots of price and money strips", { tag: "@screens" }, async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 1000 });
-    await mountInspector(page);
+    await mount(page);
     for (const name of ["price", "money"]) {
         const strip = page.locator(`helman-solar-${name}-strip`);
         await strip.screenshot({ path: `${process.env.SCREENS}/inspector-${name}-strip.png` });

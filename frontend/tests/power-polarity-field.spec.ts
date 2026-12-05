@@ -1,6 +1,6 @@
 import { configDoc } from "./support/payload-builders";
 import { test, expect, type Page } from "@playwright/test";
-import { EDITOR_BUNDLE, loadBundle } from "./support/card-page";
+import { mountConfigEditor } from "./support/config-editor";
 
 /**
  * The polarity select on every power device's section.
@@ -53,54 +53,9 @@ async function mountEditorWith(
     config: unknown,
     language = "en",
 ): Promise<void> {
-    await loadBundle(page, "helman-config-editor-panel", EDITOR_BUNDLE);
-
-    await page.evaluate(({ config, language }) => {
-        const element = document.createElement(
-            "helman-config-editor-panel",
-        ) as HTMLElement & Record<string, unknown>;
-        element.hass = {
-            language,
-            locale: { language },
-            user: { is_admin: true },
-            connection: window.__mockHass().connection,
-            callWS: window.__mockHass({
-                "helman/get_config": async (request: {
-                    type: string;
-                }) => {
-                    return JSON.parse(JSON.stringify(config));
-                }
-            }).callWS,
-        };
-        document.body.appendChild(element);
-    }, { config, language });
-
     // The helman-tree-item sections live behind their own tab, and each ships
     // collapsed; a collapsed <details> renders nothing to query.
-    await expect
-        .poll(async () =>
-            page.evaluate((tabLabel) => {
-                const root = document.querySelector("helman-config-editor-panel")?.shadowRoot;
-                const tab = Array.from(root?.querySelectorAll("button") ?? []).find(
-                    (button) => button.textContent?.trim() === tabLabel,
-                );
-                if (!tab) return false;
-                tab.click();
-                return true;
-            }, ENERGY_NODES_TAB[language]),
-        )
-        .toBe(true);
-
-    await expect
-        .poll(async () =>
-            page.evaluate(() => {
-                const root = document.querySelector("helman-config-editor-panel")?.shadowRoot;
-                const sections = Array.from(root?.querySelectorAll("details") ?? []);
-                sections.forEach((section) => section.setAttribute("open", ""));
-                return root?.querySelectorAll("select").length ?? 0;
-            }),
-        )
-        .toBeGreaterThan(0);
+    await mountConfigEditor(page, { config, language, tab: ENERGY_NODES_TAB[language] });
 }
 
 /** Every polarity select the editor rendered, keyed by the device it belongs to. */

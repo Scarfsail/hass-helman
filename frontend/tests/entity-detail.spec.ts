@@ -2,7 +2,7 @@ import { test, expect, type Page } from "@playwright/test";
 
 import { HA_DIALOG_STUB } from "./support/ha-dialog-stub";
 import { loadBundle } from "./support/card-page";
-import { treeNode, treePayload } from "./support/payload-builders";
+import { treeNode, treePayload, uiConfig } from "./support/payload-builders";
 
 /**
  * `helman-entity-detail` is how another dashboard's card opens a Helman device
@@ -52,7 +52,7 @@ const TREE = treePayload({
             ],
         }),
     ],
-    uiConfig: { device_groupings: [], history_buckets: 3, history_bucket_duration: 5 },
+    uiConfig: uiConfig(),
 });
 
 /** Load the bundle with HA's stubs and put a hass answering the tree on `window.__hass`. */
@@ -168,7 +168,7 @@ test("a config refresh that removes the open device closes the detail and fires 
     await page.evaluate((tree) => {
         window.__setMockReply((window as any).__hass, "helman/get_device_tree", tree);
         window.__fireDataChanged("config");
-    }, treePayload({ uiConfig: { device_groupings: [], history_buckets: 3, history_bucket_duration: 5 } }));
+    }, treePayload({ uiConfig: uiConfig() }));
 
     await expect.poll(() => events(page)).toEqual(["closed"]);
     await expect(page.locator("helman-entity-detail node-detail-dialog")).toHaveCount(0);

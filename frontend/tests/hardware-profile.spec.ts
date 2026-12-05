@@ -1,6 +1,6 @@
 import { configDoc } from "./support/payload-builders";
 import { test, expect, type Page } from "@playwright/test";
-import { EDITOR_BUNDLE, loadBundle } from "./support/card-page";
+import { expandSections, mountConfigEditor, openEditorTab } from "./support/config-editor";
 
 /**
  * The inverter's hardware profile picker, and what it hides (#429, #430).
@@ -200,114 +200,60 @@ async function mountEditor(
     profile = PROFILE,
     { entities = {}, inverterResolved = RESOLVED, inverterValues = VALUES }: StubOptions = {},
 ): Promise<void> {
-    await loadBundle(page, "helman-config-editor-panel", EDITOR_BUNDLE);
-
-    await page.evaluate(
-        ({ config, profile, resolved, inverterValues, charger, chargerResolved, chargerValues, entities, modePath }) => {
-            (window as any).__vendorRequests = [];
-            (window as any).__validation = { valid: true, errors: [], warnings: [] };
-            const element = document.createElement(
-                "helman-config-editor-panel",
-            ) as HTMLElement & Record<string, unknown>;
-            element.hass = {
-                language: "en",
-                locale: { language: "en" },
-                user: { is_admin: true },
-                states: {},
-                entities,
-                connection: window.__mockHass().connection,
-                callWS: window.__mockHass({
-                    "helman/get_config": async (request: any) => {
-                        return JSON.parse(JSON.stringify(config));
-                    },
-                    "helman/validate_config": async (request: any) => {
-                        return (window as any).__validation;
-                    },
-                    "helman/get_vendors": async (request: any) => {
-                        (window as any).__vendorRequests.push(JSON.parse(JSON.stringify(request.config)));
-                        const inverter = request.config?.energy_nodes?.inverter;
-                        const devices: Record<string, unknown> = {};
-                        if (inverter?.profile?.id === profile.id) {
-                            devices["energy_nodes.inverter"] = {
-                                profile: profile.id,
-                                storedProfile: inverter.profile,
-                                ownedConfigPaths: profile.ownedConfigPaths,
-                                ownedDevicePaths: profile.ownedDevicePaths,
-                                resolved,
-                                values: inverterValues,
-                                helmanEntityPaths: [modePath],
-                            };
-                        }
-                        const consumers: any[] = request.config?.devices?.consumers ?? [];
-                        consumers.forEach((device, index) => {
-                            // The backend ignores a profile of another kind.
-                            if (device?.profile?.id !== charger.id || device.kind !== charger.deviceKind)
-                                return;
-                            const path = `devices.consumers[${index}]`;
-                            const absolute = (relative: Record<string, unknown>) => Object.fromEntries(Object.entries(relative).map(([key, value]) => [`${path}.${key}`, value]));
-                            devices[path] = {
-                                profile: charger.id,
-                                storedProfile: device.profile,
-                                ownedConfigPaths: [],
-                                ownedDevicePaths: charger.ownedDevicePaths,
-                                resolved: absolute(chargerResolved),
-                                values: absolute(chargerValues),
-                                helmanEntityPaths: [`${path}.controls.charge.entity_id`],
-                            };
-                        });
-                        return { profiles: [profile, charger], devices };
-                    }
-                }).callWS,
-            };
-            document.body.appendChild(element);
-        },
-        {
-            config,
+    await mountConfigEditor(page, {
+        config,
+        hass: { states: {}, entities },
+        arg: {
             profile,
             resolved: { ...inverterResolved, ...MODE_RESOLVED },
             inverterValues,
             charger: CHARGER_PROFILE,
             chargerResolved: CHARGER_RESOLVED,
             chargerValues: CHARGER_VALUES,
-            entities,
             modePath: MODE_PATH,
         },
-    );
-}
-
-async function openTab(page: Page, label: string): Promise<void> {
-    await expect
-        .poll(() =>
-            page.evaluate((tabLabel) => {
-                const root = document.querySelector("helman-config-editor-panel")?.shadowRoot;
-                const tab = Array.from(root?.querySelectorAll("button") ?? []).find(
-                    (button) => button.textContent?.trim() === tabLabel,
-                );
-                if (!tab) return false;
-                tab.click();
-                return true;
-            }, label),
-        )
-        .toBe(true);
-}
-
-/** Open every section on the tab, repeating while a pass reveals more. */
-async function expandEverything(page: Page): Promise<void> {
-    for (let pass = 0; pass < 8; pass += 1) {
-        const opened = await page.evaluate(() => {
-            const root = document.querySelector("helman-config-editor-panel")?.shadowRoot;
-            let count = 0;
-            for (const section of root?.querySelectorAll("details") ?? []) {
-                if (!section.hasAttribute("open")) {
-                    section.setAttribute("open", "");
-                    count += 1;
+        replies: ({ profile, resolved, inverterValues, charger, chargerResolved, chargerValues, modePath }) => {
+            (window as any).__vendorRequests = [];
+            (window as any).__validation = { valid: true, errors: [], warnings: [] };
+            return {
+                "helman/validate_config": async () => (window as any).__validation,
+                "helman/get_vendors": async (request: any) => {
+                    (window as any).__vendorRequests.push(JSON.parse(JSON.stringify(request.config)));
+                    const inverter = request.config?.energy_nodes?.inverter;
+                    const devices: Record<string, unknown> = {};
+                    if (inverter?.profile?.id === profile.id) {
+                        devices["energy_nodes.inverter"] = {
+                            profile: profile.id,
+                            storedProfile: inverter.profile,
+                            ownedConfigPaths: profile.ownedConfigPaths,
+                            ownedDevicePaths: profile.ownedDevicePaths,
+                            resolved,
+                            values: inverterValues,
+                            helmanEntityPaths: [modePath],
+                        };
+                    }
+                    const consumers: any[] = request.config?.devices?.consumers ?? [];
+                    consumers.forEach((device, index) => {
+                        // The backend ignores a profile of another kind.
+                        if (device?.profile?.id !== charger.id || device.kind !== charger.deviceKind)
+                            return;
+                        const path = `devices.consumers[${index}]`;
+                        const absolute = (relative: Record<string, unknown>) => Object.fromEntries(Object.entries(relative).map(([key, value]) => [`${path}.${key}`, value]));
+                        devices[path] = {
+                            profile: charger.id,
+                            storedProfile: device.profile,
+                            ownedConfigPaths: [],
+                            ownedDevicePaths: charger.ownedDevicePaths,
+                            resolved: absolute(chargerResolved),
+                            values: absolute(chargerValues),
+                            helmanEntityPaths: [`${path}.controls.charge.entity_id`],
+                        };
+                    });
+                    return { profiles: [profile, charger], devices };
                 }
-            }
-            return count;
-        });
-        if (opened === 0) return;
-        await page.waitForTimeout(50);
-    }
+            };
+        },
+    });
 }
 
 /** The entity groups (pickers) and the read-only provided fields on the tab. */
@@ -336,11 +282,11 @@ test("under the SolaX profile the owned pickers are replaced by what they resolv
     page,
 }) => {
     await mountEditor(page, SOLAX_CONFIG);
-    await openTab(page, "Energy nodes");
+    await openEditorTab(page, "Energy nodes");
 
     await expect
         .poll(async () => {
-            await expandEverything(page);
+            await expandSections(page);
             return Object.keys((await energyFields(page)).provided).sort();
         })
         // The inverter's own mode control, at the top of the tab, included,
@@ -365,11 +311,11 @@ test("under the SolaX profile the owned pickers are replaced by what they resolv
 
 test("the inverter's identity lists every resolved entity", async ({ page }) => {
     await mountEditor(page, SOLAX_CONFIG);
-    await openTab(page, "Energy nodes");
+    await openEditorTab(page, "Energy nodes");
 
     await expect
         .poll(async () => {
-            await expandEverything(page);
+            await expandSections(page);
             return page.evaluate(() => {
                 const root = document.querySelector("helman-config-editor-panel")?.shadowRoot;
                 return root?.querySelectorAll(".vendor-resolved li").length ?? 0;
@@ -417,11 +363,11 @@ test("under the SolaX profile the inverter's mode control is provided, not confi
     page,
 }) => {
     await mountEditor(page, SOLAX_CONFIG);
-    await openTab(page, "Energy nodes");
+    await openEditorTab(page, "Energy nodes");
 
     await expect
         .poll(async () => {
-            await expandEverything(page);
+            await expandSections(page);
             return (await energyFields(page)).provided[MODE_PATH] ?? null;
         })
         .toEqual({ text: "select.helman_inverter_mode", unresolved: false });
@@ -441,11 +387,11 @@ test("under the SolaX profile the inverter's mode control is provided, not confi
 
 test("under Custom the inverter's mode control stays editable", async ({ page }) => {
     await mountEditor(page, CUSTOM_CONFIG);
-    await openTab(page, "Energy nodes");
+    await openEditorTab(page, "Energy nodes");
 
     await expect
         .poll(async () => {
-            await expandEverything(page);
+            await expandSections(page);
             return (await energyFields(page)).groups;
         })
         .toContain(MODE_GROUP);
@@ -463,18 +409,18 @@ test("picking the profile deletes the owned keys and keeps the site settings", a
     page,
 }) => {
     await mountEditor(page, CUSTOM_CONFIG);
-    await openTab(page, "Energy nodes");
-    await expandEverything(page);
+    await openEditorTab(page, "Energy nodes");
+    await expandSections(page);
     // Custom: every slot is a picker, nothing is provided.
     await expect
         .poll(async () => (await energyFields(page)).groups)
         .toContain("energy_nodes.battery.entities.min_soc");
     expect((await energyFields(page)).provided).toEqual({});
 
-    await openTab(page, "Energy nodes");
+    await openEditorTab(page, "Energy nodes");
     await expect
         .poll(async () => {
-            await expandEverything(page);
+            await expandSections(page);
             return page.evaluate(() => {
                 const root = document.querySelector("helman-config-editor-panel")?.shadowRoot;
                 const select = root?.querySelector<HTMLSelectElement>(
@@ -506,17 +452,17 @@ test("picking the profile deletes the owned keys and keeps the site settings", a
     // The mode control is the profile's too: the hand-made helper goes.
     expect(inverter.controls?.mode).toBeUndefined();
 
-    await openTab(page, "Energy nodes");
+    await openEditorTab(page, "Energy nodes");
     await expect
         .poll(async () => {
-            await expandEverything(page);
+            await expandSections(page);
             return Object.keys((await energyFields(page)).provided).length;
         })
         .toBe(Object.keys(RESOLVED).length + Object.keys(VALUES).length + 1);
 
     // And back to Custom: the profile goes, the pickers come back (empty).
-    await openTab(page, "Energy nodes");
-    await expandEverything(page);
+    await openEditorTab(page, "Energy nodes");
+    await expandSections(page);
     await page.evaluate(() => {
         const root = document.querySelector("helman-config-editor-panel")?.shadowRoot;
         const select = root?.querySelector<HTMLSelectElement>(
@@ -533,10 +479,10 @@ test("picking the profile deletes the owned keys and keeps the site settings", a
             }),
         )
         .toBeNull();
-    await openTab(page, "Energy nodes");
+    await openEditorTab(page, "Energy nodes");
     await expect
         .poll(async () => {
-            await expandEverything(page);
+            await expandSections(page);
             const fields = await energyFields(page);
             return {
                 provided: Object.keys(fields.provided).length,
@@ -550,11 +496,11 @@ test("without an integration entry the section says so instead of offering an em
     page,
 }) => {
     await mountEditor(page, SOLAX_CONFIG, { ...PROFILE, entries: [] });
-    await openTab(page, "Energy nodes");
+    await openEditorTab(page, "Energy nodes");
 
     await expect
         .poll(async () => {
-            await expandEverything(page);
+            await expandSections(page);
             return page.evaluate(() => {
                 const root = document.querySelector("helman-config-editor-panel")?.shadowRoot;
                 return root?.querySelector('[data-field="vendor-no-entries"]')?.textContent?.trim() ?? "";
@@ -643,7 +589,7 @@ function lastDraft(page: Page): Promise<any> {
 async function pickGarageProfile(page: Page, value: string): Promise<void> {
     await expect
         .poll(async () => {
-            await expandEverything(page);
+            await expandSections(page);
             return page.evaluate((next) => {
                 const root = document.querySelector("helman-config-editor-panel")?.shadowRoot;
                 const select = root?.querySelector<HTMLSelectElement>(
@@ -662,10 +608,10 @@ test("picking the SolaX profile on a charger offers only its free HA device and 
     page,
 }) => {
     await mountEditor(page, CHARGERS_CONFIG);
-    await openTab(page, "Devices");
+    await openEditorTab(page, "Devices");
     await expect
         .poll(async () => {
-            await expandEverything(page);
+            await expandSections(page);
             return (await garageCard(page)).groups;
         })
         .toContain(`${GARAGE_GROUP}.consumption.energy_entity_id`);
@@ -687,7 +633,7 @@ test("picking the SolaX profile on a charger offers only its free HA device and 
         .toEqual({ id: "solax_ev_charger", device_id: "garage-charger" });
     await expect
         .poll(async () => {
-            await expandEverything(page);
+            await expandSections(page);
             return (await garageCard(page)).devices;
         })
         .toEqual(["", "garage-charger"]);
@@ -695,11 +641,11 @@ test("picking the SolaX profile on a charger offers only its free HA device and 
 
 test("a charger on its profile shows what the profile fills in, read-only", async ({ page }) => {
     await mountEditor(page, GARAGE_ON_PROFILE);
-    await openTab(page, "Devices");
+    await openEditorTab(page, "Devices");
 
     await expect
         .poll(async () => {
-            await expandEverything(page);
+            await expandSections(page);
             return Object.keys((await garageCard(page)).provided).sort();
         })
         .toEqual(
@@ -795,10 +741,10 @@ test("a Custom charger whose entities sit on a candidate offers its profile firs
     page,
 }) => {
     await mountEditor(page, MATCHING_CONFIG, PROFILE, { entities: ON_DRIVE_CHARGER });
-    await openTab(page, "Devices");
+    await openEditorTab(page, "Devices");
     await expect
         .poll(async () => {
-            await expandEverything(page);
+            await expandSections(page);
             return page.evaluate(() => {
                 const root = document.querySelector("helman-config-editor-panel")?.shadowRoot;
                 const select = root?.querySelector<HTMLSelectElement>(
@@ -825,7 +771,7 @@ test("a Custom charger whose entities sit on a candidate offers its profile firs
     // Its saved meter is not the one the profile resolves: the card says so.
     await expect
         .poll(async () => {
-            await expandEverything(page);
+            await expandSections(page);
             return meterChangeNote(page);
         })
         .toBe(
@@ -843,12 +789,12 @@ test("a profile resolving the meter the device already has says nothing about it
             [CHARGER_RESOLVED["consumption.energy_entity_id"]]: { device_id: "drive-charger" },
         },
     });
-    await openTab(page, "Devices");
+    await openEditorTab(page, "Devices");
     await pickGarageProfile(page, "solax_ev_charger");
 
     await expect
         .poll(async () => {
-            await expandEverything(page);
+            await expandSections(page);
             return Object.keys((await garageCard(page)).provided).length;
         })
         .toBe(5);
@@ -859,10 +805,10 @@ test("switching a charger back to Custom writes what the profile provided, but i
     page,
 }) => {
     await mountEditor(page, GARAGE_ON_PROFILE);
-    await openTab(page, "Devices");
+    await openEditorTab(page, "Devices");
     await expect
         .poll(async () => {
-            await expandEverything(page);
+            await expandSections(page);
             return Object.keys((await garageCard(page)).provided).length;
         })
         .toBe(5);
@@ -891,7 +837,7 @@ test("switching a charger back to Custom writes what the profile provided, but i
     });
     await expect
         .poll(async () => {
-            await expandEverything(page);
+            await expandSections(page);
             const card = await garageCard(page);
             return {
                 provided: Object.keys(card.provided).length,
@@ -949,10 +895,10 @@ test("the inverter switched to Custom gets every entity and value its profile pr
         { ...PROFILE, ownedConfigPaths: [...Object.keys(INVERTER_ENTITIES), ...Object.keys(INVERTER_VALUES)] },
         { inverterResolved: INVERTER_ENTITIES, inverterValues: INVERTER_VALUES },
     );
-    await openTab(page, "Energy nodes");
+    await openEditorTab(page, "Energy nodes");
     await expect
         .poll(async () => {
-            await expandEverything(page);
+            await expandSections(page);
             return page.evaluate(() => {
                 const root = document.querySelector("helman-config-editor-panel")?.shadowRoot;
                 return root?.querySelectorAll(".vendor-resolved li").length ?? 0;
@@ -988,11 +934,11 @@ test(`a device storing profile ${JSON.stringify(stored)} shows it and can go bac
     const retired: any = structuredClone(GARAGE_ON_PROFILE);
     retired.devices.consumers[0].profile = stored;
     await mountEditor(page, retired);
-    await openTab(page, "Devices");
+    await openEditorTab(page, "Devices");
     // The select shows the stored id, so picking Custom is a real change.
     await expect
         .poll(async () => {
-            await expandEverything(page);
+            await expandSections(page);
             return page.evaluate(
                 () =>
                     document
@@ -1014,11 +960,11 @@ test("a profile of another kind than the device's owns nothing on it", async ({ 
     const mismatched: any = structuredClone(GARAGE_ON_PROFILE);
     mismatched.devices.consumers[0].kind = "generic";
     await mountEditor(page, mismatched);
-    await openTab(page, "Devices");
+    await openEditorTab(page, "Devices");
 
     await expect
         .poll(async () => {
-            await expandEverything(page);
+            await expandSections(page);
             const card = await garageCard(page);
             return { provided: Object.keys(card.provided).length, kind: card.kind?.value };
         })
@@ -1046,8 +992,8 @@ function topSections(page: Page, selector: string): Promise<{ label: string; chi
 
 test("the profile picker is the first field of a device card's Identity, with no Hardware section", async ({ page }) => {
     await mountEditor(page, GARAGE_ON_PROFILE);
-    await openTab(page, "Devices");
-    await expandEverything(page);
+    await openEditorTab(page, "Devices");
+    await expandSections(page);
 
     await expect
         .poll(async () =>
@@ -1062,8 +1008,8 @@ test("the profile picker is the first field of a device card's Identity, with no
 
 test("the profile picker is the first field of the inverter's Identity, its first section", async ({ page }) => {
     await mountEditor(page, SOLAX_CONFIG);
-    await openTab(page, "Energy nodes");
-    await expandEverything(page);
+    await openEditorTab(page, "Energy nodes");
+    await expandSections(page);
 
     await expect
         .poll(async () => (await topSections(page, ".inverter-section > details.section-card"))[0] ?? null)
@@ -1089,7 +1035,7 @@ function mappedEntityBoxes(page: Page): Promise<{ open: boolean; summary: string
 
 test("the mapped entities sit in a closed box counting them and the unmapped ones", async ({ page }) => {
     await mountEditor(page, SOLAX_CONFIG);
-    await openTab(page, "Energy nodes");
+    await openEditorTab(page, "Energy nodes");
 
     // Six entities and the mode select, the max SoC among them unmapped.
     await expect
@@ -1099,7 +1045,7 @@ test("the mapped entities sit in a closed box counting them and the unmapped one
 
 test("a box whose entities are all mapped says only how many", async ({ page }) => {
     await mountEditor(page, GARAGE_ON_PROFILE);
-    await openTab(page, "Devices");
+    await openEditorTab(page, "Devices");
 
     await expect
         .poll(() => mappedEntityBoxes(page))
@@ -1118,11 +1064,11 @@ function hasSolarPolaritySelect(page: Page): Promise<boolean> {
 
 test("a profiled Solar node shows the profile's polarity read-only, not a select", async ({ page }) => {
     await mountEditor(page, SOLAX_CONFIG);
-    await openTab(page, "Energy nodes");
+    await openEditorTab(page, "Energy nodes");
 
     await expect
         .poll(async () => {
-            await expandEverything(page);
+            await expandSections(page);
             return (await energyFields(page)).provided["energy_nodes.solar.entities.power_polarity"] ?? null;
         })
         .toEqual({ text: "Positive = production", unresolved: false });
@@ -1139,11 +1085,11 @@ test("a profiled Solar node shows the profile's polarity read-only, not a select
 
 test("a Custom Solar node keeps its polarity select", async ({ page }) => {
     await mountEditor(page, CUSTOM_CONFIG);
-    await openTab(page, "Energy nodes");
+    await openEditorTab(page, "Energy nodes");
 
     await expect
         .poll(async () => {
-            await expandEverything(page);
+            await expandSections(page);
             return hasSolarPolaritySelect(page);
         })
         .toBe(true);

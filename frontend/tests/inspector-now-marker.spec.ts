@@ -2,6 +2,8 @@ import { test, expect, type Page } from "@playwright/test";
 
 import { FIXED_TODAY, installFixedClock } from "./support/fixed-clock";
 import { loadBundle } from "./support/card-page";
+import { mountInspector } from "./support/inspector";
+import { daySeries, solarBell } from "./support/payload-builders";
 
 /**
  * The vertical "now" line across the solar inspector's charts.
@@ -30,108 +32,22 @@ function todayUtc(): string {
  * hour-wide grid with daylight cropping off -- so the axis spans 0..1440 and a
  * marker's x can be checked against the layout exactly.
  */
-async function mountInspector(page: Page, date: string): Promise<void> {
-    await page.evaluate((day: string) => {
-        const corrected: Array<{ slot: string; valueWh: number }> = [];
-        const socForecast: Array<{ slot: string; pct: number }> = [];
-        const importPrice: Array<{ slot: string; value: number }> = [];
-        const money: Array<{ slot: string; cost: number; gain: number }> = [];
-        const impact: Array<{
-            slot: string;
-            rawWh: number | null;
-            correctedWh: number | null;
-            impactWh: number | null;
-            factor: number | null;
-        }> = [];
-        for (let m = 0; m < 1440; m += 15) {
-            const hh = String(Math.floor(m / 60)).padStart(2, "0");
-            const mm = String(m % 60).padStart(2, "0");
-            const v = Math.max(0, 400 - Math.abs(m - 720) / 2);
-            corrected.push({ slot: `${hh}:${mm}`, valueWh: v });
-            socForecast.push({ slot: `${hh}:${mm}`, pct: 40 + (m / 1440) * 30 });
-            importPrice.push({ slot: `${hh}:${mm}`, value: 3 + (m % 240) / 60 });
-            money.push({ slot: `${hh}:${mm}`, cost: 0.1, gain: 0 });
-            impact.push({ slot: `${hh}:${mm}`, rawWh: v, correctedWh: v, impactWh: 0, factor: 1 });
-        }
-        const payload = window.__inspectorDay({ date: day,
-            timezone: "UTC",
-            status: "ok",
-            effectiveVariant: null,
-            trainedAt: null,
-            range: { minDate: day,
-                maxDate: day,
-                canGoPrevious: false,
-                canGoNext: false,
-                isToday: true,
-                isFuture: false,
-            },
-            series: { raw: [], profiled: [], snowAware: [],
-                corrected,
-                actual: [],
-                invalidated: [],
-                factors: [],
-                impact,
-                houseForecast: [],
-                houseActual: [],
-                batterySocForecast: socForecast,
-                batterySocActual: [],
-                gridForecast: [],
-                gridActual: [],
-                batteryForecast: [],
-                batteryActual: [],
-                importPrice,
-                exportPrice: [],
-                moneyActual: money,
-                moneyForecast: [],
-            },
-            totals: { rawWh: null,
-                correctedWh: null,
-                actualWh: null,
-                houseForecastWh: null,
-                houseActualWh: null,
-                gridForecastWh: null,
-                gridActualWh: null,
-                batteryForecastWh: null,
-                batteryActualWh: null,
-            },
-            availability: {
-                hasProfile: true,
-            },
-            batterySocBounds: [],
-        });
-
-        const el = document.createElement("helman-solar-inspector") as any;
-        el.daylightOnlyDefault = false;
-        el.slotMinutesDefault = 60;
-        el.hass = {
-            language: "en",
-            config: { time_zone: "UTC" },
-            connection: {},
-            // Echo the requested date back so the payload matches whatever day
-            // the card is looking at.
-            // Echo the requested date back so the payload matches whatever day
-            // the card is looking at.
-            // Echo the requested date back so the payload matches whatever day
-            // the card is looking at.
-            // Echo the requested date back so the payload matches whatever day
-            // the card is looking at.
-            callWS: window.__mockHass({
-                "helman/solar_bias/inspector": async (msg: {
-                    date?: string;
-                }) => {
-                    return ({ ...payload, date: msg.date ?? day });
-                }
-            }).callWS,
-        };
-        document.body.appendChild(el);
-        // Drive the card onto the day under test; the pills would otherwise
-        // leave it on today.
-        el._selectedDate = day;
-    }, date);
-
-    await page.waitForFunction(() => {
-        const el = document.querySelector("helman-solar-inspector") as any;
-        return !!el?.shadowRoot?.querySelector("helman-solar-day-chart")?.shadowRoot?.querySelector(".chart-wrap svg");
+async function mount(page: Page, date: string): Promise<void> {
+    await mountInspector(page, {
+        day: {
+            date, status: "ok",
+            range: { minDate: date, maxDate: date, isToday: true },
+            series: daySeries({
+                corrected: (m) => ({ valueWh: solarBell(m) }),
+                batterySocForecast: (m) => ({ pct: 40 + (m / 1440) * 30 }),
+                importPrice: (m) => ({ value: 3 + (m % 240) / 60 }),
+                moneyActual: () => ({ cost: 0.1, gain: 0 }),
+                impact: (m) => ({ rawWh: solarBell(m), correctedWh: solarBell(m), impactWh: 0, factor: 1 }),
+            }),
+            availability: { hasProfile: true },
+        },
+        // Onto the day under test; the pills would otherwise leave it on today.
+        props: { daylightOnlyDefault: false, slotMinutesDefault: 60, _selectedDate: date },
     });
 }
 
@@ -261,7 +177,7 @@ async function markerRects(page: Page, hour: number) {
 test.describe("solar inspector now marker", () => {
     test("today's chart and SoC strip both mark the current minute", async ({ page }) => {
         await loadCardBundle(page);
-        await mountInspector(page, todayUtc());
+        await mount(page, todayUtc());
 
         const expected = await expectedNowX(page);
         const chart = await markerXs(page, ".chart-wrap");
@@ -277,7 +193,7 @@ test.describe("solar inspector now marker", () => {
     test("the charts and the schedule band mark the same pixel, all day", async ({ page }) => {
         await page.setViewportSize({ width: 1000, height: 900 });
         await loadCardBundle(page);
-        await mountInspector(page, todayUtc());
+        await mount(page, todayUtc());
         await mountBand(page, todayUtc());
 
         // Morning through late evening: a scale mismatch between the two
@@ -297,7 +213,7 @@ test.describe("solar inspector now marker", () => {
 
     test("the marker keeps the band's weight and stays behind the figures", async ({ page }) => {
         await loadCardBundle(page);
-        await mountInspector(page, todayUtc());
+        await mount(page, todayUtc());
 
         const drawn = await page.evaluate((nowLine: string) => {
             const el = document.querySelector("helman-solar-inspector") as any;
@@ -342,7 +258,7 @@ test.describe("solar inspector now marker", () => {
         // letterboxed under their fixed heights, gapping the line between rows.
         await page.setViewportSize({ width: 330, height: 900 });
         await loadCardBundle(page);
-        await mountInspector(page, todayUtc());
+        await mount(page, todayUtc());
 
         // Each row as a scope holding one svg and its now line; the strips
         // draw theirs inside their own shadow roots.
@@ -389,7 +305,7 @@ test.describe("solar inspector now marker", () => {
 
     test("a past day gets no marker", async ({ page }) => {
         await loadCardBundle(page);
-        await mountInspector(page, "2020-05-17");
+        await mount(page, "2020-05-17");
 
         expect(await markerXs(page, ".chart-wrap")).toHaveLength(0);
         expect(await markerXs(page, ".soc-strip-wrap")).toHaveLength(0);

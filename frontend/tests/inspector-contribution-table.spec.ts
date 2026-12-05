@@ -1,5 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 import { loadBundle } from "./support/card-page";
+import { mountInspector } from "./support/inspector";
+import { daySeries, solarBell } from "./support/payload-builders";
 
 /**
  * The training-contribution table on a past day whose forecast curve is gone.
@@ -26,99 +28,55 @@ async function mountPurgedPastDay(
 ): Promise<void> {
     await loadBundle(page, "helman-solar-inspector");
 
-    await page.evaluate(({ date, biasRatioDefault }) => {
-        const corrected: Array<{ slot: string; valueWh: number }> = [];
-        const actual: Array<{ slot: string; valueWh: number }> = [];
-        for (let m = 0; m < 1440; m += 15) {
-            const hh = String(Math.floor(m / 60)).padStart(2, "0");
-            const mm = String(m % 60).padStart(2, "0");
-            const v = Math.max(0, 400 - Math.abs(m - 720) / 2);
-            corrected.push({ slot: `${hh}:${mm}`, valueWh: v });
-            actual.push({ slot: `${hh}:${mm}`, valueWh: v * 1.05 });
-        }
-        const payload = window.__inspectorDay({ date,
-            timezone: "UTC",
-            status: "ok",
+    const explainability = {
+        trainedAt: "2026-07-11T03:00:00+00:00",
+        aggregationMethod: "trimmed_mean",
+        slots: {
+            "12:00": {
+                factor: 1.08,
+                rawRatio: 1.08,
+                clamped: false,
+                forecastSumWh: 12000,
+                actualSumWh: 12960,
+                rows: [
+                    { date: "2026-07-03", forecastWh: 2000, actualWh: 2200, ratio: 1.1, status: "included", reason: null },
+                    { date: "2026-07-04", forecastWh: 1900, actualWh: 2010, ratio: 1.058, status: "included", reason: null },
+                ],
+                interpolated: false,
+                interpolationAnchors: null,
+            },
+            "13:00": {
+                factor: 0.92,
+                rawRatio: 0.92,
+                clamped: false,
+                forecastSumWh: 11000,
+                actualSumWh: 10120,
+                rows: [
+                    { date: "2026-07-05", forecastWh: 1800, actualWh: 1650, ratio: 0.917, status: "included", reason: null },
+                ],
+                interpolated: false,
+                interpolationAnchors: null,
+            },
+        },
+    };
+    await mountInspector(page, {
+        day: {
+            date: PAST_DAY, status: "ok",
             effectiveVariant: "adjusted",
             trainedAt: "2026-07-11T03:00:00+00:00",
-            range: { minDate: "2026-06-01", maxDate: date,
-                canGoPrevious: true, canGoNext: true,
-                isToday: false, isFuture: false,
-            },
+            range: { minDate: "2026-06-01", maxDate: PAST_DAY, canGoPrevious: true, canGoNext: true },
             // Past the forecast entity's purge horizon: no raw curve, and with
             // it no impact — only what the meter measured and the corrected
             // curve rebuilt from the profile.
-            series: { raw: [], profiled: [], snowAware: [], corrected, actual, invalidated: [], factors: [], impact: [],
-                houseForecast: [], houseActual: [],
-                batterySocForecast: [], batterySocActual: [],
-                gridForecast: [], gridActual: [], batteryForecast: [], batteryActual: [],
-            },
-            totals: { rawWh: null, correctedWh: 3000, actualWh: 3150,
-                houseForecastWh: null, houseActualWh: null,
-                gridForecastWh: null, gridActualWh: null,
-                batteryForecastWh: null, batteryActualWh: null,
-            },
-            availability: {
-                hasProfile: true,
-            },
-            batterySocBounds: [],
-        });
-        const explainability = {
-            trainedAt: "2026-07-11T03:00:00+00:00",
-            aggregationMethod: "trimmed_mean",
-            slots: {
-                "12:00": {
-                    factor: 1.08,
-                    rawRatio: 1.08,
-                    clamped: false,
-                    forecastSumWh: 12000,
-                    actualSumWh: 12960,
-                    rows: [
-                        { date: "2026-07-03", forecastWh: 2000, actualWh: 2200, ratio: 1.1, status: "included", reason: null },
-                        { date: "2026-07-04", forecastWh: 1900, actualWh: 2010, ratio: 1.058, status: "included", reason: null },
-                    ],
-                    interpolated: false,
-                    interpolationAnchors: null,
-                },
-                "13:00": {
-                    factor: 0.92,
-                    rawRatio: 0.92,
-                    clamped: false,
-                    forecastSumWh: 11000,
-                    actualSumWh: 10120,
-                    rows: [
-                        { date: "2026-07-05", forecastWh: 1800, actualWh: 1650, ratio: 0.917, status: "included", reason: null },
-                    ],
-                    interpolated: false,
-                    interpolationAnchors: null,
-                },
-            },
-        };
-
-        document.body.innerHTML = "";
-        const el = document.createElement("helman-solar-inspector") as any;
-        el.daylightOnlyDefault = false;
-        el.slotMinutesDefault = 15;
-        el.biasRatioDefault = biasRatioDefault;
-        el.hass = {
-            language: "en",
-            config: { time_zone: "UTC" },
-            connection: {},
-            callWS: window.__mockHass({
-                "helman/solar_bias/inspector": async (msg: {
-                    date: string;
-                }) => {
-                    return ({ ...payload, date: msg.date });
-                },
-                "helman/solar_bias/explainability": explainability,
-            }).callWS,
-        };
-        document.body.appendChild(el);
-    }, { date: PAST_DAY, biasRatioDefault });
-
-    await page.waitForFunction(() => {
-        const el = document.querySelector("helman-solar-inspector") as any;
-        return !!el?.shadowRoot?.querySelector("helman-solar-day-chart")?.shadowRoot?.querySelector(".chart-wrap svg");
+            series: daySeries({
+                corrected: (m) => ({ valueWh: solarBell(m) }),
+                actual: (m) => ({ valueWh: solarBell(m) * 1.05 }),
+            }),
+            totals: { correctedWh: 3000, actualWh: 3150 },
+            availability: { hasProfile: true },
+        },
+        replies: { "helman/solar_bias/explainability": explainability },
+        props: { daylightOnlyDefault: false, slotMinutesDefault: 15, biasRatioDefault },
     });
 }
 

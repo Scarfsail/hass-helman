@@ -54,3 +54,19 @@ export async function installFixedClock(
     }
     await page.clock.setFixedTime(new Date(FIXED_NOW_ISO));
 }
+
+/**
+ * Stop the page's installed clock where it stands.
+ *
+ * `page.clock.install` timers keep advancing with the wall clock until paused,
+ * so a spec that wants to own every timer from here on pauses first and then
+ * moves time only with `page.clock.runFor`. Promises and renders still run
+ * while paused; only timers wait. Polls from Node (`expect.poll`) keep working.
+ */
+export async function pauseClock(page: Page): Promise<void> {
+    const pageNow = () => page.evaluate(() => Date.now());
+    // `pauseAt` pauses first and then fast-forwards to its target. The clock can
+    // move past a reading taken a round trip earlier, which makes that target
+    // the past: the pause has then taken, and the clock now reads exactly.
+    await page.clock.pauseAt(await pageNow() + 1).catch(async () => page.clock.pauseAt(await pageNow()));
+}

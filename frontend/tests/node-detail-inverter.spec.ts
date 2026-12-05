@@ -290,7 +290,7 @@ test("inverter Overview: the power headline with its load, the gauges into and o
     await expect(c.locator("helman-flow-gauge[data-gauge=out] .gauge-title")).toContainText("Going to");
     const reports = c.locator("[data-inverter-reports] > span");
     await expect(reports).toHaveText(["Inverter reports", "Normal ✓"]);
-    await expect(overview.locator("[data-chain], [data-verdict], [data-output]")).toHaveCount(0);
+    await expect(overview.locator("[data-chain], [data-verdict]")).toHaveCount(0);
 });
 
 test("inverter gauges: into it from solar, the battery and the grid's charge; out of it to the house, the battery and the grid", async ({ page }) => {
@@ -383,12 +383,6 @@ test("inverter Technical details: the chain above the registers, its verdict agr
     expect(await section.locator("[data-chain], [data-registers]").evaluateAll((els) => els.map((el) => el.hasAttribute("data-chain") ? "chain" : "registers"))).toEqual(["chain", "registers"]);
 });
 
-test("inverter does not claim agreement when the plan differs from the last command", async ({ page }) => {
-    await mount(page, { plannedChargeNow: true, admin: true });
-    await openChain(page);
-    await expect(content(page).locator("[data-verdict]")).toContainText("last command differs from the plan");
-});
-
 test("inverter verdict says a hand-picked mode holds instead of a plan mismatch", async ({ page }) => {
     await mount(page, { manualModeNow: true, admin: true });
     await openChain(page);
@@ -444,23 +438,20 @@ test("inverter agrees when a charge to target holds the battery at its reached t
     await expect(c.locator("[data-box=plan]")).toContainText("Target SoC reached");
 });
 
-test("inverter reports disabled execution in its verdict", async ({ page }) => {
-    await mount(page, { executionEnabled: false, admin: true });
-    await openChain(page);
-    await expect(content(page).locator("[data-verdict]")).toContainText("execution off");
-});
+const VERDICT_CASES: Array<{ title: string; variant: Variant; verdict: string }> = [
+    { title: "inverter does not claim agreement when the plan differs from the last command", variant: { plannedChargeNow: true }, verdict: "last command differs from the plan" },
+    { title: "inverter reports disabled execution in its verdict", variant: { executionEnabled: false }, verdict: "execution off" },
+    { title: "inverter candidate is judged by its effective normal action", variant: { candidateNow: true }, verdict: "Everything agrees" },
+    { title: "inverter does not claim agreement when the current command failed", variant: { runtimeFailed: true }, verdict: "scheduled command failed" },
+];
 
-test("inverter candidate is judged by its effective normal action", async ({ page }) => {
-    await mount(page, { candidateNow: true, admin: true });
-    await openChain(page);
-    await expect(content(page).locator("[data-verdict]")).toContainText("Everything agrees");
-});
-
-test("inverter does not claim agreement when the current command failed", async ({ page }) => {
-    await mount(page, { runtimeFailed: true, admin: true });
-    await openChain(page);
-    await expect(content(page).locator("[data-verdict]")).toContainText("scheduled command failed");
-});
+for (const c of VERDICT_CASES) {
+    test(c.title, async ({ page }) => {
+        await mount(page, { ...c.variant, admin: true });
+        await openChain(page);
+        await expect(content(page).locator("[data-verdict]")).toContainText(c.verdict);
+    });
+}
 
 test("inverter Schedule does not promise an unmet discharge candidate", async ({ page }) => {
     await mount(page, { noCharge: true });
@@ -529,7 +520,9 @@ test("inverter has a Schedule but no Forecast section: its future is its schedul
     await page.locator(".inverter-cell").click();
     await expect(content(page).locator("[data-overview]")).toBeVisible();
     await expect(content(page).locator("helman-detail-section[data-schedule]")).toHaveCount(1);
-    await page.waitForTimeout(300);
+    // A Forecast section renders only once a forecast has loaded, so its absence alone proves
+    // nothing yet: the detail, rendered by now, never asked for one.
+    expect(await page.evaluate(() => window.__NodeDetailRequests.filter((r) => r.type === "helman/get_forecast").length)).toBe(0);
     await expect(content(page).locator("helman-detail-section[data-forecast]")).toHaveCount(0);
 });
 

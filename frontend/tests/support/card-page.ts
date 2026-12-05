@@ -17,6 +17,18 @@ export const CARD_BUNDLE = resolve(COMPILED, "helman-card.js");
 export const EDITOR_BUNDLE = resolve(COMPILED, "helman-config-editor.js");
 
 /**
+ * Wait until the page has drawn a whole frame from here: what the last input
+ * scheduled for a frame (a pan, a pill's scroll) or for the next task (a
+ * click guard's reset) has run, and Lit has rendered what it changed.
+ *
+ * Needs the page's animation frames running: not under a paused page clock.
+ */
+export async function nextFrame(page: Page): Promise<void> {
+    await page.evaluate(() => new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+}
+
+/**
  * Load a bundle into a bare page and wait until `element` is defined.
  *
  * Clocks are the caller's: a spec that freezes time does so before this. The

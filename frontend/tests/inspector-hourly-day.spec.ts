@@ -1,5 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 import { loadBundle } from "./support/card-page";
+import { mountInspector } from "./support/inspector";
+import { daySeries, solarBell } from "./support/payload-builders";
 
 /**
  * A day the recorder has purged the raw states of.
@@ -22,66 +24,18 @@ const DAY = "2025-06-11";
  * day has: the archived forecast lives in a state attribute and is not
  * recoverable, so `hasActuals` alone has to keep the chart drawing.
  */
-async function mountInspector(page: Page, granularity: number): Promise<void> {
-    await page.evaluate(({ date, granularity }) => {
-        const actual: Array<{ slot: string; valueWh: number }> = [];
-        for (let m = 0; m < 1440; m += granularity) {
-            const hh = String(Math.floor(m / 60)).padStart(2, "0");
-            const mm = String(m % 60).padStart(2, "0");
-            actual.push({
-                slot: `${hh}:${mm}`,
-                valueWh: Math.max(0, 400 - Math.abs(m - 720) / 2),
-            });
-        }
-        const payload = window.__inspectorDay({ date,
-            timezone: "UTC",
-            dataGranularityMinutes: granularity,
-            status: "ok",
-            effectiveVariant: null,
-            trainedAt: null,
-            range: { minDate: "2024-03-01", maxDate: date, canGoPrevious: true, canGoNext: false,
-                isToday: false, isFuture: false,
-            },
-            series: { raw: [], profiled: [], snowAware: [], corrected: [], actual, invalidated: [], factors: [], impact: [],
-                houseForecast: [], houseActual: [],
-                batterySocForecast: [], batterySocActual: [],
-                gridForecast: [], gridActual: [], batteryForecast: [], batteryActual: [],
-            },
-            totals: { rawWh: null, correctedWh: null, actualWh: 1000,
-                houseForecastWh: null, houseActualWh: null,
-                gridForecastWh: null, gridActualWh: null,
-                batteryForecastWh: null, batteryActualWh: null,
-            },
-            availability: {
-                hasProfile: true,
-            },
-            batterySocBounds: [],
-        });
-
-        document.body.innerHTML = "";
-        const el = document.createElement("helman-solar-inspector") as any;
-        el.daylightOnlyDefault = false;
+async function mount(page: Page, granularity: number): Promise<void> {
+    await mountInspector(page, {
+        day: {
+            date: DAY, status: "ok", dataGranularityMinutes: granularity,
+            range: { minDate: "2024-03-01", maxDate: DAY, canGoPrevious: true },
+            series: daySeries({ actual: (m) => ({ valueWh: solarBell(m) }) }, granularity),
+            totals: { actualWh: 1000 },
+            availability: { hasProfile: true },
+        },
         // The narrow default, so a clamp to 60 is a change this test can see
         // rather than the value it would have had anyway.
-        el.slotMinutesDefault = 15;
-        el.hass = {
-            language: "en",
-            config: { time_zone: "UTC" },
-            connection: {},
-            callWS: window.__mockHass({
-                "helman/solar_bias/inspector": async (msg: {
-                    date: string;
-                }) => {
-                    return ({ ...payload, date: msg.date });
-                }
-            }).callWS,
-        };
-        document.body.appendChild(el);
-    }, { date: DAY, granularity });
-
-    await page.waitForFunction(() => {
-        const el = document.querySelector("helman-solar-inspector") as any;
-        return !!el?.shadowRoot?.querySelector("helman-solar-day-chart")?.shadowRoot?.querySelector(".chart-wrap svg");
+        props: { daylightOnlyDefault: false, slotMinutesDefault: 15 },
     });
 }
 
@@ -108,7 +62,7 @@ async function notes(page: Page): Promise<string[]> {
 test.describe("a day drawn from hourly statistics", () => {
     test("offers no width finer than the data, and says why", async ({ page }) => {
         await loadBundle(page, "helman-solar-inspector");
-        await mountInspector(page, 60);
+        await mount(page, 60);
 
         expect(await widthStops(page)).toEqual([
             { label: "15", disabled: true },
@@ -126,7 +80,7 @@ test.describe("a day drawn from hourly statistics", () => {
 
     test("clamps the width toggle up to the hour it opened at 15", async ({ page }) => {
         await loadBundle(page, "helman-solar-inspector");
-        await mountInspector(page, 60);
+        await mount(page, 60);
 
         const active = await page.evaluate(() => {
             const el = document.querySelector("helman-solar-inspector") as any;
@@ -137,7 +91,7 @@ test.describe("a day drawn from hourly statistics", () => {
 
     test("keeps its last hour, which the 15-minute cover rule would have dropped", async ({ page }) => {
         await loadBundle(page, "helman-solar-inspector");
-        await mountInspector(page, 60);
+        await mount(page, 60);
 
         // A wider bucket is only history once the actuals span all of it. That
         // rule measures how far they reach by adding one sample width to the
@@ -156,7 +110,7 @@ test.describe("a day drawn from hourly statistics", () => {
 
     test("draws its actuals with no forecast at all", async ({ page }) => {
         await loadBundle(page, "helman-solar-inspector");
-        await mountInspector(page, 60);
+        await mount(page, 60);
 
         // `hasActuals` alone keeps the chart on screen; a day with a forecast
         // series would prove nothing about the actuals-only case.
@@ -174,7 +128,7 @@ test.describe("a day drawn from hourly statistics", () => {
 test.describe("a day still held in raw states", () => {
     test("keeps every width stop and shows no purge marker", async ({ page }) => {
         await loadBundle(page, "helman-solar-inspector");
-        await mountInspector(page, 15);
+        await mount(page, 15);
 
         expect((await widthStops(page)).map((stop) => stop.disabled)).toEqual([
             false, false, false, false, false,

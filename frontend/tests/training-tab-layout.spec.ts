@@ -1,6 +1,6 @@
 import { configDoc } from "./support/payload-builders";
 import { test, expect, type Page } from "@playwright/test";
-import { EDITOR_BUNDLE, loadBundle } from "./support/card-page";
+import { mountConfigEditor, openEditorTab } from "./support/config-editor";
 
 /**
  * The Data and learning tab's one panel shape (issue #313).
@@ -73,57 +73,35 @@ const TRAINING_STATUS = {
 };
 
 async function mountEditor(page: Page): Promise<void> {
-    await loadBundle(page, "helman-config-editor-panel", EDITOR_BUNDLE);
-
-    await page.evaluate(
-        ({ config, trainingStatus, shortKey }) => {
-            const element = document.createElement(
-                "helman-config-editor-panel",
-            ) as HTMLElement & Record<string, unknown>;
-            element.hass = {
-                language: "en",
-                locale: { language: "en" },
-                user: { is_admin: true },
-                connection: window.__mockHass().connection,
-                callWS: window.__mockHass({
-                    "helman/get_config": async (request: any) => {
-                        return JSON.parse(JSON.stringify(config));
-                    },
-                    "helman/training/status": async (request: any) => {
-                        return JSON.parse(JSON.stringify(trainingStatus));
-                    },
-                    "helman/inspect_entities": async (request: any) => {
-                        return {
-                            results: (request.targets ?? [])
-                                .filter((target: any) => target.key === shortKey)
-                                .map((target: any) => ({
-                                key: target.key,
-                                draft: {
-                                    entityId: "sensor.dishwasher_energy",
-                                    status: "ok",
-                                    facts: [
-                                        {
-                                            id: "history",
-                                            token: "history_depth",
-                                            params: { available: 10, raw_states: 10, statistics: 10 },
-                                            severity: "ok",
-                                        },
-                                    ],
-                                    dependsOn: [],
+    await mountConfigEditor(page, {
+        config: CONFIG,
+        arg: { trainingStatus: TRAINING_STATUS, shortKey: DISHWASHER_METER_KEY },
+        replies: ({ trainingStatus, shortKey }) => ({
+            "helman/training/status": () => structuredClone(trainingStatus),
+            "helman/inspect_entities": async (request: any) => ({
+                results: (request.targets ?? [])
+                    .filter((target: any) => target.key === shortKey)
+                    .map((target: any) => ({
+                        key: target.key,
+                        draft: {
+                            entityId: "sensor.dishwasher_energy",
+                            status: "ok",
+                            facts: [
+                                {
+                                    id: "history",
+                                    token: "history_depth",
+                                    params: { available: 10, raw_states: 10, statistics: 10 },
+                                    severity: "ok",
                                 },
-                                saved: null,
-                            })),
-                        };
-                    }
-                }).callWS,
-            };
-            document.body.appendChild(element);
-        },
-        { config: JSON.parse(JSON.stringify(CONFIG)), trainingStatus: TRAINING_STATUS, shortKey: DISHWASHER_METER_KEY },
-    );
-
-    await expect(page.locator(".tabs button").first()).toBeVisible();
-    await page.locator(".tabs button", { hasText: "Data and learning" }).click();
+                            ],
+                            dependsOn: [],
+                        },
+                        saved: null,
+                    })),
+            }),
+        }),
+    });
+    await openEditorTab(page, "Data and learning");
     await expect(page.locator("helman-training-job-status")).toHaveCount(3);
 }
 

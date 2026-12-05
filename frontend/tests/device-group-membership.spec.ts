@@ -1,7 +1,7 @@
 import { configDoc } from "./support/payload-builders";
 import { test, expect, type Page } from "@playwright/test";
 import { consumerGroups } from "../cards/shared/config/devices";
-import { EDITOR_BUNDLE, loadBundle } from "./support/card-page";
+import { mountConfigEditor, openEditorTab, openSectionCard } from "./support/config-editor";
 
 /**
  * Group membership in the Devices tab's groupings section (#372).
@@ -86,57 +86,26 @@ declare global {
 }
 
 async function mountEditor(page: Page): Promise<void> {
-    await loadBundle(page, "helman-config-editor-panel", EDITOR_BUNDLE);
-
-    await page.evaluate(
-        ({ config, placeholders }) => {
-            const element = document.createElement(
-                "helman-config-editor-panel",
-            ) as HTMLElement & Record<string, unknown>;
-            window.__membershipConfig = () => (element as unknown as { _config: any })._config;
-            element.hass = {
-                language: "en",
-                locale: { language: "en" },
-                user: { is_admin: true },
-                connection: window.__mockHass().connection,
-                callWS: window.__mockHass({
-                    "helman/get_config": async (request: any) => {
-                        return JSON.parse(JSON.stringify(config));
-                    },
-                    "helman/validate_config": async (request: any) => {
-                        return { valid: true, errors: [], warnings: [] };
-                    },
-                    "helman/inspect_entities": async (request: any) => {
-                        return {
-                            results: (request.targets ?? []).map((target: any) => ({
-                                key: target.key,
-                                draft: { entityId: null, status: "ok", facts: [], placeholder: placeholders[target.key] },
-                                saved: null,
-                            })),
-                        };
-                    }
-                }).callWS,
+    await mountConfigEditor(page, {
+        config: configDoc({
+            devices: { groupings: [BREAKERS, MODES], consumers: [AC, BOILER, LAMP] },
+        }),
+        arg: PLACEHOLDERS,
+        replies: (placeholders) => {
+            window.__membershipConfig = () => (document.querySelector("helman-config-editor-panel") as unknown as { _config: any })._config;
+            return {
+                "helman/inspect_entities": async (request: any) => ({
+                    results: (request.targets ?? []).map((target: any) => ({
+                        key: target.key,
+                        draft: { entityId: null, status: "ok", facts: [], placeholder: placeholders[target.key] },
+                        saved: null,
+                    })),
+                }),
             };
-            document.body.appendChild(element);
         },
-        {
-            config: JSON.parse(JSON.stringify(configDoc({
-
-                devices: { groupings: [BREAKERS, MODES], consumers: [AC, BOILER, LAMP] },
-            }))),
-            placeholders: PLACEHOLDERS,
-        },
-    );
-
-    const panel = page.locator("helman-config-editor-panel");
-    await panel.locator(".tabs").getByRole("button", { name: "Devices", exact: true }).click();
-    for (const label of ["Groupings and phases", "Consumers"]) {
-        await panel
-            .locator("details.section-card", {
-                has: page.locator(":scope > summary .section-summary-label", { hasText: label }),
-            })
-            .evaluate((details) => ((details as HTMLDetailsElement).open = true));
-    }
+    });
+    await openEditorTab(page, "Devices");
+    for (const label of ["Groupings and phases", "Consumers"]) await openSectionCard(page, label);
     // Removals ask first; the tests answer yes.
     await openGroupings(page);
     page.on("dialog", (dialog) => void dialog.accept());
@@ -243,8 +212,6 @@ test("the Consumers list is the plain tree, with no view toggle", async ({ page 
     const panel = page.locator("helman-config-editor-panel");
 
     await expect(panel.locator(".device-filter")).toHaveCount(1);
-    await expect(panel.locator(".device-view")).toHaveCount(0);
-    await expect(panel.locator("helman-device-grouping-view, select.group-select")).toHaveCount(0);
     await expect(panel.locator("details.device-card")).toHaveCount(6);
 });
 

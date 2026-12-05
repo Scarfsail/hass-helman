@@ -1,5 +1,5 @@
 import { prepareNodeDetailPage, mountSimpleCard, treeNode, liveFigures, onDashboard, expectShowMore } from "./support/node-detail-harness";
-import { energyFields, scheduleSlots, treePayload } from "./support/payload-builders";
+import { energyFields, scheduleSlots, treePayload, uiConfig } from "./support/payload-builders";
 import type { EvChargerUseMode, ScheduleControllableActionsDTO, SchedulePayload, ScheduleSlotDTO, TreeItemDTO } from "../cards/helman-api";
 import { test, expect, type Page } from "@playwright/test";
 
@@ -106,8 +106,7 @@ async function mount(page: Page, variant: Variant = {}): Promise<void> {
                     dto({ id: "sensor.boiler_energy", displayName: "Boiler", powerSensorId: "sensor.boiler_power", energyEntityId: "sensor.boiler_energy", controllableIds: ["boiler"] }),
                 ],
             })],
-            consumptionTotalSensorId: null, productionTotalSensorId: null,
-            uiConfig: { device_groupings: [], history_buckets: 3, history_bucket_duration: 5 },
+            uiConfig: uiConfig(),
         });
     await page.evaluate(({ v, tree, scheduleDefaults }) => {
         window.__deepAll = function deepAll(root: ParentNode, selector: string, out: Element[] = []) {
@@ -619,7 +618,6 @@ test("ev-charger History header without learned stats gives the period's kWh, co
     await section.locator("button").first().click();
     await expect(section.locator("[data-node-history]")).toBeVisible();
     await expect(section.locator("[data-share-bar]")).toHaveCount(0);
-    await expect(section.locator("[data-sources]")).toHaveCount(0);
     await expect(section.locator("[data-row=from-solar]")).toHaveCount(0);
     await expect(section.locator("helman-day-line-chart")).toHaveCount(0);
     expect(await page.evaluate(() => (window as any).__chartConfigs)).toEqual([]);

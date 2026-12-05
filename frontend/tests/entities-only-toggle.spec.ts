@@ -1,6 +1,6 @@
 import { configDoc } from "./support/payload-builders";
 import { test, expect, type Page } from "@playwright/test";
-import { EDITOR_BUNDLE, loadBundle } from "./support/card-page";
+import { editorSettled, mountConfigEditor, openEditorTab } from "./support/config-editor";
 
 /**
  * The entities-only view: every entity group, and nothing else.
@@ -119,102 +119,66 @@ const POWER_DEVICE_ENTITY_PATHS = [
 ].sort();
 
 async function mountEditor(page: Page): Promise<void> {
-    await loadBundle(page, "helman-config-editor-panel", EDITOR_BUNDLE);
-
-    await page.evaluate((config) => {
-        // The editor will not enter YAML mode until `ha-yaml-editor` is
-        // defined -- in the real panel it walks HA's developer-tools chunk to
-        // get it, which does not exist here. Defining a stub short-circuits
-        // that walk, which is all the two YAML-mode tests below need: they
-        // assert on what the *editor* does around a scope in YAML mode, never
-        // on the code editor itself.
-        if (!customElements.get("ha-yaml-editor")) {
-            customElements.define("ha-yaml-editor", class extends HTMLElement {});
-        }
-        const element = document.createElement(
-            "helman-config-editor-panel",
-        ) as HTMLElement & Record<string, unknown>;
-        element.hass = {
-            language: "en",
-            locale: { language: "en" },
-            user: { is_admin: true },
-            connection: window.__mockHass().connection,
-            callWS: window.__mockHass({
-                "helman/get_config": async (request: any) => {
-                    return JSON.parse(JSON.stringify(config));
-                },
-                "helman/inspect_entities": async (request: any) => {
-                    return {
-                        results: (request.targets ?? []).map((target: any) => ({
-                            key: target.key,
-                            draft: {
-                                entityId: "sensor.stub",
-                                status: "ok",
-                                facts: [
-                                    {
-                                        id: "value",
-                                        token: "value",
-                                        params: { value: "42", unit: "W" },
-                                        severity: "neutral",
-                                    },
-                                ],
-                            },
-                            saved: null,
-                        })),
-                    };
-                }
-            }).callWS,
-        };
-        document.body.appendChild(element);
-
-        // The panel renders part of itself through elements with their own
-        // shadow root, and `querySelectorAll` stops at the first one.
-        (window as any).deepQuery = function deepQuery(root: any, selector: string): Element[] {
-            if (!root) return [];
-            const found: Element[] = [...root.querySelectorAll(selector)];
-            for (const child of root.querySelectorAll("*")) {
-                if (child.shadowRoot) found.push(...deepQuery(child.shadowRoot, selector));
+    await mountConfigEditor(page, {
+        config: CONFIG,
+        replies: () => {
+            // The editor will not enter YAML mode until `ha-yaml-editor` is
+            // defined -- in the real panel it walks HA's developer-tools chunk to
+            // get it, which does not exist here. Defining a stub short-circuits
+            // that walk, which is all the two YAML-mode tests below need: they
+            // assert on what the *editor* does around a scope in YAML mode, never
+            // on the code editor itself.
+            if (!customElements.get("ha-yaml-editor")) {
+                customElements.define("ha-yaml-editor", class extends HTMLElement {});
             }
-            return found;
-        };
-        // Actually painted, not merely present: everything this view hides is
-        // hidden by `display: none` on an ancestor, and a collapsed `details`
-        // renders no content at all.
-        (window as any).isShown = function isShown(element: Element): boolean {
-            return (element as HTMLElement).checkVisibility
-                ? (element as any).checkVisibility({
-                      checkVisibilityCSS: true,
-                      checkOpacity: false,
-                  })
-                : !!(element as HTMLElement).offsetParent;
-        };
-    }, JSON.parse(JSON.stringify(CONFIG)));
-
-    await expect
-        .poll(() =>
-            page.evaluate(
-                () => !!document.querySelector("helman-config-editor-panel")?.shadowRoot,
-            ),
-        )
-        .toBe(true);
+            // The panel renders part of itself through elements with their own
+            // shadow root, and `querySelectorAll` stops at the first one.
+            (window as any).deepQuery = function deepQuery(root: any, selector: string): Element[] {
+                if (!root) return [];
+                const found: Element[] = [...root.querySelectorAll(selector)];
+                for (const child of root.querySelectorAll("*")) {
+                    if (child.shadowRoot) found.push(...deepQuery(child.shadowRoot, selector));
+                }
+                return found;
+            };
+            // Actually painted, not merely present: everything this view hides is
+            // hidden by `display: none` on an ancestor, and a collapsed `details`
+            // renders no content at all.
+            (window as any).isShown = function isShown(element: Element): boolean {
+                return (element as HTMLElement).checkVisibility
+                    ? (element as any).checkVisibility({
+                          checkVisibilityCSS: true,
+                          checkOpacity: false,
+                      })
+                    : !!(element as HTMLElement).offsetParent;
+            };
+            return {
+                "helman/inspect_entities": async (request: any) => ({
+                    results: (request.targets ?? []).map((target: any) => ({
+                        key: target.key,
+                        draft: {
+                            entityId: "sensor.stub",
+                            status: "ok",
+                            facts: [
+                                {
+                                    id: "value",
+                                    token: "value",
+                                    params: { value: "42", unit: "W" },
+                                    severity: "neutral",
+                                },
+                            ],
+                        },
+                        saved: null,
+                    })),
+                }),
+            };
+        },
+    });
 }
 
 async function openTab(page: Page, label: string): Promise<void> {
-    await expect
-        .poll(() =>
-            page.evaluate((tabLabel) => {
-                const root =
-                    document.querySelector("helman-config-editor-panel")?.shadowRoot;
-                const tab = Array.from(root?.querySelectorAll("button") ?? []).find(
-                    (button) => button.textContent?.trim() === tabLabel,
-                );
-                if (!tab) return false;
-                tab.click();
-                return true;
-            }, label),
-        )
-        .toBe(true);
-    await page.waitForTimeout(80);
+    await openEditorTab(page, label);
+    await editorSettled(page);
 }
 
 const openEnergyNodesTab = (page: Page) => openTab(page, "Energy nodes");
@@ -246,7 +210,7 @@ async function setScopeMode(
         { selector: container, label: mode },
     );
     expect(clicked).toBe(true);
-    await page.waitForTimeout(120);
+    await editorSettled(page);
 }
 
 /** The open/closed state of every appliance card on the current tab. */
@@ -278,7 +242,7 @@ async function setEntitiesOnly(page: Page, on: boolean): Promise<void> {
         return true;
     }, on);
     expect(changed).toBe(true);
-    await page.waitForTimeout(80);
+    await editorSettled(page);
 }
 
 /** The config path of every entity group currently painted. */
@@ -442,10 +406,12 @@ test.describe("entities-only toggle", () => {
                 (section) =>
                     section.querySelector(".section-summary-label")?.textContent?.trim() ===
                     "Battery",
-            ) as HTMLDetailsElement | undefined;
-            if (battery) battery.open = true;
+            ) as HTMLDetailsElement;
+            // Resolved by the toggle the open fires, which is what the editor records.
+            const toggled = new Promise((resolve) => battery.addEventListener("toggle", resolve, { once: true }));
+            battery.open = true;
+            return toggled;
         });
-        await page.waitForTimeout(50);
 
         const readOpenState = () =>
             page.evaluate(() => {

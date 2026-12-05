@@ -408,7 +408,10 @@ test("reopening cannot recover a failed load, even once the server is well", asy
     served.recover();
     await setDiagnosticsOpen(page, false);
     await setDiagnosticsOpen(page, true);
-    await page.waitForTimeout(200);
+    // The import the reopen makes, made again and awaited: it fails from the
+    // module map, without asking the server that is now well.
+    expect(await page.evaluate((url) => import(url).then(() => "loaded", () => "failed"), CARD_MODULE_URL)).toBe("failed");
+    expect(served.cardRequests()).toBe(1);
 
     expect(await page.evaluate(() => !!embeddedCard())).toBe(false);
     expect(await errorText(page)).toContain("Reload");

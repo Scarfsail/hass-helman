@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import { nextFrame } from "./support/card-page";
 import {
     buildSpanPillRows,
     spanKeyForYear,
@@ -10,7 +11,7 @@ import {
     STOP_YEAR_VIEW,
     clickStop,
     loadCardBundle,
-    mountInspector,
+    mountAggregateInspector,
     selectColumn,
     clickDayPill,
     clickSpanPill,
@@ -227,7 +228,7 @@ test.describe("solar inspector span pills", () => {
     });
 
     test("the day-granularity view lights the year and the month in it", async ({ page }) => {
-        await mountInspector(page, false, "", `${THIS_YEAR - 2}-06-15`);
+        await mountAggregateInspector(page, false, "", `${THIS_YEAR - 2}-06-15`);
         await clickStop(page, STOP_MONTH_VIEW);
         await waitForAggregateChart(page);
 
@@ -248,7 +249,7 @@ test.describe("solar inspector span pills", () => {
     });
 
     test("the month-granularity view lights the year and no month", async ({ page }) => {
-        await mountInspector(page, false, "", `${THIS_YEAR - 2}-06-15`);
+        await mountAggregateInspector(page, false, "", `${THIS_YEAR - 2}-06-15`);
         await clickStop(page, STOP_YEAR_VIEW);
         await waitForAggregateChart(page);
 
@@ -258,7 +259,7 @@ test.describe("solar inspector span pills", () => {
     });
 
     test("picking a year keeps the month and shows it in that year", async ({ page }) => {
-        await mountInspector(page, false, "", `${THIS_YEAR - 2}-06-15`);
+        await mountAggregateInspector(page, false, "", `${THIS_YEAR - 2}-06-15`);
         await clickStop(page, STOP_MONTH_VIEW);
         await waitForAggregateChart(page);
 
@@ -281,13 +282,13 @@ test.describe("solar inspector span pills", () => {
         // pressing that column: it selects, it does not open. A press that
         // changed granularity would make the picker the one control on the card
         // that moves the reader somewhere they did not ask to go.
-        await mountInspector(page, false, "", `${THIS_YEAR - 2}-06-15`);
+        await mountAggregateInspector(page, false, "", `${THIS_YEAR - 2}-06-15`);
         await clickStop(page, STOP_YEAR_VIEW);
         await waitForAggregateChart(page);
 
         const before = await spanStarts(page, "month");
         await clickPill(page, "months", iso(THIS_YEAR, 3));
-        await page.waitForTimeout(150);
+        await nextFrame(page);
 
         // No new span was asked for: nothing about what is drawn has changed.
         expect(await spanStarts(page, "month")).toEqual(before);
@@ -307,7 +308,7 @@ test.describe("solar inspector span pills", () => {
     });
 
     test("a month with no data is shown but cannot be picked", async ({ page }) => {
-        await mountInspector(page, false, "", `${THIS_YEAR - 2}-06-15`);
+        await mountAggregateInspector(page, false, "", `${THIS_YEAR - 2}-06-15`);
         await clickStop(page, STOP_MONTH_VIEW);
         await waitForAggregateChart(page);
         await clickPill(page, "years", iso(THIS_YEAR - 2, 1));
@@ -320,18 +321,18 @@ test.describe("solar inspector span pills", () => {
 
         const before = await spanStarts(page, "day");
         await clickPill(page, "months", iso(THIS_YEAR - 2, 1));
-        await page.waitForTimeout(150);
+        await nextFrame(page);
         expect(await spanStarts(page, "day")).toEqual(before);
     });
 
     test("clicking the span already on screen asks for nothing", async ({ page }) => {
-        await mountInspector(page, false, "", `${THIS_YEAR - 2}-06-15`);
+        await mountAggregateInspector(page, false, "", `${THIS_YEAR - 2}-06-15`);
         await clickStop(page, STOP_YEAR_VIEW);
         await waitForAggregateChart(page);
 
         const before = await spanStarts(page, "month");
         await clickPill(page, "years", iso(THIS_YEAR, 1));
-        await page.waitForTimeout(150);
+        await nextFrame(page);
 
         expect(await spanStarts(page, "month")).toEqual(before);
     });
@@ -343,7 +344,7 @@ test.describe("solar inspector span pills", () => {
         // already-lit pill as a move: it would drop the selected column and
         // rewrite the date, and returning to the day view would land on the 1st
         // rather than the day the reader came from.
-        await mountInspector(page, false, "", `${THIS_YEAR - 1}-06-15`);
+        await mountAggregateInspector(page, false, "", `${THIS_YEAR - 1}-06-15`);
         await clickStop(page, STOP_MONTH_VIEW);
         await waitForAggregateChart(page);
 
@@ -352,7 +353,7 @@ test.describe("solar inspector span pills", () => {
 
         const before = await spanStarts(page, "day");
         await clickPill(page, "months", iso(THIS_YEAR, THIS_MONTH));
-        await page.waitForTimeout(150);
+        await nextFrame(page);
 
         const stillSelected = await page.evaluate(() => !!(
             document.querySelector("helman-solar-inspector") as any
@@ -385,7 +386,7 @@ test.describe("solar inspector span pills", () => {
         // spends itself there, the rebuild a moment later leaves the row parked
         // at its start with the lit pill off screen.
         await page.setViewportSize({ width: 380, height: 900 });
-        await mountInspector(page, false, "", `${THIS_YEAR - 2}-06-15`);
+        await mountAggregateInspector(page, false, "", `${THIS_YEAR - 2}-06-15`);
         await clickStop(page, STOP_MONTH_VIEW);
         await waitForAggregateChart(page);
 
@@ -424,7 +425,7 @@ test.describe("solar inspector span pills", () => {
         // The rows these replaced the label with must not drift into being the
         // day row: a forecast strip, an SoC bar or a grid bar inside a month
         // pill would each be describing something that only exists inside a day.
-        await mountInspector(page, false, "", `${THIS_YEAR - 1}-06-15`);
+        await mountAggregateInspector(page, false, "", `${THIS_YEAR - 1}-06-15`);
         await clickStop(page, STOP_MONTH_VIEW);
         await waitForAggregateChart(page);
 
@@ -453,7 +454,7 @@ test.describe("solar inspector span pills", () => {
      * that the *closed* picker is still the minimal one.
      */
     test("the closed picker shows only the row its view navigates by", async ({ page }) => {
-        await mountInspector(page, false, "", `${THIS_YEAR - 1}-06-15`);
+        await mountAggregateInspector(page, false, "", `${THIS_YEAR - 1}-06-15`);
         await waitForDayChart(page);
         expect(await visibleRows(page)).toEqual({ day: true, span: false });
 
@@ -468,7 +469,7 @@ test.describe("solar inspector span pills", () => {
      * day pills outright.
      */
     test("the toggle puts both rows on screen in either view", async ({ page }) => {
-        await mountInspector(page, false, "", `${THIS_YEAR - 1}-06-15`);
+        await mountAggregateInspector(page, false, "", `${THIS_YEAR - 1}-06-15`);
         await waitForDayChart(page);
 
         await toggleMore(page);
@@ -499,7 +500,7 @@ test.describe("day pills inside an aggregate view", () => {
     });
 
     test("no day is lit while an aggregate view is on screen", async ({ page }) => {
-        await mountInspector(page, false, "", `${THIS_YEAR - 1}-06-15`);
+        await mountAggregateInspector(page, false, "", `${THIS_YEAR - 1}-06-15`);
         await waitForDayChart(page);
         await clickStop(page, STOP_MONTH_VIEW);
         await waitForAggregateChart(page);
@@ -512,7 +513,7 @@ test.describe("day pills inside an aggregate view", () => {
     });
 
     test("a day pill picks the column, and a minutes stop opens it at the width last used", async ({ page }) => {
-        await mountInspector(page, false, "", `${THIS_YEAR - 1}-06-15`);
+        await mountAggregateInspector(page, false, "", `${THIS_YEAR - 1}-06-15`);
         await waitForDayChart(page);
 
         // 60 rather than the default, so "the width last used" is a real answer
@@ -586,7 +587,7 @@ test.describe("the expanded picker in the day view", () => {
     test("the rows reach back to the floor before any aggregate view loads", async ({ page }) => {
         // Two years of history and a card that opens, as always, in the day
         // view. Nothing has asked for a span, so `_spanRange` is null.
-        await mountInspector(page, false, "", `${THIS_YEAR - 2}-01-01`);
+        await mountAggregateInspector(page, false, "", `${THIS_YEAR - 2}-01-01`);
         await waitForDayChart(page);
         await toggleMore(page);
 
@@ -604,7 +605,7 @@ test.describe("the expanded picker in the day view", () => {
     });
 
     test("picking a month slides the calendar instead of leaving the day view", async ({ page }) => {
-        await mountInspector(page, false, "", `${THIS_YEAR - 2}-01-01`);
+        await mountAggregateInspector(page, false, "", `${THIS_YEAR - 2}-01-01`);
         await waitForDayChart(page);
         await toggleMore(page);
 
@@ -626,7 +627,7 @@ test.describe("the expanded picker in the day view", () => {
     });
 
     test("browsing February preserves the selected January 31", async ({ page }) => {
-        await mountInspector(page, false, "", `${THIS_YEAR - 2}-01-01`);
+        await mountAggregateInspector(page, false, "", `${THIS_YEAR - 2}-01-01`);
         await waitForDayChart(page);
         await toggleMore(page);
 
@@ -662,7 +663,7 @@ test.describe("days the calendar cannot open", () => {
         // of the month two months ago, which is where the day view stops.
         const floorMonth = monthsBack(2);
         const dayFloor = `${floorMonth}-10`;
-        await mountInspector(page, false, "", `${THIS_YEAR - 2}-01-01`, dayFloor);
+        await mountAggregateInspector(page, false, "", `${THIS_YEAR - 2}-01-01`, dayFloor);
         await waitForDayChart(page);
         await clickDayPill(page, isoDay(0));
         await toggleMore(page);

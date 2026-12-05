@@ -1,6 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
-import { treeNode, treePayload } from "./support/payload-builders";
+import { treeNode, treePayload, daySeries, solarBell, uiConfig } from "./support/payload-builders";
 import { loadBundle } from "./support/card-page";
+import { mountInspector } from "./support/inspector";
 
 /**
  * Coverage for the solar-inspector's house-composition panel.
@@ -34,7 +35,7 @@ type Appliance = {
  * set every 15-minute slot carries the same consumer + remainder split, so the hour
  * bucket the card aggregates to has four times each value.
  */
-async function mountInspector(
+async function mount(
     page: Page,
     options: {
         withBreakdown: boolean;
@@ -74,55 +75,33 @@ async function mountInspector(
         };
     },
 ): Promise<void> {
-    await page.evaluate((opts) => {
-        const date = "2026-07-18";
-        const corrected: Array<{ slot: string; valueWh: number }> = [];
-        const houseActual: Array<{ slot: string; valueWh: number }> = [];
-        const gridActual: Array<{ slot: string; valueWh: number }> = [];
-        const batteryActual: Array<{ slot: string; valueWh: number }> = [];
-        const houseActualBreakdown: Array<{
-            slot: string;
-            unmeasuredWh: number;
-            appliances: Array<{
-                entityId: string | null;
-                label: string;
-                wh: number;
-                switchEntityId: string | null;
-                powerEntityId: string | null;
-                deferrable: boolean;
-                controllableIds: string[];
-            }>;
-        }> = [];
-        const houseForecast: Array<{ slot: string; valueWh: number }> = [];
-        const houseForecastBreakdown: typeof houseActualBreakdown = [];
-        const impact: Array<{
-            slot: string;
-            rawWh: number | null;
-            correctedWh: number | null;
-            impactWh: number | null;
-            factor: number | null;
-        }> = [];
-        const slotTotal =
-            opts.houseWh ?? (opts.unmeasuredWh + opts.appliances.reduce((sum, a) => sum + a.wh, 0));
-        for (let m = 0; m < 1440; m += 15) {
-            const hh = String(Math.floor(m / 60)).padStart(2, "0");
-            const mm = String(m % 60).padStart(2, "0");
-            const v = Math.max(0, 400 - Math.abs(m - 720) / 2);
-            corrected.push({ slot: `${hh}:${mm}`, valueWh: v });
-            const measured =
-                opts.actualsUntilMinutes === undefined || m < opts.actualsUntilMinutes;
-            if (measured) {
-                houseActual.push({ slot: `${hh}:${mm}`, valueWh: slotTotal });
-            }
-            if (opts.gridWh !== undefined && measured) {
-                gridActual.push({ slot: `${hh}:${mm}`, valueWh: opts.gridWh });
-            }
-            if (opts.batteryWh !== undefined && measured) {
-                batteryActual.push({ slot: `${hh}:${mm}`, valueWh: opts.batteryWh });
-            }
-            if (opts.withBreakdown && measured) {
-                houseActualBreakdown.push({
-                    slot: `${hh}:${mm}`,
+    const opts = options;
+    const date = "2026-07-18";
+    const slotTotal = opts.houseWh ?? (opts.unmeasuredWh + opts.appliances.reduce((sum, a) => sum + a.wh, 0));
+    const measured = (m: number) => opts.actualsUntilMinutes === undefined || m < opts.actualsUntilMinutes;
+    const ifMeasured = <T>(on: boolean, point: () => T) => (m: number) => on && measured(m) ? point() : null;
+    const fc = opts.forecast;
+    // A state per configured switch so the shared badge has something to show.
+    const states: Record<string, unknown> = {};
+    for (const appliance of opts.appliances) {
+        if (!appliance.switchEntityId) continue;
+        states[appliance.switchEntityId] = {
+            entity_id: appliance.switchEntityId,
+            state: "on",
+            attributes: { friendly_name: appliance.label },
+        };
+    }
+    await mountInspector(page, {
+        day: {
+            date, status: "ok",
+            range: { minDate: date, maxDate: date, isToday: true },
+            series: daySeries({
+                corrected: (m) => ({ valueWh: solarBell(m) }),
+                impact: (m) => ({ rawWh: solarBell(m), correctedWh: solarBell(m), impactWh: 0, factor: 1 }),
+                houseActual: ifMeasured(true, () => ({ valueWh: slotTotal })),
+                gridActual: ifMeasured(opts.gridWh !== undefined, () => ({ valueWh: opts.gridWh! })),
+                batteryActual: ifMeasured(opts.batteryWh !== undefined, () => ({ valueWh: opts.batteryWh! })),
+                houseActualBreakdown: ifMeasured(opts.withBreakdown, () => ({
                     unmeasuredWh: opts.unmeasuredWh,
                     appliances: opts.appliances.map((a) => ({
                         ...a,
@@ -131,124 +110,36 @@ async function mountInspector(
                         deferrable: a.deferrable ?? false,
                         controllableIds: a.controllableIds ?? [],
                     })),
-                });
-            }
-            if (opts.forecast) {
-                const fc = opts.forecast;
-                houseForecast.push({
-                    slot: `${hh}:${mm}`,
-                    valueWh: fc.baseWh + fc.appliances.reduce((sum, a) => sum + a.wh, 0),
-                });
-                if (m >= (fc.breakdownFromMinutes ?? 0)) {
-                    houseForecastBreakdown.push({
-                        slot: `${hh}:${mm}`,
-                        // The forecast's remainder is the base load, not an unmetered
-                        // rest — the same field, a different quantity.
-                        unmeasuredWh: fc.baseWh,
-                        appliances: fc.appliances.map((a) => ({
-                            ...a,
-                            entityId: a.entityId ?? null,
-                            switchEntityId: a.switchEntityId ?? null,
-                            powerEntityId: a.powerEntityId ?? null,
-                            // Everything the planner schedules is shiftable by definition.
-                            deferrable: a.deferrable ?? true,
-                            controllableIds: a.controllableIds ?? [],
-                        })),
-                    });
-                }
-            }
-            impact.push({
-                slot: `${hh}:${mm}`,
-                rawWh: v,
-                correctedWh: v,
-                impactWh: 0,
-                factor: 1,
-            });
-        }
-        const payload = window.__inspectorDay({ date,
-            timezone: "UTC",
-            status: "ok",
-            effectiveVariant: null,
-            trainedAt: null,
-            range: { minDate: date,
-                maxDate: date,
-                canGoPrevious: false,
-                canGoNext: false,
-                isToday: true,
-                isFuture: false,
-            },
-            series: { raw: [], profiled: [], snowAware: [],
-                corrected,
-                actual: [],
-                invalidated: [],
-                factors: [],
-                impact,
-                houseForecast,
-                houseActual,
-                houseActualBreakdown,
-                houseForecastBreakdown,
-                batterySocForecast: [],
-                batterySocActual: [],
-                gridForecast: [],
-                gridActual,
-                batteryForecast: [],
-                batteryActual,
-            },
-            totals: { rawWh: null,
-                correctedWh: null,
-                actualWh: opts.actualTotalWh ?? null,
-                houseForecastWh: null,
-                houseActualWh: null,
-                gridForecastWh: null,
-                gridActualWh: null,
-                batteryForecastWh: null,
-                batteryActualWh: null,
-            },
-            availability: {
-                hasProfile: true,
-            },
-            batterySocBounds: [],
-        });
-
-        // A state per configured switch so the shared badge has something to show.
-        const states: Record<string, unknown> = {};
-        for (const appliance of opts.appliances) {
-            if (!appliance.switchEntityId) continue;
-            states[appliance.switchEntityId] = {
-                entity_id: appliance.switchEntityId,
-                state: "on",
-                attributes: { friendly_name: appliance.label },
-            };
-        }
-
+                })),
+                houseForecast: () => fc ? { valueWh: fc.baseWh + fc.appliances.reduce((sum, a) => sum + a.wh, 0) } : null,
+                houseForecastBreakdown: (m) => fc && m >= (fc.breakdownFromMinutes ?? 0) ? {
+                    // The forecast's remainder is the base load, not an unmetered
+                    // rest — the same field, a different quantity.
+                    unmeasuredWh: fc.baseWh,
+                    appliances: fc.appliances.map((a) => ({
+                        ...a,
+                        entityId: a.entityId ?? null,
+                        switchEntityId: a.switchEntityId ?? null,
+                        powerEntityId: a.powerEntityId ?? null,
+                        // Everything the planner schedules is shiftable by definition.
+                        deferrable: a.deferrable ?? true,
+                        controllableIds: a.controllableIds ?? [],
+                    })),
+                } : null,
+            }),
+            totals: { actualWh: opts.actualTotalWh ?? null },
+            availability: { hasProfile: true },
+        },
         // Capture more-info requests so tests can assert what a click asked for.
-        (window as any).__moreInfo = [];
-        window.addEventListener("hass-more-info", (event: Event) => {
-            (window as any).__moreInfo.push((event as CustomEvent).detail?.entityId);
-        });
-
-        const el = document.createElement("helman-solar-inspector") as any;
-        el.daylightOnlyDefault = false;
-        el.slotMinutesDefault = opts.slotMinutes ?? 60;
-        el.hass = {
-            language: "en",
-            config: { time_zone: "UTC" },
-            connection: {},
-            states,
-            callWS: window.__mockHass({
-                "helman/solar_bias/inspector": async (msg: {
-                    date: string;
-                }) => {
-                    return ({ ...payload, date: msg.date });
-                }
-            }).callWS,
-        };
-        document.body.appendChild(el);
-    }, options);
-
-    await page.waitForFunction(() => {
-        const el = document.querySelector("helman-solar-inspector") as any;
-        return !!el?.shadowRoot?.querySelector("helman-solar-day-chart")?.shadowRoot?.querySelector(".chart-wrap svg");
+        replies: () => {
+            (window as any).__moreInfo = [];
+            window.addEventListener("hass-more-info", (event: Event) => {
+                (window as any).__moreInfo.push((event as CustomEvent).detail?.entityId);
+            });
+            return {};
+        },
+        props: { daylightOnlyDefault: false, slotMinutesDefault: opts.slotMinutes ?? 60 },
+        hass: { states },
     });
 }
 
@@ -500,7 +391,7 @@ const APPLIANCES: Appliance[] = [
 test.describe("solar inspector house composition", () => {
     test("selecting a slot shows one box per consumer plus the unmeasured remainder", async ({ page }) => {
         await loadBundle(page, "helman-solar-inspector");
-        await mountInspector(page, { withBreakdown: true, appliances: APPLIANCES, unmeasuredWh: 100 });
+        await mount(page, { withBreakdown: true, appliances: APPLIANCES, unmeasuredWh: 100 });
 
         // No panel until a slot is selected.
         expect(
@@ -532,7 +423,7 @@ test.describe("solar inspector house composition", () => {
 
     test("the remainder reads the power card's Unmeasured label", async ({ page }) => {
         await loadBundle(page, "helman-solar-inspector");
-        await mountInspector(page, {
+        await mount(page, {
             withBreakdown: true,
             appliances: APPLIANCES,
             unmeasuredWh: 100,
@@ -551,7 +442,7 @@ test.describe("solar inspector house composition", () => {
                 ...remainder, id: "house", powerSensorId: "sensor.house_power",
                 isUnmeasured: false, children: [remainder],
             })],
-            uiConfig: { device_groupings: [], history_buckets: 3, history_bucket_duration: 5 },
+            uiConfig: uiConfig(),
         });
         const cardLabels = await page.evaluate(async (tree) => {
             const hass = {
@@ -600,7 +491,7 @@ test.describe("solar inspector house composition", () => {
     test("hides the unmeasured box when the slot's whole demand is metered", async ({ page }) => {
         await loadBundle(page, "helman-solar-inspector");
         // The remainder is zero: every watt is metered, so no dead 0% row.
-        await mountInspector(page, {
+        await mount(page, {
             withBreakdown: true,
             appliances: APPLIANCES,
             unmeasuredWh: 0,
@@ -617,7 +508,7 @@ test.describe("solar inspector house composition", () => {
 
     test("hides appliances that drew nothing in the slot", async ({ page }) => {
         await loadBundle(page, "helman-solar-inspector");
-        await mountInspector(page, {
+        await mount(page, {
             withBreakdown: true,
             appliances: [
                 { entityId: "sensor.dishwasher", label: "Dishwasher", wh: 50 },
@@ -635,7 +526,7 @@ test.describe("solar inspector house composition", () => {
 
     test("clicking a consumer box opens its power sensor — the one the card reads", async ({ page }) => {
         await loadBundle(page, "helman-solar-inspector");
-        await mountInspector(page, {
+        await mount(page, {
             withBreakdown: true,
             appliances: [
                 {
@@ -660,7 +551,7 @@ test.describe("solar inspector house composition", () => {
 
     test("clicking a consumer box falls back to its energy sensor when the tree knows no power sensor", async ({ page }) => {
         await loadBundle(page, "helman-solar-inspector");
-        await mountInspector(page, {
+        await mount(page, {
             withBreakdown: true,
             appliances: APPLIANCES,
             unmeasuredWh: 100,
@@ -677,7 +568,7 @@ test.describe("solar inspector house composition", () => {
 
     test("the unmeasured box is inert — it has no entity behind it", async ({ page }) => {
         await loadBundle(page, "helman-solar-inspector");
-        await mountInspector(page, {
+        await mount(page, {
             withBreakdown: true,
             appliances: APPLIANCES,
             unmeasuredWh: 100,
@@ -693,7 +584,7 @@ test.describe("solar inspector house composition", () => {
 
     test("a consumer with a switch gets the card's control badge", async ({ page }) => {
         await loadBundle(page, "helman-solar-inspector");
-        await mountInspector(page, {
+        await mount(page, {
             withBreakdown: true,
             appliances: [
                 {
@@ -717,7 +608,7 @@ test.describe("solar inspector house composition", () => {
 
     test("clicking the control badge opens the device dialog for an identified device", async ({ page }) => {
         await loadBundle(page, "helman-solar-inspector");
-        await mountInspector(page, {
+        await mount(page, {
             withBreakdown: true,
             appliances: [
                 {
@@ -776,7 +667,7 @@ test.describe("solar inspector house composition", () => {
 
     test("clicking the control badge on a box without deviceKey falls back to more-info", async ({ page }) => {
         await loadBundle(page, "helman-solar-inspector");
-        await mountInspector(page, {
+        await mount(page, {
             withBreakdown: true,
             appliances: [
                 {
@@ -828,7 +719,7 @@ test.describe("solar inspector house composition", () => {
 
     test("no composition panel when the backend supplied no breakdown", async ({ page }) => {
         await loadBundle(page, "helman-solar-inspector");
-        await mountInspector(page, { withBreakdown: false, appliances: [], unmeasuredWh: 180 });
+        await mount(page, { withBreakdown: false, appliances: [], unmeasuredWh: 180 });
 
         await selectNoonSlot(page);
 
@@ -848,72 +739,36 @@ test.describe("solar inspector house composition", () => {
      * conventions (grid positive = export, battery positive = charge) the part
      * worth pinning.
      */
-    test("bars are coloured by the source that fed the house in the slot", async ({ page }) => {
-        await loadBundle(page, "helman-solar-inspector");
+    for (const c of [
         // 80 Wh a slot, all of it imported from the grid: grid is negative.
-        await mountInspector(page, {
-            withBreakdown: true,
-            appliances: APPLIANCES,
-            unmeasuredWh: 0,
-            gridWh: -80,
-        });
-
-        await selectNoonSlot(page);
-
-        expect(await barSegmentColours(page)).toEqual([GRID_RGB]);
-    });
-
-    test("battery discharge colours the bars", async ({ page }) => {
-        await loadBundle(page, "helman-solar-inspector");
+        { title: "bars are coloured by the source that fed the house in the slot", meters: { gridWh: -80 }, colours: [GRID_RGB] },
         // 80 Wh a slot, half from the battery discharging, the rest unaccounted
-        // for by either meter — so it must read as solar.
-        await mountInspector(page, {
-            withBreakdown: true,
-            appliances: APPLIANCES,
-            unmeasuredWh: 0,
-            batteryWh: -40,
-        });
-
-        await selectNoonSlot(page);
-
-        // Solar first, then battery — the order houseSourceMixBySlot builds them in.
-        expect(await barSegmentColours(page)).toEqual([SOLAR_RGB, BATTERY_RGB]);
-    });
-
-    test("a charging battery is not a source — it consumes, it does not feed", async ({ page }) => {
-        await loadBundle(page, "helman-solar-inspector");
+        // for by either meter — so it must read as solar. Solar first, then
+        // battery — the order houseSourceMixBySlot builds them in.
+        { title: "battery discharge colours the bars", meters: { batteryWh: -40 }, colours: [SOLAR_RGB, BATTERY_RGB] },
         // Positive battery energy is charging. It takes energy off the bus rather
         // than putting any on it, so the house's 80 Wh is left entirely to solar;
         // a flipped sign here would paint the bars battery-green instead.
-        await mountInspector(page, {
-            withBreakdown: true,
-            appliances: APPLIANCES,
-            unmeasuredWh: 0,
-            batteryWh: 40,
-        });
-
-        await selectNoonSlot(page);
-
-        expect(await barSegmentColours(page)).toEqual([SOLAR_RGB]);
-    });
-
-    test("solar takes the remainder rather than the raw production series", async ({ page }) => {
-        await loadBundle(page, "helman-solar-inspector");
+        { title: "a charging battery is not a source — it consumes, it does not feed", meters: { batteryWh: 40 }, colours: [SOLAR_RGB] },
         // Everything the house drew came off the meters, so nothing is left for
         // solar even though the fixture's production series is non-zero: energy
         // that went to export or into the battery never reached the house.
-        await mountInspector(page, {
-            withBreakdown: true,
-            appliances: APPLIANCES,
-            unmeasuredWh: 0,
-            gridWh: -40,
-            batteryWh: -40,
+        { title: "solar takes the remainder rather than the raw production series", meters: { gridWh: -40, batteryWh: -40 }, colours: [BATTERY_RGB, GRID_RGB] },
+    ]) {
+        test(c.title, async ({ page }) => {
+            await loadBundle(page, "helman-solar-inspector");
+            await mount(page, {
+                withBreakdown: true,
+                appliances: APPLIANCES,
+                unmeasuredWh: 0,
+                ...c.meters,
+            });
+
+            await selectNoonSlot(page);
+
+            expect(await barSegmentColours(page)).toEqual(c.colours);
         });
-
-        await selectNoonSlot(page);
-
-        expect(await barSegmentColours(page)).toEqual([BATTERY_RGB, GRID_RGB]);
-    });
+    }
 
     /**
      * Every energy figure on the card goes through the one `formatEnergy`, so a
@@ -932,7 +787,7 @@ test.describe("solar inspector house composition", () => {
                 return (solar?.querySelector(".metric-value")?.textContent ?? "").trim();
             });
 
-        await mountInspector(page, {
+        await mount(page, {
             withBreakdown: true,
             appliances: APPLIANCES,
             unmeasuredWh: 100,
@@ -946,7 +801,7 @@ test.describe("solar inspector house composition", () => {
         // ...and below it in Wh. This is the case that regressed: the card used to
         // force kWh on every figure, rendering this same total as "0.6 kWh".
         await page.evaluate(() => document.querySelector("helman-solar-inspector")!.remove());
-        await mountInspector(page, {
+        await mount(page, {
             withBreakdown: true,
             appliances: APPLIANCES,
             unmeasuredWh: 100,
@@ -1096,7 +951,7 @@ async function houseTooltipRows(
 test.describe("solar inspector deferrable house load", () => {
     test("shiftable meter excess is capped to measured house demand", async ({ page }) => {
         await loadBundle(page, "helman-solar-inspector");
-        await mountInspector(page, {
+        await mount(page, {
             withBreakdown: true,
             appliances: [{ entityId: "sensor.shared", label: "Shared breaker", wh: 250,
                            deferrable: true, controllableIds: ["washer", "dryer"] }],
@@ -1113,7 +968,7 @@ test.describe("solar inspector deferrable house load", () => {
 
     test("tree own-load rows preserve base grouping for passive children and mixed meters", async ({ page }) => {
         await loadBundle(page, "helman-solar-inspector");
-        await mountInspector(page, {
+        await mount(page, {
             withBreakdown: true,
             // The carved parent's row is already its own energy. Its metered
             // child and a shared mixed meter remain measured base consumption.
@@ -1141,7 +996,7 @@ test.describe("solar inspector deferrable house load", () => {
     test("the measured house draws two bands, non-deferrable against the baseline", async ({ page }) => {
         await loadBundle(page, "helman-solar-inspector");
         // 180 Wh a slot: 50 shiftable, 130 not (30 metered fridge + 100 unmeasured).
-        await mountInspector(page, {
+        await mount(page, {
             withBreakdown: true,
             appliances: MIXED_APPLIANCES,
             unmeasuredWh: 100,
@@ -1162,7 +1017,7 @@ test.describe("solar inspector deferrable house load", () => {
 
     test("a slot with nothing shiftable draws the house as a single band", async ({ page }) => {
         await loadBundle(page, "helman-solar-inspector");
-        await mountInspector(page, { withBreakdown: true, appliances: APPLIANCES, unmeasuredWh: 100 });
+        await mount(page, { withBreakdown: true, appliances: APPLIANCES, unmeasuredWh: 100 });
 
         expect(await bandExtent(page, DEFERRABLE_FILL)).toBeNull();
         const house = await bandExtent(page, HOUSE_FILL);
@@ -1171,7 +1026,7 @@ test.describe("solar inspector deferrable house load", () => {
 
     test("the composition panel tints and tags the deferrable rows, and only those", async ({ page }) => {
         await loadBundle(page, "helman-solar-inspector");
-        await mountInspector(page, {
+        await mount(page, {
             withBreakdown: true,
             appliances: MIXED_APPLIANCES,
             unmeasuredWh: 100,
@@ -1193,7 +1048,7 @@ test.describe("solar inspector deferrable house load", () => {
 
     test("the panel files consumers under a base and a deferrable group", async ({ page }) => {
         await loadBundle(page, "helman-solar-inspector");
-        await mountInspector(page, {
+        await mount(page, {
             withBreakdown: true,
             appliances: MIXED_APPLIANCES,
             unmeasuredWh: 100,
@@ -1213,7 +1068,7 @@ test.describe("solar inspector deferrable house load", () => {
 
     test("a slot with nothing shiftable keeps a single group", async ({ page }) => {
         await loadBundle(page, "helman-solar-inspector");
-        await mountInspector(page, { withBreakdown: true, appliances: APPLIANCES, unmeasuredWh: 100 });
+        await mount(page, { withBreakdown: true, appliances: APPLIANCES, unmeasuredWh: 100 });
         await selectNoonSlot(page);
 
         expect((await breakdownGroups(page)).map((g) => g.label)).toEqual([
@@ -1223,7 +1078,7 @@ test.describe("solar inspector deferrable house load", () => {
 
     test("an opened group stays open when another slot is picked", async ({ page }) => {
         await loadBundle(page, "helman-solar-inspector");
-        await mountInspector(page, {
+        await mount(page, {
             withBreakdown: true,
             appliances: MIXED_APPLIANCES,
             unmeasuredWh: 100,
@@ -1244,7 +1099,7 @@ test.describe("solar inspector deferrable house load", () => {
         page,
     }) => {
         await loadBundle(page, "helman-solar-inspector");
-        await mountInspector(page, {
+        await mount(page, {
             withBreakdown: true,
             appliances: MIXED_APPLIANCES,
             unmeasuredWh: 100,
@@ -1265,7 +1120,7 @@ test.describe("solar inspector deferrable house load", () => {
         await loadBundle(page, "helman-solar-inspector");
         // 80 Wh of base plus a 40 Wh scheduled run per 15-min slot, against a
         // measured 130 + 50.
-        await mountInspector(page, {
+        await mount(page, {
             withBreakdown: true,
             appliances: MIXED_APPLIANCES,
             unmeasuredWh: 100,
@@ -1288,7 +1143,7 @@ test.describe("solar inspector deferrable house load", () => {
         // The composition starts at 18:00, as it does on today: everything before
         // is the recorder's archive of the forecast sensor, a scalar whose parts
         // nothing kept.
-        await mountInspector(page, {
+        await mount(page, {
             withBreakdown: true,
             appliances: MIXED_APPLIANCES,
             unmeasuredWh: 100,
@@ -1310,7 +1165,7 @@ test.describe("solar inspector deferrable house load", () => {
 
     test("the hover popup keeps one house row when nothing was shiftable", async ({ page }) => {
         await loadBundle(page, "helman-solar-inspector");
-        await mountInspector(page, { withBreakdown: true, appliances: APPLIANCES, unmeasuredWh: 100 });
+        await mount(page, { withBreakdown: true, appliances: APPLIANCES, unmeasuredWh: 100 });
 
         expect(await houseTooltipRows(page)).toEqual([
             { label: "House", actual: "-720 Wh", forecast: "—" },
@@ -1343,7 +1198,7 @@ test.describe("solar inspector forecast composition", () => {
         page,
     }) => {
         await loadBundle(page, "helman-solar-inspector");
-        await mountInspector(page, {
+        await mount(page, {
             withBreakdown: true,
             appliances: MIXED_APPLIANCES,
             unmeasuredWh: 100,
@@ -1364,7 +1219,7 @@ test.describe("solar inspector forecast composition", () => {
 
     test("a forecast with nothing scheduled draws one house band", async ({ page }) => {
         await loadBundle(page, "helman-solar-inspector");
-        await mountInspector(page, {
+        await mount(page, {
             withBreakdown: true,
             appliances: MIXED_APPLIANCES,
             unmeasuredWh: 100,
@@ -1379,7 +1234,7 @@ test.describe("solar inspector forecast composition", () => {
         page,
     }) => {
         await loadBundle(page, "helman-solar-inspector");
-        await mountInspector(page, {
+        await mount(page, {
             withBreakdown: true,
             appliances: MIXED_APPLIANCES,
             unmeasuredWh: 100,
@@ -1412,7 +1267,7 @@ test.describe("solar inspector forecast composition", () => {
         // The composition starts at 12:30, halfway through the selected hour —
         // the shape of the slot in progress, whose earlier samples predate the
         // live pipeline's horizon.
-        await mountInspector(page, {
+        await mount(page, {
             withBreakdown: true,
             appliances: MIXED_APPLIANCES,
             unmeasuredWh: 100,
@@ -1440,7 +1295,7 @@ test.describe("solar inspector forecast composition", () => {
         // slot. The forecast is per controllable, so they arrive as two rows on
         // the same entityId — which must stay two boxes, each with its own badge,
         // rather than merging on the meter they share.
-        await mountInspector(page, {
+        await mount(page, {
             withBreakdown: true,
             appliances: MIXED_APPLIANCES,
             unmeasuredWh: 100,
@@ -1464,7 +1319,7 @@ test.describe("solar inspector forecast composition", () => {
 
     test("a scheduled appliance with no meter is named but opens nothing", async ({ page }) => {
         await loadBundle(page, "helman-solar-inspector");
-        await mountInspector(page, {
+        await mount(page, {
             withBreakdown: true,
             appliances: MIXED_APPLIANCES,
             unmeasuredWh: 100,
@@ -1491,7 +1346,7 @@ test.describe("solar inspector forecast composition", () => {
         // Noon is the slot in progress: the measurements stop at its start, and the
         // composition begins there. This is the shape the backend now serves — one
         // slot, one vintage, forecast on both halves of the panel.
-        await mountInspector(page, {
+        await mount(page, {
             withBreakdown: true,
             appliances: MIXED_APPLIANCES,
             unmeasuredWh: 100,
@@ -1517,7 +1372,7 @@ test.describe("solar inspector forecast composition", () => {
         page,
     }) => {
         await loadBundle(page, "helman-solar-inspector");
-        await mountInspector(page, {
+        await mount(page, {
             withBreakdown: true,
             appliances: MIXED_APPLIANCES,
             unmeasuredWh: 100,

@@ -3,6 +3,7 @@ import { test, expect, type Page } from "@playwright/test";
 
 import { HA_DIALOG_STUB } from "./support/ha-dialog-stub";
 import { loadBundle } from "./support/card-page";
+import { installFixedClock } from "./support/fixed-clock";
 
 /**
  * Editing a device from its detail dialog.
@@ -72,6 +73,8 @@ async function mountDetail(page: Page, options: MountOptions = {}): Promise<void
         hangSave = false,
         vendors = {},
     } = options;
+    // The page's timers run on the test's clock, so the update feed's collect window is a `runFor`.
+    await installFixedClock(page, { timers: true });
     await loadBundle(page, "node-detail-dialog");
     await page.addScriptTag({ content: HA_DIALOG_STUB });
     await page.evaluate(() => {
@@ -467,7 +470,7 @@ for (const external of [false, true]) {
             const callWS = host.hass.callWS;
             host.hass = { ...host.hass, callWS: async (request: any) => {
                 if (request.type !== "helman/save_config") return callWS(request);
-                const config = { ...request.config, config_version: 29 };
+                const config = { ...request.config, config_version: 32 };
                 (window as any).__savedRevision = window.__configRevision(config);
                 await new Promise<void>((resolve) => { (window as any).__releaseSave = resolve; });
                 return { success: false, config, revision: window.__configRevision(config), validation: { valid: true, errors: [], warnings: [] } };
@@ -476,7 +479,8 @@ for (const external of [false, true]) {
         await dialog(page).getByText("Save and reload").click();
         await expect.poll(() => page.evaluate(() => !!(window as any).__savedRevision)).toBe(true);
         await page.evaluate((external) => window.__fireDataChanged("config", external ? "newer-revision" : (window as any).__savedRevision), external);
-        await page.waitForTimeout(600);
+        // Past the feed's 400 ms collect window, so the announcement is delivered.
+        await page.clock.runFor(600);
         await expect(dialog(page).locator(".message.stale")).toHaveCount(0);
         await page.evaluate(() => (window as any).__releaseSave());
         await expect(dialog(page).locator(".message.error:not(.stale)")).toHaveCount(1);

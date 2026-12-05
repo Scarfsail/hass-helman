@@ -1,6 +1,6 @@
 import { configDoc } from "./support/payload-builders";
 import { test, expect, type Page } from "@playwright/test";
-import { EDITOR_BUNDLE, loadBundle } from "./support/card-page";
+import { mountConfigEditor } from "./support/config-editor";
 
 /**
  * A reading is a way into the entity it came from.
@@ -58,10 +58,17 @@ const READING_FACT = {
 };
 
 async function mountEditor(page: Page): Promise<void> {
-    await loadBundle(page, "helman-config-editor-panel", EDITOR_BUNDLE);
-
-    await page.evaluate(
-        ({ config, gridKey, houseKey, draftEntity, savedEntity, valueFact, readingFact }) => {
+    await mountConfigEditor(page, {
+        config: CONFIG,
+        arg: {
+            gridKey: GRID_KEY,
+            houseKey: HOUSE_KEY,
+            draftEntity: DRAFT_ENTITY,
+            savedEntity: SAVED_ENTITY,
+            valueFact: VALUE_FACT,
+            readingFact: READING_FACT,
+        },
+        replies: ({ gridKey, houseKey, draftEntity, savedEntity, valueFact, readingFact }) => {
             // Recorded at `document`, which is as far as the event has to
             // travel: HA's dialog manager listens on the root element, several
             // shadow boundaries above the group that fires it.
@@ -71,65 +78,6 @@ async function mountEditor(page: Page): Promise<void> {
                     (event as CustomEvent<{ entityId?: string }>).detail?.entityId ?? null,
                 );
             });
-
-            const element = document.createElement(
-                "helman-config-editor-panel",
-            ) as HTMLElement & Record<string, unknown>;
-            element.hass = {
-                language: "en",
-                locale: { language: "en" },
-                user: { is_admin: true },
-                connection: window.__mockHass().connection,
-                callWS: window.__mockHass({
-                    "helman/get_config": async (request: any) => {
-                        return JSON.parse(JSON.stringify(config));
-                    },
-                    "helman/inspect_entities": async (request: any) => {
-                        return {
-                            results: (request.targets ?? []).map((target: any) => {
-                                if (target.key === gridKey) {
-                                    return {
-                                        key: target.key,
-                                        draft: {
-                                            entityId: draftEntity,
-                                            status: "ok",
-                                            facts: [valueFact, readingFact],
-                                        },
-                                        // The stored document named a different
-                                        // sensor, which is exactly the edit that
-                                        // makes the two rows disagree.
-                                        saved: {
-                                            entityId: savedEntity,
-                                            status: "ok",
-                                            facts: [valueFact, readingFact],
-                                        },
-                                    };
-                                }
-                                if (target.key === houseKey) {
-                                    // A path no evaluator claims still gets a
-                                    // renderable fact, so the badge exists --
-                                    // it just has no entity behind it.
-                                    return {
-                                        key: target.key,
-                                        draft: {
-                                            entityId: null,
-                                            status: "unsupported",
-                                            facts: [valueFact],
-                                        },
-                                        saved: null,
-                                    };
-                                }
-                                return {
-                                    key: target.key,
-                                    draft: { entityId: null, status: "unset", facts: [] },
-                                    saved: null,
-                                };
-                            }),
-                        };
-                    }
-                }).callWS,
-            };
-            document.body.appendChild(element);
 
             (window as any).badgesOf = function badgesOf(key: string, row: string) {
                 const root = document.querySelector("helman-config-editor-panel")?.shadowRoot;
@@ -142,44 +90,56 @@ async function mountEditor(page: Page): Promise<void> {
                         : group?.shadowRoot?.querySelector(".entity-group > .facts");
                 return Array.from(scope?.querySelectorAll(".badge") ?? []);
             };
-        },
-        {
-            config: JSON.parse(JSON.stringify(CONFIG)),
-            gridKey: GRID_KEY,
-            houseKey: HOUSE_KEY,
-            draftEntity: DRAFT_ENTITY,
-            savedEntity: SAVED_ENTITY,
-            valueFact: VALUE_FACT,
-            readingFact: READING_FACT,
-        },
-    );
 
-    await expect
-        .poll(() =>
-            page.evaluate(() => {
-                const root = document.querySelector("helman-config-editor-panel")?.shadowRoot;
-                const tab = Array.from(root?.querySelectorAll("button") ?? []).find(
-                    (button) => button.textContent?.trim() === "Energy nodes",
-                );
-                if (!tab) return false;
-                tab.click();
-                return true;
-            }),
-        )
-        .toBe(true);
-
-    // Every section ships collapsed and a collapsed `details` renders no group.
-    await expect
-        .poll(() =>
-            page.evaluate(() => {
-                const root = document.querySelector("helman-config-editor-panel")?.shadowRoot;
-                Array.from(root?.querySelectorAll("details") ?? []).forEach((section) =>
-                    section.setAttribute("open", ""),
-                );
-                return root?.querySelectorAll("helman-entity-group").length ?? 0;
-            }),
-        )
-        .toBeGreaterThan(0);
+            return {
+                "helman/inspect_entities": async (request: any) => {
+                    return {
+                        results: (request.targets ?? []).map((target: any) => {
+                            if (target.key === gridKey) {
+                                return {
+                                    key: target.key,
+                                    draft: {
+                                        entityId: draftEntity,
+                                        status: "ok",
+                                        facts: [valueFact, readingFact],
+                                    },
+                                    // The stored document named a different
+                                    // sensor, which is exactly the edit that
+                                    // makes the two rows disagree.
+                                    saved: {
+                                        entityId: savedEntity,
+                                        status: "ok",
+                                        facts: [valueFact, readingFact],
+                                    },
+                                };
+                            }
+                            if (target.key === houseKey) {
+                                // A path no evaluator claims still gets a
+                                // renderable fact, so the badge exists --
+                                // it just has no entity behind it.
+                                return {
+                                    key: target.key,
+                                    draft: {
+                                        entityId: null,
+                                        status: "unsupported",
+                                        facts: [valueFact],
+                                    },
+                                    saved: null,
+                                };
+                            }
+                            return {
+                                key: target.key,
+                                draft: { entityId: null, status: "unset", facts: [] },
+                                saved: null,
+                            };
+                        }),
+                    };
+                }
+            };
+        },
+        // Every section ships collapsed and a collapsed `details` renders no group.
+        tab: "Energy nodes",
+    });
 
     // The badges only exist once the first inspection has landed.
     await expect
