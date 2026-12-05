@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 from _fakes import DummyStore as _DummyStore
-from _fakes import frozen_now
+from _fakes import frozen_now, stored_bias_payload
 
 from custom_components.helman.solar_bias_correction import models
 from custom_components.helman.solar_bias_correction import service as service_mod
@@ -54,6 +54,15 @@ def _make_cfg(
     )
 
 
+def _loaded_service(hass, store, cfg, *, profile=None, metadata=None, **kwargs):
+    """A bias service whose ``store`` holds what a run that left these models wrote."""
+    if metadata is not None:
+        store.profile = stored_bias_payload(profile=profile, metadata=metadata)
+    service = service_mod.SolarBiasCorrectionService(hass, store, cfg, **kwargs)
+    service.load_stored_profile()
+    return service
+
+
 def _make_hass():
     """A hass whose executor runs inline, so a test sees the fit's real result."""
 
@@ -67,23 +76,23 @@ def _make_hass():
 
 
 def test_training_failed_with_preserved_profile_keeps_adjusted_variant():
-    service = service_mod.SolarBiasCorrectionService(
+    service = _loaded_service(
         _make_hass(),
         _DummyStore(),
         _make_cfg(),
-     )
-    service._profile = models.SolarBiasProfile(factors={"12:00": 2.0}, omitted_slots=[])
-    service._metadata = models.SolarBiasMetadata(
-        trained_at="2026-04-24T03:00:00+02:00",
-        training_config_fingerprint=service_mod.compute_fingerprint(_make_cfg()),
-        usable_days=12,
-        dropped_days=[],
-        factor_min=2.0,
-        factor_max=2.0,
-        factor_median=2.0,
-        omitted_slot_count=0,
-        last_outcome="training_failed",
-        error_reason="boom",
+        profile=models.SolarBiasProfile(factors={"12:00": 2.0}, omitted_slots=[]),
+        metadata=models.SolarBiasMetadata(
+            trained_at="2026-04-24T03:00:00+02:00",
+            training_config_fingerprint=service_mod.compute_fingerprint(_make_cfg()),
+            usable_days=12,
+            dropped_days=[],
+            factor_min=2.0,
+            factor_max=2.0,
+            factor_median=2.0,
+            omitted_slot_count=0,
+            last_outcome="training_failed",
+            error_reason="boom",
+        ),
     )
 
     result = service.build_adjustment_result(
@@ -109,19 +118,25 @@ _LIVE_ACTUAL = [
 ]
 
 
-def _make_applied_service(cfg: models.BiasConfig, *, last_outcome="profile_trained"):
-    service = service_mod.SolarBiasCorrectionService(_make_hass(), _DummyStore(), cfg)
-    service._profile = models.SolarBiasProfile(factors={}, omitted_slots=[])
-    service._metadata = models.SolarBiasMetadata(
-        trained_at="2026-04-24T03:00:00+02:00",
-        training_config_fingerprint=service_mod.compute_fingerprint(cfg),
-        usable_days=12,
-        dropped_days=[],
-        factor_min=1.0,
-        factor_max=1.0,
-        factor_median=1.0,
-        omitted_slot_count=0,
-        last_outcome=last_outcome,
+def _make_applied_service(
+    cfg: models.BiasConfig, *, last_outcome="profile_trained", profile=None
+):
+    service = _loaded_service(
+        _make_hass(),
+        _DummyStore(),
+        cfg,
+        profile=profile or models.SolarBiasProfile(factors={}, omitted_slots=[]),
+        metadata=models.SolarBiasMetadata(
+            trained_at="2026-04-24T03:00:00+02:00",
+            training_config_fingerprint=service_mod.compute_fingerprint(cfg),
+            usable_days=12,
+            dropped_days=[],
+            factor_min=1.0,
+            factor_max=1.0,
+            factor_median=1.0,
+            omitted_slot_count=0,
+            last_outcome=last_outcome,
+        ),
     )
     return service
 
@@ -153,7 +168,7 @@ def test_snow_applies_before_the_live_day_ratio_so_a_snow_day_is_not_cut_twice()
 
 
 def test_snow_applies_without_a_profile():
-    service = service_mod.SolarBiasCorrectionService(_make_hass(), _DummyStore(), _make_cfg())
+    service = _loaded_service(_make_hass(), _DummyStore(), _make_cfg())
 
     result = service.build_adjustment_result(_LIVE_RAW, NOW, _LIVE_ACTUAL, _SNOW)
 
@@ -222,9 +237,10 @@ def _values(points):
 def test_the_result_keeps_every_correction_layer():
     # #805: raw x the slot profile, then x (1 - snow cover) from the current
     # slot on, then the live day ratio on the rest of today.
-    service = _make_applied_service(_make_cfg())
-    service._profile = models.SolarBiasProfile(
-        factors={"10:00": 2.0, "10:15": 2.0}, omitted_slots=[]
+    service = _make_applied_service(_make_cfg(),
+        profile=models.SolarBiasProfile(
+            factors={"10:00": 2.0, "10:15": 2.0}, omitted_slots=[]
+        ),
     )
     snow_ahead_only = {slot: cover for slot, cover in _SNOW.items() if slot >= NOW}
 
@@ -239,7 +255,7 @@ def test_the_result_keeps_every_correction_layer():
 
 
 def test_without_a_profile_the_profiled_layer_is_raw():
-    service = service_mod.SolarBiasCorrectionService(_make_hass(), _DummyStore(), _make_cfg())
+    service = _loaded_service(_make_hass(), _DummyStore(), _make_cfg())
 
     result = service.build_adjustment_result(_LIVE_RAW, NOW, _LIVE_ACTUAL, _SNOW)
 
@@ -279,22 +295,22 @@ def test_the_raw_variant_leaves_the_forecast_raw():
 
 
 def test_training_failed_without_profile_falls_back_to_raw():
-    service = service_mod.SolarBiasCorrectionService(
+    service = _loaded_service(
         _make_hass(),
         _DummyStore(),
         _make_cfg(),
-     )
-    service._metadata = models.SolarBiasMetadata(
-        trained_at="2026-04-24T03:00:00+02:00",
-        training_config_fingerprint=service_mod.compute_fingerprint(_make_cfg()),
-        usable_days=0,
-        dropped_days=[],
-        factor_min=None,
-        factor_max=None,
-        factor_median=None,
-        omitted_slot_count=0,
-        last_outcome="training_failed",
-        error_reason="boom",
+        metadata=models.SolarBiasMetadata(
+            trained_at="2026-04-24T03:00:00+02:00",
+            training_config_fingerprint=service_mod.compute_fingerprint(_make_cfg()),
+            usable_days=0,
+            dropped_days=[],
+            factor_min=None,
+            factor_max=None,
+            factor_median=None,
+            omitted_slot_count=0,
+            last_outcome="training_failed",
+            error_reason="boom",
+        ),
     )
 
     result = service.build_adjustment_result(
@@ -309,99 +325,99 @@ def test_training_failed_without_profile_falls_back_to_raw():
 
 
 def test_missing_profile_is_not_usable():
-    service = service_mod.SolarBiasCorrectionService(
+    service = _loaded_service(
         _make_hass(),
         _DummyStore(),
         _make_cfg(),
-     )
-    service._metadata = models.SolarBiasMetadata(
-        trained_at="2026-04-24T03:00:00+02:00",
-        training_config_fingerprint=service_mod.compute_fingerprint(_make_cfg()),
-        usable_days=0,
-        dropped_days=[],
-        factor_min=None,
-        factor_max=None,
-        factor_median=None,
-        omitted_slot_count=0,
-        last_outcome="training_failed",
-        error_reason="boom",
+        metadata=models.SolarBiasMetadata(
+            trained_at="2026-04-24T03:00:00+02:00",
+            training_config_fingerprint=service_mod.compute_fingerprint(_make_cfg()),
+            usable_days=0,
+            dropped_days=[],
+            factor_min=None,
+            factor_max=None,
+            factor_median=None,
+            omitted_slot_count=0,
+            last_outcome="training_failed",
+            error_reason="boom",
+        ),
     )
 
-    assert service._profile is None
+    assert service.profile is None
 
 
 def test_insufficient_history_profile_is_not_usable():
-    service = service_mod.SolarBiasCorrectionService(
+    service = _loaded_service(
         _make_hass(),
         _DummyStore(),
         _make_cfg(),
-     )
-    service._profile = models.SolarBiasProfile(
-        factors={},
-        omitted_slots=["00:00", "00:15"],
-    )
-    service._metadata = models.SolarBiasMetadata(
-        trained_at="2026-04-24T03:00:00+02:00",
-        training_config_fingerprint=service_mod.compute_fingerprint(_make_cfg()),
-        usable_days=0,
-        dropped_days=[],
-        factor_min=None,
-        factor_max=None,
-        factor_median=None,
-        omitted_slot_count=96,
-        last_outcome="insufficient_history",
-        error_reason=None,
+        profile=models.SolarBiasProfile(
+            factors={},
+            omitted_slots=["00:00", "00:15"],
+        ),
+        metadata=models.SolarBiasMetadata(
+            trained_at="2026-04-24T03:00:00+02:00",
+            training_config_fingerprint=service_mod.compute_fingerprint(_make_cfg()),
+            usable_days=0,
+            dropped_days=[],
+            factor_min=None,
+            factor_max=None,
+            factor_median=None,
+            omitted_slot_count=96,
+            last_outcome="insufficient_history",
+            error_reason=None,
+        ),
     )
 
-    assert not service._has_usable_profile()
+    assert service.get_status_payload()["effectiveVariant"] == "raw"
 
 
 def test_runtime_profile_is_usable():
-    service = service_mod.SolarBiasCorrectionService(
+    service = _loaded_service(
         _make_hass(),
         _DummyStore(),
         _make_cfg(),
-     )
-    service._profile = models.SolarBiasProfile(
-        factors={"12:00": 2.0},
-        omitted_slots=["11:30"],
-    )
-    service._metadata = models.SolarBiasMetadata(
-        trained_at="2026-04-24T03:00:00+02:00",
-        training_config_fingerprint=service_mod.compute_fingerprint(_make_cfg()),
-        usable_days=12,
-        dropped_days=[],
-        factor_min=2.0,
-        factor_max=2.0,
-        factor_median=2.0,
-        omitted_slot_count=1,
-        last_outcome="profile_trained",
-        error_reason=None,
+        profile=models.SolarBiasProfile(
+            factors={"12:00": 2.0},
+            omitted_slots=["11:30"],
+        ),
+        metadata=models.SolarBiasMetadata(
+            trained_at="2026-04-24T03:00:00+02:00",
+            training_config_fingerprint=service_mod.compute_fingerprint(_make_cfg()),
+            usable_days=12,
+            dropped_days=[],
+            factor_min=2.0,
+            factor_max=2.0,
+            factor_median=2.0,
+            omitted_slot_count=1,
+            last_outcome="profile_trained",
+            error_reason=None,
+        ),
     )
 
-    assert service._has_usable_profile()
-    assert service._profile.factors == {"12:00": 2.0}
-    assert service._profile.omitted_slots == ["11:30"]
+    assert service.get_status_payload()["effectiveVariant"] == "adjusted"
+    assert service.profile.factors == {"12:00": 2.0}
+    assert service.profile.omitted_slots == ["11:30"]
 
 
 def test_get_status_payload_includes_invalidated_slot_count(freeze_now):
-    service = service_mod.SolarBiasCorrectionService(
+    service = _loaded_service(
         _make_hass(),
         _DummyStore(),
         _make_cfg(),
-     )
-    service._metadata = models.SolarBiasMetadata(
-        trained_at="2026-04-24T03:00:00+02:00",
-        training_config_fingerprint=service_mod.compute_fingerprint(_make_cfg()),
-        usable_days=12,
-        dropped_days=[],
-        factor_min=2.0,
-        factor_max=2.0,
-        factor_median=2.0,
-        omitted_slot_count=1,
-        last_outcome="profile_trained",
-        invalidated_slot_count=4,
-        error_reason=None,
+        metadata=models.SolarBiasMetadata(
+            trained_at="2026-04-24T03:00:00+02:00",
+            training_config_fingerprint=service_mod.compute_fingerprint(_make_cfg()),
+            usable_days=12,
+            dropped_days=[],
+            factor_min=2.0,
+            factor_max=2.0,
+            factor_median=2.0,
+            omitted_slot_count=1,
+            last_outcome="profile_trained",
+            invalidated_slot_count=4,
+            error_reason=None,
+        ),
     )
 
 
@@ -410,7 +426,7 @@ def test_get_status_payload_includes_invalidated_slot_count(freeze_now):
 
 
 def test_get_status_payload_reports_slot_invalidation_enabled(freeze_now):
-    service = service_mod.SolarBiasCorrectionService(
+    service = _loaded_service(
         _make_hass(),
         _DummyStore(),
         _make_cfg(
@@ -449,14 +465,14 @@ def test_reloaded_insufficient_history_payload_keeps_profile_unavailable():
             },
         }
 
-        service = service_mod.SolarBiasCorrectionService(
+        service = _loaded_service(
             _make_hass(),
             store,
             _make_cfg(),
          )
         await service.async_setup()
 
-        assert not service._has_usable_profile()
+        assert service.get_status_payload()["effectiveVariant"] == "raw"
 
     asyncio.run(_inner())
 
@@ -474,7 +490,7 @@ def test_failed_first_training_does_not_persist_phantom_profile_after_reload(fre
 
     async def _inner():
         store = _SavingStore()
-        service = service_mod.SolarBiasCorrectionService(
+        service = _loaded_service(
             _make_hass(),
             store,
             _make_cfg(),
@@ -495,7 +511,7 @@ def test_failed_first_training_does_not_persist_phantom_profile_after_reload(fre
 
         payload = await service.async_train()
 
-        reloaded = service_mod.SolarBiasCorrectionService(
+        reloaded = _loaded_service(
             _make_hass(),
             store,
             _make_cfg(),
@@ -505,7 +521,7 @@ def test_failed_first_training_does_not_persist_phantom_profile_after_reload(fre
         assert store.saved_payloads[-1]["profile"] is None
         assert payload["status"] == "training_failed"
         assert payload["effectiveVariant"] == "raw"
-        assert reloaded._profile is None
+        assert reloaded.profile is None
         reloaded_status = reloaded.get_status_payload()
         assert reloaded_status["status"] == "training_failed"
         assert reloaded_status["effectiveVariant"] == "raw"
@@ -526,28 +542,28 @@ def test_insufficient_history_placeholder_is_not_preserved_after_failed_retrain(
 
     async def _inner():
         store = _SavingStore()
-        service = service_mod.SolarBiasCorrectionService(
+        service = _loaded_service(
             _make_hass(),
             store,
             _make_cfg(),
+            profile=models.SolarBiasProfile(
+                factors={},
+                omitted_slots=["00:00", "00:30"],
+            ),
+            metadata=models.SolarBiasMetadata(
+                trained_at="2026-04-24T03:00:00+02:00",
+                training_config_fingerprint=service_mod.compute_fingerprint(_make_cfg()),
+                usable_days=0,
+                dropped_days=[],
+                factor_min=None,
+                factor_max=None,
+                factor_median=None,
+                omitted_slot_count=48,
+                last_outcome="insufficient_history",
+                error_reason=None,
+            ),
          )
 
-        service._profile = models.SolarBiasProfile(
-            factors={},
-            omitted_slots=["00:00", "00:30"],
-        )
-        service._metadata = models.SolarBiasMetadata(
-            trained_at="2026-04-24T03:00:00+02:00",
-            training_config_fingerprint=service_mod.compute_fingerprint(_make_cfg()),
-            usable_days=0,
-            dropped_days=[],
-            factor_min=None,
-            factor_max=None,
-            factor_median=None,
-            omitted_slot_count=48,
-            last_outcome="insufficient_history",
-            error_reason=None,
-        )
 
 
         now = datetime.fromisoformat("2026-04-25T03:00:00+02:00")
@@ -564,7 +580,7 @@ def test_insufficient_history_placeholder_is_not_preserved_after_failed_retrain(
 
         payload = await service.async_train()
 
-        reloaded = service_mod.SolarBiasCorrectionService(
+        reloaded = _loaded_service(
             _make_hass(),
             store,
             _make_cfg(),
@@ -573,9 +589,9 @@ def test_insufficient_history_placeholder_is_not_preserved_after_failed_retrain(
 
         assert payload["status"] == "training_failed"
         assert payload["effectiveVariant"] == "raw"
-        assert service._profile is None
+        assert service.profile is None
         assert store.saved_payloads[-1]["profile"] is None
-        assert reloaded._profile is None
+        assert reloaded.profile is None
 
         reloaded_status = reloaded.get_status_payload()
         assert reloaded_status["status"] == "training_failed"
@@ -597,27 +613,27 @@ def test_failed_retrain_keeps_original_trained_at_for_preserved_profile(freeze_n
 
     async def _inner():
         store = _SavingStore()
-        service = service_mod.SolarBiasCorrectionService(
+        service = _loaded_service(
             _make_hass(),
             store,
             _make_cfg(),
+            profile=models.SolarBiasProfile(
+                factors={"12:00": 2.0},
+                omitted_slots=[],
+            ),
+            metadata=models.SolarBiasMetadata(
+                trained_at="2026-04-20T03:00:00+02:00",
+                training_config_fingerprint=service_mod.compute_fingerprint(_make_cfg()),
+                usable_days=12,
+                dropped_days=[],
+                factor_min=2.0,
+                factor_max=2.0,
+                factor_median=2.0,
+                omitted_slot_count=0,
+                last_outcome="profile_trained",
+                error_reason=None,
+            ),
          )
-        service._profile = models.SolarBiasProfile(
-            factors={"12:00": 2.0},
-            omitted_slots=[],
-        )
-        service._metadata = models.SolarBiasMetadata(
-            trained_at="2026-04-20T03:00:00+02:00",
-            training_config_fingerprint=service_mod.compute_fingerprint(_make_cfg()),
-            usable_days=12,
-            dropped_days=[],
-            factor_min=2.0,
-            factor_max=2.0,
-            factor_median=2.0,
-            omitted_slot_count=0,
-            last_outcome="profile_trained",
-            error_reason=None,
-        )
 
 
         now = datetime.fromisoformat("2026-04-25T03:00:00+02:00")
@@ -646,7 +662,7 @@ def test_failed_retrain_keeps_original_trained_at_for_preserved_profile(freeze_n
             store.saved_payloads[-1]["metadata"]["last_attempt_at"]
             == "2026-04-25T03:00:00+02:00"
         )
-        reloaded = service_mod.SolarBiasCorrectionService(
+        reloaded = _loaded_service(
             _make_hass(), store, _make_cfg()
         , )
         await reloaded.async_setup()
@@ -680,7 +696,7 @@ def test_a_legacy_metadata_document_loads_without_an_attempt_time():
                 "last_outcome": "profile_trained",
             },
         }
-        service = service_mod.SolarBiasCorrectionService(
+        service = _loaded_service(
             _make_hass(), store, _make_cfg()
         , )
         await service.async_setup()
@@ -722,7 +738,7 @@ def test_async_train_uses_configured_max_training_window_days_for_actuals(freeze
     async def _inner():
         cfg = _make_cfg()
         cfg.max_training_window_days = 12
-        service = service_mod.SolarBiasCorrectionService(
+        service = _loaded_service(
             _make_hass(),
             _SavingStore(),
             cfg,
@@ -783,24 +799,24 @@ def test_async_train_save_failure_keeps_previous_profile_active(freeze_now, monk
 
     async def _inner():
         store = _FailingThenSavingStore()
-        service = service_mod.SolarBiasCorrectionService(
+        service = _loaded_service(
             _make_hass(),
             store,
             _make_cfg(),
+            profile=models.SolarBiasProfile(factors={"12:00": 2.0}, omitted_slots=[]),
+            metadata=models.SolarBiasMetadata(
+                trained_at="2026-04-23T03:00:00+02:00",
+                training_config_fingerprint=service_mod.compute_fingerprint(_make_cfg()),
+                usable_days=11,
+                dropped_days=[],
+                factor_min=2.0,
+                factor_max=2.0,
+                factor_median=2.0,
+                omitted_slot_count=0,
+                last_outcome="profile_trained",
+                error_reason=None,
+            ),
          )
-        service._profile = models.SolarBiasProfile(factors={"12:00": 2.0}, omitted_slots=[])
-        service._metadata = models.SolarBiasMetadata(
-            trained_at="2026-04-23T03:00:00+02:00",
-            training_config_fingerprint=service_mod.compute_fingerprint(_make_cfg()),
-            usable_days=11,
-            dropped_days=[],
-            factor_min=2.0,
-            factor_max=2.0,
-            factor_median=2.0,
-            omitted_slot_count=0,
-            last_outcome="profile_trained",
-            error_reason=None,
-        )
 
 
         freeze_now(datetime.fromisoformat("2026-04-24T03:00:00+02:00"))
@@ -847,8 +863,8 @@ def test_async_train_save_failure_keeps_previous_profile_active(freeze_now, monk
 
         assert payload["status"] == "training_failed"
         assert payload["effectiveVariant"] == "adjusted"
-        assert service._profile.factors == {"12:00": 2.0}
-        assert service._metadata.last_outcome == "training_failed"
+        assert service.profile.factors == {"12:00": 2.0}
+        assert service.metadata.last_outcome == "training_failed"
         assert result.adjusted_points[0]["value"] == 20.0
         assert store.calls == 2
         assert store.saved_payloads[-1]["profile"]["factors"] == {"12:00": 2.0}
@@ -876,7 +892,7 @@ def test_async_train_runs_the_fit_on_the_executor(freeze_now, monkeypatch):
             bus=SimpleNamespace(async_fire=lambda *args, **kwargs: None),
             async_add_executor_job=_executor_job,
         )
-        service = service_mod.SolarBiasCorrectionService(hass, _Store(), _make_cfg(), )
+        service = _loaded_service(hass, _Store(), _make_cfg(), )
 
 
         now = datetime.fromisoformat("2026-04-24T03:00:00+02:00")

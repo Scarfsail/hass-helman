@@ -13,6 +13,7 @@ of truth, and the three had drifted apart before this change.
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import json
 import sys
@@ -84,8 +85,16 @@ def _translation_keys(entities) -> set[str]:
     return {
         key
         for entity in entities
-        if (key := getattr(entity, "_attr_translation_key", None)) is not None
+        if (key := entity.translation_key) is not None
     }
+
+
+def _buttons(entry, setup_buttons) -> list:
+    """The buttons the platform adds for an entry whose snow cover is on."""
+    buttons: list = []
+    entry.runtime_data = SimpleNamespace(snow_cover=object())
+    asyncio.run(setup_buttons(None, entry, buttons.extend))
+    return buttons
 
 
 def _reachable_keys_by_platform() -> dict[str, set[str]]:
@@ -94,7 +103,7 @@ def _reachable_keys_by_platform() -> dict[str, set[str]]:
     A consumer entity on a foreign device it shares with other consumers uses
     its key's ``_named`` variant, so each of those is reachable too.
     """
-    from custom_components.helman.button import HelmanSnowCoverButton, _SNOW_BUTTONS
+    from custom_components.helman.button import async_setup_entry as setup_buttons
     from custom_components.helman.entity import consumer_device_binding
     from custom_components.helman.select import HelmanInverterModeSelect
     from custom_components.helman.switch import HelmanEvChargingSwitch
@@ -124,12 +133,7 @@ def _reachable_keys_by_platform() -> dict[str, set[str]]:
             [HelmanInverterModeSelect(None, entry, PROFILES["solax_inverter"], None)]
         ),
         "switch": switch | {f"{key}_named" for key in switch},
-        "button": _translation_keys(
-            [
-                HelmanSnowCoverButton(None, entry, key, entity_id, covered)
-                for key, entity_id, covered in _SNOW_BUTTONS
-            ]
-        ),
+        "button": _translation_keys(_buttons(entry, setup_buttons)),
     }
 
 

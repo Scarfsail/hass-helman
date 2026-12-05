@@ -10,7 +10,7 @@ import unittest
 from copy import deepcopy
 from datetime import datetime
 
-from custom_components.helman.appliances._read import ProjectionConfig
+from custom_components.helman.appliances.read import ProjectionConfig
 from custom_components.helman.appliances.state import AppliancesRuntimeRegistry
 from custom_components.helman.const import (
     SCHEDULE_HORIZON_HOURS,

@@ -32,19 +32,6 @@ from custom_components.helman.scheduling.schedule import (  # noqa: E402
 )
 
 
-class _StubRunResult:
-    """The two attributes ``_record_automation_run`` reads.
-
-    ``ran_automation=False`` is the interesting case: the run happened, the
-    merged plan matched what was stored, nothing was written -- and the cards
-    still have to reload, because the explanation book and the derived
-    forecasts moved underneath them.
-    """
-
-    ran_automation = False
-    snapshot = None
-
-
 class DataChangedEventTests(unittest.IsolatedAsyncioTestCase):
     def _build_coordinator(
         self,
@@ -129,7 +116,9 @@ class DataChangedEventTests(unittest.IsolatedAsyncioTestCase):
             schedule_document={"executionEnabled": False, "slots": {}}
         )
 
-        coordinator._record_automation_run(_StubRunResult())
+        # Automation is off and nothing is stored: the run writes nothing.
+        result = await coordinator.run_automation(reference_time=REFERENCE_TIME)
+        self.assertFalse(result.ran_automation)
 
         self.assertEqual(
             self._data_changed_kinds(hass),

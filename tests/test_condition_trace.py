@@ -10,9 +10,10 @@ the short-circuit. A ``hass`` with states and a bus is all the built-in
 from __future__ import annotations
 
 import json
+import logging
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from homeassistant.core import State
 from homeassistant.exceptions import Unauthorized
@@ -78,22 +79,19 @@ def _optimizer(*groups: dict) -> dict:
 
 def _coordinator(hass: FakeHass, *optimizers: dict) -> HelmanCoordinator:
     config = {"automation": {"system_optimizers": list(optimizers)}}
-    coordinator = make_coordinator(_hass=hass, _storage=FakeStorage(config))
-    coordinator._active_config = config
-    return coordinator
+    return make_coordinator(_hass=hass, _storage=FakeStorage(config))
 
 
 async def _build_checker(hass: FakeHass, entry: dict):
-    """One entry's checker, built exactly as the coordinator builds it."""
-    checker, _entity_ids = await _build_checker_and_entities(hass, entry)
-    return checker
+    """One entry's checker, as Home Assistant builds a condition from its config."""
+    from homeassistant.helpers import condition as ha_condition
+    from homeassistant.helpers import config_validation as cv
 
-
-async def _build_checker_and_entities(hass: FakeHass, entry: dict):
-    """The checker and the entities the entry reads, as the coordinator gets them."""
-    coordinator = _coordinator(hass, _optimizer({"custom": [entry]}))
-    return await coordinator.conditions._build_optimizer_condition_checker(
-        key=("export", 0), entry_index=0, condition_config=[entry]
+    validated = await ha_condition.async_validate_condition_config(
+        hass, cv.CONDITION_SCHEMA(dict(entry))
+    )
+    return await ha_condition.async_conditions_from_config(
+        hass, [validated], logging.getLogger(__name__), "test"
     )
 
 
@@ -558,12 +556,12 @@ class CoordinatorConditionTraceTests(unittest.IsolatedAsyncioTestCase):
             coordinator.get_condition_trace(optimizer_id="export", group_index=1)
         )
 
-        coordinator._active_config = {
-            "automation": {
-                "system_optimizers": [_optimizer({"when_price_below": 1.0, "custom": custom})]
-            }
-        }
-        await coordinator.conditions.evaluate(read_automation_config(coordinator.config))
+        # The config the next run is handed no longer has the second group.
+        await coordinator.conditions.evaluate(
+            read_automation_config(
+                {"automation": {"system_optimizers": [_optimizer({"when_price_below": 1.0, "custom": custom})]}}
+            )
+        )
 
         self.assertIsNotNone(
             coordinator.get_condition_trace(optimizer_id="export", group_index=0)
@@ -572,9 +570,49 @@ class CoordinatorConditionTraceTests(unittest.IsolatedAsyncioTestCase):
             coordinator.get_condition_trace(optimizer_id="export", group_index=1)
         )
 
-    async def test_a_raising_entry_stays_errored_and_traces_what_it_reached(
+    async def test_an_entry_that_cannot_be_built_stays_errored_alone(
         self,
     ) -> None:
+        hass = FakeHass({"sensor.soc": "42.0"})
+        coordinator = _coordinator(
+            hass,
+            _optimizer(
+                {
+                    "custom": [
+                        {
+                            "condition": "numeric_state",
+                            "entity_id": "sensor.soc",
+                            "above": 10,
+                        },
+                        # Neither bound: Home Assistant rejects it, so no checker is built.
+                        {
+                            "condition": "numeric_state",
+                            "entity_id": "sensor.soc",
+                        },
+                    ]
+                }
+            ),
+        )
+        results = await coordinator.conditions.evaluate(read_automation_config(coordinator.config))
+
+        group = results["export"][0]
+        self.assertEqual(
+            [(entry.met, entry.errored) for entry in group.entries],
+            [(True, False), (False, True)],
+        )
+        # The entry that failed recorded nothing, and did not take the entry
+        # before it down with it.
+        trace = coordinator.get_condition_trace(
+            optimizer_id="export", group_index=0
+        )["trace"]
+        self.assertIn("condition/0", trace)
+        self.assertNotIn("condition/1", trace)
+
+    async def test_an_entry_that_raises_while_checking_stays_errored_alone(
+        self,
+    ) -> None:
+        from homeassistant.helpers import condition as ha_condition
+
         hass = FakeHass({"sensor.soc": "42.0"})
         coordinator = _coordinator(
             hass,
@@ -595,21 +633,23 @@ class CoordinatorConditionTraceTests(unittest.IsolatedAsyncioTestCase):
                 }
             ),
         )
-        real_build = coordinator.conditions._build_optimizer_condition_checker
+        real_build = ha_condition.async_conditions_from_config
+        built: list = []
 
-        async def _build(*, key, entry_index, condition_config):
-            if entry_index == 1:
+        async def _build(*args):
+            built.append(args)
+            if len(built) == 2:
+                # Built fine, then blows up when it is asked.
                 return Mock(
                     async_check=Mock(side_effect=RuntimeError("nope")),
                     async_unload=Mock(),
-                ), ()
-            return await real_build(
-                key=key, entry_index=entry_index, condition_config=condition_config
+                )
+            return await real_build(*args)
+
+        with patch.object(ha_condition, "async_conditions_from_config", _build):
+            results = await coordinator.conditions.evaluate(
+                read_automation_config(coordinator.config)
             )
-
-        coordinator.conditions._build_optimizer_condition_checker = _build
-
-        results = await coordinator.conditions.evaluate(read_automation_config(coordinator.config))
 
         group = results["export"][0]
         self.assertEqual(

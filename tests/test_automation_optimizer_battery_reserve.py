@@ -21,7 +21,6 @@ from custom_components.helman.automation.day_context import (
     ImportBand,
 )
 from custom_components.helman.automation.optimizers.battery_reserve import (
-    _build_import_band_timeline,
     build_battery_reserve_optimizer,
 )
 from _fakes import make_optimization_context
@@ -1050,47 +1049,6 @@ class BatteryReserveOptimizerTests(unittest.TestCase):
         rank = _gate(_slots_by_id(trace)[cheap_start_id], "cheapest_rank")
         self.assertEqual(rank["params"]["rankOf"], 32)
         self.assertEqual(rank["params"]["rank"], 1)
-
-    def test_timeline_only_joins_equal_level_exactly_adjacent_bands(self) -> None:
-        start = datetime(2026, 7, 9, 22, tzinfo=TZ)
-        midnight = datetime(2026, 7, 10, 0, tzinfo=TZ)
-        six = datetime(2026, 7, 10, 6, tzinfo=TZ)
-        contexts = {
-            DAY: _day_context((
-                ImportBand(level="cheap", start=midnight, end=six),
-                ImportBand(level="expensive", start=six, end=six + timedelta(hours=1)),
-            )),
-            DAY - timedelta(days=1): _day_context((
-                ImportBand(level="cheap", start=start, end=midnight),
-            )),
-        }
-        timeline = _build_import_band_timeline(contexts.values())
-        self.assertEqual(len(timeline), 2)
-        self.assertEqual((timeline[0].start, timeline[0].end), (start, six))
-
-        gap = _build_import_band_timeline((_day_context((
-            ImportBand(level="cheap", start=start, end=midnight),
-            ImportBand(level="cheap", start=midnight + timedelta(minutes=15), end=six),
-        )),))
-        self.assertEqual(len(gap), 2)
-        level_change = _build_import_band_timeline((_day_context((
-            ImportBand(level="cheap", start=start, end=midnight),
-            ImportBand(level="expensive", start=midnight, end=six),
-        )),))
-        self.assertEqual(len(level_change), 2)
-
-    def test_timeline_merges_across_dst_by_elapsed_time(self) -> None:
-        berlin = ZoneInfo("Europe/Berlin")
-        start = datetime(2026, 10, 24, 22, tzinfo=berlin)
-        boundary = datetime(2026, 10, 25, 3, tzinfo=berlin)
-        end = datetime(2026, 10, 25, 6, tzinfo=berlin)
-        timeline = _build_import_band_timeline((_day_context((
-            ImportBand(level="cheap", start=start, end=boundary),
-        )), _day_context((
-            ImportBand(level="cheap", start=boundary, end=end),
-        ))))
-        self.assertEqual(len(timeline), 1)
-        self.assertEqual((timeline[0].start, timeline[0].end), (start, end))
 
     def test_does_not_bridge_an_expensive_window_across_a_coverage_gap(self) -> None:
         bands = (

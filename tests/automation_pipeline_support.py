@@ -52,7 +52,6 @@ from custom_components.helman.automation.pipeline import (
     AutomationRunner,
     DayContextResolver,
     OptimizerRunSummary,
-    _PipelineExecutionResult,
     run_optimizer_loop_pure,
 )
 from custom_components.helman.automation.snapshot import (

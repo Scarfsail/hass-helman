@@ -98,7 +98,7 @@ class MonthCacheTestCase(unittest.IsolatedAsyncioTestCase):
 
     def cached_months(self, hass, statistic_id: str) -> list[datetime]:
         return [
-            month for sid, month in span_module._month_rows_cache(hass) if sid == statistic_id
+            month for sid, month in span_module.cached_month_keys(hass) if sid == statistic_id
         ]
 
     def assertSameSpan(self, first, second) -> None:
@@ -267,7 +267,7 @@ class TestInvalidationAndCap(MonthCacheTestCase):
         self.recorder.async_add_executor_job = _forget_meanwhile
         await self.read(hass, [METER, SOC], _local(2026, 1, 1), _local(2026, 4, 1))
 
-        self.assertEqual(span_module._month_rows_cache(hass), {})
+        self.assertEqual(span_module.cached_month_keys(hass), [])
         self.assertEqual(span_module.month_rows_generation(hass), 1)
 
     async def test_unload_clears_the_cache(self):
@@ -278,20 +278,21 @@ class TestInvalidationAndCap(MonthCacheTestCase):
 
     async def test_the_cache_keeps_only_the_most_recently_used_id_months(self):
         hass = _hass()
-        with patch.object(span_module, "_MONTH_ROWS_CACHE_SIZE", 5):
-            await self.read(hass, [METER, SOC], _local(2026, 1, 1), _local(2026, 3, 2))
-            # Touch January's pair, then add March and April's.
-            await self.read(hass, [METER, SOC], _local(2026, 1, 1), _local(2026, 2, 2))
-            await self.read(hass, [METER, SOC], _local(2026, 3, 1), _local(2026, 5, 2))
+        # Half the cap's 1500 id-months, so two months of them fill it.
+        ids = [f"sensor.meter_{index}" for index in range(750)]
+        await self.read(hass, ids, _local(2026, 1, 1), _local(2026, 3, 2))
+        # Touch January, then add March: February is now the least recently used.
+        await self.read(hass, ids, _local(2026, 1, 1), _local(2026, 2, 2))
+        await self.read(hass, ids, _local(2026, 3, 1), _local(2026, 4, 2))
 
-        cache = span_module._month_rows_cache(hass)
-        self.assertEqual(len(cache), 5)
-        # February's pair was the least recently used, then January's first.
-        self.assertNotIn((METER, _utc(2026, 2, 1)), cache)
-        self.assertNotIn((SOC, _utc(2026, 2, 1)), cache)
-        self.assertNotIn((METER, _utc(2026, 1, 1)), cache)
-        self.assertIn((SOC, _utc(2026, 1, 1)), cache)
-        self.assertIn((METER, _utc(2026, 4, 1)), cache)
+        cached = span_module.cached_month_keys(hass)
+        self.assertEqual(len(cached), 1500)
+        self.assertEqual(
+            {month for _sid, month in cached}, {_utc(2026, 1, 1), _utc(2026, 3, 1)}
+        )
+        # Least recently used first: January's, then March's.
+        self.assertEqual(cached[0], (ids[0], _utc(2026, 1, 1)))
+        self.assertEqual(cached[-1], (ids[-1], _utc(2026, 3, 1)))
 
 
 if __name__ == "__main__":

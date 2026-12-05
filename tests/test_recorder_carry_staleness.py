@@ -313,7 +313,9 @@ class ResumedReadMatchesColdReadTests(_RecorderPatchMixin, unittest.IsolatedAsyn
                 cold = await recorder_slot_energy.query_cumulative_slot_energy_changes(
                     _make_hass(),
                     ENTITY_ID,
-                    local_start=slot_grid._get_local_day_start(reference_time),
+                    local_start=dt_util.as_local(reference_time).replace(
+                        hour=0, minute=0, second=0, microsecond=0
+                    ),
                     local_end=slot_grid.get_local_current_slot_start(
                         reference_time, interval_minutes=15
                     ),

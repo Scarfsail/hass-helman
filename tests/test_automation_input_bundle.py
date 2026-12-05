@@ -1,16 +1,22 @@
 from __future__ import annotations
 
+import asyncio
 import unittest
-from datetime import datetime, timedelta
+from datetime import datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, Mock, patch
+from unittest.mock import patch
 
-from _fakes import FakeHass, FakeState, FakeStorage, make_coordinator
+from _fakes import (
+    FakeHass,
+    FakeState,
+    FakeStorage,
+    forecast_builders,
+    make_forecast_service,
+    running_coordinator,
+)
 from automation_pipeline_support import clock_at_reference_time  # noqa: F401  (autouse)
-from custom_components.helman import coordinator as coordinator_module
 from custom_components.helman.forecast import service as forecast_module
 from custom_components.helman.automation import input_bundle as input_bundle_module
-from custom_components.helman.appliances import config as config_module
 from custom_components.helman.automation import config as automation_config_module
 from custom_components.helman.controllables import config as controllables_config_module
 from custom_components.helman.forecast import assembly
@@ -20,10 +26,8 @@ from custom_components.helman.training.appliance_energy import DeviceSubject
 
 REFERENCE_TIME = datetime.fromisoformat("2026-03-20T21:16:00+01:00")
 
-HelmanCoordinator = coordinator_module.HelmanCoordinator
 OptimizerInstanceConfig = automation_config_module.OptimizerInstanceConfig
 AutomationInputBundle = input_bundle_module.AutomationInputBundle
-build_appliances_runtime_registry = config_module.build_appliances_runtime_registry
 
 
 def _make_house_forecast() -> dict:
@@ -51,6 +55,34 @@ def _make_raw_forecast_result() -> dict:
     }
 
 
+POOL_PUMP = {
+    "kind": "generic",
+    "schedulable": True,
+    "id": "pool-pump",
+    "name": "Pool Pump",
+    "controls": {"switch": {"entity_id": "switch.pool_pump"}},
+    "consumption": {
+        "projection": {"strategy": "fixed", "hourly_energy_kwh": 0.8},
+    },
+}
+
+
+def _service(config=None, **kwargs):
+    """A forecast service over a store holding ``config`` (no devices by default)."""
+    return make_forecast_service(
+        storage=FakeStorage(config={} if config is None else config), **kwargs
+    )
+
+
+async def _refresh_bundle(service, *, house=None, **builders):
+    """Refresh ``service`` with ``house`` built; return the bundle it serves."""
+    with forecast_builders(
+        house=_make_house_forecast() if house is None else house, **builders
+    ):
+        await service.async_refresh(reason="slot_refresh", reference_time=REFERENCE_TIME)
+    return service.get_automation_input_bundle()
+
+
 class AutomationInputBundleTests(unittest.IsolatedAsyncioTestCase):
     def test_dataclass_stores_expected_fields(self) -> None:
         bundle = AutomationInputBundle(
@@ -69,13 +101,7 @@ class AutomationInputBundleTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_refresh_builds_bundle_from_canonical_inputs(self) -> None:
-        coordinator = make_coordinator()
-        coordinator._hass = SimpleNamespace()
-        coordinator._active_config = {}
-        coordinator._appliances_registry.current = build_appliances_runtime_registry(
-            {"devices": {"consumers": []}}
-        )
-        coordinator.forecast._automation_input_bundle = None
+        service = _service({"devices": {"consumers": [POOL_PUMP]}})
         house_forecast = _make_house_forecast()
         canonical_solar = {
             "points": [{"timestamp": "2026-03-20T21:15:00+01:00", "value": 0.1}],
@@ -83,7 +109,11 @@ class AutomationInputBundleTests(unittest.IsolatedAsyncioTestCase):
                 {"timestamp": "2026-03-20T21:15:00+01:00", "value": 0.08}
             ],
         }
+        # The refresh stamps the canonical snapshot with its build time and
+        # the raw points it was built from.
         corrected_solar = {
+            "generatedAt": REFERENCE_TIME.isoformat(),
+            "rawPoints": canonical_solar["points"],
             "points": [
                 {"timestamp": "2026-03-20T21:15:00+01:00", "value": 0.08}
             ],
@@ -109,36 +139,15 @@ class AutomationInputBundleTests(unittest.IsolatedAsyncioTestCase):
             },
         }
 
-        with (
-            patch.object(
-                coordinator.forecast,
-                "_resolve_when_active_hourly_energy_kwh_by_appliance_id",
-                MagicMock(return_value={"pool-pump": 0.8}),
-            ),
-            patch.object(
-                coordinator.forecast,
-                "_async_get_canonical_solar_forecast",
-                AsyncMock(return_value=canonical_solar),
-            ),
-            patch.object(
-                forecast_module,
-                "build_solar_forecast_response",
-                return_value=canonical_solar,
-            ),
-            patch.object(
-                coordinator.forecast,
-                "grid_price_snapshot",
-                return_value=canonical_grid_price,
-            ),
+        with patch.object(
+            service, "grid_price_snapshot", return_value=canonical_grid_price
         ):
-            await coordinator.forecast._async_refresh_automation_input_bundle(
-                reference_time=REFERENCE_TIME,
-                house_forecast=house_forecast,
-                raw_forecast=_make_raw_forecast_result(),
+            bundle = await _refresh_bundle(
+                service, house=house_forecast, canonical=canonical_solar
             )
 
         self.assertEqual(
-            coordinator.forecast._automation_input_bundle,
+            bundle,
             AutomationInputBundle(
                 original_house_forecast=house_forecast,
                 solar_forecast=corrected_solar,
@@ -146,16 +155,11 @@ class AutomationInputBundleTests(unittest.IsolatedAsyncioTestCase):
                 when_active_hourly_energy_kwh_by_appliance_id={"pool-pump": 0.8},
             ),
         )
-        self.assertIsNot(
-            coordinator.forecast._automation_input_bundle.original_house_forecast,
-            house_forecast,
-        )
 
     async def test_resolved_map_includes_unscheduled_generic_and_climate_candidates(
         self,
     ) -> None:
-        coordinator = make_coordinator()
-        coordinator._appliances_registry.current = build_appliances_runtime_registry(
+        service = _service(
             {
                 "devices": {"consumers": [
                     {
@@ -229,11 +233,11 @@ class AutomationInputBundleTests(unittest.IsolatedAsyncioTestCase):
                 ]}
             }
         )
-        coordinator.training.appliance_energy_estimates = {"living-room-hvac": 0.9}
+        service.training.appliance_energy_estimates = {"living-room-hvac": 0.9}
 
         resolved = (
-            coordinator.forecast._resolve_when_active_hourly_energy_kwh_by_appliance_id()
-        )
+            await _refresh_bundle(service)
+        ).when_active_hourly_energy_kwh_by_appliance_id
 
         self.assertEqual(
             resolved,
@@ -246,8 +250,7 @@ class AutomationInputBundleTests(unittest.IsolatedAsyncioTestCase):
     async def test_history_average_resolution_preserves_fixed_history_and_fallback_values(
         self,
     ) -> None:
-        coordinator = make_coordinator()
-        coordinator._appliances_registry.current = build_appliances_runtime_registry(
+        service = _service(
             {
                 "devices": {"consumers": [
                     {
@@ -302,11 +305,11 @@ class AutomationInputBundleTests(unittest.IsolatedAsyncioTestCase):
         )
         # living-room-hvac is absent from the stored estimates, which is what a
         # history window that never answered leaves behind.
-        coordinator.training.appliance_energy_estimates = {"dishwasher": 0.8}
+        service.training.appliance_energy_estimates = {"dishwasher": 0.8}
 
         resolved = (
-            coordinator.forecast._resolve_when_active_hourly_energy_kwh_by_appliance_id()
-        )
+            await _refresh_bundle(service)
+        ).when_active_hourly_energy_kwh_by_appliance_id
 
         self.assertEqual(
             resolved,
@@ -318,98 +321,25 @@ class AutomationInputBundleTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_failed_bundle_refresh_keeps_previous_bundle(self) -> None:
-        coordinator = make_coordinator()
-        coordinator._hass = SimpleNamespace()
-        coordinator._active_config = {}
-        previous_bundle = AutomationInputBundle(
-            original_house_forecast={"status": "available"},
-            solar_forecast={"points": []},
-            grid_price_forecast={"importPricePoints": []},
-            when_active_hourly_energy_kwh_by_appliance_id={"dishwasher": 1.2},
-        )
-        coordinator.forecast._automation_input_bundle = previous_bundle
+        service = _service({"devices": {"consumers": [POOL_PUMP]}})
+        previous_bundle = await _refresh_bundle(service)
 
         with (
-            patch.object(
-                coordinator.forecast,
-                "_resolve_when_active_hourly_energy_kwh_by_appliance_id",
-                MagicMock(side_effect=RuntimeError()),
-            ),
-            patch.object(forecast_module._LOGGER, "exception"),
+            patch.object(service, "grid_price_snapshot", side_effect=RuntimeError()),
+            self.assertLogs(forecast_module.__name__, level="ERROR"),
         ):
-            refreshed = await coordinator.forecast._async_refresh_automation_input_bundle(
-                reference_time=REFERENCE_TIME,
-                house_forecast=_make_house_forecast(),
-                raw_forecast=_make_raw_forecast_result(),
-            )
+            await _refresh_bundle(service)
 
-        self.assertFalse(refreshed)
-        self.assertIs(coordinator.forecast._automation_input_bundle, previous_bundle)
+        self.assertEqual(service.get_automation_input_bundle(), previous_bundle)
 
     async def test_refresh_forecast_updates_bundle_after_house_refresh(self) -> None:
-        coordinator = make_coordinator()
-        coordinator._hass = FakeHass()
-        coordinator.forecast._hass = coordinator._hass
-        coordinator._active_config = {}
-        coordinator.forecast._storage = SimpleNamespace(
-            schedule_document={"executionEnabled": False, "slotMinutes": 15, "slots": {}},
-            async_save_snapshots=AsyncMock(),
-        )
-        coordinator.forecast._invalidate_pipeline_cache = Mock()
-        coordinator.forecast._async_refresh_automation_input_bundle = AsyncMock(return_value=True)
-        coordinator.forecast._cached_forecast = None
-        coordinator.forecast._cached_solar_forecast = None
-        coordinator.forecast._slot_history = None
-        coordinator.forecast._ingest_grid_export_price = Mock(
-            return_value={"status": "available", "unit": "CZK/kWh"}
-        )
+        service = _service()
+        await _refresh_bundle(service)
+        snapshot = {**_make_house_forecast(), "generatedAt": "2026-03-20T21:30:00+01:00"}
 
-        snapshot = _make_house_forecast()
-        solar_snapshot = {
-            "status": "available",
-            "generatedAt": REFERENCE_TIME.isoformat(),
-            "points": [],
-            "rawPoints": [],
-        }
-        builder_instance = SimpleNamespace(build=AsyncMock(return_value=snapshot))
-        coordinator.forecast._build_canonical_solar_forecast = Mock(return_value=solar_snapshot)
-        raw_forecast = _make_raw_forecast_result()
-        with (
-            patch.object(
-                forecast_module,
-                "ConsumptionForecastBuilder",
-                return_value=builder_instance,
-            ),
-            patch.object(
-                forecast_module,
-                "SolarForecastBuilder",
-                return_value=SimpleNamespace(
-                    build=AsyncMock(return_value=raw_forecast["solar"])
-                ),
-            ),
-        ):
-            refresh_result = await coordinator.forecast._async_build_forecast_snapshots(
-                reference_time=REFERENCE_TIME, reason="slot_refresh"
-            )
+        bundle = await _refresh_bundle(service, house=snapshot)
 
-        self.assertEqual(coordinator.forecast._cached_forecast, snapshot)
-        self.assertEqual(
-            refresh_result,
-            forecast_module._ForecastRefreshResult(
-                forecast_refreshed=True,
-                bundle_ready=True,
-            ),
-        )
-        coordinator.forecast._invalidate_pipeline_cache.assert_called_once_with()
-        coordinator.forecast._storage.async_save_snapshots.assert_awaited_once_with(
-            house_snapshot=snapshot,
-            solar_snapshot=solar_snapshot,
-        )
-        coordinator.forecast._async_refresh_automation_input_bundle.assert_awaited_once_with(
-            reference_time=REFERENCE_TIME,
-            house_forecast=snapshot,
-            raw_forecast=raw_forecast["solar"],
-        )
+        self.assertEqual(bundle.original_house_forecast, snapshot)
 
 
 class RuntimeHistoryRequirementsTests(unittest.TestCase):
@@ -582,14 +512,6 @@ class ApplianceRuntimeHistoryResolutionTests(unittest.IsolatedAsyncioTestCase):
         ]}
     }
 
-    def _coordinator(self, reader):
-        coordinator = make_coordinator()
-        coordinator._active_config = {}
-        coordinator._appliances_registry.current = build_appliances_runtime_registry(
-            self.APPLIANCES
-        )
-        coordinator.forecast._appliance_runtime_history = reader
-        return coordinator
 
     @staticmethod
     def _config():
@@ -611,14 +533,16 @@ class ApplianceRuntimeHistoryResolutionTests(unittest.IsolatedAsyncioTestCase):
             ],
         )
 
-    async def _resolve(self, reader):
-        coordinator = self._coordinator(reader)
+    async def _resolve(self, reader, automation_config=None):
+        """The runtime hours a refresh hands the automation, read through ``reader``."""
+        service = _service(self.APPLIANCES, runtime_history=reader)
         with patch.object(
-            forecast_module, "read_automation_config", return_value=self._config()
+            forecast_module,
+            "read_automation_config",
+            return_value=automation_config or self._config(),
         ):
-            return await coordinator.forecast._async_resolve_runtime_hours_by_appliance_id_by_local_date(
-                reference_time=datetime(2026, 5, 10, 12, 0)
-            )
+            bundle = await _refresh_bundle(service)
+        return bundle.runtime_hours_by_appliance_id_by_local_date
 
     async def test_one_batched_call_carries_every_referenced_appliance(self) -> None:
         seen = []
@@ -693,15 +617,7 @@ class ApplianceRuntimeHistoryResolutionTests(unittest.IsolatedAsyncioTestCase):
                 }
             }
         )
-        coordinator = self._coordinator(_Reader())
-        with patch.object(
-            forecast_module,
-            "read_automation_config",
-            return_value=automation_config,
-        ):
-            await coordinator.forecast._async_resolve_runtime_hours_by_appliance_id_by_local_date(
-                reference_time=datetime(2026, 5, 10, 12, 0)
-            )
+        await self._resolve(_Reader(), automation_config)
 
         self.assertEqual(
             [(request.key, request.lookback_days) for request in seen[0]],
@@ -762,23 +678,20 @@ class ApplianceActiveByIdTests(unittest.TestCase):
             schedule_module.build_horizon_start(REFERENCE_TIME)
         )
         slots = {} if current_action is None else {slot_id: {"dishwasher": current_action}}
-        coordinator = make_coordinator(
-            _hass=FakeHass({"switch.dishwasher": FakeState(switch)}),
-            _storage=FakeStorage(
+        service = make_forecast_service(
+            hass=FakeHass({"switch.dishwasher": FakeState(switch)}),
+            storage=FakeStorage(
+                config=self.APPLIANCES,
                 schedule_document={
                     "executionEnabled": True,
                     "slotMinutes": 15,
                     "slots": slots,
-                }
+                },
             ),
-        )
-        coordinator._active_config = {}
-        coordinator._appliances_registry.current = build_appliances_runtime_registry(
-            self.APPLIANCES
         )
         # Empty executor memory unless flagged: what a restart looks like.
         if manual_run:
-            coordinator.schedule.executor.runtime.appliance_memories = {
+            service.schedule.executor.runtime.appliance_memories = {
                 "dishwasher": execution_module.ApplianceExecutionMemory(
                     last_active_slot_id=slot_id,
                     last_action_signature=None,
@@ -786,7 +699,8 @@ class ApplianceActiveByIdTests(unittest.TestCase):
                     manual_run_slot_id=slot_id,
                 )
             }
-        return coordinator.forecast._read_appliance_active_by_id(REFERENCE_TIME)
+        inputs = asyncio.run(service.gather_compute_inputs(started_at=REFERENCE_TIME))
+        return inputs.appliance_active_by_id
 
     def test_a_running_appliance_with_no_current_action_is_not_in_flight(self) -> None:
         self.assertEqual(self._read(), {"dishwasher": False})
@@ -813,42 +727,43 @@ class ApplianceActiveByIdTests(unittest.TestCase):
         )
 
 
-class ApplianceEnergyAdoptionTests(unittest.TestCase):
+class ApplianceEnergyAdoptionTests(unittest.IsolatedAsyncioTestCase):
     """Adopting the nightly estimates, and what the two readers do with them."""
 
-    def _make_coordinator(self, *, section, appliances=None):
-        coordinator = make_coordinator()
-        coordinator.training.store = SimpleNamespace(appliance_energy=section)
+    DISHWASHER = {
+        "kind": "generic",
+        "schedulable": True,
+        "id": "dishwasher",
+        "name": "Dishwasher",
+        "controls": {"switch": {"entity_id": "switch.dishwasher"}},
+        "consumption": {
+            "energy_entity_id": "sensor.dishwasher_energy",
+            "projection": {
+                "strategy": "history_average",
+                "hourly_energy_kwh": 1.2,
+                "lookback_days": 30,
+            },
+        },
+    }
+
+    async def _make_coordinator(self, *, section, appliances=None):
         # The request reads shared meters from the config and the appliances
-        # from the registry built off it, so both see the same document.
-        coordinator._active_config = {
-            "devices": {"consumers": appliances if appliances is not None else [
-                {
-                    "kind": "generic",
-                    "schedulable": True,
-                    "id": "dishwasher",
-                    "name": "Dishwasher",
-                    "controls": {"switch": {"entity_id": "switch.dishwasher"}},
-                    "consumption": {
-                        "energy_entity_id": "sensor.dishwasher_energy",
-                        "projection": {
-                            "strategy": "history_average",
-                            "hourly_energy_kwh": 1.2,
-                            "lookback_days": 30,
-                        },
-                    },
-                },
-            ]}
+        # from the registry set up off it, so both see the same document.
+        config = {
+            "devices": {
+                "consumers": appliances if appliances is not None else [self.DISHWASHER]
+            }
         }
-        coordinator._appliances_registry.current = build_appliances_runtime_registry(
-            coordinator._active_config
+        coordinator = await self.enterAsyncContext(
+            running_coordinator(_storage=FakeStorage(config=config))
         )
+        coordinator.training.store = SimpleNamespace(appliance_energy=section)
         return coordinator
 
     def _fingerprint_for(self, coordinator):
         return coordinator.training.read_appliance_request().fingerprint
 
-    def test_a_fixed_sharer_of_a_meter_is_in_the_split_but_not_resolved(self) -> None:
+    async def test_a_fixed_sharer_of_a_meter_is_in_the_split_but_not_resolved(self) -> None:
         """The request's shared meters come from the tree, fixed children included.
 
         A ``fixed`` runtime reads no meter, so only the tree can say it sits
@@ -865,7 +780,7 @@ class ApplianceEnergyAdoptionTests(unittest.TestCase):
                 "consumption": {"projection": projection},
             }
 
-        coordinator = self._make_coordinator(
+        coordinator = await self._make_coordinator(
             section=None,
             appliances=[
                 {
@@ -910,8 +825,8 @@ class ApplianceEnergyAdoptionTests(unittest.TestCase):
             ],
         )
 
-    def test_matching_fingerprint_adopts_without_scheduling_a_refit(self) -> None:
-        coordinator = self._make_coordinator(section=None)
+    async def test_matching_fingerprint_adopts_without_scheduling_a_refit(self) -> None:
+        coordinator = await self._make_coordinator(section=None)
         section = {
             "data": {"dishwasher": 0.83},
             "fingerprint": self._fingerprint_for(coordinator),
@@ -923,22 +838,22 @@ class ApplianceEnergyAdoptionTests(unittest.TestCase):
         self.assertIsNone(reason)
         self.assertEqual(coordinator.training.appliance_energy_estimates, {"dishwasher": 0.83})
 
-    def test_no_stored_section_asks_for_a_refit(self) -> None:
-        coordinator = self._make_coordinator(section=None)
+    async def test_no_stored_section_asks_for_a_refit(self) -> None:
+        coordinator = await self._make_coordinator(section=None)
 
         reason = coordinator.training.adopt_appliance_energy()
 
         self.assertEqual(reason, "no_stored_estimates")
         self.assertEqual(coordinator.training.appliance_energy_estimates, {})
 
-    def test_stale_fingerprint_refits_but_keeps_serving_the_old_estimates(self) -> None:
+    async def test_stale_fingerprint_refits_but_keeps_serving_the_old_estimates(self) -> None:
         """Unlike the house profile, a stale fingerprint does not blank the map.
 
         The entries are per appliance, so the ones that did not change are still
         right; dropping them would push those appliances onto their fixed
         fallback for no reason until the refit lands.
         """
-        coordinator = self._make_coordinator(
+        coordinator = await self._make_coordinator(
             section={"data": {"dishwasher": 0.83}, "fingerprint": "stale"}
         )
 
@@ -947,8 +862,8 @@ class ApplianceEnergyAdoptionTests(unittest.TestCase):
         self.assertEqual(reason, "config_changed")
         self.assertEqual(coordinator.training.appliance_energy_estimates, {"dishwasher": 0.83})
 
-    def test_junk_values_in_the_stored_map_are_discarded(self) -> None:
-        coordinator = self._make_coordinator(
+    async def test_junk_values_in_the_stored_map_are_discarded(self) -> None:
+        coordinator = await self._make_coordinator(
             section={
                 "data": {
                     "dishwasher": 0.83,
@@ -965,10 +880,10 @@ class ApplianceEnergyAdoptionTests(unittest.TestCase):
 
         self.assertEqual(coordinator.training.appliance_energy_estimates, {"dishwasher": 0.83})
 
-    def test_the_shared_meter_weights_are_adopted_for_the_live_split(self) -> None:
+    async def test_the_shared_meter_weights_are_adopted_for_the_live_split(self) -> None:
         # An unlearned member stays None (it takes the others' mean); junk is
         # read as unlearned rather than as a weight.
-        coordinator = self._make_coordinator(
+        coordinator = await self._make_coordinator(
             section={
                 "data": {},
                 "fingerprint": "stale",
@@ -983,8 +898,8 @@ class ApplianceEnergyAdoptionTests(unittest.TestCase):
             {"ac-1": 1.2, "ac-2": None, "ac-3": None},
         )
 
-    def test_a_fixed_appliance_learns_a_record_but_no_estimate(self) -> None:
-        coordinator = self._make_coordinator(
+    async def test_a_fixed_appliance_learns_a_record_but_no_estimate(self) -> None:
+        coordinator = await self._make_coordinator(
             section=None,
             appliances=[
                 {
@@ -1016,25 +931,50 @@ class ApplianceEnergyAdoptionTests(unittest.TestCase):
             ),
         )
 
-    def test_projection_reader_returns_stored_values_and_none_for_the_rest(
+    async def test_projection_uses_stored_values_and_the_fixed_figure_for_the_rest(
         self,
     ) -> None:
-        """``None`` is what the projection already reads as "use the fixed
-        figure", so an untrained appliance degrades rather than disappearing."""
-        coordinator = self._make_coordinator(section=None)
-        coordinator.training.appliance_energy_estimates = {"dishwasher": 0.83}
-        appliances = list(coordinator._appliances_registry.current.appliances)
-        untrained = SimpleNamespace(id="never-trained")
-        coordinator.forecast._iter_projected_history_appliances = (
-            lambda **_kwargs: [*appliances, untrained]
+        """An untrained appliance projects its configured hourly energy, so it
+        degrades rather than disappearing."""
+        untrained = {
+            **self.DISHWASHER,
+            "id": "never-trained",
+            "name": "Never trained",
+            "controls": {"switch": {"entity_id": "switch.never_trained"}},
+        }
+        next_slot = REFERENCE_TIME.replace(minute=30, second=0)
+        slot_id = schedule_module.format_slot_id(next_slot)
+        service = make_forecast_service(
+            storage=FakeStorage(
+                config={"devices": {"consumers": [self.DISHWASHER, untrained]}},
+                schedule_document={
+                    "executionEnabled": True,
+                    "slotMinutes": 15,
+                    "slots": {
+                        slot_id: {"dishwasher": {"on": True}, "never-trained": {"on": True}}
+                    },
+                },
+            )
         )
+        service.training.appliance_energy_estimates = {"dishwasher": 0.83}
+        house = {
+            **_make_house_forecast(),
+            "series": [
+                {"timestamp": next_slot.isoformat(), "nonDeferrable": {"value": 0.5}}
+            ],
+        }
+        await _refresh_bundle(service, house=house)
 
-        resolved = coordinator.forecast._build_history_projection_hourly_energy_by_appliance_id(
-            schedule_document=object()
+        projections = await service.get_appliance_projections()
+
+        self.assertEqual(
+            {
+                appliance_id: [point["energyKwh"] for point in entry["series"]]
+                for appliance_id, entry in projections["appliances"].items()
+            },
+            # A quarter of the hourly figure per 15-minute slot.
+            {"dishwasher": [0.2075], "never-trained": [0.3]},
         )
-
-        self.assertEqual(resolved, {"dishwasher": 0.83, "never-trained": None})
-
 
 if __name__ == "__main__":
     unittest.main()

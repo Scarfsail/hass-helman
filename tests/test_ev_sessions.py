@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import tempfile
 from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace as NS
 from unittest.mock import patch
@@ -18,6 +19,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from homeassistant.util import dt as dt_util
 
+from custom_components.helman.const import EV_SESSIONS_STORAGE_KEY
 from custom_components.helman.device_reports.dataset import ChargeOrigin, HourMix
 from custom_components.helman.ev_sessions import service as service_module
 from custom_components.helman.ev_sessions import store as store_module
@@ -25,7 +27,7 @@ from custom_components.helman.ev_sessions.service import EvSessionService, Track
 from custom_components.helman.ev_sessions.ledger import charging_power
 from custom_components.helman.node_details.ev_charger import charging_intervals, charging_runs, run_mode_charging
 from custom_components.helman.vendors import PROFILES
-from _fakes import DummyStore
+from _fakes import FakeHass, in_memory_stores, write_stored_document
 
 PRAGUE = ZoneInfo("Europe/Prague")
 UTC = timezone.utc
@@ -35,7 +37,6 @@ METER = "sensor.solax_ev_charger_charge_added_total"
 SESSION = "sensor.solax_ev_charger_charge_added"
 CONDITIONS = PROFILES["solax_ev_charger"].run_mode_conditions
 CHARGER = "garage-ev"
-STORE = "custom_components.helman.ev_sessions.store._LedgerStore"
 #: Charge power readings in W: charging, the charger's standby draw, idle.
 CHARGE, STANDBY, IDLE = "7400", "3", "0"
 
@@ -135,10 +136,13 @@ class Harness:
         self.dataset_calls: list[date] = []
         self.live = dict(live or {})
         self.task_names: list[str] = []
-        hass = NS(states=NS(get=self.live.get), async_create_background_task=self._background)
-        with patch(STORE, DummyStore):
-            self.service = EvSessionService(hass, read_config=lambda: {}, day_dataset=self._dataset)
-        self.service.store._store._data = stored
+        #: What the ledger's store holds, by storage key.
+        self.documents = {} if stored is None else {EV_SESSIONS_STORAGE_KEY: stored}
+        self._loaded = stored is None
+        hass = FakeHass()
+        hass.states = NS(get=self.live.get)
+        hass.async_create_background_task = self._background
+        self.service = EvSessionService(hass, read_config=lambda: {}, day_dataset=self._dataset)
         self.service.chargers = {
             CHARGER: TrackedCharger(CHARGER, POWER, meter_entity),
         }
@@ -160,8 +164,9 @@ class Harness:
             with patch.object(service_module, "read_states", self.recorder.read_states), patch(
                 "custom_components.helman.recorder_statistics_span.query_oldest_state_date",
                 side_effect=self._oldest,
-            ):
-                if self.service.store.chargers == {} and self.service.store._store._data is not None:
+            ), in_memory_stores(self.documents):
+                if not self._loaded:
+                    self._loaded = True
                     await self.service.store.async_load()
                 return await coro
         return asyncio.run(_run())
@@ -181,7 +186,7 @@ class Harness:
         return self.service.store.ledger(CHARGER).segments
 
     def stored(self):
-        return json.loads(json.dumps(self.service.store._store._data))
+        return json.loads(json.dumps(self.documents.get(EV_SESSIONS_STORAGE_KEY)))
 
 
 def bounds(payload_segments):
@@ -480,7 +485,7 @@ def test_a_history_request_in_flight_at_unload_schedules_no_save():
 
     harness.history(at(10, 12))
 
-    assert harness.service.store._store._data is None
+    assert EV_SESSIONS_STORAGE_KEY not in harness.documents
 
 
 def test_recorder_purge_keeps_settled_segments_as_they_were():
@@ -608,11 +613,13 @@ def test_a_store_of_an_older_version_is_dropped_for_backfill_to_rebuild():
     harness = Harness({POWER: states, METER: energy})
     harness.history(at(10, 12))
 
-    migrated = asyncio.run(store_module._LedgerStore._async_migrate_func(None, 1, 1, harness.stored()))
-    reloaded = Harness({POWER: states, METER: energy}, stored=migrated)
-    reloaded.run(asyncio.sleep(0))
+    with tempfile.TemporaryDirectory() as config_dir:
+        hass = FakeHass(config_dir=config_dir)
+        write_stored_document(hass, EV_SESSIONS_STORAGE_KEY, harness.stored(), version=1)
+        store = store_module.EvSessionStore(hass)
+        asyncio.run(store.async_load())
 
-    assert reloaded.service.store.chargers == {}
+    assert store.chargers == {}
 
 
 def test_an_unreadable_stored_value_is_dropped_and_the_ledger_still_loads():
@@ -630,45 +637,72 @@ def test_an_unreadable_stored_value_is_dropped_and_the_ledger_still_loads():
     assert [segment.id for segment in ledger.segments] == [segment.id for segment in harness.segments]
 
 
+#: The one tracked charger's device config.
+CHARGER_CONFIG = {"devices": {"consumers": [
+    {"id": CHARGER, "kind": "ev_charger", "consumption": {"energy_entity_id": METER, "power_entity_id": POWER}},
+]}}
+
+
 def test_power_events_reconcile_only_when_charging_starts_or_stops_and_coalesce_into_one_follow_up():
-    harness = Harness({POWER: []})
-    service = harness.service
+    tasks: list[asyncio.Task] = []
+    task_names: list[str] = []
     calls = []
+
+    def _background(coro, name):
+        task_names.append(name)
+        tasks.append(asyncio.ensure_future(coro))
+        return tasks[-1]
+
+    hass = FakeHass()
+    hass.async_create_background_task = _background
+    telemetry = {CHARGER: NS(profile=PROFILES["solax_ev_charger"], entities={"run_mode": RUN_MODE})}
 
     def event(old, new):
         return NS(data={"old_state": row(old, at(10, 8), "W"), "new_state": row(new, at(10, 8), "W")})
 
+    def running():
+        return [task for task in tasks if not task.done()]
+
     async def scenario():
         gate = asyncio.Event()
 
-        async def reconcile_all():
+        async def reconcile(consumer_id, now):
             calls.append(len(calls))
             await gate.wait()
 
-        service._async_reconcile_all = reconcile_all
-        # Still charging, still standing by, still a gap: the ~20 s updates fold nothing.
-        for old, new in ((CHARGE, CHARGE), (CHARGE, "7350"), (STANDBY, IDLE), ("1000", STANDBY), ("unavailable", "unknown")):
-            service._on_power_changed(event(old, new))
-        assert not service._tasks
-        service._on_power_changed(event(IDLE, CHARGE))
-        await asyncio.sleep(0)  # reading now: the changes below came after its read began
-        for _ in range(5):
-            service._on_power_changed(event(CHARGE, STANDBY))
-        assert (len(service._tasks), calls) == (1, [0])
-        gate.set()
-        await asyncio.gather(*tuple(service._tasks))
-        assert calls == [0, 1]  # one follow-up for the changes meanwhile
-        service._on_power_changed(event(CHARGE, "unavailable"))  # into a gap
-        await asyncio.gather(*tuple(service._tasks))
+        with patch.object(service_module, "resolve_vendor_telemetry", return_value=telemetry), patch.object(
+            service_module, "async_track_state_change_event"
+        ) as tracked, patch.object(service_module, "async_track_time_interval"), patch.object(
+            service_module, "async_at_started"
+        ), in_memory_stores():
+            service = EvSessionService(hass, read_config=lambda: CHARGER_CONFIG, day_dataset=None)
+            await service.async_setup()
+        # What Home Assistant calls on every state change of the power entity.
+        on_power_changed = tracked.call_args.args[2]
+        with patch.object(service, "async_reconcile", reconcile):
+            # Still charging, still standing by, still a gap: the ~20 s updates fold nothing.
+            for old, new in ((CHARGE, CHARGE), (CHARGE, "7350"), (STANDBY, IDLE), ("1000", STANDBY), ("unavailable", "unknown")):
+                on_power_changed(event(old, new))
+            assert not tasks
+            on_power_changed(event(IDLE, CHARGE))
+            await asyncio.sleep(0)  # reading now: the changes below came after its read began
+            for _ in range(5):
+                on_power_changed(event(CHARGE, STANDBY))
+            assert (len(running()), calls) == (1, [0])
+            gate.set()
+            await asyncio.gather(*running())
+            assert calls == [0, 1]  # one follow-up for the changes meanwhile
+            on_power_changed(event(CHARGE, "unavailable"))  # into a gap
+            await asyncio.gather(*running())
 
     asyncio.run(scenario())
     assert calls == [0, 1, 2]
-    assert harness.task_names == ["helman charging ledger reconcile"] * 2
+    assert task_names == ["helman charging ledger reconcile"] * 2
 
 
 def test_setup_registers_one_listener_set_and_unload_removes_it():
     removed = []
-    hass = NS(states=NS(get=lambda _id: None), async_create_background_task=lambda coro, name: asyncio.ensure_future(coro))
+    hass = FakeHass()
 
     def listener(name):
         return lambda *args, **kwargs: (lambda: removed.append(name))
@@ -689,9 +723,8 @@ def test_setup_registers_one_listener_set_and_unload_removes_it():
             service_module, "async_track_state_change_event", side_effect=listener("state")
         ) as tracked, patch.object(service_module, "async_track_time_interval", side_effect=listener("tick")), patch.object(
             service_module, "async_at_started", side_effect=listener("started")
-        ):
-            with patch(STORE, DummyStore):
-                service = EvSessionService(hass, read_config=lambda: config, day_dataset=None)
+        ), in_memory_stores():
+            service = EvSessionService(hass, read_config=lambda: config, day_dataset=None)
             await service.async_setup()
             assert list(service.chargers) == [CHARGER]
             assert service.chargers[CHARGER] == TrackedCharger(CHARGER, POWER, METER)

@@ -238,7 +238,7 @@ class SolarBiasCorrectionService:
 
         explainability = SolarBiasExplainability(
             fallback_reason=fallback_reason,
-            trained_at=self._trained_at,
+            trained_at=self.trained_at,
             usable_days=self._metadata.usable_days,
             dropped_days=len(self._metadata.dropped_days),
             omitted_slot_count=self._metadata.omitted_slot_count,
@@ -267,7 +267,7 @@ class SolarBiasCorrectionService:
             "slotInvalidationEnabled": self._is_slot_invalidation_enabled(),
             "status": status,
             "effectiveVariant": effective_variant,
-            "trainedAt": self._trained_at,
+            "trainedAt": self.trained_at,
             "lastAttemptAt": self._metadata.last_attempt_at,
             "nextScheduledTrainingAt": self._next_scheduled_training_at(),
             "trainingConfigFingerprint": self._current_fingerprint,
@@ -297,8 +297,34 @@ class SolarBiasCorrectionService:
         return compute_fingerprint(self._cfg)
 
     @property
-    def _trained_at(self) -> str | None:
+    def trained_at(self) -> str | None:
+        """When the profile in use was trained; None before the first training."""
         return self._metadata.trained_at or None
+
+    @property
+    def profile(self) -> SolarBiasProfile | None:
+        """The profile in use, or None when there is none."""
+        return self._profile
+
+    @property
+    def metadata(self) -> SolarBiasMetadata:
+        """The metadata of the last training run, or the default before one."""
+        return self._metadata
+
+    @property
+    def explainability(self) -> SolarBiasTrainingExplainability | None:
+        """Why each slot's factor came out as it did, or None without a profile."""
+        return self._explainability
+
+    @property
+    def bias_config(self) -> BiasConfig:
+        """The bias correction configuration this service trains and applies."""
+        return self._cfg
+
+    @property
+    def is_stale(self) -> bool:
+        """True when the stored profile was trained on a different configuration."""
+        return self._is_stale
 
     def _resolve_status(self) -> tuple[str, str, str | None]:
         if not self._cfg.enabled:

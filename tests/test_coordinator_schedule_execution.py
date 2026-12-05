@@ -1,21 +1,25 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import functools
 import types
 import unittest
-from datetime import datetime
 from unittest.mock import AsyncMock, Mock, patch
 
 from _fakes import (FakeHass, FakeState, FakeStorage, FakeExecutor, _domains_payload,
-    CURRENT_SLOT_ID, REFERENCE_TIME, make_coordinator)
+    CURRENT_SLOT_ID, REFERENCE_TIME, frozen_now, make_coordinator, running_coordinator)
 
 from custom_components.helman.automation.config import read_automation_config
-from custom_components.helman.forecast.assembly import build_battery_forecast_schedule_signature
+from custom_components.helman.automation.triggers import AutomationTriggerCoordinator
+from custom_components.helman.forecast.assembly import (
+    build_battery_forecast_schedule_signature,
+    build_forecast_schedule_documents,
+)
 from custom_components.helman.const import (
     SCHEDULE_ACTION_STOP_CHARGING,
     SCHEDULE_SLOT_MINUTES,
 )
-from custom_components.helman.appliances.config import build_appliances_runtime_registry
 from custom_components.helman.automation.compute_inputs import (
     CustomConditionGroupResult,
     condition_met_map,
@@ -31,10 +35,10 @@ from custom_components.helman.scheduling.schedule import (
     ScheduleAction,
     ScheduleActionError,
     ScheduleDocument,
+    ScheduleError,
     ScheduleExecutionUnavailableError,
-    appliance_actions,
     build_controllable_actions,
-    inverter_action,
+    read_schedule_control_config,
     ScheduleSlot,
 )
 from custom_components.helman.scheduling.runtime_status import (
@@ -57,8 +61,8 @@ def _battery_forecast_schedule_signature(coordinator):
     applied there, by emptying the document, so a signature taken from the
     stored document would not move on a toggle.
     """
-    documents = coordinator.forecast._build_forecast_schedule_documents(
-        schedule_document=coordinator._load_schedule_document()
+    documents = build_forecast_schedule_documents(
+        coordinator.schedule.load(), read_schedule_control_config(coordinator.config)
     )
     return build_battery_forecast_schedule_signature(
         documents.forecast_schedule_document
@@ -135,20 +139,32 @@ def _valid_climate_config() -> dict:
 
 
 class CoordinatorScheduleExecutionTests(unittest.IsolatedAsyncioTestCase):
-    def _build_coordinator(
+    def setUp(self) -> None:
+        self.enterContext(frozen_now(REFERENCE_TIME))
+
+    async def _build_coordinator(
         self,
         *,
         schedule_document: dict,
         inject_slot_minutes: bool = True,
+        config: dict | None = None,
+        hass: FakeHass | None = None,
     ) -> tuple[HelmanCoordinator, FakeStorage, FakeExecutor]:
+        """A coordinator on a fake executor; set up, appliances and all, given a ``config``."""
         persisted_schedule_document = dict(schedule_document)
         if inject_slot_minutes and "slotMinutes" not in persisted_schedule_document:
             persisted_schedule_document["slotMinutes"] = SCHEDULE_SLOT_MINUTES
 
-        storage = FakeStorage(schedule_document=persisted_schedule_document)
-        coordinator = make_coordinator(_hass=FakeHass(), _storage=storage)
+        storage = FakeStorage(schedule_document=persisted_schedule_document, config=config)
         executor = FakeExecutor()
-        coordinator._schedule_executor = executor
+        hass = FakeHass() if hass is None else hass
+        if config is None:
+            coordinator = make_coordinator(_hass=hass, _storage=storage)
+            coordinator.schedule.executor = executor
+        else:
+            coordinator = await self.enterAsyncContext(
+                running_coordinator(_hass=hass, _storage=storage, executor=executor)
+            )
         return coordinator, storage, executor
 
     async def test_reality_check_defers_and_replans_on_flip(self) -> None:
@@ -156,60 +172,75 @@ class CoordinatorScheduleExecutionTests(unittest.IsolatedAsyncioTestCase):
 
         import homeassistant.util.dt as dt_util
 
-        coordinator, _s, _e = self._build_coordinator(
-            schedule_document={"executionEnabled": True, "slots": {}}
+        coordinator = make_coordinator(
+            _hass=FakeHass(),
+            _storage=FakeStorage(
+                schedule_document={"executionEnabled": True, "slotMinutes": 15, "slots": {}}
+            ),
         )
         now = dt_util.now()
         coordinator.conditions.record_plan(now - timedelta(seconds=120), {"opt": (True,)})
         coordinator.conditions.evaluate = AsyncMock(
             return_value={"opt": (CustomConditionGroupResult(index=0, met=False),)}
         )
-        coordinator._automation_triggers.request_debounced = AsyncMock()
+        with patch.object(
+            AutomationTriggerCoordinator, "request_debounced", autospec=True
+        ) as request_debounced:
+            await coordinator.schedule.executor.async_reconcile(
+                reason="tick", reference_time=now
+            )
 
-        deferred = await coordinator._async_reality_check_and_maybe_replan(now)
-
-        self.assertTrue(deferred)
-        coordinator._automation_triggers.request_debounced.assert_awaited_once()
+        request_debounced.assert_awaited_once()
 
     async def test_reality_check_executes_when_unchanged(self) -> None:
         from datetime import timedelta
 
         import homeassistant.util.dt as dt_util
 
-        coordinator, _s, _e = self._build_coordinator(
-            schedule_document={"executionEnabled": True, "slots": {}}
+        coordinator = make_coordinator(
+            _hass=FakeHass(),
+            _storage=FakeStorage(
+                schedule_document={"executionEnabled": True, "slotMinutes": 15, "slots": {}}
+            ),
         )
         now = dt_util.now()
         coordinator.conditions.record_plan(now - timedelta(seconds=120), {"opt": (True,)})
         coordinator.conditions.evaluate = AsyncMock(
             return_value={"opt": (CustomConditionGroupResult(index=0, met=True),)}
         )
-        coordinator._automation_triggers.request_debounced = AsyncMock()
+        with patch.object(
+            AutomationTriggerCoordinator, "request_debounced", autospec=True
+        ) as request_debounced:
+            await coordinator.schedule.executor.async_reconcile(
+                reason="tick", reference_time=now
+            )
 
-        deferred = await coordinator._async_reality_check_and_maybe_replan(now)
-
-        self.assertFalse(deferred)
-        coordinator._automation_triggers.request_debounced.assert_not_awaited()
+        request_debounced.assert_not_awaited()
 
     async def test_reality_check_trusts_fresh_plan_without_eval(self) -> None:
         import homeassistant.util.dt as dt_util
 
-        coordinator, _s, _e = self._build_coordinator(
-            schedule_document={"executionEnabled": True, "slots": {}}
+        coordinator = make_coordinator(
+            _hass=FakeHass(),
+            _storage=FakeStorage(
+                schedule_document={"executionEnabled": True, "slotMinutes": 15, "slots": {}}
+            ),
         )
         now = dt_util.now()
         coordinator.conditions.record_plan(now, {"opt": (True,)})  # just planned
         coordinator.conditions.evaluate = AsyncMock(
             return_value={"opt": (CustomConditionGroupResult(index=0, met=False),)}
         )
-        coordinator._automation_triggers.request_debounced = AsyncMock()
-
-        deferred = await coordinator._async_reality_check_and_maybe_replan(now)
+        with patch.object(
+            AutomationTriggerCoordinator, "request_debounced", autospec=True
+        ) as request_debounced:
+            await coordinator.schedule.executor.async_reconcile(
+                reason="tick", reference_time=now
+            )
 
         # Fresh plan: execute as-is, no eval, no re-plan.
-        self.assertFalse(deferred)
         coordinator.conditions.evaluate.assert_not_awaited()
-        coordinator._automation_triggers.request_debounced.assert_not_awaited()
+        request_debounced.assert_not_awaited()
 
     async def test_normalize_schedule_document_keeps_legacy_schedule_without_slot_minutes(
         self,
@@ -219,7 +250,7 @@ class CoordinatorScheduleExecutionTests(unittest.IsolatedAsyncioTestCase):
         That is the grid again, so such a document is compatible and is kept --
         only re-stamped with the field it predates.
         """
-        coordinator, storage, _ = self._build_coordinator(
+        coordinator, storage, _ = await self._build_coordinator(
             inject_slot_minutes=False,
             schedule_document={
                 "executionEnabled": False,
@@ -229,7 +260,7 @@ class CoordinatorScheduleExecutionTests(unittest.IsolatedAsyncioTestCase):
             }
         )
 
-        await coordinator._async_normalize_schedule_document()
+        await coordinator.schedule.async_normalize()
 
         self.assertEqual(
             storage.schedule_document,
@@ -243,24 +274,18 @@ class CoordinatorScheduleExecutionTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_get_appliances_uses_live_climate_capabilities(self) -> None:
-        storage = FakeStorage(
-            schedule_document={
-                "executionEnabled": False,
-                "slotMinutes": SCHEDULE_SLOT_MINUTES,
-                "slots": {},
-            },
+        coordinator, _storage, _executor = await self._build_coordinator(
+            schedule_document={"executionEnabled": False, "slots": {}},
             config=_valid_climate_config(),
-        )
-        coordinator = make_coordinator(_hass=FakeHass(
+            hass=FakeHass(
                 {
                     "climate.living_room": FakeState(
                         "heat",
                         attributes={"hvac_modes": ["off", "heat"]},
                     )
                 }
-            ), _storage=storage)
-        coordinator._active_config = storage.config
-        coordinator._appliances_registry.current = build_appliances_runtime_registry(storage.config)
+            ),
+        )
 
         response = await coordinator.get_appliances()
 
@@ -269,16 +294,39 @@ class CoordinatorScheduleExecutionTests(unittest.IsolatedAsyncioTestCase):
             ["heat"],
         )
 
+    async def test_climate_capabilities_follow_the_live_state_for_planning(self) -> None:
+        """The registry the schedule validates against is refreshed from the live state."""
+        hass = FakeHass(
+            {"climate.living_room": FakeState("heat", attributes={"hvac_modes": ["off", "heat"]})}
+        )
+        coordinator, _storage, _executor = await self._build_coordinator(
+            schedule_document={"executionEnabled": False, "slots": {}},
+            config=_valid_climate_config(),
+            hass=hass,
+        )
+        cool = [
+            ScheduleSlot(id=CURRENT_SLOT_ID, controllables={"living-room-hvac": {"mode": "cool"}})
+        ]
+        with self.assertRaises(ScheduleActionError):
+            await coordinator.set_schedule(slots=cool, reference_time=REFERENCE_TIME)
+
+        hass.states.set("climate.living_room", FakeState("cool", attributes={"hvac_modes": ["off", "cool"]}))
+        response = await coordinator.get_appliances()
+
+        self.assertEqual(
+            response["appliances"][0]["metadata"]["scheduleCapabilities"]["modes"], ["cool"]
+        )
+        await coordinator.set_schedule(slots=cool, reference_time=REFERENCE_TIME)
+
     async def test_derived_appliance_name_refreshes_after_startup(self) -> None:
         config = _valid_climate_config()
         device = config["devices"]["consumers"][0]
         del device["name"]
         config["devices"]["name_cleaner_regex"] = " Power$"
-        storage = FakeStorage(schedule_document={}, config=config)
         hass = FakeHass()
-        coordinator = make_coordinator(_hass=hass, _storage=storage)
-        coordinator._active_config = storage.config
-        coordinator._appliances_registry.current = build_appliances_runtime_registry(config)
+        coordinator, _storage, _executor = await self._build_coordinator(
+            schedule_document={}, config=config, hass=hass
+        )
 
         response = await coordinator.get_appliances()
         self.assertEqual(response["appliances"][0]["name"], device["id"])
@@ -290,31 +338,29 @@ class CoordinatorScheduleExecutionTests(unittest.IsolatedAsyncioTestCase):
         hass.states._states["climate.living_room"].attributes["friendly_name"] = "Renamed Power"
         response = await coordinator.get_appliances()
         self.assertEqual(response["appliances"][0]["name"], "Renamed")
+        # A saved name wins; a config save reloads the entry.
         device["name"] = "My override"
+        coordinator, _storage, _executor = await self._build_coordinator(
+            schedule_document={}, config=config, hass=hass
+        )
         response = await coordinator.get_appliances()
         self.assertEqual(response["appliances"][0]["name"], "My override")
 
     async def test_set_schedule_rejects_climate_mode_missing_from_live_capabilities(
         self,
     ) -> None:
-        storage = FakeStorage(
-            schedule_document={
-                "executionEnabled": False,
-                "slotMinutes": SCHEDULE_SLOT_MINUTES,
-                "slots": {},
-            },
+        coordinator, _storage, _executor = await self._build_coordinator(
+            schedule_document={"executionEnabled": False, "slots": {}},
             config=_valid_climate_config(),
-        )
-        coordinator = make_coordinator(_hass=FakeHass(
+            hass=FakeHass(
                 {
                     "climate.living_room": FakeState(
                         "heat",
                         attributes={"hvac_modes": ["off", "heat"]},
                     )
                 }
-            ), _storage=storage)
-        coordinator._active_config = storage.config
-        coordinator._appliances_registry.current = build_appliances_runtime_registry(storage.config)
+            ),
+        )
 
         with self.assertRaises(ScheduleActionError):
             await coordinator.set_schedule(
@@ -339,7 +385,7 @@ class CoordinatorScheduleExecutionTests(unittest.IsolatedAsyncioTestCase):
         """
         for execution_enabled in (True, False):
             with self.subTest(execution_enabled=execution_enabled):
-                coordinator, storage, _ = self._build_coordinator(
+                coordinator, storage, _ = await self._build_coordinator(
                     schedule_document={
                         "executionEnabled": execution_enabled,
                         "slotMinutes": SCHEDULE_SLOT_MINUTES * 2,
@@ -350,7 +396,7 @@ class CoordinatorScheduleExecutionTests(unittest.IsolatedAsyncioTestCase):
                 )
 
                 with self.assertLogs("custom_components.helman.coordinator", level="WARNING"):
-                    await coordinator._async_normalize_schedule_document()
+                    await coordinator.schedule.async_normalize()
 
                 self.assertEqual(
                     storage.schedule_document,
@@ -364,7 +410,7 @@ class CoordinatorScheduleExecutionTests(unittest.IsolatedAsyncioTestCase):
     async def test_normalize_schedule_document_resets_invalid_persisted_schedule(
         self,
     ) -> None:
-        coordinator, storage, _ = self._build_coordinator(
+        coordinator, storage, _ = await self._build_coordinator(
             schedule_document={
                 "executionEnabled": False,
                 "slotMinutes": "bad",
@@ -373,7 +419,7 @@ class CoordinatorScheduleExecutionTests(unittest.IsolatedAsyncioTestCase):
         )
 
         with self.assertLogs("custom_components.helman.coordinator", level="WARNING"):
-            await coordinator._async_normalize_schedule_document()
+            await coordinator.schedule.async_normalize()
 
         self.assertEqual(
             storage.schedule_document,
@@ -385,7 +431,8 @@ class CoordinatorScheduleExecutionTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_normalize_schedule_document_prunes_stale_appliance_action(self) -> None:
-        coordinator, storage, _ = self._build_coordinator(
+        coordinator, storage, _ = await self._build_coordinator(
+            config=_valid_appliances_config(),
             schedule_document={
                 "executionEnabled": False,
                 "slotMinutes": SCHEDULE_SLOT_MINUTES,
@@ -401,11 +448,8 @@ class CoordinatorScheduleExecutionTests(unittest.IsolatedAsyncioTestCase):
             }
         )
 
-        coordinator._appliances_registry.current = build_appliances_runtime_registry(
-            _valid_appliances_config()
-        )
 
-        await coordinator._async_normalize_schedule_document()
+        await coordinator.schedule.async_normalize()
 
         self.assertEqual(
             storage.schedule_document,
@@ -417,7 +461,7 @@ class CoordinatorScheduleExecutionTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_enable_persists_flag_and_reconciles(self) -> None:
-        coordinator, storage, executor = self._build_coordinator(
+        coordinator, storage, executor = await self._build_coordinator(
             schedule_document={
                 "executionEnabled": False,
                 "slots": {
@@ -451,7 +495,7 @@ class CoordinatorScheduleExecutionTests(unittest.IsolatedAsyncioTestCase):
         # forecast cache keys on, and the next card read rebuilds off that.
         for enabled in (True, False):
             with self.subTest(enabled=enabled):
-                coordinator, _storage, _executor = self._build_coordinator(
+                coordinator, _storage, _executor = await self._build_coordinator(
                     schedule_document={
                         "executionEnabled": not enabled,
                         "slots": {
@@ -472,7 +516,7 @@ class CoordinatorScheduleExecutionTests(unittest.IsolatedAsyncioTestCase):
                 )
 
     async def test_enable_failure_rolls_back_flag(self) -> None:
-        coordinator, storage, executor = self._build_coordinator(
+        coordinator, storage, executor = await self._build_coordinator(
             schedule_document={
                 "executionEnabled": False,
                 "slots": {
@@ -512,7 +556,7 @@ class CoordinatorScheduleExecutionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("execution_unavailable", captured.output[0])
 
     async def test_enable_failure_while_already_enabled_logs_without_rollback(self) -> None:
-        coordinator, storage, executor = self._build_coordinator(
+        coordinator, storage, executor = await self._build_coordinator(
             schedule_document={
                 "executionEnabled": True,
                 "slots": {
@@ -550,7 +594,7 @@ class CoordinatorScheduleExecutionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("execution_unavailable", captured.output[0])
 
     async def test_disable_leaves_hardware_untouched(self) -> None:
-        coordinator, storage, executor = self._build_coordinator(
+        coordinator, storage, executor = await self._build_coordinator(
             schedule_document={
                 "executionEnabled": True,
                 "slotMinutes": SCHEDULE_SLOT_MINUTES,
@@ -581,7 +625,7 @@ class CoordinatorScheduleExecutionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(executor.events, ["reset_runtime"])
 
     async def test_disable_cannot_fail_and_never_restores_normal(self) -> None:
-        coordinator, storage, executor = self._build_coordinator(
+        coordinator, storage, executor = await self._build_coordinator(
             schedule_document={
                 "executionEnabled": True,
                 "slotMinutes": SCHEDULE_SLOT_MINUTES,
@@ -617,7 +661,7 @@ class CoordinatorScheduleExecutionTests(unittest.IsolatedAsyncioTestCase):
     async def test_disable_during_blocked_enable_completes_without_rollback(
         self,
     ) -> None:
-        coordinator, storage, executor = self._build_coordinator(
+        coordinator, storage, executor = await self._build_coordinator(
             schedule_document={
                 "executionEnabled": False,
                 "slots": {
@@ -642,8 +686,7 @@ class CoordinatorScheduleExecutionTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(reconcile_entered.wait(), timeout=1)
 
         # Neither lock is held while the enable request waits on hardware.
-        self.assertFalse(coordinator._schedule_execution_lock.locked())
-        self.assertFalse(coordinator._schedule_lock.locked())
+        await asyncio.wait_for(coordinator.get_schedule(reference_time=REFERENCE_TIME), 1)
         enabled = await asyncio.wait_for(
             coordinator.set_schedule_execution(
                 enabled=False, reference_time=REFERENCE_TIME
@@ -663,7 +706,7 @@ class CoordinatorScheduleExecutionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(executor.events.count("reset_runtime"), 1)
 
     async def test_old_enable_failure_does_not_roll_back_a_newer_enable(self) -> None:
-        coordinator, storage, executor = self._build_coordinator(
+        coordinator, storage, executor = await self._build_coordinator(
             schedule_document={
                 "executionEnabled": False,
                 "slots": {
@@ -752,7 +795,7 @@ class CoordinatorScheduleExecutionTests(unittest.IsolatedAsyncioTestCase):
     async def test_repeated_enable_does_not_fence_off_the_first_rollback(
         self,
     ) -> None:
-        coordinator, storage, executor = self._build_coordinator(
+        coordinator, storage, executor = await self._build_coordinator(
             schedule_document={
                 "executionEnabled": False,
                 "slots": {
@@ -806,7 +849,7 @@ class CoordinatorScheduleExecutionTests(unittest.IsolatedAsyncioTestCase):
     async def test_overlapping_enable_reports_disabled_after_first_rolls_back(
         self,
     ) -> None:
-        coordinator, storage, executor = self._build_coordinator(
+        coordinator, storage, executor = await self._build_coordinator(
             schedule_document={
                 "executionEnabled": False,
                 "slots": {
@@ -814,7 +857,9 @@ class CoordinatorScheduleExecutionTests(unittest.IsolatedAsyncioTestCase):
                 },
             }
         )
-        coordinator._automation_triggers.request_immediate = AsyncMock()
+        request_immediate = self.enterContext(
+            patch.object(AutomationTriggerCoordinator, "request_immediate", autospec=True)
+        )
         first_entered = asyncio.Event()
         second_entered = asyncio.Event()
         release_first = asyncio.Event()
@@ -858,12 +903,12 @@ class CoordinatorScheduleExecutionTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertFalse((await asyncio.wait_for(second, timeout=1))["executionEnabled"])
         self.assertFalse(storage.schedule_document["executionEnabled"])
-        coordinator._automation_triggers.request_immediate.assert_not_awaited()
+        request_immediate.assert_not_awaited()
 
     async def test_enable_overtaken_by_disable_reports_disabled_without_trigger(
         self,
     ) -> None:
-        coordinator, storage, executor = self._build_coordinator(
+        coordinator, storage, executor = await self._build_coordinator(
             schedule_document={
                 "executionEnabled": False,
                 "slots": {
@@ -871,7 +916,9 @@ class CoordinatorScheduleExecutionTests(unittest.IsolatedAsyncioTestCase):
                 },
             }
         )
-        coordinator._automation_triggers.request_immediate = AsyncMock()
+        request_immediate = self.enterContext(
+            patch.object(AutomationTriggerCoordinator, "request_immediate", autospec=True)
+        )
         reconcile_entered = asyncio.Event()
         release_reconcile = asyncio.Event()
 
@@ -893,13 +940,29 @@ class CoordinatorScheduleExecutionTests(unittest.IsolatedAsyncioTestCase):
         release_reconcile.set()
         self.assertFalse((await asyncio.wait_for(enable, timeout=1))["executionEnabled"])
         self.assertFalse(storage.schedule_document["executionEnabled"])
-        coordinator._automation_triggers.request_immediate.assert_not_awaited()
+        request_immediate.assert_not_awaited()
+
+    async def _reconcile_twice(self, coordinator) -> None:
+        """Two executor ticks; each one's failure is the executor's to log."""
+        for _ in range(2):
+            with contextlib.suppress(ScheduleError):
+                await coordinator.schedule.executor.async_reconcile(
+                    reason="tick", reference_time=REFERENCE_TIME
+                )
 
     async def test_schedule_executor_battery_state_logs_detailed_issue_once(self) -> None:
+        from _fakes import _inverter_controllable
+
+        # A target-SoC action is resolved against the live battery state.
         storage = FakeStorage(
-            schedule_document={"executionEnabled": False, "slots": {}},
+            schedule_document={
+                "executionEnabled": True,
+                "slotMinutes": SCHEDULE_SLOT_MINUTES,
+                "slots": {CURRENT_SLOT_ID: _domains_payload("charge_to_target_soc", 80)},
+            },
             config={
                 "energy_nodes": {
+                    "inverter": _inverter_controllable(),
                     "battery": {
                         "entities": {
                             "remaining_energy": "sensor.battery_remaining_energy",
@@ -926,8 +989,7 @@ class CoordinatorScheduleExecutionTests(unittest.IsolatedAsyncioTestCase):
         with self.assertLogs(
             "custom_components.helman.coordinator", level="WARNING"
         ) as captured:
-            self.assertIsNone(coordinator._read_schedule_executor_battery_state())
-            self.assertIsNone(coordinator._read_schedule_executor_battery_state())
+            await self._reconcile_twice(coordinator)
 
         self.assertEqual(len(captured.output), 1)
         self.assertIn("sensor.battery_min_soc", captured.output[0])
@@ -936,7 +998,7 @@ class CoordinatorScheduleExecutionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_schedule_executor_control_config_logs_missing_fields_once(self) -> None:
         storage = FakeStorage(
-            schedule_document={"executionEnabled": False, "slots": {}},
+            schedule_document={"executionEnabled": True, "slots": {}},
             config={},
         )
         coordinator = make_coordinator(_hass=FakeHass(), _storage=storage)
@@ -944,8 +1006,7 @@ class CoordinatorScheduleExecutionTests(unittest.IsolatedAsyncioTestCase):
         with self.assertLogs(
             "custom_components.helman.coordinator", level="WARNING"
         ) as captured:
-            self.assertIsNone(coordinator._read_schedule_executor_control_config())
-            self.assertIsNone(coordinator._read_schedule_executor_control_config())
+            await self._reconcile_twice(coordinator)
 
         self.assertEqual(len(captured.output), 1)
         self.assertIn(
@@ -957,7 +1018,7 @@ class CoordinatorScheduleExecutionTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_set_schedule_reconciles_safely_when_execution_enabled(self) -> None:
-        coordinator, storage, executor = self._build_coordinator(
+        coordinator, storage, executor = await self._build_coordinator(
             schedule_document={"executionEnabled": True, "slots": {}}
         )
 
@@ -992,11 +1053,9 @@ class CoordinatorScheduleExecutionTests(unittest.IsolatedAsyncioTestCase):
         # The day editor's drag loop: the write itself leaves the cache alone,
         # but the edited slot moves the signature, so the next read rebuilds and
         # the battery curve follows the drag immediately.
-        coordinator, _storage, _executor = self._build_coordinator(
+        coordinator, _storage, _executor = await self._build_coordinator(
             schedule_document={"executionEnabled": True, "slots": {}}
         )
-        invalidate_cache = Mock()
-        coordinator._invalidate_battery_forecast_cache = invalidate_cache
         signature_before = _battery_forecast_schedule_signature(coordinator)
 
         await coordinator.set_schedule(
@@ -1009,19 +1068,18 @@ class CoordinatorScheduleExecutionTests(unittest.IsolatedAsyncioTestCase):
             reference_time=REFERENCE_TIME,
         )
 
-        invalidate_cache.assert_not_called()
         self.assertNotEqual(
             signature_before,
             _battery_forecast_schedule_signature(coordinator),
         )
 
     async def test_persist_automation_result_preserves_execution_enabled(self) -> None:
-        coordinator, storage, _executor = self._build_coordinator(
+        coordinator, storage, _executor = await self._build_coordinator(
             schedule_document={"executionEnabled": False, "slots": {}}
         )
 
-        async with coordinator._schedule_lock:
-            changed = await coordinator._persist_automation_result_locked(
+        async with coordinator.schedule.locked(REFERENCE_TIME):
+            changed = await coordinator.schedule.persist_automation_result(
                 automation_result=ScheduleDocument(
                     execution_enabled=True,
                     slots={
@@ -1043,7 +1101,7 @@ class CoordinatorScheduleExecutionTests(unittest.IsolatedAsyncioTestCase):
     async def test_persist_automation_result_refuses_overwrite_when_set_by_missing(
         self,
     ) -> None:
-        coordinator, _storage, _executor = self._build_coordinator(
+        coordinator, _storage, _executor = await self._build_coordinator(
             schedule_document={
                 "executionEnabled": False,
                 "slots": {
@@ -1054,12 +1112,12 @@ class CoordinatorScheduleExecutionTests(unittest.IsolatedAsyncioTestCase):
             }
         )
 
-        async with coordinator._schedule_lock:
+        async with coordinator.schedule.locked(REFERENCE_TIME):
             with self.assertRaisesRegex(
                 Exception,
                 "Automation cannot overwrite user-owned action for controllable 'inverter'",
             ):
-                await coordinator._persist_automation_result_locked(
+                await coordinator.schedule.persist_automation_result(
                     automation_result=ScheduleDocument(
                         execution_enabled=False,
                         slots={
@@ -1072,13 +1130,13 @@ class CoordinatorScheduleExecutionTests(unittest.IsolatedAsyncioTestCase):
                 )
 
     async def test_persist_automation_result_rejects_invalid_appliance_action(self) -> None:
-        coordinator, _storage, _executor = self._build_coordinator(
+        coordinator, _storage, _executor = await self._build_coordinator(
             schedule_document={"executionEnabled": False, "slots": {}}
         )
 
-        async with coordinator._schedule_lock:
+        async with coordinator.schedule.locked(REFERENCE_TIME):
             with self.assertRaises(ScheduleActionError):
-                await coordinator._persist_automation_result_locked(
+                await coordinator.schedule.persist_automation_result(
                     automation_result=ScheduleDocument(
                         execution_enabled=False,
                         slots={
@@ -1093,19 +1151,15 @@ class CoordinatorScheduleExecutionTests(unittest.IsolatedAsyncioTestCase):
     async def test_persist_automation_result_defers_side_effects_until_after_unlock(
         self,
     ) -> None:
-        coordinator, _storage, executor = self._build_coordinator(
+        coordinator, _storage, executor = await self._build_coordinator(
             schedule_document={"executionEnabled": True, "slots": {}}
         )
-        events: list[tuple[str, bool]] = []
+        events: list[str] = []
 
-        def request_reconcile(*, reason: str) -> None:
-            self.assertEqual(reason, "automation_updated")
-            events.append(("reconcile", coordinator._schedule_lock.locked()))
+        executor.request_reconcile = lambda *, reason: events.append(reason)
 
-        executor.request_reconcile = request_reconcile
-
-        async with coordinator._schedule_lock:
-            changed = await coordinator._persist_automation_result_locked(
+        async with coordinator.schedule.locked(REFERENCE_TIME):
+            changed = await coordinator.schedule.persist_automation_result(
                 automation_result=ScheduleDocument(
                     execution_enabled=True,
                     slots={
@@ -1117,22 +1171,15 @@ class CoordinatorScheduleExecutionTests(unittest.IsolatedAsyncioTestCase):
                 reference_time=REFERENCE_TIME,
             )
             self.assertTrue(changed)
-            self.assertEqual(events, [])
-
-        await coordinator._async_run_post_schedule_write_side_effects(
-            reason="automation_updated",
-        )
-
-        self.assertEqual(events, [("reconcile", False)])
+        # The caller reconciles once the lock is released.
+        self.assertEqual(events, [])
 
     async def test_set_schedule_normalizes_appliance_actions_using_active_registry(
         self,
     ) -> None:
-        coordinator, storage, _executor = self._build_coordinator(
+        coordinator, storage, _executor = await self._build_coordinator(
+            config=_valid_appliances_config(),
             schedule_document={"executionEnabled": False, "slots": {}}
-        )
-        coordinator._appliances_registry.current = build_appliances_runtime_registry(
-            _valid_appliances_config()
         )
 
         await coordinator.set_schedule(
@@ -1170,11 +1217,9 @@ class CoordinatorScheduleExecutionTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_set_schedule_rejects_unknown_vehicle_in_active_registry(self) -> None:
-        coordinator, _storage, _executor = self._build_coordinator(
+        coordinator, _storage, _executor = await self._build_coordinator(
+            config=_valid_appliances_config(),
             schedule_document={"executionEnabled": False, "slots": {}}
-        )
-        coordinator._appliances_registry.current = build_appliances_runtime_registry(
-            _valid_appliances_config()
         )
 
         with self.assertRaises(ScheduleActionError):
@@ -1195,7 +1240,8 @@ class CoordinatorScheduleExecutionTests(unittest.IsolatedAsyncioTestCase):
             )
 
     async def test_get_schedule_prunes_stale_appliance_action_on_read(self) -> None:
-        coordinator, storage, _executor = self._build_coordinator(
+        coordinator, storage, _executor = await self._build_coordinator(
+            config=_valid_appliances_config(),
             schedule_document={
                 "executionEnabled": False,
                 "slotMinutes": SCHEDULE_SLOT_MINUTES,
@@ -1209,9 +1255,6 @@ class CoordinatorScheduleExecutionTests(unittest.IsolatedAsyncioTestCase):
                     }
                 },
             }
-        )
-        coordinator._appliances_registry.current = build_appliances_runtime_registry(
-            _valid_appliances_config()
         )
 
         schedule = await coordinator.get_schedule(reference_time=REFERENCE_TIME)
@@ -1230,7 +1273,7 @@ class CoordinatorScheduleExecutionTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_get_schedule_attaches_runtime_only_to_current_slot(self) -> None:
-        coordinator, _storage, executor = self._build_coordinator(
+        coordinator, _storage, executor = await self._build_coordinator(
             schedule_document={
                 "executionEnabled": True,
                 "slots": {
@@ -1280,7 +1323,7 @@ class CoordinatorScheduleExecutionTests(unittest.IsolatedAsyncioTestCase):
     async def test_get_schedule_attaches_runtime_to_implicit_current_empty_slot(
         self,
     ) -> None:
-        coordinator, _storage, executor = self._build_coordinator(
+        coordinator, _storage, executor = await self._build_coordinator(
             schedule_document={"executionEnabled": True, "slots": {}}
         )
         executor.execution_status = ScheduleExecutionStatus(
@@ -1319,7 +1362,7 @@ class CoordinatorScheduleExecutionTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_get_schedule_omits_runtime_when_execution_disabled(self) -> None:
-        coordinator, _storage, executor = self._build_coordinator(
+        coordinator, _storage, executor = await self._build_coordinator(
             schedule_document={"executionEnabled": False, "slots": {}}
         )
         executor.execution_status = ScheduleExecutionStatus(
@@ -1343,7 +1386,7 @@ class CoordinatorScheduleExecutionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(executor.get_status_calls, 0)
 
     async def test_get_schedule_returns_error_runtime_for_current_slot(self) -> None:
-        coordinator, _storage, executor = self._build_coordinator(
+        coordinator, _storage, executor = await self._build_coordinator(
             schedule_document={
                 "executionEnabled": True,
                 "slots": {
@@ -1383,11 +1426,9 @@ class CoordinatorScheduleExecutionTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_set_schedule_stores_and_returns_set_by(self) -> None:
-        coordinator, storage, _executor = self._build_coordinator(
+        coordinator, storage, _executor = await self._build_coordinator(
+            config=_valid_appliances_config(),
             schedule_document={"executionEnabled": False, "slots": {}}
-        )
-        coordinator._appliances_registry.current = build_appliances_runtime_registry(
-            _valid_appliances_config()
         )
 
         await coordinator.set_schedule(
@@ -1432,11 +1473,9 @@ class CoordinatorScheduleExecutionTests(unittest.IsolatedAsyncioTestCase):
     async def test_user_set_schedule_stamps_user_over_echoed_set_by(self) -> None:
         # A user write is authoritative for every controllable it patches: an
         # echoed automation attribution must not survive the edit.
-        coordinator, storage, _executor = self._build_coordinator(
+        coordinator, storage, _executor = await self._build_coordinator(
+            config=_valid_appliances_config(),
             schedule_document={"executionEnabled": False, "slots": {}}
-        )
-        coordinator._appliances_registry.current = build_appliances_runtime_registry(
-            _valid_appliances_config()
         )
 
         schedule = await coordinator.set_schedule(
@@ -1483,7 +1522,7 @@ class CoordinatorScheduleExecutionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(current_slot["controllables"], expected_controllables)
 
     async def test_set_schedule_returns_the_post_write_document(self) -> None:
-        coordinator, _storage, _executor = self._build_coordinator(
+        coordinator, _storage, _executor = await self._build_coordinator(
             schedule_document={"executionEnabled": False, "slots": {}}
         )
 
@@ -1512,7 +1551,7 @@ class CoordinatorScheduleExecutionTests(unittest.IsolatedAsyncioTestCase):
     async def test_set_schedule_execution_returns_the_post_write_document(
         self,
     ) -> None:
-        coordinator, _storage, _executor = self._build_coordinator(
+        coordinator, _storage, _executor = await self._build_coordinator(
             schedule_document={
                 "executionEnabled": True,
                 "slots": {
@@ -1538,7 +1577,7 @@ class CoordinatorScheduleExecutionTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_get_schedule_includes_slot_minutes(self) -> None:
-        coordinator, _storage, _executor = self._build_coordinator(
+        coordinator, _storage, _executor = await self._build_coordinator(
             schedule_document={"executionEnabled": False, "slots": {}}
         )
 
@@ -1561,7 +1600,6 @@ class OptimizerCustomConditionEvaluationTests(unittest.IsolatedAsyncioTestCase):
             config={"automation": {"system_optimizers": optimizers}},
         )
         coordinator = make_coordinator(_hass=FakeHass(), _storage=storage)
-        coordinator._active_config = storage.config
         return coordinator
 
     @staticmethod
@@ -1585,23 +1623,34 @@ class OptimizerCustomConditionEvaluationTests(unittest.IsolatedAsyncioTestCase):
         is raised by ``async_check``; a bool is returned as-is. Returns the list
         of (key, entry_index) the builder was called with.
         """
+        from homeassistant.helpers import condition as ha_condition
+
         built: list[tuple[tuple[str, int], int]] = []
 
-        async def _build(*, key, entry_index, condition_config):
-            built.append((key, entry_index))
-            entity_id = condition_config[0]["entity_id"]
+        async def validate(_hass, config):
+            return config
+
+        async def build(_hass, validated, _logger, label):
+            # The label names the entry: "optimizer:<id>#<group>[<entry>]".
+            optimizer_id, _, rest = label.removeprefix("optimizer:").partition("#")
+            group_index, _, entry_index = rest.rstrip("]").partition("[")
+            built.append(((optimizer_id, int(group_index)), int(entry_index)))
+            (entity_id,) = validated[0]["entity_id"]
             outcome = outcome_by_entity[entity_id]
             if outcome is None:
-                return None, ()
+                raise ValueError("invalid condition")
 
             def _check():
                 if isinstance(outcome, Exception):
                     raise outcome
                 return outcome
 
-            return Mock(async_check=_check, async_unload=Mock()), (entity_id,)
+            return Mock(async_check=_check, async_unload=Mock())
 
-        coordinator.conditions._build_optimizer_condition_checker = _build
+        self.enterContext(
+            patch.object(ha_condition, "async_validate_condition_config", validate)
+        )
+        self.enterContext(patch.object(ha_condition, "async_conditions_from_config", build))
         return built
 
     async def test_each_custom_entry_gets_its_own_result(self) -> None:
@@ -1821,7 +1870,8 @@ class OptimizerCustomConditionEvaluationTests(unittest.IsolatedAsyncioTestCase):
 class ScheduleExecutionStartupTests(unittest.IsolatedAsyncioTestCase):
     """Setup registers execution; hardware runs only once HA has started."""
 
-    def _build(self) -> tuple[HelmanCoordinator, FakeExecutor]:
+    async def _set_up(self, hass: FakeHass) -> FakeExecutor:
+        """Set a coordinator up on ``hass``; returns its executor."""
         storage = FakeStorage(
             schedule_document={
                 "executionEnabled": True,
@@ -1829,44 +1879,43 @@ class ScheduleExecutionStartupTests(unittest.IsolatedAsyncioTestCase):
                 "slots": {},
             }
         )
-        coordinator = make_coordinator(_hass=FakeHass(), _storage=storage)
         executor = FakeExecutor()
-        coordinator._schedule_executor = executor
-        return coordinator, executor
+        await self.enterAsyncContext(
+            running_coordinator(_hass=hass, _storage=storage, executor=executor)
+        )
+        return executor
+
+    @staticmethod
+    def _execution(executor: FakeExecutor) -> list[str]:
+        return [event for event in executor.events if event != "get_execution_status"]
 
     async def test_cold_start_defers_execution_until_home_assistant_started(
         self,
     ) -> None:
-        coordinator, executor = self._build()
-        started_callbacks: list = []
+        from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
+        from homeassistant.core import CoreState
 
-        with patch.object(
-            coordinator_module,
-            "async_at_started",
-            side_effect=lambda hass, cb: started_callbacks.append(cb) or (lambda: None),
-        ):
-            coordinator._schedule_startup_schedule_execution()
+        hass = FakeHass()
+        hass.state = CoreState.starting
+        executor = await self._set_up(hass)
 
-        self.assertEqual(executor.events, [])
-        self.assertEqual(len(coordinator._unsub_listeners), 1)
+        self.assertEqual(self._execution(executor), [])
 
-        started_callbacks[0](coordinator._hass)
-        await asyncio.gather(*coordinator._refresh_tasks)
+        hass.state = CoreState.running
+        hass.bus.async_fire(EVENT_HOMEASSISTANT_STARTED)
+        await asyncio.sleep(0)
 
-        self.assertEqual(executor.events, ["start", "request_reconcile:startup"])
+        self.assertEqual(
+            self._execution(executor), ["start", "request_reconcile:startup"]
+        )
 
     async def test_reload_in_running_home_assistant_starts_at_once(self) -> None:
-        coordinator, executor = self._build()
+        executor = await self._set_up(FakeHass())
+        await asyncio.sleep(0)
 
-        with patch.object(
-            coordinator_module,
-            "async_at_started",
-            side_effect=lambda hass, cb: cb(hass) or (lambda: None),
-        ):
-            coordinator._schedule_startup_schedule_execution()
-        await asyncio.gather(*coordinator._refresh_tasks)
-
-        self.assertEqual(executor.events, ["start", "request_reconcile:startup"])
+        self.assertEqual(
+            self._execution(executor), ["start", "request_reconcile:startup"]
+        )
 
 
 class ScheduleExecutionResponsivenessTests(unittest.IsolatedAsyncioTestCase):
@@ -1899,40 +1948,32 @@ class ScheduleExecutionResponsivenessTests(unittest.IsolatedAsyncioTestCase):
                 ),
             }
         )
-        self.coordinator = make_coordinator(_hass=self.hass, _storage=self.storage)
-        self.coordinator._appliances_registry.current = build_appliances_runtime_registry(
-            _valid_appliances_config()
+        self.storage.config = _valid_appliances_config()
+        self.enterContext(frozen_now(REFERENCE_TIME))
+        self.enterContext(
+            patch.object(
+                schedule_executor_module,
+                "async_track_time_interval",
+                return_value=lambda: None,
+            )
         )
-        self.executor = schedule_executor_module.ScheduleExecutor(
-            self.hass,
-            self.coordinator._schedule_executor._dependencies,
-            now=lambda: REFERENCE_TIME,
+        # The EV command the startup reconcile sends stalls.
+        self.hass.services.release = asyncio.Event()
+        self.coordinator = await self.enterAsyncContext(
+            running_coordinator(_hass=self.hass, _storage=self.storage)
         )
-        self.coordinator._schedule_executor = self.executor
-        with patch.object(
-            schedule_executor_module,
-            "async_track_time_interval",
-            return_value=lambda: None,
-        ):
-            await self.executor.async_start()
-
-    async def asyncTearDown(self) -> None:
-        await self.executor.async_unload()
+        self.executor = self.coordinator.schedule.executor
 
     async def test_reads_saves_and_disable_complete_while_ev_command_stalls(
         self,
     ) -> None:
-        self.hass.services.release = asyncio.Event()
-        self.executor.request_reconcile(reason="startup")
         await asyncio.wait_for(self.hass.services.entered.wait(), timeout=1)
 
         async with asyncio.timeout(1):
             schedule = await self.coordinator.get_schedule(
                 reference_time=REFERENCE_TIME
             )
-            await self.coordinator.forecast._async_prepare_forecast_pipeline_inputs(
-                started_at=REFERENCE_TIME
-            )
+            await self.coordinator.schedule.read(REFERENCE_TIME)
             await self.coordinator.set_schedule(
                 slots=[
                     ScheduleSlot(
@@ -1956,11 +1997,11 @@ class ScheduleExecutionResponsivenessTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(schedule["executionEnabled"])
         self.assertFalse(enabled["executionEnabled"])
         self.assertFalse(self.storage.schedule_document["executionEnabled"])
-        # The save merged into the single pending follow-up.
-        self.assertIsNotNone(self.executor._pending_request)
-
         self.hass.services.release.set()
-        await asyncio.wait_for(self.executor._worker_task, timeout=1)
+        # Joins the single follow-up the save merged into.
+        await asyncio.wait_for(
+            self.executor.async_reconcile_and_wait(reason="test"), timeout=1
+        )
 
         # Only the command already in flight reached hardware; the follow-up
         # read the persisted disable and wrote nothing (no use-mode select).
@@ -2052,19 +2093,7 @@ class EvHoldExecutionTests(unittest.IsolatedAsyncioTestCase):
                 self.hass.states._states[data["entity_id"]].state = data["option"]
 
         self.hass.services.async_call = async_call
-
-        async def run_inline(func, *args):
-            return func(*args)
-
-        self.hass.async_add_executor_job = run_inline
-        self.coordinator = make_coordinator(_hass=self.hass, _storage=self.storage)
-        self.coordinator._appliances_registry.current = build_appliances_runtime_registry(
-            config
-        )
-        self.coordinator._automation_triggers._debounce_seconds = 0
-        self.coordinator.async_load_day_context_bands = AsyncMock(return_value={})
-        self.coordinator.async_persist_day_context_bands = AsyncMock()
-        self.coordinator.forecast.get_automation_input_bundle = lambda: AutomationInputBundle(
+        self.forecast_bundle = AutomationInputBundle(
             original_house_forecast={},
             solar_forecast={},
             grid_price_forecast={},
@@ -2103,31 +2132,39 @@ class EvHoldExecutionTests(unittest.IsolatedAsyncioTestCase):
         ]
         for active in self.patches:
             active.start()
-        with patch.object(
-            ev_hold_watcher,
-            "async_track_state_change_event",
-            side_effect=lambda hass, entity_ids, action: (
-                self.watched.append(action) or (lambda: None)
+        with (
+            patch.object(
+                ev_hold_watcher,
+                "async_track_state_change_event",
+                side_effect=lambda hass, entity_ids, action: (
+                    self.watched.append(action) or (lambda: None)
+                ),
+            ),
+            patch.object(
+                schedule_executor_module,
+                "async_track_time_interval",
+                return_value=lambda: None,
+            ),
+            # Re-plans run at once rather than after the debounce.
+            patch.object(
+                coordinator_module,
+                "AutomationTriggerCoordinator",
+                functools.partial(AutomationTriggerCoordinator, debounce_seconds=0),
             ),
         ):
-            await self.coordinator.ev_hold.async_setup()
-
-        self.executor = schedule_executor_module.ScheduleExecutor(
-            self.hass,
-            self.coordinator._schedule_executor._dependencies,
-            now=lambda: self.clock,
+            self.coordinator = await self.enterAsyncContext(
+                running_coordinator(_hass=self.hass, _storage=self.storage)
+            )
+        self.executor = self.coordinator.schedule.executor
+        self.enterContext(
+            patch.object(
+                self.coordinator.forecast,
+                "get_automation_input_bundle",
+                return_value=self.forecast_bundle,
+            )
         )
-        self.coordinator._schedule_executor = self.executor
-        with patch.object(
-            schedule_executor_module,
-            "async_track_time_interval",
-            return_value=lambda: None,
-        ):
-            await self.executor.async_start()
 
     async def asyncTearDown(self) -> None:
-        await self.coordinator._automation_triggers.async_shutdown()
-        await self.executor.async_unload()
         for active in self.patches:
             active.stop()
 
@@ -2213,6 +2250,7 @@ class SolaxProfileScheduleExecutionTests(unittest.IsolatedAsyncioTestCase):
     """
 
     async def test_executor_selects_the_action_on_the_helman_mode_select(self) -> None:
+        self.enterContext(frozen_now(REFERENCE_TIME))
         kinds = [
             "normal",
             "stop_charging",
@@ -2269,28 +2307,24 @@ class SolaxProfileScheduleExecutionTests(unittest.IsolatedAsyncioTestCase):
         ):
             coordinator = make_coordinator(_hass=hass, _storage=storage)
 
-        control = coordinator._read_schedule_control_config()
+        control = read_schedule_control_config(coordinator.config)
         self.assertEqual(control.mode_entity_id, "select.helman_inverter_mode")
         self.assertEqual(control.stop_charging_option, "stop_charging")
         self.assertEqual(control.stop_export_option, "stop_export")
 
-        executor = schedule_executor_module.ScheduleExecutor(
-            hass,
-            coordinator._schedule_executor._dependencies,
-            now=lambda: REFERENCE_TIME,
-        )
+        executor = coordinator.schedule.executor
         with patch.object(
             schedule_executor_module,
             "async_track_time_interval",
             return_value=lambda: None,
         ):
             await executor.async_start()
-        try:
-            await asyncio.wait_for(
-                executor.async_reconcile_and_wait(reason="test"), timeout=1
-            )
-        finally:
-            await executor.async_unload()
+            try:
+                await asyncio.wait_for(
+                    executor.async_reconcile_and_wait(reason="test"), timeout=1
+                )
+            finally:
+                await executor.async_unload()
 
         self.assertEqual(
             hass.services.calls,

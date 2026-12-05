@@ -19,6 +19,8 @@ from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 from unittest.mock import patch
 
+from custom_components.helman.slot_grid import slot_starts
+
 
 
 PRAGUE = ZoneInfo("Europe/Prague")
@@ -456,9 +458,10 @@ class TestIntervalCoverage(unittest.IsolatedAsyncioTestCase):
             )
         )[EXPORT_PRICE]
 
-        self.assertEqual(len(span_mod._price_slot_starts(
+        self.assertEqual(len(slot_starts(
             datetime(2025, 10, 26, 0, 0, tzinfo=PRAGUE),
             datetime(2025, 10, 27, 0, 0, tzinfo=PRAGUE),
+            utc=True,
         )), 100)
         # Both 02:00 hours survive as their own UTC instants, at their own rates.
         self.assertEqual(

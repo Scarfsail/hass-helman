@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
-from _fakes import DummyStore, FakeState, FakeStates
+from _fakes import FakeState, FakeStates
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 
@@ -23,10 +23,16 @@ def _at(text: str) -> datetime:
     )
 
 
-class _Store(DummyStore):
-    @property
-    def data(self):
-        return self._data
+class _Store:
+    """``SnowCoverStore`` in memory: ``data`` is the saved document."""
+
+    data = None
+
+    async def async_load(self):
+        pass
+
+    async def async_save(self, payload):
+        self.data = payload
 
 
 class _Services:
@@ -43,13 +49,34 @@ class _Hass(SimpleNamespace):
     __hash__ = object.__hash__  # the registry lookup caches on the hass
 
 
-def _service(forecast, *, max_power=10000, solar_entities=None, strings=None):
+def _service(
+    forecast,
+    *,
+    max_power=10000,
+    solar_entities=None,
+    strings=None,
+    store=None,
+    registry_ids=None,
+    weather_call=None,
+):
+    """A set-up service; ``store`` is what it loads, ``registry_ids`` the renamed unique ids.
+
+    ``weather_call`` replaces the weather service's answer to ``get_forecasts``.
+    """
+    services = _Services(forecast)
+    if weather_call is not None:
+        services.async_call = weather_call
+    registry_ids = registry_ids or {}
     hass = _Hass(
-        data={er.DATA_REGISTRY: SimpleNamespace(async_get_entity_id=lambda *args: None)},
+        data={
+            er.DATA_REGISTRY: SimpleNamespace(
+                async_get_entity_id=lambda domain, platform, unique_id: registry_ids.get(unique_id)
+            )
+        },
         config_entries=SimpleNamespace(
             async_entries=lambda domain: [SimpleNamespace(entry_id="entry1")]
         ),
-        services=_Services(forecast),
+        services=services,
         states=FakeStates(
             {"weather.home": FakeState("snowy", attributes={"temperature_unit": "°C"})}
         ),
@@ -65,7 +92,7 @@ def _service(forecast, *, max_power=10000, solar_entities=None, strings=None):
     )
     service = service_mod.SnowCoverService(
         hass,
-        _Store(),
+        _Store() if store is None else store,
         SnowCoverConfig(weather_entity_id="weather.home"),
         bias_cfg,
         read_config=lambda: {
@@ -200,13 +227,14 @@ def test_the_whole_array_reads_power_means_before_the_energy_meter(
             if entity_id not in silent
         }
 
-    async def whole_array(strings, now):
-        return {TOTAL: 1.0}
+    async def no_hourly_history(*args, **kwargs):
+        # No usable hour: the strings' shares fall back to the whole array.
+        return SimpleNamespace(rows_for=lambda entity_id: {})
 
     monkeypatch.setattr(service_mod, "async_day_stats", day_stats)
+    monkeypatch.setattr(service_mod, "query_hourly_statistics", no_hourly_history)
     raw = _points(start, [500.0] * 8)  # 2 kW
     service = _service([], solar_entities=solar_entities, strings=strings)
-    monkeypatch.setattr(service, "_async_baseline_shares", whole_array)
     asyncio.run(service.async_set(start - timedelta(minutes=15)))
     _update(service, start, raw)
 
@@ -273,7 +301,8 @@ def test_todays_elapsed_slots_keep_the_cover_they_ran_under():
 
 
 def test_set_opens_a_manual_episode_and_clear_logs_it():
-    service = _service([])
+    service_store = _Store()
+    service = _service([], store=service_store)
     asyncio.run(service.async_set(_at("27T08:00")))
 
     assert service.state.cover == {TOTAL: 1.0}
@@ -286,9 +315,7 @@ def test_set_opens_a_manual_episode_and_clear_logs_it():
     assert service.state.cover == {TOTAL: 0.0}
     assert service.training_spans(_at("27T13:00")) == [(_at("27T08:00"), _at("27T12:00"))]
     # Persisted, and read back the same.
-    reloaded = _service([])
-    reloaded._store = service._store
-    asyncio.run(reloaded.async_setup())
+    reloaded = _service([], store=service_store)
     assert reloaded.state == service.state
 
 
@@ -308,26 +335,21 @@ def test_the_payload_carries_the_sensor_figures_and_the_buttons():
 
 
 def test_a_renamed_button_resolves_to_its_registry_id():
-    service = _service([])
     renamed = {
         "entry1_solar_snow_set": "button.snow_on",
         "entry1_solar_snow_clear": "button.snow_off",
     }
-    service._hass.data[er.DATA_REGISTRY].async_get_entity_id = (
-        lambda domain, platform, unique_id: renamed.get(unique_id)
-    )
+    service = _service([], registry_ids=renamed)
 
     assert service.payload["setButtonEntityId"] == "button.snow_on"
     assert service.payload["clearButtonEntityId"] == "button.snow_off"
 
 
 def test_a_failing_weather_call_predicts_from_the_cover_alone():
-    service = _service([])
-
     async def broken(*args, **kwargs):
         raise RuntimeError("no hourly forecast")
 
-    service._hass.services.async_call = broken
+    service = _service([], weather_call=broken)
     asyncio.run(service.async_set(_at("27T08:00")))
     _update(service, _at("27T08:00"), _points(_at("27T08:00"), [0.0] * 4))
 
@@ -335,12 +357,10 @@ def test_a_failing_weather_call_predicts_from_the_cover_alone():
 
 
 def test_a_hung_weather_call_times_out_and_the_update_runs_on(monkeypatch):
-    service = _service([])
-
     async def hung(*args, **kwargs):
         await asyncio.Event().wait()
 
-    service._hass.services.async_call = hung
+    service = _service([], weather_call=hung)
     monkeypatch.setattr(service_mod, "WEATHER_TIMEOUT_SECONDS", 0.01)
     asyncio.run(service.async_set(_at("27T08:00")))
     _update(service, _at("27T08:00"), _points(_at("27T08:00"), [0.0] * 4))
@@ -370,14 +390,13 @@ def test_a_failing_bootstrap_is_not_retried(monkeypatch, caplog):
 
 
 def test_a_stale_saved_state_closes_its_episode_where_tracking_stopped(freeze_now):
-    service = _service([])
+    store = _Store()
+    service = _service([], store=store)
     asyncio.run(service.async_set(_at("27T08:00")))
     _update(service, _at("27T09:00"), _points(_at("27T09:00"), [0.0] * 4))
 
-    reloaded = _service([])
-    reloaded._store = service._store
     freeze_now(_at("29T09:00"))
-    asyncio.run(reloaded.async_setup())
+    reloaded = _service([], store=store)
 
     assert reloaded.state.episode is None
     assert reloaded.state.cover == {TOTAL: 0.0}
@@ -385,14 +404,13 @@ def test_a_stale_saved_state_closes_its_episode_where_tracking_stopped(freeze_no
 
 
 def test_a_recent_saved_state_keeps_its_episode(freeze_now):
-    service = _service([])
+    store = _Store()
+    service = _service([], store=store)
     asyncio.run(service.async_set(_at("27T08:00")))
     _update(service, _at("27T09:00"), _points(_at("27T09:00"), [0.0] * 4))
 
-    reloaded = _service([])
-    reloaded._store = service._store
     freeze_now(_at("27T12:00"))
-    asyncio.run(reloaded.async_setup())
+    reloaded = _service([], store=store)
 
     assert reloaded.state.episode is not None
     assert reloaded.state.cover == {TOTAL: 1.0}
@@ -401,14 +419,15 @@ def test_a_recent_saved_state_keeps_its_episode(freeze_now):
 def test_the_buttons_press_through_the_coordinator_and_the_sensor_reads_the_service():
     from unittest.mock import AsyncMock
 
-    from custom_components.helman.button import _SNOW_BUTTONS, HelmanSnowCoverButton
+    from custom_components.helman.button import async_setup_entry as setup_buttons
     from custom_components.helman.sensor import HelmanSolarSnowCoverSensor
 
     service = _service([])
     asyncio.run(service.async_set(_at("27T08:00")))
     coordinator = SimpleNamespace(snow_cover=service, async_mark_snow_cover=AsyncMock())
-    entry = SimpleNamespace(entry_id="entry-1")
-    buttons = [HelmanSnowCoverButton(coordinator, entry, *spec) for spec in _SNOW_BUTTONS]
+    entry = SimpleNamespace(entry_id="entry-1", runtime_data=coordinator)
+    buttons = []
+    asyncio.run(setup_buttons(None, entry, buttons.extend))
 
     for button in buttons:
         asyncio.run(button.async_press())
@@ -434,14 +453,14 @@ def test_marking_snow_rebuilds_the_forecast():
 
     coordinator = make_coordinator()
     coordinator.snow_cover = SimpleNamespace(async_set=AsyncMock(), async_clear=AsyncMock())
-    coordinator._async_refresh_forecast = AsyncMock()
+    coordinator.forecast.async_refresh = AsyncMock()
 
     asyncio.run(coordinator.async_mark_snow_cover(True))
     asyncio.run(coordinator.async_mark_snow_cover(False))
 
     coordinator.snow_cover.async_set.assert_awaited_once()
     coordinator.snow_cover.async_clear.assert_awaited_once()
-    assert [call.kwargs for call in coordinator._async_refresh_forecast.await_args_list] == [
+    assert [call.kwargs for call in coordinator.forecast.async_refresh.await_args_list] == [
         {"reason": "snow_cover_changed", "fresh": True},
         {"reason": "snow_cover_changed", "fresh": True},
     ]

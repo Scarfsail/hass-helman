@@ -3,7 +3,7 @@ from __future__ import annotations
 import unittest
 
 
-from custom_components.helman.appliances._read import ProjectionConfig
+from custom_components.helman.appliances.read import ProjectionConfig
 from custom_components.helman.appliances.state import AppliancesRuntimeRegistry
 from custom_components.helman.appliances.climate_appliance import ClimateApplianceRuntime
 from custom_components.helman.appliances.dto import build_appliances_response

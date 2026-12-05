@@ -23,6 +23,7 @@ def _issue_registry(monkeypatch):
 from custom_components.helman.const import (
     CONFIG_BRIDGE_RELEASE,
     CONFIG_DOCUMENT_VERSION,
+    FORECAST_SNAPSHOT_STORAGE_KEY,
     MINIMUM_CONFIG_DOCUMENT_VERSION,
     STORAGE_KEY,
 )
@@ -44,15 +45,20 @@ class _FakeStore:
 
 
 def test_save_snapshots_skips_when_unchanged(monkeypatch) -> None:
-    storage = HelmanStorage.__new__(HelmanStorage)
-    storage._snapshot_store = _FakeStore()
-    storage._snapshot = None
-    storage._solar_snapshot = None
+    snapshot_store = _FakeStore()
+    monkeypatch.setattr(
+        helman_storage.storage,
+        "Store",
+        lambda hass, version, key: (
+            snapshot_store if key == FORECAST_SNAPSHOT_STORAGE_KEY else _FakeStore()
+        ),
+    )
+    storage = HelmanStorage(object())
 
     payload = {"a": 1}
     asyncio.run(storage.async_save_snapshots(house_snapshot=payload, solar_snapshot=None))
     asyncio.run(storage.async_save_snapshots(house_snapshot=payload, solar_snapshot=None))
-    assert len(storage._snapshot_store.saved) == 1
+    assert len(snapshot_store.saved) == 1
 
 
 @pytest.fixture

@@ -27,7 +27,7 @@ projection_response_module = importlib.import_module(
 )
 state_module = importlib.import_module("custom_components.helman.appliances.state")
 ProjectionConfig = importlib.import_module(
-    "custom_components.helman.appliances._read"
+    "custom_components.helman.appliances.read"
 ).ProjectionConfig
 
 ApplianceProjectionPlan = projection_builder_module.ApplianceProjectionPlan

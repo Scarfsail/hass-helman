@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import AsyncMock, patch
 from zoneinfo import ZoneInfo
 
-from custom_components.helman.recorder_states import _query_states_sync, numeric_timeline, read_states
+from custom_components.helman.recorder_states import numeric_timeline, read_states
 
 PRAGUE = ZoneInfo("Europe/Prague")
 
@@ -109,13 +109,26 @@ class RecorderStatesTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(res["sensor.missing"], [])
             self.assertTrue(captured_kwargs.get("include_start_time_state"))
 
-    def test_strict_query_raises_when_the_history_api_cannot_be_imported(self) -> None:
+    async def test_strict_query_raises_when_the_history_api_cannot_be_imported(self) -> None:
         t1 = datetime(2026, 5, 10, 0, 0, tzinfo=PRAGUE)
         t2 = datetime(2026, 5, 11, 0, 0, tzinfo=PRAGUE)
-        with patch.dict(sys.modules, {"homeassistant.components.recorder.history": None}):
+
+        class _RecorderWithoutHistoryApi:
+            """A recorder whose history must be imported, on an inline executor."""
+
+            async def async_add_executor_job(self, func, *args):
+                return func(*args)
+
+        with (
+            patch.dict(sys.modules, {"homeassistant.components.recorder.history": None}),
+            patch(
+                "homeassistant.components.recorder.get_instance",
+                return_value=_RecorderWithoutHistoryApi(),
+            ),
+        ):
             with self.assertRaises(ImportError):
-                _query_states_sync(SimpleNamespace(), ["sensor.a"], t1, t2, True, True, strict=True)
+                await read_states(SimpleNamespace(), ["sensor.a"], t1, t2, strict=True)
             self.assertEqual(
-                _query_states_sync(SimpleNamespace(), ["sensor.a"], t1, t2, True, True),
+                await read_states(SimpleNamespace(), ["sensor.a"], t1, t2),
                 {"sensor.a": []},
             )

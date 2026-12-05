@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import tempfile
 import unittest
 import pytest
+from _fakes import FakeHass, write_stored_document
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -12,47 +15,14 @@ PRAGUE = ZoneInfo("Europe/Prague")
 _NOW = datetime(2026, 7, 10, 12, 0, tzinfo=PRAGUE)
 
 
-class _FakeStore:
-    """Stands in for ``homeassistant.helpers.storage.Store``.
-
-    Reproduces the one behaviour under test here: a payload written by an older
-    schema version is handed to ``_async_migrate_func`` instead of being
-    returned as-is.
-    """
-
-    def __init__(self, hass, version, key, **kwargs) -> None:
-        self.version = version
-        self.key = key
-        #: ``None`` until something is written; otherwise (version, data).
-        self.saved: tuple[int, object] | None = None
-
-    async def async_load(self) -> object:
-        if self.saved is None:
-            return None
-        stored_version, data = self.saved
-        if stored_version != self.version:
-            return await self._async_migrate_func(stored_version, 0, data)
-        return data
-
-    async def async_save(self, data: object) -> None:
-        self.saved = (self.version, data)
-
-    async def _async_migrate_func(self, old_major, old_minor, old_data):
-        raise NotImplementedError
-
-
 from custom_components.helman.automation import day_context_store
 DayContextStore = day_context_store.DayContextStore
-
-
-class _StoreForTest(_FakeStore):
-    _async_migrate_func = day_context_store._DayBandStore._async_migrate_func
+STORAGE_KEY = "helman.day_context"
 
 
 @pytest.fixture(autouse=True)
-def _store(monkeypatch):
+def _now(monkeypatch):
     from homeassistant.util import dt as dt_util
-    monkeypatch.setattr(day_context_store, "_DayBandStore", _StoreForTest)
     monkeypatch.setattr(dt_util, "now", lambda: _NOW)
 
 
@@ -69,6 +39,13 @@ def _run(coro) -> None:
 
 
 class DayContextStoreTests(unittest.TestCase):
+    """A real ``Store`` over a temporary config directory."""
+
+    def setUp(self) -> None:
+        config_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(config_dir.cleanup)
+        self.hass = FakeHass(config_dir=config_dir.name)
+
     def test_bands_round_trip_per_day_and_optimizer(self) -> None:
         """Two optimizers hold their own band for the same calendar day.
 
@@ -78,7 +55,7 @@ class DayContextStoreTests(unittest.TestCase):
         """
 
         async def scenario() -> None:
-            store = DayContextStore(hass=object())
+            store = DayContextStore(hass=self.hass)
             self.assertEqual(await store.async_load(), {})
             await store.async_save_and_prune(
                 emitted={
@@ -90,8 +67,7 @@ class DayContextStoreTests(unittest.TestCase):
                 optimizer_ids=OPTIMIZER_IDS,
             )
 
-            reloaded = DayContextStore(hass=object())
-            reloaded._store = store._store
+            reloaded = DayContextStore(hass=self.hass)
             self.assertEqual(
                 await reloaded.async_load(),
                 {
@@ -105,7 +81,7 @@ class DayContextStoreTests(unittest.TestCase):
 
     def test_band_of_an_optimizer_that_did_not_run_is_kept(self) -> None:
         async def scenario() -> None:
-            store = DayContextStore(hass=object())
+            store = DayContextStore(hass=self.hass)
             await store.async_load()
             await store.async_save_and_prune(
                 emitted={
@@ -122,8 +98,7 @@ class DayContextStoreTests(unittest.TestCase):
                 optimizer_ids=OPTIMIZER_IDS,
             )
 
-            reloaded = DayContextStore(hass=object())
-            reloaded._store = store._store
+            reloaded = DayContextStore(hass=self.hass)
             self.assertEqual(
                 await reloaded.async_load(),
                 {
@@ -136,7 +111,7 @@ class DayContextStoreTests(unittest.TestCase):
 
     def test_past_days_are_pruned(self) -> None:
         async def scenario() -> None:
-            store = DayContextStore(hass=object())
+            store = DayContextStore(hass=self.hass)
             await store.async_load()
             await store.async_save_and_prune(
                 emitted={(YESTERDAY, CHARGE_HOLD): "surplus"},
@@ -149,8 +124,7 @@ class DayContextStoreTests(unittest.TestCase):
                 optimizer_ids=OPTIMIZER_IDS,
             )
 
-            reloaded = DayContextStore(hass=object())
-            reloaded._store = store._store
+            reloaded = DayContextStore(hass=self.hass)
             self.assertEqual(
                 await reloaded.async_load(),
                 {(TODAY, CHARGE_HOLD): "tight"},
@@ -160,7 +134,7 @@ class DayContextStoreTests(unittest.TestCase):
 
     def test_records_of_removed_optimizers_are_pruned(self) -> None:
         async def scenario() -> None:
-            store = DayContextStore(hass=object())
+            store = DayContextStore(hass=self.hass)
             await store.async_load()
             await store.async_save_and_prune(
                 emitted={
@@ -178,8 +152,7 @@ class DayContextStoreTests(unittest.TestCase):
                 optimizer_ids=(CHARGE_HOLD,),
             )
 
-            reloaded = DayContextStore(hass=object())
-            reloaded._store = store._store
+            reloaded = DayContextStore(hass=self.hass)
             self.assertEqual(
                 await reloaded.async_load(),
                 {(TODAY, CHARGE_HOLD): "deficit"},
@@ -189,20 +162,21 @@ class DayContextStoreTests(unittest.TestCase):
 
     def test_unchanged_bands_are_not_rewritten(self) -> None:
         async def scenario() -> None:
-            store = DayContextStore(hass=object())
+            store = DayContextStore(hass=self.hass)
             await store.async_load()
             await store.async_save_and_prune(
                 emitted={(TODAY, CHARGE_HOLD): "tight"},
                 today=TODAY,
                 optimizer_ids=OPTIMIZER_IDS,
             )
-            written = store._store.saved
+            # Gone from disk: a rewrite would put it back.
+            os.remove(self.hass.config.path(".storage", STORAGE_KEY))
             await store.async_save_and_prune(
                 emitted={(TODAY, CHARGE_HOLD): "tight"},
                 today=TODAY,
                 optimizer_ids=OPTIMIZER_IDS,
             )
-            self.assertIs(store._store.saved, written)
+            self.assertFalse(os.path.exists(self.hass.config.path(".storage", STORAGE_KEY)))
 
         _run(scenario())
 
@@ -214,9 +188,9 @@ class DayContextStoreTests(unittest.TestCase):
         """
 
         async def scenario() -> None:
-            store = DayContextStore(hass=object())
-            store._store.saved = (
-                1,
+            write_stored_document(
+                self.hass,
+                STORAGE_KEY,
                 {
                     "records": {
                         TODAY.isoformat(): {
@@ -225,16 +199,21 @@ class DayContextStoreTests(unittest.TestCase):
                         }
                     }
                 },
+                version=1,
             )
-            self.assertEqual(await store.async_load(), {})
+            self.assertEqual(await DayContextStore(hass=self.hass).async_load(), {})
 
         _run(scenario())
 
     def test_garbage_payload_loads_as_empty(self) -> None:
         async def scenario() -> None:
-            store = DayContextStore(hass=object())
-            store._store.saved = (2, {"records": {"not-a-date": {"x": "tight"}}})
-            self.assertEqual(await store.async_load(), {})
+            write_stored_document(
+                self.hass,
+                STORAGE_KEY,
+                {"records": {"not-a-date": {"x": "tight"}}},
+                version=2,
+            )
+            self.assertEqual(await DayContextStore(hass=self.hass).async_load(), {})
 
         _run(scenario())
 

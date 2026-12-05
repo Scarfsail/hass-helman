@@ -7,7 +7,16 @@ import importlib
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from _fakes import DummyStore, FakeHass, make_coordinator
+from homeassistant.core import CoreState
+
+from _fakes import (
+    DummyStore,
+    FakeHass,
+    FakeStorage,
+    running_coordinator,
+    solar_bias_config,
+    stored_bias_document,
+)
 
 service_mod = importlib.import_module(
     "custom_components.helman.solar_bias_correction.service"
@@ -85,75 +94,122 @@ class SolarBiasTrainingJobTests(unittest.IsolatedAsyncioTestCase):
         service.async_train.assert_awaited_once()
 
 
+_TRAINED_METADATA = dict(
+    trained_at="2026-04-25T03:00:00+02:00",
+    training_config_fingerprint=service_mod.compute_fingerprint(
+        models.read_bias_config(solar_bias_config())
+    ),
+    usable_days=10,
+    dropped_days=[],
+    omitted_slot_count=0,
+    last_outcome="profile_trained",
+    error_reason=None,
+)
+
+
+def _trained_outcome(factor: float, slot: str) -> models.TrainingOutcome:
+    return models.TrainingOutcome(
+        profile=models.SolarBiasProfile(factors={slot: factor}, omitted_slots=[]),
+        metadata=models.SolarBiasMetadata(
+            **_TRAINED_METADATA,
+            factor_min=factor,
+            factor_max=factor,
+            factor_median=factor,
+        ),
+        explainability=None,
+    )
+
+
 class CoordinatorSolarBiasCallbackTests(unittest.IsolatedAsyncioTestCase):
+    async def _running(self, documents: dict | None = None):
+        """A set-up coordinator whose forecast refreshes are recorded, not run.
+
+        Home Assistant is still starting, so no startup training runs.
+        """
+        hass = FakeHass()
+        hass.state = CoreState.starting
+        coordinator = await self.enterAsyncContext(
+            running_coordinator(
+                _hass=hass,
+                _storage=FakeStorage(config=solar_bias_config()),
+                documents={} if documents is None else documents,
+            )
+        )
+        hass.bus.fired.clear()
+        self.refreshes: list[str] = []
+
+        async def _record_refresh(*, reason: str, **_kwargs) -> None:
+            self.refreshes.append(f"{reason}:{len(hass.bus.fired)}")
+            # The rebuild reads the adjusted forecast, as a real one does.
+            coordinator.solar_bias_service.build_adjustment_result([], dt_util.now(), [])
+
+        self.enterContext(
+            patch.object(
+                coordinator.forecast, "async_refresh", AsyncMock(side_effect=_record_refresh)
+            )
+        )
+        return coordinator, hass
+
+    def _solar_bias_events(self, hass) -> int:
+        return hass.bus.fired.count((const.EVENT_DATA_CHANGED, {"kind": "solar_bias"}))
+
     async def test_finished_solar_bias_run_triggers_forecast_refresh_and_data_changed(
         self,
     ) -> None:
-        """A finished solar-bias run that changes status triggers exactly one forecast refresh
+        """A finished run that changes the status rebuilds once, then announces
+        it once as data_changed{solar_bias}; no bus event of its own."""
+        coordinator, hass = await self._running()
 
-        and one data_changed{solar_bias} through the callback, with no bus event fired.
-        """
-        hass = FakeHass()
-        coordinator = make_coordinator(_hass=hass)
-        store = DummyStore()
-        bias_cfg = models.read_bias_config({})
-        service = service_mod.SolarBiasCorrectionService(
-            hass,
-            store,
-            bias_cfg,
-            on_status_changed=coordinator._on_solar_bias_changed,
-        )
-        await service.async_setup()
-        coordinator._solar_bias_service = service
-
-        refresh_calls: list[str] = []
-
-        async def _fake_run_forecast_refresh(*, reason: str, reference_time=None) -> None:
-            refresh_calls.append(reason)
-            coordinator._solar_bias_service.build_adjustment_result([], dt_util.now(), [])
-
-        coordinator.forecast._async_run_forecast_refresh = _fake_run_forecast_refresh
-
-        job = SolarBiasTrainingJob(
-            service,
-            on_trained=coordinator._async_on_solar_bias_trained,
-        )
-
-        fake_outcome = models.TrainingOutcome(
-            profile=models.SolarBiasProfile(factors={"08:00": 1.2}, omitted_slots=[]),
-            metadata=models.SolarBiasMetadata(
-                trained_at="2026-04-25T03:00:00+02:00",
-                training_config_fingerprint=service_mod.compute_fingerprint(bias_cfg),
-                usable_days=10,
-                dropped_days=[],
-                factor_min=1.2,
-                factor_max=1.2,
-                factor_median=1.2,
-                omitted_slot_count=0,
-                last_outcome="profile_trained",
-                error_reason=None,
-            ),
-            explainability=None,
-        )
-
-        hass.async_add_executor_job = AsyncMock(return_value=fake_outcome)
         with (
             patch.object(service_mod, "load_trainer_samples", AsyncMock(return_value=[])),
             patch.object(service_mod, "load_actuals_window", AsyncMock(return_value=[])),
+            patch.object(
+                hass,
+                "async_add_executor_job",
+                AsyncMock(return_value=_trained_outcome(1.2, "08:00")),
+            ),
         ):
-            outcome = await job.async_train()
+            await coordinator.training_batch.async_run_solar_bias(reason="manual")
 
-        await asyncio.sleep(0)
-
-        self.assertEqual(outcome, "profile_trained")
-        self.assertEqual(refresh_calls, ["solar_bias_trained"])
-        self.assertEqual(
-            hass.bus.fired,
-            [(const.EVENT_DATA_CHANGED, {"kind": "solar_bias"})],
-        )
-        # Ensure no HA bus events for solar bias were fired
+        self.assertEqual(coordinator.solar_bias_service.metadata.last_outcome, "profile_trained")
+        self.assertEqual(self.refreshes, ["solar_bias_trained:0"])
+        self.assertEqual(self._solar_bias_events(hass), 1)
         for event_name, _ in hass.bus.fired:
             self.assertNotIn("helman_solar_bias", event_name)
+
+    async def test_a_status_change_without_a_sync_rebuilds_on_the_next_build(
+        self,
+    ) -> None:
+        """A run whose saves both fail changes the status without syncing it, so
+        the next adjusted build announces it: one rebuild, one data_changed."""
+        from homeassistant.helpers.storage import Store
+
+        coordinator, hass = await self._running()
+
+        with (
+            patch.object(service_mod, "load_trainer_samples", AsyncMock(return_value=[])),
+            patch.object(service_mod, "load_actuals_window", AsyncMock(return_value=[])),
+            patch.object(
+                hass,
+                "async_add_executor_job",
+                AsyncMock(return_value=_trained_outcome(1.2, "08:00")),
+            ),
+            patch.object(Store, "async_save", AsyncMock(side_effect=OSError("disk full"))),
+        ):
+            await coordinator.training_batch.async_run_solar_bias(reason="manual")
+
+        service = coordinator.solar_bias_service
+        self.assertEqual(service.metadata.last_outcome, "training_failed")
+        self.assertEqual(self.refreshes, [])
+        self.assertEqual(self._solar_bias_events(hass), 0)
+        hass.bus.fired.clear()
+
+        service.build_adjustment_result([], dt_util.now(), [])
+        await asyncio.sleep(0)
+
+        # The rebuild is started before the announcement, and runs after it.
+        self.assertEqual(self.refreshes, ["solar_bias_changed:1"])
+        self.assertEqual(hass.bus.fired, [(const.EVENT_DATA_CHANGED, {"kind": "solar_bias"})])
 
     async def test_startup_build_does_not_trigger_spurious_status_changed(
         self,
@@ -193,93 +249,47 @@ class CoordinatorSolarBiasCallbackTests(unittest.IsolatedAsyncioTestCase):
 
         on_status_changed.assert_not_called()
 
-    async def test_status_changed_triggers_forecast_refresh_and_data_changed(
-        self,
-    ) -> None:
-        """An adjustment-status change triggers the same through on_status_changed."""
-        hass = FakeHass()
-        coordinator = make_coordinator(_hass=hass)
-        coordinator.forecast._async_refresh_forecast = AsyncMock()
-
-        coordinator._on_solar_bias_changed()
-        await asyncio.sleep(0)
-
-        coordinator.forecast._async_refresh_forecast.assert_awaited_once_with(
-            reason="solar_bias_changed"
-        )
-        self.assertEqual(
-            hass.bus.fired,
-            [(const.EVENT_DATA_CHANGED, {"kind": "solar_bias"})],
-        )
-        for event_name, _ in hass.bus.fired:
-            self.assertNotIn("helman_solar_bias", event_name)
-
     async def test_on_solar_bias_trained_noop_when_coordinator_unloaded(self) -> None:
-        """An unloaded coordinator does not refresh and fires no data_changed."""
-        hass = FakeHass()
-        coordinator = make_coordinator(_hass=hass)
-        coordinator._unloaded = True
-        coordinator.forecast._async_refresh_forecast = AsyncMock()
+        """A run that finishes after an unload neither refreshes nor announces."""
+        coordinator, hass = await self._running()
 
-        await coordinator._async_on_solar_bias_trained()
+        async def _train_then_unload():
+            # A config save reloads Helman while the run is in flight.
+            await coordinator.async_unload()
+            return {"lastOutcome": "profile_trained"}
 
-        coordinator.forecast._async_refresh_forecast.assert_not_awaited()
-        self.assertEqual(hass.bus.fired, [])
+        with patch.object(
+            coordinator.solar_bias_service,
+            "async_train",
+            AsyncMock(side_effect=_train_then_unload),
+        ):
+            await coordinator.training_batch.async_run_solar_bias(reason="manual")
+
+        self.assertEqual(self.refreshes, [])
+        self.assertEqual(self._solar_bias_events(hass), 0)
 
     async def test_async_reload_training_artifacts_reloads_solar_bias_service(
         self,
     ) -> None:
         """async_reload_training_artifacts makes the solar bias service reload its store."""
-        hass = FakeHass()
-        coordinator = make_coordinator(_hass=hass)
-        store = DummyStore()
-        bias_cfg = models.read_bias_config({})
-        service = service_mod.SolarBiasCorrectionService(
-            hass,
-            store,
-            bias_cfg,
-            on_status_changed=coordinator._on_solar_bias_changed,
+        documents: dict = {}
+        coordinator, hass = await self._running(documents)
+        self.assertIsNone(coordinator.solar_bias_service.profile)
+
+        # A superseded coordinator's run wrote a profile.
+        outcome = _trained_outcome(1.25, "10:00")
+        documents[const.SOLAR_BIAS_STORAGE_KEY] = stored_bias_document(
+            outcome.metadata, outcome.profile
         )
-        coordinator._solar_bias_service = service
-        # The training artifacts are reloaded too; nothing is stored for them.
-        coordinator.training.store._store = DummyStore()
-        call_order: list[str] = []
-
-        async def _record_refresh(**_kwargs) -> None:
-            call_order.append(f"refresh:{len(hass.bus.fired)}")
-
-        coordinator.forecast._async_refresh_forecast = AsyncMock(side_effect=_record_refresh)
-
-        self.assertIsNone(service._profile)
-
-        store.profile = {
-            "profile": {"factors": {"10:00": 1.25}, "omitted_slots": []},
-            "metadata": {
-                "trained_at": "2026-04-25T03:00:00+02:00",
-                "training_config_fingerprint": service_mod.compute_fingerprint(bias_cfg),
-                "usable_days": 10,
-                "dropped_days": [],
-                "factor_min": 1.25,
-                "factor_max": 1.25,
-                "factor_median": 1.25,
-                "omitted_slot_count": 0,
-                "last_outcome": "profile_trained",
-                "error_reason": None,
-            },
-        }
 
         await coordinator.async_reload_training_artifacts()
 
-        self.assertIsNotNone(service._profile)
-        self.assertEqual(service._profile.factors, {"10:00": 1.25})
-        self.assertEqual(service._metadata.last_outcome, "profile_trained")
-        coordinator.forecast._async_refresh_forecast.assert_awaited_once_with(
-            reason="training_artifacts_reloaded"
-        )
+        service = coordinator.solar_bias_service
+        self.assertEqual(service.profile.factors, {"10:00": 1.25})
+        self.assertEqual(service.metadata.last_outcome, "profile_trained")
         # data_changed fires only after the forecast refresh completed.
-        self.assertEqual(call_order, ["refresh:0"])
+        self.assertEqual(self.refreshes, ["training_artifacts_reloaded:0"])
         self.assertEqual(
             hass.bus.fired,
             [(const.EVENT_DATA_CHANGED, {"kind": "solar_bias"})],
         )
-

@@ -25,7 +25,7 @@ on :mod:`.solar_forecast_backfill`, and the four traps
   energy: its hourly figure is the plain mean of the hour's slots, its unit
   class ``unitless`` rather than ``energy``.
 * **An hour Home Assistant has already compiled is never written.** The walk
-  drops every hour at or after :func:`_first_hour_home_assistant_owns`, so the
+  drops every hour at or after :func:`first_hour_home_assistant_owns`, so the
   compiler's rows and the imported ones never describe one hour by two routes.
 * **``async_import_statistics`` validates strictly**, so ``mean_type``,
   ``unit_class`` and a recorder-domain ``source`` are all passed explicitly, and
@@ -79,7 +79,7 @@ from .statistics_backfill import (
     _CHUNK,
     _CHUNK_PAUSE_SECONDS,
     _RECORDER_DOMAIN,
-    _first_hour_home_assistant_owns,
+    first_hour_home_assistant_owns,
     async_import_and_forget,
     first_compiled_hour,
     mean_metadata,
@@ -220,7 +220,7 @@ async def async_backfill_battery_forecast_statistics(
         for series in pending:
             first_owned = marker.first_owned_for(series.entity_id)
             if first_owned is None:
-                first_owned = await _first_hour_home_assistant_owns(hass, series.entity_id)
+                first_owned = await first_hour_home_assistant_owns(hass, series.entity_id)
                 await marker.async_record_first_owned(series.entity_id, first_owned)
             written += await _backfill_series(hass, series, days, timezone, first_owned)
             await marker.async_mark_done(series.entity_id)

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
@@ -61,8 +61,8 @@ class ForecastRecorderSlotTests(unittest.TestCase):
         self.assertEqual(len(boundaries), 85)
         self.assertEqual(boundaries[-1].isoformat(), "2026-03-20T21:00:00+01:00")
 
-    def test_build_local_slot_starts_until_skips_spring_forward_gap(self) -> None:
-        slots = slot_grid._build_local_slot_starts_until(
+    def test_slot_starts_skip_the_spring_forward_gap(self) -> None:
+        slots = slot_grid.slot_starts(
             datetime(2026, 3, 29, 0, 0, tzinfo=TZ),
             datetime(2026, 3, 30, 0, 0, tzinfo=TZ),
             interval_minutes=15,
@@ -72,59 +72,28 @@ class ForecastRecorderSlotTests(unittest.TestCase):
         self.assertEqual(slots[7].isoformat(), "2026-03-29T01:45:00+01:00")
         self.assertEqual(slots[8].isoformat(), "2026-03-29T03:00:00+02:00")
 
-    def test_sample_state_values_at_boundaries_uses_latest_value_at_or_before_boundary(self) -> None:
-        boundaries = [
-            datetime(2026, 3, 20, 10, 15, tzinfo=UTC),
-            datetime(2026, 3, 20, 10, 30, tzinfo=UTC),
-        ]
-        states = [
-            SimpleNamespace(
-                state="1.5",
-                last_updated=datetime(2026, 3, 20, 10, 5, tzinfo=UTC),
-            ),
-            SimpleNamespace(
-                state="2.0",
-                last_updated=datetime(2026, 3, 20, 10, 20, tzinfo=UTC),
-            ),
-        ]
-
-        samples = today_slot_readers._sample_state_values_at_boundaries(
-            states,
-            boundaries,
-        )
-
-        self.assertEqual(
-            samples,
-            {
-                boundaries[0]: 1.5,
-                boundaries[1]: 2.0,
-            },
-        )
-
-    def test_build_slot_energy_changes_skips_negative_and_missing_deltas(self) -> None:
+    def test_energy_changes_never_go_negative_and_skip_an_untrusted_end(self) -> None:
         boundaries = [
             datetime(2026, 3, 20, 10, 0, tzinfo=UTC),
             datetime(2026, 3, 20, 10, 15, tzinfo=UTC),
             datetime(2026, 3, 20, 10, 30, tzinfo=UTC),
             datetime(2026, 3, 20, 10, 45, tzinfo=UTC),
         ]
-        samples = {
-            boundaries[0]: recorder_slot_energy._BoundarySample(
-                value_kwh=1.0, observed_at=boundaries[0]
-            ),
-            boundaries[1]: recorder_slot_energy._BoundarySample(
-                value_kwh=1.25, observed_at=boundaries[1]
-            ),
-            boundaries[2]: recorder_slot_energy._BoundarySample(
-                value_kwh=1.2, observed_at=boundaries[2]
-            ),
-        }
+        states = [
+            SimpleNamespace(state=value, attributes={}, last_updated=boundary)
+            for value, boundary in (("1.0", boundaries[0]), ("1.25", boundaries[1]), ("1.2", boundaries[2]))
+        ]
 
-        changes = recorder_slot_energy._build_slot_energy_changes_from_boundaries(
-            boundaries,
-            samples,
+        changes = recorder_slot_energy.energy_changes_at_boundaries(
+            states,
+            default_unit="kWh",
+            utc_boundaries=boundaries,
+            # 10:45 carries the 10:30 reading past the limit, so it is not trusted.
+            staleness_limit=timedelta(minutes=10),
         )
 
+        # Only 10:00-10:15 rises between two trusted readings: the dip and the
+        # stale carry after it give nothing, never a negative interval.
         self.assertEqual(changes, {boundaries[0]: 0.25})
 
     def test_build_active_state_intervals_matches_heat_and_cool(self) -> None:
@@ -147,7 +116,7 @@ class ForecastRecorderSlotTests(unittest.TestCase):
             ),
         ]
 
-        intervals = appliance_runtime_history._build_active_state_intervals(
+        intervals = appliance_runtime_history.build_active_state_intervals(
             states=states,
             window_start=datetime(2026, 3, 20, 10, 0, tzinfo=UTC),
             window_end=datetime(2026, 3, 20, 11, 0, tzinfo=UTC),
@@ -212,7 +181,7 @@ class ForecastRecorderSlotTests(unittest.TestCase):
 
         # A lone device's estimate is the shared split with itself as the only
         # member, which hands it all of its meter's energy.
-        fit = shared_meter_fit._estimate_shared_meter_hourly_energy_kwh(
+        fit = shared_meter_fit.estimate_shared_meter_hourly_energy_kwh(
             {"only": (entity_states, ("heat", "cool"))},
             energy_states,
             datetime(2026, 3, 20, 10, 0, tzinfo=UTC),
@@ -242,7 +211,7 @@ class ForecastRecorderSlotTests(unittest.TestCase):
             )
             for value, hour in readings
         ]
-        return shared_meter_fit._estimate_shared_meter_hourly_energy_kwh(
+        return shared_meter_fit.estimate_shared_meter_hourly_energy_kwh(
             {
                 key: (
                     [
@@ -357,7 +326,7 @@ class ForecastRecorderSlotTests(unittest.TestCase):
         ]
 
         def _fit(previous_weights=None):
-            return shared_meter_fit._estimate_shared_meter_hourly_energy_kwh(
+            return shared_meter_fit.estimate_shared_meter_hourly_energy_kwh(
                 members,
                 energy_states,
                 _at(10),
@@ -513,7 +482,7 @@ class ActiveEnergyEstimateAttributeJoinTests(unittest.IsolatedAsyncioTestCase):
             states=SimpleNamespace(get=lambda entity_id: live_energy_state)
         )
         recorder = SimpleNamespace(async_add_executor_job=_run_now)
-        window = shared_meter_fit._lookback_window(self.REFERENCE_TIME, 1)
+        window = shared_meter_fit.lookback_window(self.REFERENCE_TIME, 1)
         with (
             patch.object(
                 shared_meter_fit,
@@ -532,7 +501,7 @@ class ActiveEnergyEstimateAttributeJoinTests(unittest.IsolatedAsyncioTestCase):
             meter_states, unit = await shared_meter_fit.read_entity_history(
                 hass, self.ENERGY_ENTITY_ID, *window, meter=True
             )
-        estimate = shared_meter_fit._estimate_shared_meter_hourly_energy_kwh(
+        estimate = shared_meter_fit.estimate_shared_meter_hourly_energy_kwh(
             {"only": (entity_states, ("heat", "cool"))},
             meter_states,
             *window,

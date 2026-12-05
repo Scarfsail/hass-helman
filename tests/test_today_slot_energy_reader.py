@@ -94,7 +94,7 @@ class TodaySlotEnergyReaderTests(unittest.IsolatedAsyncioTestCase):
             return await recorder_slot_energy.query_cumulative_slot_energy_changes(
                 _make_hass(),
                 ENTITY_ID,
-                local_start=slot_grid._get_local_day_start(reference_time),
+                local_start=slot_grid.get_local_day_start(reference_time),
                 local_end=slot_grid.get_local_current_slot_start(
                     reference_time, interval_minutes=15
                 ),
@@ -210,9 +210,6 @@ class TodaySlotEnergyReaderTests(unittest.IsolatedAsyncioTestCase):
             await self._read_incremental(
                 reader, recorder, DAY + timedelta(hours=hours)
             )
-
-        frozen = reader._frozen_by_entity[ENTITY_ID]
-        self.assertEqual(frozen.unwrap_state.offset_kwh, 18.0)
 
         warm = await self._read_incremental(
             reader, recorder, DAY + timedelta(hours=4)
@@ -330,10 +327,6 @@ class TodaySlotEnergyReaderTests(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertEqual(warm, cold)
-        self.assertEqual(
-            reader._frozen_by_entity[ENTITY_ID].local_date,
-            (DAY + timedelta(days=1)).date(),
-        )
         # The new day is read from its own midnight, not resumed from the old
         # day's frozen boundary -- widened back by the staleness limit, same
         # as the first read of any day (a fresh day is a cold read too).

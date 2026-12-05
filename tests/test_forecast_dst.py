@@ -13,8 +13,9 @@ to local.  This avoids gap times entirely.
 
 from __future__ import annotations
 
+import asyncio
 import unittest
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from zoneinfo import ZoneInfo
@@ -107,7 +108,7 @@ def _build_local_slot_starts_until(
     return timestamps
 
 
-def _build_house_series_map(timestamps: list[str]) -> dict[datetime, float]:
+def house_series_map(timestamps: list[str]) -> dict[datetime, float]:
     """Replicate BatteryCapacityForecastBuilder._build_house_series_map logic.
 
     Parses ISO timestamps → as_local → replace to hour start → dict key.
@@ -120,6 +121,27 @@ def _build_house_series_map(timestamps: list[str]) -> dict[datetime, float]:
         hour_key = local.replace(minute=0, second=0, microsecond=0)
         by_hour[hour_key] = 0.75
     return by_hour
+
+
+async def _build(attributes_by_entity: dict[str, dict]) -> dict:
+    """A solar build on the fall-back day over daily entities with these attributes, in day order."""
+    hass = SimpleNamespace(
+        config=SimpleNamespace(time_zone="Europe/Prague"),
+        states=SimpleNamespace(
+            get=lambda entity_id: SimpleNamespace(attributes=attributes_by_entity[entity_id])
+            if entity_id in attributes_by_entity
+            else None
+        ),
+    )
+    config = {"energy_nodes": {"solar": {"forecast": {"daily_energy_entity_ids": list(attributes_by_entity)}}}}
+    builder = SolarForecastBuilder(hass, config, SimpleNamespace(async_query_slot_energy_changes=AsyncMock()))
+    return await builder.build(datetime(2026, 10, 25, 12, 0, tzinfo=TZ))
+
+
+async def _forecast_points(attributes_by_entity: dict[str, dict]) -> dict[str, float]:
+    """The build's forecast points, by timestamp."""
+    payload = await _build(attributes_by_entity)
+    return {point["timestamp"]: point["value"] for point in payload["points"]}
 
 
 class ForecastDstTests(unittest.TestCase):
@@ -196,7 +218,7 @@ class ForecastDstTests(unittest.TestCase):
     def test_battery_utc_hours_match_house_series_map(self):
         """UTC-based hour lookups must all succeed against the house series map."""
         timestamps = _build_house_series_timestamps(BEFORE_DST)
-        house_map = _build_house_series_map(timestamps)
+        house_map = house_series_map(timestamps)
 
         # Battery builder's hour computation (UTC arithmetic — the fix)
         current_hour_start = BEFORE_DST.replace(minute=0, second=0, microsecond=0)
@@ -218,7 +240,7 @@ class ForecastDstTests(unittest.TestCase):
     def test_battery_wall_clock_hours_fail_with_house_series_map(self):
         """Demonstrates the bug: wall-clock arithmetic fails during DST."""
         timestamps = _build_house_series_timestamps(BEFORE_DST)
-        house_map = _build_house_series_map(timestamps)
+        house_map = house_series_map(timestamps)
 
         # OLD (buggy) hour computation: wall-clock arithmetic
         current_hour_start = BEFORE_DST.replace(minute=0, second=0, microsecond=0)
@@ -288,28 +310,17 @@ class ForecastDstTests(unittest.TestCase):
             f"2026-10-25T{slot // 4:02d}:{(slot % 4) * 15:02d}:00+02:00": float(slot * 10)
             for slot in range(96)
         }
-        hass = SimpleNamespace(
-            config=SimpleNamespace(time_zone="Europe/Prague"),
-            states=SimpleNamespace(
-                get=lambda _id: SimpleNamespace(attributes={"wh_period_15m": wh_period_15m})
-            ),
-        )
-        builder = SolarForecastBuilder(hass, {}, SimpleNamespace(async_query_slot_energy_changes=AsyncMock()))
-        points = builder._extract_solar_points("sensor.solar_today", date(2026, 10, 25))
+        points = asyncio.run(_forecast_points({"sensor.solar_today": {"wh_period_15m": wh_period_15m}}))
 
         self.assertEqual(len(points), 100)
-        # Fold 0 gets source value for 02:00
-        self.assertEqual(points[8][0].fold, 0)
-        self.assertEqual(points[8][1]["value"], 80.0)
-        # Fold 1 is zeroed to prevent double-counting
-        self.assertEqual(points[12][0].fold, 1)
-        self.assertEqual(points[12][1]["value"], 0.0)
+        # The first 02:00 (CEST) gets the source value for 02:00
+        self.assertEqual(points["2026-10-25T02:00:00+02:00"], 80.0)
+        # The repeated 02:00 (CET) is zeroed to prevent double-counting
+        self.assertEqual(points["2026-10-25T02:00:00+01:00"], 0.0)
         # 03:00 unshifted
-        self.assertEqual(points[16][0].fold, 0)
-        self.assertEqual(points[16][1]["value"], 120.0)
+        self.assertEqual(points["2026-10-25T03:00:00+01:00"], 120.0)
         # 23:45 unshifted and covered
-        self.assertEqual(points[-1][0].isoformat(), "2026-10-25T23:45:00+01:00")
-        self.assertEqual(points[-1][1]["value"], 950.0)
+        self.assertEqual(points["2026-10-25T23:45:00+01:00"], 950.0)
 
     def test_solar_points_fall_back_hourly_fallback(self):
         """An hourly solar source on fall-back day expands to 100 slots."""
@@ -317,24 +328,13 @@ class ForecastDstTests(unittest.TestCase):
             f"2026-10-25T{hour:02d}:00:00+02:00": float(hour * 100)
             for hour in range(24)
         }
-        hass = SimpleNamespace(
-            config=SimpleNamespace(time_zone="Europe/Prague"),
-            states=SimpleNamespace(
-                get=lambda _id: SimpleNamespace(attributes={"wh_period": wh_period})
-            ),
-        )
-        builder = SolarForecastBuilder(hass, {}, SimpleNamespace(async_query_slot_energy_changes=AsyncMock()))
-        points = builder._extract_solar_points("sensor.solar_today", date(2026, 10, 25))
+        points = asyncio.run(_forecast_points({"sensor.solar_today": {"wh_period": wh_period}}))
 
         self.assertEqual(len(points), 100)
-        self.assertEqual(points[8][0].fold, 0)
-        self.assertAlmostEqual(points[8][1]["value"], 200.0 / 4)
-        self.assertEqual(points[12][0].fold, 1)
-        self.assertEqual(points[12][1]["value"], 0.0)
-        self.assertEqual(points[16][0].fold, 0)
-        self.assertAlmostEqual(points[16][1]["value"], 300.0 / 4)
-        self.assertEqual(points[-1][0].isoformat(), "2026-10-25T23:45:00+01:00")
-        self.assertAlmostEqual(points[-1][1]["value"], 2300.0 / 4)
+        self.assertAlmostEqual(points["2026-10-25T02:00:00+02:00"], 200.0 / 4)
+        self.assertEqual(points["2026-10-25T02:00:00+01:00"], 0.0)
+        self.assertAlmostEqual(points["2026-10-25T03:00:00+01:00"], 300.0 / 4)
+        self.assertAlmostEqual(points["2026-10-25T23:45:00+01:00"], 2300.0 / 4)
 
     def test_battery_simulation_solar_inputs_continuous_across_fall_back(self):
         """Battery simulation slot iteration across fall-back finds all solar inputs."""
@@ -346,19 +346,15 @@ class ForecastDstTests(unittest.TestCase):
             f"2026-10-26T{slot // 4:02d}:{(slot % 4) * 15:02d}:00+01:00": 100.0
             for slot in range(96)
         }
-        states = {
-            "sensor.solar_today": SimpleNamespace(attributes={"wh_period_15m": today_wh_15m}),
-            "sensor.solar_tomorrow": SimpleNamespace(attributes={"wh_period_15m": tomorrow_wh_15m}),
-        }
-        hass = SimpleNamespace(
-            config=SimpleNamespace(time_zone="Europe/Prague"),
-            states=SimpleNamespace(get=lambda entity_id: states.get(entity_id)),
+        payload = asyncio.run(
+            _build(
+                {
+                    "sensor.solar_today": {"wh_period_15m": today_wh_15m},
+                    "sensor.solar_tomorrow": {"wh_period_15m": tomorrow_wh_15m},
+                }
+            )
         )
-        builder = SolarForecastBuilder(hass, {}, SimpleNamespace(async_query_slot_energy_changes=AsyncMock()))
-
-        today_points = builder._extract_solar_points("sensor.solar_today", date(2026, 10, 25))
-        tomorrow_points = builder._extract_solar_points("sensor.solar_tomorrow", date(2026, 10, 26))
-        all_points = [p for _, p in sorted([*today_points, *tomorrow_points], key=lambda item: item[0])]
+        all_points = payload["points"]
 
         solar_by_slot = solar_slot_map({"points": all_points})
 

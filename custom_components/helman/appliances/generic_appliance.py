@@ -5,7 +5,7 @@ from typing import TypedDict
 
 from ..controllables.config import SWITCH_CONTROL_DOMAINS
 from ..controllables.kinds import CONTROLLABLE_KIND_GENERIC
-from ._read import (
+from .read import (
     ProjectionConfig,
     read_entity_id,
     read_kind,

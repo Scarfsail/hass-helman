@@ -748,37 +748,3 @@ def _sample_rate_values_from_parsed(
         elif carried is not None:
             samples[boundary] = RateSample(value=carried, observed=False)
     return samples
-
-
-def _sample_state_values_at_boundaries(
-    states: list[Any],
-    boundaries: list[datetime],
-) -> dict[datetime, float]:
-    if not states or not boundaries:
-        return {}
-
-    samples: dict[datetime, float] = {}
-    state_index = 0
-    latest_value: float | None = None
-
-    for boundary in boundaries:
-        while state_index < len(states):
-            state = states[state_index]
-            last_updated = getattr(state, "last_updated", None)
-            if last_updated is None:
-                state_index += 1
-                continue
-
-            state_updated_utc = dt_util.as_utc(last_updated)
-            if state_updated_utc > boundary:
-                break
-
-            parsed_value = read_float(getattr(state, "state", None))
-            if parsed_value is not None:
-                latest_value = parsed_value
-            state_index += 1
-
-        if latest_value is not None:
-            samples[boundary] = latest_value
-
-    return samples

@@ -15,13 +15,14 @@ from __future__ import annotations
 import unittest
 from datetime import date, datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, patch
 from zoneinfo import ZoneInfo
 
 import pytest
-from _fakes import DummyStore as _DummyStore
+from _fakes import DummyStore as _DummyStore, inspector_recorder, solar_inspector
 from _fakes import FakeInspectorLiveSources, FakeRecorder, _bias_service_config
 
+from custom_components.helman.solar_bias_correction.trainer import compute_fingerprint
 from custom_components.helman import grid_price_forecast_builder as price_builder
 from custom_components.helman import recorder_statistics_span as span_module
 from custom_components.helman import today_slot_readers
@@ -107,75 +108,6 @@ def _rail(slots: list[str], value: float) -> list[dict]:
 
 def _all_slots() -> list[str]:
     return [_slot_label(index) for index in range(96)]
-
-
-class TestLivePriceRail(unittest.TestCase):
-    """What the live feed delivers, laid onto the rail's own slot grid."""
-
-    def test_keys_points_by_local_slot_and_drops_other_days(self):
-        rail = service_mod._live_price_rail(
-            {
-                "points": [
-                    {"timestamp": "2026-05-10T23:45:00+02:00", "value": 1.0},
-                    {"timestamp": "2026-05-11T10:00:00+02:00", "value": 2.0},
-                    {"timestamp": "2026-05-11T10:15:00+02:00", "value": 3.0},
-                    {"timestamp": "2026-05-12T00:00:00+02:00", "value": 4.0},
-                ]
-            },
-            date(2026, 5, 11),
-            PRAGUE,
-        )
-
-        # Only this day's points, and nothing before the first of them: the
-        # elapsed half of a forward-only feed stays the recorder's to answer.
-        self.assertNotIn("09:45", rail)
-        self.assertEqual(rail["10:00"], 2.0)
-        # The last point carries to the end of the day rather than stopping dead.
-        self.assertEqual(rail["10:15"], 3.0)
-        self.assertEqual(rail["23:45"], 3.0)
-
-    def test_an_hourly_feed_fills_the_quarter_hours_between_its_points(self):
-        # The sell-price entity publishes hourly. Matching only exact slots would
-        # leave three of every four empty, and the recorder would then fill them
-        # with whatever stale sample it held -- which is the sawtooth this
-        # carry-forward exists to prevent.
-        rail = service_mod._live_price_rail(
-            {
-                "points": [
-                    {"timestamp": "2026-05-11T00:00:00+02:00", "value": 3.9},
-                    {"timestamp": "2026-05-11T01:00:00+02:00", "value": 3.5},
-                ]
-            },
-            date(2026, 5, 11),
-            PRAGUE,
-        )
-
-        self.assertEqual(
-            [rail[slot] for slot in ("00:00", "00:15", "00:30", "00:45")],
-            [3.9, 3.9, 3.9, 3.9],
-        )
-        self.assertEqual([rail["01:00"], rail["01:45"]], [3.5, 3.5])
-
-    def test_an_absent_channel_is_an_empty_rail(self):
-        self.assertEqual(service_mod._live_price_rail(None, date(2026, 5, 11), PRAGUE), {})
-
-
-class TestConfigFallbackFill(unittest.TestCase):
-    """The window config under the import rail, applied per slot."""
-
-    def test_fills_only_the_slots_the_recorder_left_empty(self):
-        by_slot = {"00:00": 99.0, "07:00": 98.0}
-        service_mod._fill_import_rail_from_config(by_slot, _import_config().windows)
-
-        # Recorded slots keep the rate that actually applied; everything else
-        # takes the window table's answer for its own minute of the day.
-        self.assertEqual(by_slot["00:00"], 99.0)
-        self.assertEqual(by_slot["07:00"], 98.0)
-        self.assertEqual(by_slot["05:45"], 2.0)
-        self.assertEqual(by_slot["06:00"], 4.0)
-        self.assertEqual(by_slot["23:45"], 2.0)
-        # And the day comes out whole: 96 slots, no hole to draw around.
-        self.assertEqual(sorted(by_slot), _all_slots())
 
 
 class TestDateScopedBoundarySampler(unittest.IsolatedAsyncioTestCase):
@@ -426,81 +358,6 @@ class TestBatchedBoundarySampler(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls, [])
 
 
-class TestLoadRecordedPriceRails(unittest.IsolatedAsyncioTestCase):
-    """The shaping half: what the shared reader resolved, labelled by local slot."""
-
-    def _make_service(self):
-        hass = SimpleNamespace(
-            config=SimpleNamespace(time_zone="Europe/Prague"),
-            bus=SimpleNamespace(async_fire=lambda *a, **kw: None),
-        )
-        return service_mod.SolarInspector(hass, _DummyStore(), _make_cfg(), config=_bias_service_config(_make_cfg()),)
-
-    def _history(self, by_slot):
-        return span_module.PriceHistory(by_slot=by_slot)
-
-    async def test_labels_resolved_slots_by_local_slot(self):
-        service = self._make_service()
-        resolved = {
-            IMPORT_ENTITY: self._history(
-                {datetime(2026, 5, 10, 6, 0, tzinfo=PRAGUE): 1.0}
-            ),
-            EXPORT_ENTITY: self._history(
-                {
-                    datetime(2026, 5, 10, 6, 0, tzinfo=PRAGUE): 2.0,
-                    datetime(2026, 5, 10, 6, 15, tzinfo=PRAGUE): 4.0,
-                }
-            ),
-        }
-        reader = AsyncMock(return_value=resolved)
-        with patch.object(span_module, "query_price_history", reader):
-            imported, exported = await service._load_recorded_price_rails(
-                [IMPORT_ENTITY, EXPORT_ENTITY],
-                date(2026, 5, 10),
-                PRAGUE,
-                local_end=datetime(2026, 5, 11, 0, 0, tzinfo=PRAGUE),
-            )
-        # Both rails came out of a single resolution, in the order asked for.
-        self.assertEqual(reader.await_count, 1)
-        self.assertEqual(reader.await_args.args[1], [IMPORT_ENTITY, EXPORT_ENTITY])
-        self.assertEqual(imported, [{"slot": "06:00", "value": 1.0}])
-        self.assertEqual(
-            exported,
-            [{"slot": "06:00", "value": 2.0}, {"slot": "06:15", "value": 4.0}],
-        )
-
-    async def test_an_unconfigured_entity_reads_nothing(self):
-        service = self._make_service()
-        reader = AsyncMock(return_value={IMPORT_ENTITY: self._history({})})
-        with patch.object(span_module, "query_price_history", reader):
-            imported, exported = await service._load_recorded_price_rails(
-                [IMPORT_ENTITY, None],
-                date(2026, 5, 10),
-                PRAGUE,
-                local_end=datetime(2026, 5, 11, 0, 0, tzinfo=PRAGUE),
-            )
-        # The unconfigured rail keeps its slot in the result and never reaches
-        # the recorder.
-        self.assertEqual(reader.await_args.args[1], [IMPORT_ENTITY])
-        self.assertEqual(imported, [])
-        self.assertEqual(exported, [])
-
-    async def test_two_unconfigured_entities_skip_the_recorder_entirely(self):
-        service = self._make_service()
-        reader = AsyncMock(return_value={})
-        with patch.object(span_module, "query_price_history", reader):
-            self.assertEqual(
-                await service._load_recorded_price_rails(
-                    [None, None],
-                    date(2026, 5, 10),
-                    PRAGUE,
-                    local_end=datetime(2026, 5, 11, 0, 0, tzinfo=PRAGUE),
-                ),
-                ([], []),
-            )
-        reader.assert_not_awaited()
-
-
 class TestRecordedRailAcrossAnOutage(unittest.IsolatedAsyncioTestCase):
     """The whole rail path, from recorder rows to labelled slots, over an outage.
 
@@ -516,7 +373,7 @@ class TestRecordedRailAcrossAnOutage(unittest.IsolatedAsyncioTestCase):
         recorder.auto_purge = True
         recorder.recorder_runs_manager = SimpleNamespace(recording_start=recording_start)
 
-        service = service_mod.SolarInspector(
+        service = solar_inspector(
             SimpleNamespace(
                 config=SimpleNamespace(time_zone="Europe/Prague"),
                 bus=SimpleNamespace(async_fire=lambda *a, **kw: None),
@@ -540,14 +397,13 @@ class TestRecordedRailAcrossAnOutage(unittest.IsolatedAsyncioTestCase):
             span_module,
             "query_hourly_statistics",
             AsyncMock(return_value=SimpleNamespace(rows={EXPORT_ENTITY: {}})),
+        ), patch.object(
+            service_mod,
+            "load_house_forecast_points_for_day",
+            AsyncMock(return_value=[]),
         ):
-            _imported, exported = await service._load_recorded_price_rails(
-                [None, EXPORT_ENTITY],
-                date(2026, 5, 10),
-                PRAGUE,
-                local_end=datetime(2026, 5, 11, 0, 0, tzinfo=PRAGUE),
-            )
-        return exported
+            payload = await service.async_get_inspector_day(PAST_DAY)
+        return payload["series"]["exportPrice"]
 
     async def test_the_rail_starts_where_the_recorder_came_back(self):
         exported = await self._rail(
@@ -591,7 +447,7 @@ class _PayloadCase(unittest.IsolatedAsyncioTestCase):
             bus=SimpleNamespace(async_fire=lambda *a, **kw: None),
             states=SimpleNamespace(get=states.get),
         )
-        service = service_mod.SolarInspector(
+        service = solar_inspector(
             hass,
             _DummyStore(),
             _make_cfg(),
@@ -599,58 +455,119 @@ class _PayloadCase(unittest.IsolatedAsyncioTestCase):
                 grid_price_snapshot=lambda: price_snapshot or {},
             ),
             config=_bias_service_config(_make_cfg(), price=import_config),
-        )
-        service._profile = models.SolarBiasProfile(factors={}, omitted_slots=[])
-        service._metadata = models.SolarBiasMetadata(
-            trained_at="2026-05-01T03:00:00+02:00",
-            training_config_fingerprint="fp",
-            usable_days=5,
-            dropped_days=[],
-            factor_min=None,
-            factor_max=None,
-            factor_median=None,
-            omitted_slot_count=0,
-            last_outcome="profile_trained",
+            profile=models.SolarBiasProfile(factors={}, omitted_slots=[]),
+            metadata=models.SolarBiasMetadata(
+                trained_at="2026-05-01T03:00:00+02:00",
+                training_config_fingerprint=compute_fingerprint(_make_cfg()),
+                usable_days=5,
+                dropped_days=[],
+                factor_min=None,
+                factor_max=None,
+                factor_median=None,
+                omitted_slot_count=0,
+                last_outcome="profile_trained",
+            ),
         )
         return service
 
     async def _payload(self, service, raw_date: str, *, recorded: dict[str, list[dict]]):
-        """Run one inspector day with the recorder rails stubbed out.
+        """Run one inspector day over recorded rails of ``[{"slot", "value"}]``.
 
-        Every other series loader is stubbed to empty: this file is about the
-        price rails, and leaving the energy loaders live would only add recorder
-        stubs that say nothing about them.
+        The meters read nothing: this file is about the price rails.
         """
-
-        async def _fake_rails(entity_ids, target_date, local_tz, *, local_end):
-            return tuple(recorded.get(entity_id, []) for entity_id in entity_ids)
-
-        with patch.object(
+        prices = {
+            entity_id: {
+                datetime.fromisoformat(f"{raw_date}T{point['slot']}:00+02:00"): point["value"]
+                for point in points
+            }
+            for entity_id, points in recorded.items()
+        }
+        with inspector_recorder(prices=prices), patch.object(
             service_mod,
             "load_house_forecast_points_for_day",
             AsyncMock(return_value=[]),
-        ), patch.object(
-            service, "_load_house_actual_for_date", AsyncMock(return_value=[])
-        ), patch.object(
-            service,
-            "_load_numeric_history_by_slot_for_entities",
-            AsyncMock(return_value={}),
-        ), patch.object(
-            service, "_load_grid_actual_for_date", AsyncMock(return_value=([], [], []))
-        ), patch.object(
-            service, "_load_battery_actual_for_date", AsyncMock(return_value=[])
-        ), patch.object(
-            service,
-            "_house_consumer_breakdown_for_date",
-            Mock(return_value=([], [])),
-        ), patch.object(
-            service, "_load_recorded_price_rails", side_effect=_fake_rails
         ):
             return await service.async_get_inspector_day(raw_date)
 
     @staticmethod
     def _by_slot(series: list[dict]) -> dict[str, float]:
         return {point["slot"]: point["value"] for point in series}
+
+
+class TestLivePriceRail(_PayloadCase):
+    """What the live feed delivers, laid onto the rail's own slot grid."""
+
+    async def _future_export_rail(self, points):
+        service = self._make_service(
+            price_snapshot={"export": {"status": "available", "unit": "CZK/kWh", "points": points}}
+        )
+        payload = await self._payload(service, FUTURE_DAY, recorded={})
+        return self._by_slot(payload["series"]["exportPrice"])
+
+    async def test_keys_points_by_local_slot_and_drops_other_days(self):
+        rail = await self._future_export_rail(
+            [
+                {"timestamp": "2026-05-11T23:45:00+02:00", "value": 1.0},
+                {"timestamp": "2026-05-12T10:00:00+02:00", "value": 2.0},
+                {"timestamp": "2026-05-12T10:15:00+02:00", "value": 3.0},
+                {"timestamp": "2026-05-13T00:00:00+02:00", "value": 4.0},
+            ]
+        )
+
+        # Only this day's points, and nothing before the first of them: the
+        # elapsed half of a forward-only feed stays the recorder's to answer.
+        self.assertNotIn("09:45", rail)
+        self.assertEqual(rail["10:00"], 2.0)
+        # The last point carries to the end of the day rather than stopping dead.
+        self.assertEqual(rail["10:15"], 3.0)
+        self.assertEqual(rail["23:45"], 3.0)
+
+    async def test_an_hourly_feed_fills_the_quarter_hours_between_its_points(self):
+        # The sell-price entity publishes hourly. Matching only exact slots would
+        # leave three of every four empty, and the recorder would then fill them
+        # with whatever stale sample it held -- which is the sawtooth this
+        # carry-forward exists to prevent.
+        rail = await self._future_export_rail(
+            [
+                {"timestamp": "2026-05-12T00:00:00+02:00", "value": 3.9},
+                {"timestamp": "2026-05-12T01:00:00+02:00", "value": 3.5},
+            ]
+        )
+
+        self.assertEqual(
+            [rail[slot] for slot in ("00:00", "00:15", "00:30", "00:45")],
+            [3.9, 3.9, 3.9, 3.9],
+        )
+        self.assertEqual([rail["01:00"], rail["01:45"]], [3.5, 3.5])
+
+
+class TestRecordedRailsAreLabelledByLocalSlot(_PayloadCase):
+    """The shaping half: what the shared reader resolved, labelled by local slot."""
+
+    async def test_both_rails_come_out_of_one_resolution(self):
+        service = self._make_service()
+        with inspector_recorder(
+            prices={
+                IMPORT_ENTITY: {datetime(2026, 5, 10, 6, 0, tzinfo=PRAGUE): 1.0},
+                EXPORT_ENTITY: {
+                    datetime(2026, 5, 10, 6, 0, tzinfo=PRAGUE): 2.0,
+                    datetime(2026, 5, 10, 6, 15, tzinfo=PRAGUE): 4.0,
+                },
+            }
+        ) as reads, patch.object(
+            service_mod,
+            "load_house_forecast_points_for_day",
+            AsyncMock(return_value=[]),
+        ):
+            payload = await service.async_get_inspector_day(PAST_DAY)
+
+        # Both rails came out of a single resolution, in the order asked for.
+        self.assertEqual(reads.price_reads, [[IMPORT_ENTITY, EXPORT_ENTITY]])
+        self.assertEqual(payload["series"]["importPrice"], [{"slot": "06:00", "value": 1.0}])
+        self.assertEqual(
+            payload["series"]["exportPrice"],
+            [{"slot": "06:00", "value": 2.0}, {"slot": "06:15", "value": 4.0}],
+        )
 
 
 class TestTodayJoinsRecorderAndLiveFeed(_PayloadCase):

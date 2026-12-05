@@ -42,7 +42,7 @@ from custom_components.helman.const import (  # noqa: E402
     SOLAR_BIAS_DEFAULT_MIN_HISTORY_DAYS,
 )
 from custom_components.helman.consumption_forecast_profiles import (  # noqa: E402
-    _compute_history_days,
+    fit_house_profile,
 )
 from custom_components.helman.entity_inspection import history  # noqa: E402
 from custom_components.helman.websockets import ws_inspect_entities  # noqa: E402
@@ -444,11 +444,11 @@ class _Probe:
         self.error = error
         self.calls: list[str] = []
 
-    async def __call__(self, hass, entity_id: str) -> tuple[int, int]:
+    async def __call__(self, hass, entity_id: str, *, today_local, local_tz):
         self.calls.append(entity_id)
         if self.error is not None:
             raise self.error
-        return self.days, self.statistics
+        return types.SimpleNamespace(raw_states_days=self.days, statistics_days=self.statistics)
 
 
 def _history_config(
@@ -482,7 +482,7 @@ class _HistoryTestCase(unittest.TestCase):
     def setUp(self) -> None:
         history.reset_history_cache()
         self.probe = _Probe()
-        patcher = unittest.mock.patch.object(history, "_query", self.probe)
+        patcher = unittest.mock.patch.object(span_mod, "query_history_depths", self.probe)
         patcher.start()
         self.addCleanup(patcher.stop)
         self.addCleanup(history.reset_history_cache)
@@ -960,13 +960,11 @@ class TestHistoryCache(_HistoryTestCase):
         self.inspect_twice(hass, _history_config(), HOUSE_HISTORY_PATH)
         self.assertEqual(len(self.probe.calls), 1)
 
-        aged = history._MEASUREMENTS[HOUSE_METER]
-        history._MEASUREMENTS[HOUSE_METER] = history._Measurement(
-            raw_states=aged.raw_states,
-            statistics=aged.statistics,
-            at=aged.at - history.HISTORY_CACHE_TTL - 1,
-        )
-        inspect_target(hass, _history_config(), HOUSE_HISTORY_PATH)
+        later = history.time.monotonic() + history.HISTORY_CACHE_TTL + 1
+        with unittest.mock.patch.object(
+            history, "time", types.SimpleNamespace(monotonic=lambda: later)
+        ):
+            inspect_target(hass, _history_config(), HOUSE_HISTORY_PATH)
         self.assertEqual(len(self.probe.calls), 2)
 
     def test_a_failed_probe_is_remembered_so_it_is_not_retried_every_tick(self):
@@ -1166,10 +1164,15 @@ class TestWhatARevertRestores(_HistoryTestCase):
         )
 
 
+def _history_days_from_rows(rows: list[dict], today: date) -> int:
+    """The depth a house profile fit over ``rows`` reports."""
+    return fit_house_profile(rows, [], today_local=today).history_days
+
+
 class TestHistoryDaysAgreement(unittest.IsolatedAsyncioTestCase):
     """The two halves of one measurement must not drift apart.
 
-    ``_compute_history_days`` reduces rows a training run already fetched;
+    The house profile fit reduces rows a training run already fetched;
     ``query_history_depths`` asks the recorder from an entity id, for the
     editor, which holds no rows. Same question, same arithmetic -- and if that
     stops being true, a group will contradict the card that reads the same
@@ -1201,7 +1204,7 @@ class TestHistoryDaysAgreement(unittest.IsolatedAsyncioTestCase):
                         ).timestamp()
                     },
                 ]
-                from_rows = _compute_history_days(rows, today_local=today)
+                from_rows = _history_days_from_rows(rows, today)
 
                 async def _oldest(hass, entity_id, *, local_tz, _date=oldest):
                     return _date
@@ -1278,7 +1281,7 @@ class TestHistoryDaysAgreement(unittest.IsolatedAsyncioTestCase):
                 local_tz=timezone.utc,
             )
         self.assertEqual(depths.raw_states_days, 0)
-        self.assertEqual(_compute_history_days([], today_local=date(2026, 8, 26)), 0)
+        self.assertEqual(_history_days_from_rows([], date(2026, 8, 26)), 0)
 
 
 class TestHistoryDepthsBothTables(unittest.IsolatedAsyncioTestCase):

@@ -3,7 +3,7 @@ from __future__ import annotations
 import unittest
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 from _fakes import (
@@ -38,17 +38,78 @@ class _RecordingSlotHistory:
 
     The builder no longer queries the recorder itself, so what these tests can
     still pin is the shape of the request: which entities, at which reference
-    time, and that a build with nothing to serve makes none at all.
+    time, and that a build with nothing to serve makes none at all. ``readings``
+    is what each entity's read answers (an exception raises); an entity
+    missing from it answers nothing.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, readings: dict | None = None) -> None:
         self.queries: list[tuple[str, datetime]] = []
+        self.readings = {} if readings is None else readings
 
     async def async_query_slot_energy_changes(
         self, entity_id, reference_time, *, interval_minutes
     ):
         self.queries.append((entity_id, reference_time))
-        return {}
+        answer = self.readings.get(entity_id, {})
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+def _house_config(*consumers: tuple[str, str]) -> dict:
+    """A house forecast on ``sensor.house_total`` carving out each ``(label, meter)``."""
+    return {
+        "energy_nodes": {
+            "house": {"forecast": {"total_energy_entity_id": "sensor.house_total"}}
+        },
+        "devices": {
+            "consumers": [
+                {
+                    "kind": "generic",
+                    "schedulable": True,
+                    "id": label.lower(),
+                    "name": label,
+                    "controls": {"switch": {"entity_id": f"switch.{label.lower()}"}},
+                    "consumption": {
+                        "energy_entity_id": meter,
+                        "projection": {"strategy": "fixed", "hourly_energy_kwh": 0.5},
+                    },
+                }
+                for label, meter in consumers
+            ]
+        },
+    }
+
+
+def _flat_profile(*, consumers: bool = True):
+    """A fitted profile whose 168 bands are all the same, so the assertions
+    are about slot arithmetic and scaling, never about the fit."""
+    band = consumption_forecast_builder.ForecastBand
+    return consumption_forecast_builder.HouseConsumptionProfile(
+        schema_version=1,
+        history_days=28,
+        non_deferrable=[band(4.0, 2.0, 6.0)] * 168,
+        consumers=(
+            {"sensor.washer_energy": [band(2.0, 1.0, 3.0)] * 168}
+            if consumers
+            else {}
+        ),
+    )
+
+
+async def _actual_history(config: dict, readings: dict, slots: list[datetime]) -> list:
+    """The actual history a build reports when today's completed slots are ``slots``."""
+    builder = consumption_forecast_builder.ConsumptionForecastBuilder(
+        FakeHass(), config, _RecordingSlotHistory(readings)
+    )
+    with patch.object(
+        consumption_forecast_builder, "get_today_completed_local_slots", return_value=slots
+    ):
+        payload = await builder.build(
+            reference_time=REFERENCE_TIME, profile=_flat_profile(), forecast_days=1
+        )
+    return payload["actualHistory"]
 
 
 class ConsumptionForecastBuilderTests(unittest.IsolatedAsyncioTestCase):
@@ -89,53 +150,50 @@ class ConsumptionForecastBuilderTests(unittest.IsolatedAsyncioTestCase):
                 }
             ]},
         }
+        self.config = config
+        self.slot_history = _RecordingSlotHistory()
         return (
             consumption_module,
             recorder_module,
             consumption_module.ConsumptionForecastBuilder(
-                hass, config, _RecordingSlotHistory()
+                hass, config, self.slot_history
             ),
         )
 
     async def test_actual_total_does_not_replace_known_decomposition(self):
-        module, _, builder = self._make_builder()
         slot = datetime(2026, 3, 20, 20, 0, tzinfo=TZ)
-        history = builder._build_slot_actual_history(
-            house_by_slot={dt_util.as_utc(slot): 0.8},
-            consumers=[module._ConsumerSlotHistoryData(
-                entity_id="sensor.washer_energy", label="Washer",
-                values_by_slot={dt_util.as_utc(slot): 0.3},
-            )], completed_slots=[slot],
+        history = await _actual_history(
+            _house_config(("Washer", "sensor.washer_energy")),
+            {
+                "sensor.house_total": {dt_util.as_utc(slot): 0.8},
+                "sensor.washer_energy": {dt_util.as_utc(slot): 0.3},
+            },
+            [slot],
         )
         self.assertEqual(history[0]["total"], {"value": 0.8})
         self.assertEqual(history[0]["nonDeferrable"], {"value": 0.5})
         self.assertEqual(history[0]["deferrableConsumers"][0]["value"], 0.3)
 
     async def test_kitchen_actuals_carve_only_the_running_dishwasher(self) -> None:
-        module, _, builder = self._make_builder()
         config = kitchen_config()
+        config["energy_nodes"]["house"]["forecast"] = {
+            "total_energy_entity_id": "sensor.house_total"
+        }
         dishwasher = config["devices"]["consumers"][0]["children"][0]
         dishwasher["schedulable"] = True
-        builder._config = config
         slots = [datetime(2026, 3, 20, hour, 0, tzinfo=TZ) for hour in (10, 11)]
         hour_keys = [dt_util.as_utc(slot) for slot in slots]
         readings = {
             "sensor.house_total": {key: KITCHEN_OWN_KW for key in hour_keys},
             DISHWASHER_ENERGY: {hour_keys[0]: DISHWASHER_KWH},
         }
+        # The carved meters the build splits out: the dishwasher alone.
+        self.assertEqual(
+            [meter["energy_entity_id"] for meter in read_carved_meters(config)],
+            [DISHWASHER_ENERGY],
+        )
 
-        async def query(entity_id: str, *, reference_time: datetime):
-            return readings[entity_id]
-
-        with (
-            patch.object(builder, "_query_slot_history", side_effect=query),
-            patch.object(module, "get_today_completed_local_slots", return_value=slots),
-        ):
-            actual = await builder._build_actual_history(
-                total_energy_entity_id="sensor.house_total",
-                consumers_config=read_carved_meters(config),
-                reference_time=REFERENCE_TIME,
-            )
+        actual = await _actual_history(config, readings, slots)
 
         self.assertEqual([entry["nonDeferrable"]["value"] for entry in actual],
                          [KITCHEN_REMAINDER_KWH, KITCHEN_OWN_KW])
@@ -143,22 +201,6 @@ class ConsumptionForecastBuilderTests(unittest.IsolatedAsyncioTestCase):
                          [DISHWASHER_KWH, 0.0])
         self.assertEqual([entry["deferrableConsumers"][0]["entityId"] for entry in actual],
                          [DISHWASHER_ENERGY, DISHWASHER_ENERGY])
-
-    @staticmethod
-    def _flat_profile(consumption_module, *, consumers: bool = True):
-        """A fitted profile whose 168 bands are all the same, so the assertions
-        below are about slot arithmetic and scaling, never about the fit."""
-        band = consumption_module.ForecastBand
-        return consumption_module.HouseConsumptionProfile(
-            schema_version=1,
-            history_days=28,
-            non_deferrable=[band(4.0, 2.0, 6.0)] * 168,
-            consumers=(
-                {"sensor.washer_energy": [band(2.0, 1.0, 3.0)] * 168}
-                if consumers
-                else {}
-            ),
-        )
 
     def _assemble_payload(
         self,
@@ -170,7 +212,7 @@ class ConsumptionForecastBuilderTests(unittest.IsolatedAsyncioTestCase):
         consumption_module, recorder_module, builder = self._make_builder()
 
         return builder.assemble(
-            self._flat_profile(consumption_module, consumers=consumers),
+            _flat_profile(consumers=consumers),
             local_now=dt_util.as_local(reference_time),
             consumers_config=[
                 {"energy_entity_id": "sensor.washer_energy", "label": "Washer"}
@@ -193,18 +235,11 @@ class ConsumptionForecastBuilderTests(unittest.IsolatedAsyncioTestCase):
             consumers={},
         )
 
-        with (
-            patch.object(
-                builder,
-                "_build_actual_history",
-                AsyncMock(return_value=[]),
-            ),
-        ):
-            payload = await builder.build(
-                reference_time=REFERENCE_TIME,
-                profile=profile,
-                forecast_days=1,
-            )
+        payload = await builder.build(
+            reference_time=REFERENCE_TIME,
+            profile=profile,
+            forecast_days=1,
+        )
 
         self.assertEqual(payload["status"], "insufficient_history")
         self.assertEqual(payload["historyDaysAvailable"], 3)
@@ -226,18 +261,11 @@ class ConsumptionForecastBuilderTests(unittest.IsolatedAsyncioTestCase):
             consumers={},
         )
 
-        with (
-            patch.object(
-                builder,
-                "_build_actual_history",
-                AsyncMock(return_value=[]),
-            ),
-        ):
-            payload = await builder.build(
-                reference_time=REFERENCE_TIME,
-                profile=profile,
-                forecast_days=1,
-            )
+        payload = await builder.build(
+            reference_time=REFERENCE_TIME,
+            profile=profile,
+            forecast_days=1,
+        )
 
         self.assertEqual(payload["status"], "insufficient_history")
         self.assertEqual(payload["requiredHistoryDays"], 21)
@@ -258,7 +286,7 @@ class ConsumptionForecastBuilderTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(payload["status"], "unavailable")
         self.assertEqual(payload["series"], [])
-        self.assertEqual(builder._slot_history.queries, [])
+        self.assertEqual(self.slot_history.queries, [])
 
     async def test_every_payload_matches_the_snapshot_filter_for_its_config(
         self,
@@ -266,93 +294,83 @@ class ConsumptionForecastBuilderTests(unittest.IsolatedAsyncioTestCase):
         """The coordinator's read path trusts this: a snapshot the refresh
         stores always passes ``_has_matching_forecast_snapshot`` for the config
         it was built from, so the getter carries no fingerprint check."""
-        from _fakes import make_coordinator
+        from _fakes import FakeStorage, make_forecast_service
+        from custom_components.helman.forecast import service as forecast_service_module
 
         consumption_module, recorder_module, builder = self._make_builder()
         unconfigured = consumption_module.ConsumptionForecastBuilder(
-            builder._hass, {}, builder._slot_history
+            FakeHass(), {}, self.slot_history
         )
         cases = (
-            (builder, self._flat_profile(consumption_module)),
-            (builder, None),
-            (unconfigured, None),
+            (builder, self.config, _flat_profile()),
+            (builder, self.config, None),
+            (unconfigured, {}, None),
         )
 
-        for case_builder, profile in cases:
+        for case_builder, config, profile in cases:
             payload = await case_builder.build(
                 reference_time=REFERENCE_TIME, profile=profile
             )
-            request = consumption_module.read_house_forecast_request(
-                case_builder._config
+            # Loading a stored snapshot keeps it only when it matches the config;
+            # the kept one is the house forecast the next rebuild runs from.
+            service = make_forecast_service(
+                storage=FakeStorage(config=config, forecast_snapshot=payload)
             )
-            coordinator = make_coordinator()
-            coordinator.forecast._cached_forecast = payload
+            rebuilt_from: list[dict] = []
+
+            def rebuild(**kwargs):
+                rebuilt_from.append(kwargs["original_house_forecast"])
+                return SimpleNamespace(
+                    adjusted_house_forecast=kwargs["original_house_forecast"],
+                    projection_plan=None,
+                    battery_forecast={"status": "not_configured"},
+                )
+
+            with patch.object(forecast_service_module, "build_forecast_rebuild", rebuild):
+                await service.battery_forecast()
 
             with self.subTest(status=payload["status"]):
-                self.assertTrue(
-                    coordinator.forecast._has_matching_forecast_snapshot(
-                        total_energy_entity_id=request.total_energy_entity_id,
-                        training_window_days=request.training_window_days,
-                        min_history_days=request.min_history_days,
-                        config_fingerprint=request.config_fingerprint,
-                    )
-                )
+                self.assertEqual(rebuilt_from, [payload])
 
     async def test_build_issues_no_multi_day_recorder_query(self) -> None:
         """Job #4's acceptance criterion: only today-scoped queries remain."""
         consumption_module, recorder_module, builder = self._make_builder()
 
-        self.assertFalse(
-            hasattr(builder, "_query_hourly_history"),
-            "the multi-day query belongs to the training job, not the builder",
-        )
-
         payload = await builder.build(
             reference_time=REFERENCE_TIME,
-            profile=self._flat_profile(consumption_module),
+            profile=_flat_profile(),
             forecast_days=1,
         )
 
         self.assertEqual(payload["status"], "available")
         # Both queries are the today-scoped slot query, one per entity.
         self.assertEqual(
-            [entity_id for entity_id, _ in builder._slot_history.queries],
+            [entity_id for entity_id, _ in self.slot_history.queries],
             ["sensor.house_total", "sensor.washer_energy"],
         )
 
     async def test_build_carries_the_training_metadata_into_the_payload(self) -> None:
         consumption_module, recorder_module, builder = self._make_builder()
 
-        with (
-            patch.object(
-                builder, "_build_actual_history", AsyncMock(return_value=[])
-            ),
-        ):
-            payload = await builder.build(
-                reference_time=REFERENCE_TIME,
-                profile=self._flat_profile(consumption_module),
-                trained_at="2026-03-20T03:00:00+01:00",
-                last_outcome="profile_trained",
-                forecast_days=1,
-            )
+        payload = await builder.build(
+            reference_time=REFERENCE_TIME,
+            profile=_flat_profile(),
+            trained_at="2026-03-20T03:00:00+01:00",
+            last_outcome="profile_trained",
+            forecast_days=1,
+        )
 
         self.assertEqual(payload["trainedAt"], "2026-03-20T03:00:00+01:00")
         self.assertEqual(payload["lastOutcome"], "profile_trained")
 
-    def test_actual_history_keeps_slot_with_missing_consumer_value(self) -> None:
-        consumption_module, _, builder = self._make_builder()
+    async def test_actual_history_keeps_slot_with_missing_consumer_value(self) -> None:
         slot = datetime(2026, 3, 20, 10, 0, tzinfo=TZ)
         timestamp_key = dt_util.as_utc(slot)
 
-        actual = builder._build_slot_actual_history(
-            house_by_slot={timestamp_key: 2.5},
-            consumers=[
-                consumption_module._ConsumerSlotHistoryData(
-                    "sensor.washer", "Washer", {timestamp_key: 0.75}
-                ),
-                consumption_module._ConsumerSlotHistoryData("sensor.pool", "Pool", {}),
-            ],
-            completed_slots=[slot],
+        actual = await _actual_history(
+            _house_config(("Washer", "sensor.washer"), ("Pool", "sensor.pool")),
+            {"sensor.house_total": {timestamp_key: 2.5}, "sensor.washer": {timestamp_key: 0.75}},
+            [slot],
         )
 
         self.assertEqual(
@@ -371,29 +389,19 @@ class ConsumptionForecastBuilderTests(unittest.IsolatedAsyncioTestCase):
     async def test_actual_history_keeps_every_house_slot_after_consumer_query_failure(
         self,
     ) -> None:
-        consumption_module, _, builder = self._make_builder()
         slots = [datetime(2026, 3, 20, hour, 0, tzinfo=TZ) for hour in (10, 11)]
         house_by_slot = {
             dt_util.as_utc(slot): value for slot, value in zip(slots, (1.25, 2.5))
         }
 
-        with (
-            patch.object(
-                builder,
-                "_query_slot_history",
-                AsyncMock(side_effect=[house_by_slot, RuntimeError("meter offline")]),
-            ),
-            patch.object(
-                consumption_module,
-                "get_today_completed_local_slots",
-                return_value=slots,
-            ),
-            self.assertLogs(consumption_module.__name__, level="WARNING") as logs,
-        ):
-            actual = await builder._build_actual_history(
-                total_energy_entity_id="sensor.house_total",
-                consumers_config=[{"energy_entity_id": "sensor.pool", "label": "Pool"}],
-                reference_time=REFERENCE_TIME,
+        with self.assertLogs(consumption_forecast_builder.__name__, level="WARNING") as logs:
+            actual = await _actual_history(
+                _house_config(("Pool", "sensor.pool")),
+                {
+                    "sensor.house_total": house_by_slot,
+                    "sensor.pool": RuntimeError("meter offline"),
+                },
+                slots,
             )
 
         self.assertEqual(len(actual), 2)
@@ -411,34 +419,26 @@ class ConsumptionForecastBuilderTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIn("Failed to query slot history", logs.output[0])
 
-    def test_actual_history_retains_total_without_materially_negative_residual(self) -> None:
-        consumption_module, _, builder = self._make_builder()
+    async def test_actual_history_retains_total_without_materially_negative_residual(self) -> None:
         slot = datetime(2026, 3, 20, 10, 0, tzinfo=TZ)
         timestamp_key = dt_util.as_utc(slot)
 
-        actual = builder._build_slot_actual_history(
-            house_by_slot={timestamp_key: 1.0},
-            consumers=[
-                consumption_module._ConsumerSlotHistoryData(
-                    "sensor.washer", "Washer", {timestamp_key: 1.1}
-                )
-            ],
-            completed_slots=[slot],
+        actual = await _actual_history(
+            _house_config(("Washer", "sensor.washer")),
+            {"sensor.house_total": {timestamp_key: 1.0}, "sensor.washer": {timestamp_key: 1.1}},
+            [slot],
         )
 
         self.assertEqual(actual, [{"timestamp": slot.isoformat(), "total": {"value": 1.0}}])
 
-    def test_actual_history_skips_slot_without_house_value(self) -> None:
-        consumption_module, _, builder = self._make_builder()
+    async def test_actual_history_skips_slot_without_house_value(self) -> None:
         missing_slot = datetime(2026, 3, 20, 10, 0, tzinfo=TZ)
         present_slot = datetime(2026, 3, 20, 10, 15, tzinfo=TZ)
 
-        actual = builder._build_slot_actual_history(
-            house_by_slot={dt_util.as_utc(present_slot): 1.0},
-            consumers=[
-                consumption_module._ConsumerSlotHistoryData("sensor.pool", "Pool", {})
-            ],
-            completed_slots=[missing_slot, present_slot],
+        actual = await _actual_history(
+            _house_config(("Pool", "sensor.pool")),
+            {"sensor.house_total": {dt_util.as_utc(present_slot): 1.0}},
+            [missing_slot, present_slot],
         )
 
         self.assertEqual(len(actual), 1)
@@ -603,10 +603,15 @@ class ConsumptionForecastBuilderCacheTests(unittest.IsolatedAsyncioTestCase):
     ) -> dict:
         """One production-shaped refresh: a brand new builder, the same reader."""
         recorder = FakeRecorder({self.ENTITY_ID: self._states()})
+        # The house meter is the one entity read, so every window is its own.
+        config = {
+            "energy_nodes": {
+                "house": {"forecast": {"total_energy_entity_id": self.ENTITY_ID}}
+            }
+        }
         builder = consumption_module.ConsumptionForecastBuilder(
-            _make_hass(), {}, reader
+            _make_hass(), config, reader
         )
-        consumers = [{"energy_entity_id": self.ENTITY_ID, "label": "A"}]
         with (
             patch.object(
                 recorder_module,
@@ -615,11 +620,13 @@ class ConsumptionForecastBuilderCacheTests(unittest.IsolatedAsyncioTestCase):
             ),
             patch.object(recorder_module, "get_instance", lambda hass: recorder),
         ):
-            histories = await builder._query_consumer_slot_histories(
-                consumers, reference_time=reference_time
+            payload = await builder.build(
+                reference_time=reference_time,
+                profile=_flat_profile(consumers=False),
+                forecast_days=1,
             )
         windows.extend(recorder.windows)
-        return histories[0].values_by_slot
+        return {entry["timestamp"]: entry["total"] for entry in payload["actualHistory"]}
 
     async def test_a_later_refresh_reads_only_the_unsettled_tail(self) -> None:
         consumption_module, recorder_module = self._make_modules()

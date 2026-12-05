@@ -295,7 +295,11 @@ def test_house_breakdown_payload_carries_the_controllable_ids():
     from custom_components.helman.solar_bias_correction.models import (
         SolarBiasApplianceComponent,
         SolarBiasHouseBreakdownPoint,
-        _house_breakdown_payload,
+        SolarBiasInspectorAvailability,
+        SolarBiasInspectorDay,
+        SolarBiasInspectorSeries,
+        SolarBiasInspectorTotals,
+        inspector_day_to_payload,
     )
 
     point = SolarBiasHouseBreakdownPoint(
@@ -317,8 +321,28 @@ def test_house_breakdown_payload_carries_the_controllable_ids():
             ),
         ],
     )
+    day = SolarBiasInspectorDay(
+        date="2026-04-15",
+        timezone="UTC",
+        status="ready",
+        effective_variant="corrected",
+        trained_at=None,
+        min_date="2026-04-01",
+        max_date="2026-04-30",
+        series=SolarBiasInspectorSeries(
+            raw=[],
+            corrected=[],
+            actual=[],
+            factors=[],
+            house_actual_breakdown=[point],
+        ),
+        totals=SolarBiasInspectorTotals(raw_wh=None, corrected_wh=None, actual_wh=None),
+        availability=SolarBiasInspectorAvailability(has_profile=True),
+        is_today=False,
+        is_future=False,
+    )
 
-    payload = _house_breakdown_payload(point)
+    payload = inspector_day_to_payload(day)["series"]["houseActualBreakdown"][0]
 
     assert [a["controllableIds"] for a in payload["appliances"]] == [["dishwasher"], []]
 

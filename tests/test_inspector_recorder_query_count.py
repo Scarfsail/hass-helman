@@ -17,8 +17,9 @@ from unittest.mock import AsyncMock, patch
 from zoneinfo import ZoneInfo
 
 import pytest
-from _fakes import DummyStore as _DummyStore
+from _fakes import DummyStore as _DummyStore, inspector_recorder, solar_inspector
 from _fakes import FakeInspectorLiveSources, _bias_service_config
+from custom_components.helman.solar_bias_correction.trainer import compute_fingerprint
 from homeassistant.components import recorder
 from homeassistant.components.recorder import history as recorder_history
 
@@ -161,7 +162,26 @@ def _make_cfg():
     )
 
 
-def _make_service():
+def _make_service(*, without_house: bool = False):
+    config = _bias_service_config(
+        _make_cfg(),
+        house=HOUSE_METER,
+        grid_import=GRID_IMPORT_METER,
+        grid_export=GRID_EXPORT_METER,
+        battery_charge=BATTERY_CHARGE_METER,
+        battery_discharge=BATTERY_DISCHARGE_METER,
+        carved=[
+            {"energy_entity_id": entity_id, "label": entity_id}
+            for entity_id in CONSUMER_METERS
+        ],
+        soc=SOC_SENSOR,
+        soc_bounds=(
+            MIN_SOC_SENSOR,
+            MAX_SOC_SENSOR,
+        ),
+    )
+    if without_house:
+        config["energy_nodes"]["house"] = None
     hass = SimpleNamespace(
         config=SimpleNamespace(time_zone="Europe/Prague"),
         bus=SimpleNamespace(async_fire=lambda *a, **kw: None),
@@ -170,7 +190,7 @@ def _make_service():
         # each test starts cold and counts the probes a first open really costs.
         data={},
     )
-    service = service_mod.SolarInspector(
+    service = solar_inspector(
         hass,
         _DummyStore(),
         _make_cfg(),
@@ -178,35 +198,19 @@ def _make_service():
             {"energy_entity_id": entity_id, "label": entity_id, "deferrable": True}
             for entity_id in CONSUMER_METERS
         ]),
-        config=_bias_service_config(
-            _make_cfg(),
-            house=HOUSE_METER,
-            grid_import=GRID_IMPORT_METER,
-            grid_export=GRID_EXPORT_METER,
-            battery_charge=BATTERY_CHARGE_METER,
-            battery_discharge=BATTERY_DISCHARGE_METER,
-            carved=[
-                {"energy_entity_id": entity_id, "label": entity_id}
-                for entity_id in CONSUMER_METERS
-            ],
-            soc=SOC_SENSOR,
-            soc_bounds=(
-                MIN_SOC_SENSOR,
-                MAX_SOC_SENSOR,
-            ),
+        config=config,
+        profile=models.SolarBiasProfile(factors={}, omitted_slots=[]),
+        metadata=models.SolarBiasMetadata(
+            trained_at="2026-05-01T03:00:00+02:00",
+            training_config_fingerprint=compute_fingerprint(_make_cfg()),
+            usable_days=5,
+            dropped_days=[],
+            factor_min=None,
+            factor_max=None,
+            factor_median=None,
+            omitted_slot_count=0,
+            last_outcome="profile_trained",
         ),
-    )
-    service._profile = models.SolarBiasProfile(factors={}, omitted_slots=[])
-    service._metadata = models.SolarBiasMetadata(
-        trained_at="2026-05-01T03:00:00+02:00",
-        training_config_fingerprint="fp",
-        usable_days=5,
-        dropped_days=[],
-        factor_min=None,
-        factor_max=None,
-        factor_median=None,
-        omitted_slot_count=0,
-        last_outcome="profile_trained",
     )
     return service
 
@@ -224,9 +228,7 @@ class TestInspectorIssuesOneCumulativeEnergyQuery(unittest.IsolatedAsyncioTestCa
             "load_house_forecast_points_for_day",
             AsyncMock(return_value=[]),
         ), patch.object(
-            service,
-            "_load_recorded_price_rails",
-            AsyncMock(return_value=([], [])),
+            span_mod, "query_price_history", AsyncMock(return_value={})
         ):
             await service.async_get_inspector_day(TARGET_DATE)
 
@@ -257,37 +259,19 @@ class TestInspectorIssuesOneCumulativeEnergyQuery(unittest.IsolatedAsyncioTestCa
         self.assertEqual(_reads_touching(SOLAR_METER), [QUERIES["batched"][0]])
 
     async def test_null_house_config_keeps_solar_actuals(self):
-        service = _make_service()
+        service = _make_service(without_house=True)
+        slot_start = datetime(2026, 5, 10, 8, 0, tzinfo=PRAGUE)
 
-        service._config["energy_nodes"]["house"] = None
-        requested_entity_ids: list[str] = []
-
-        async def _load_meter_batch(entity_ids, target_date, local_tz):
-            requested_entity_ids.extend(entity_ids)
-            slot_start = datetime.combine(
-                target_date,
-                datetime.min.time(),
-                tzinfo=local_tz,
-            ).replace(hour=8)
-            return recorder_series_mod.SlotEnergyBatch(
-                by_entity={SOLAR_METER: {slot_start: 0.25}},
-                liveness_instants=[slot_start],
-            )
-
-        service._load_slot_energy_kwh_for_entities = _load_meter_batch
-
-        with _counting_queries(), _keeping_raw_states(), patch.object(
+        with _keeping_raw_states(), inspector_recorder(
+            meters={SOLAR_METER: {slot_start: 0.25}}
+        ) as reads, patch.object(
             service_mod,
             "load_house_forecast_points_for_day",
             AsyncMock(return_value=[]),
-        ), patch.object(
-            service,
-            "_load_recorded_price_rails",
-            AsyncMock(return_value=([], [])),
         ):
             payload = await service.async_get_inspector_day(TARGET_DATE)
 
-        self.assertIn(SOLAR_METER, requested_entity_ids)
+        self.assertIn(SOLAR_METER, reads.meter_reads[0])
         self.assertEqual(
             payload["series"]["actual"],
             [
@@ -306,9 +290,7 @@ class TestInspectorIssuesOneCumulativeEnergyQuery(unittest.IsolatedAsyncioTestCa
             "load_house_forecast_points_for_day",
             AsyncMock(return_value=[]),
         ), patch.object(
-            service,
-            "_load_recorded_price_rails",
-            AsyncMock(return_value=([], [])),
+            span_mod, "query_price_history", AsyncMock(return_value={})
         ):
             await service.async_get_inspector_day(TARGET_DATE)
 
@@ -376,9 +358,7 @@ class TestStatisticsDayIssuesOneStatisticsQuery(unittest.IsolatedAsyncioTestCase
             "load_house_forecast_points_for_day",
             AsyncMock(return_value=[]),
         ), patch.object(
-            service,
-            "_load_recorded_price_rails",
-            AsyncMock(return_value=([], [])),
+            span_mod, "query_price_history", AsyncMock(return_value={})
         ):
             # today - 1 with one day kept: the day the purge cuts through, so
             # it reads statistics along with everything older.

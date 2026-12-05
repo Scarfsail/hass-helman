@@ -1,14 +1,16 @@
 from __future__ import annotations
 
 import unittest
-from datetime import date, datetime
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from zoneinfo import ZoneInfo
 
-from _fakes import DummyStore as _DummyStore
-from _fakes import _bias_service_config, frozen_now
+from _fakes import DummyStore as _DummyStore, inspector_recorder, solar_inspector
+from _fakes import FakeInspectorLiveSources, _bias_service_config, frozen_now
 
+from custom_components.helman import recorder_statistics_span
+from custom_components.helman.solar_bias_correction.trainer import compute_fingerprint
 from custom_components.helman.solar_bias_correction import models
 from custom_components.helman.solar_inspector import service as service_mod
 
@@ -33,23 +35,83 @@ def _slot(hour: int, minute: int = 0, day: int = 10) -> datetime:
     return datetime(2026, 5, day, hour, minute, tzinfo=PRAGUE)
 
 
-class TestFilterGridForecastFuture(unittest.TestCase):
+def _make_service(
+    *,
+    import_entity="sensor.grid_import",
+    export_entity="sensor.grid_export",
+    snapshot=None,
+    price_snapshot=None,
+):
+    hass = SimpleNamespace(
+        config=SimpleNamespace(time_zone="Europe/Prague"),
+        bus=SimpleNamespace(async_fire=lambda *a, **kw: None),
+        states=SimpleNamespace(get=lambda entity_id: None),
+    )
+    return solar_inspector(
+        hass,
+        _DummyStore(),
+        _make_cfg(),
+        live_sources=FakeInspectorLiveSources(
+            battery_forecast=snapshot,
+            grid_price_snapshot=price_snapshot,
+        ),
+        config=_bias_service_config(
+            _make_cfg(), grid_import=import_entity, grid_export=export_entity
+        ),
+        profile=models.SolarBiasProfile(factors={}, omitted_slots=[]),
+        metadata=models.SolarBiasMetadata(
+            trained_at="2026-05-01T03:00:00+02:00",
+            training_config_fingerprint=compute_fingerprint(_make_cfg()),
+            usable_days=5,
+            dropped_days=[],
+            factor_min=None,
+            factor_max=None,
+            factor_median=None,
+            omitted_slot_count=0,
+            last_outcome="profile_trained",
+        ),
+    )
+
+
+async def _day(
+    service,
+    *,
+    now: datetime,
+    meters=None,
+    day: str = TARGET_DATE,
+    house_forecast=(),
+    battery_forecast=([], [], [], [], []),
+):
+    """The inspector day at ``now``, over the meters' kWh and the recorded forecasts."""
+    with frozen_now(now), inspector_recorder(meters=meters), patch.object(
+        service_mod,
+        "load_house_forecast_points_for_day",
+        AsyncMock(return_value=list(house_forecast)),
+    ), patch.object(
+        service_mod,
+        "load_battery_forecast_points_for_day",
+        AsyncMock(return_value=battery_forecast),
+    ):
+        return await service.async_get_inspector_day(day)
+
+
+def _wh(payload, key: str) -> list[float]:
+    return [p["valueWh"] for p in payload["series"][key]]
+
+
+class TestFilterGridForecastFuture(unittest.IsolatedAsyncioTestCase):
     """Net grid forecast: positive is exported, negative is imported."""
 
-    def _filter(self, series, local_now):
-        """The net series, which is what these cases are about."""
-        return self._filter_all(series, local_now)[0]
-
-    def _filter_all(self, series, local_now):
-        return service_mod._filter_grid_forecast_future(
-            {"series": series},
-            target_date=date(2026, 5, 10),
-            local_now=local_now,
-            timezone=PRAGUE,
+    async def _forecast(self, series, *, price_snapshot=None):
+        """Today's payload at noon, with ``series`` as the live battery forecast."""
+        service = _make_service(
+            snapshot={"status": "available", "series": series},
+            price_snapshot=price_snapshot,
         )
+        return await _day(service, now=_slot(12))
 
-    def test_nets_export_against_import(self):
-        points = self._filter(
+    async def test_nets_export_against_import(self):
+        payload = await self._forecast(
             [
                 {
                     "timestamp": _slot(18).isoformat(),
@@ -61,51 +123,42 @@ class TestFilterGridForecastFuture(unittest.TestCase):
                     "importedFromGridKwh": 0.0,
                     "exportedToGridKwh": 0.5,
                 },
-            ],
-            local_now=_slot(12),
+            ]
         )
-        self.assertEqual([p["wh"] for p in points], [-1200.0, 500.0])
+        self.assertEqual(_wh(payload, "gridForecast"), [-1200.0, 500.0])
 
-    def test_skips_slots_already_started(self):
-        points = self._filter(
+    async def test_skips_slots_already_started(self):
+        payload = await self._forecast(
             [
                 {"timestamp": _slot(9).isoformat(), "importedFromGridKwh": 1.0},
                 {"timestamp": _slot(18).isoformat(), "importedFromGridKwh": 2.0},
-            ],
-            local_now=_slot(12),
+            ]
         )
-        self.assertEqual([p["wh"] for p in points], [-2000.0])
+        self.assertEqual(_wh(payload, "gridForecast"), [-2000.0])
 
-    def test_skips_entries_without_grid_fields(self):
-        points = self._filter(
-            [{"timestamp": _slot(18).isoformat(), "socPct": 65.0}],
-            local_now=_slot(12),
+    async def test_skips_entries_without_grid_fields(self):
+        payload = await self._forecast(
+            [{"timestamp": _slot(18).isoformat(), "socPct": 65.0}]
         )
-        self.assertEqual(points, [])
+        self.assertEqual(payload["series"]["gridForecast"], [])
 
-    def test_missing_side_counts_as_zero(self):
-        points = self._filter(
-            [{"timestamp": _slot(18).isoformat(), "exportedToGridKwh": 0.4}],
-            local_now=_slot(12),
+    async def test_missing_side_counts_as_zero(self):
+        payload = await self._forecast(
+            [{"timestamp": _slot(18).isoformat(), "exportedToGridKwh": 0.4}]
         )
-        self.assertEqual([p["wh"] for p in points], [400.0])
+        self.assertEqual(_wh(payload, "gridForecast"), [400.0])
 
+    # The split money needs: a slot's two directions, not their difference.
+    # Priced at 2 per kWh in and 1 per kWh out, all day.
+    FLAT_RATES = {
+        "import": {"points": [{"timestamp": _slot(0).isoformat(), "value": 2.0}]},
+        "export": {"points": [{"timestamp": _slot(0).isoformat(), "value": 1.0}]},
+    }
 
-class TestGridSidesSurviveSeparately(unittest.TestCase):
-    """The split money needs: a slot's two directions, not their difference."""
-
-    def _filter_all(self, series, local_now):
-        return service_mod._filter_grid_forecast_future(
-            {"series": series},
-            target_date=date(2026, 5, 10),
-            local_now=local_now,
-            timezone=PRAGUE,
-        )
-
-    def test_a_slot_that_both_imported_and_exported_keeps_both(self):
+    async def test_a_slot_that_both_imported_and_exported_keeps_both(self):
         # The case netting destroys, and the reason this split exists: each side
         # is billed at its own rate, so 0.4 net says nothing about what was paid.
-        net, imported, exported = self._filter_all(
+        payload = await self._forecast(
             [
                 {
                     "timestamp": _slot(18).isoformat(),
@@ -113,15 +166,17 @@ class TestGridSidesSurviveSeparately(unittest.TestCase):
                     "exportedToGridKwh": 0.7,
                 }
             ],
-            local_now=_slot(12),
+            price_snapshot=self.FLAT_RATES,
         )
 
-        self.assertEqual([p["wh"] for p in net], [400.0])
-        self.assertEqual([p["wh"] for p in imported], [300.0])
-        self.assertEqual([p["wh"] for p in exported], [700.0])
+        self.assertEqual(_wh(payload, "gridForecast"), [400.0])
+        self.assertEqual(
+            payload["series"]["moneyForecast"],
+            [{"slot": "18:00", "cost": 0.3 * 2.0, "gain": 0.7 * 1.0}],
+        )
 
-    def test_each_side_is_a_positive_magnitude_of_its_own_direction(self):
-        _, imported, exported = self._filter_all(
+    async def test_each_side_is_a_positive_magnitude_of_its_own_direction(self):
+        payload = await self._forecast(
             [
                 {
                     "timestamp": _slot(18).isoformat(),
@@ -129,209 +184,159 @@ class TestGridSidesSurviveSeparately(unittest.TestCase):
                     "exportedToGridKwh": 0.0,
                 }
             ],
-            local_now=_slot(12),
+            price_snapshot=self.FLAT_RATES,
         )
 
         # Net would be -1200; the side itself is not signed by direction.
-        self.assertEqual([p["wh"] for p in imported], [1200.0])
-        self.assertEqual([p["wh"] for p in exported], [0.0])
-
-
-class TestLoadGridActualSides(unittest.IsolatedAsyncioTestCase):
-    async def test_the_meters_are_returned_unnetted(self):
-        hass = SimpleNamespace(
-            config=SimpleNamespace(time_zone="Europe/Prague"),
-            bus=SimpleNamespace(async_fire=lambda *a, **kw: None),
-        )
-        service = service_mod.SolarInspector(
-            hass,
-            _DummyStore(),
-            _make_cfg(),
-            config=_bias_service_config(
-                _make_cfg(),
-                grid_import="sensor.grid_import",
-                grid_export="sensor.grid_export",
-            ),
-        )
-        by_entity = {
-            "sensor.grid_import": {_slot(6): 0.3},
-            "sensor.grid_export": {_slot(6): 0.7},
-        }
-
-        net, imported, exported = await service._load_grid_actual_for_date(
-            date(2026, 5, 10), by_entity
-        )
-
-        self.assertAlmostEqual(net[0]["wh"], 400.0, places=6)
-        self.assertAlmostEqual(imported[0]["wh"], 300.0, places=6)
-        self.assertAlmostEqual(exported[0]["wh"], 700.0, places=6)
-
-
-class TestGridActualFailureStaysContained(unittest.IsolatedAsyncioTestCase):
-    """One dead meter must not take the whole inspector day with it."""
-
-    async def test_a_raising_loader_degrades_to_three_empty_series(self):
-        # The loader returns a tuple, so the boundary's degraded value has to
-        # have that shape: a bare [] would be unpacked by the caller and raise,
-        # turning a contained failure into a failed request.
-        hass = SimpleNamespace(
-            config=SimpleNamespace(time_zone="Europe/Prague"),
-            bus=SimpleNamespace(async_fire=lambda *a, **kw: None),
-        )
-        service = service_mod.SolarInspector(
-            hass, _DummyStore(), _make_cfg()
-        , config=_bias_service_config(_make_cfg()),)
-
-        async def _boom():
-            raise RuntimeError("recorder is down")
-
         self.assertEqual(
-            await service._guarded_point_sets(_boom(), "grid actual", count=3),
-            ([], [], []),
+            payload["series"]["moneyForecast"],
+            [{"slot": "18:00", "cost": 1.2 * 2.0, "gain": 0.0}],
         )
 
 
-class TestLoadGridActual(unittest.IsolatedAsyncioTestCase):
-    def _make_service(self, *, import_entity="sensor.grid_import", export_entity="sensor.grid_export"):
-        hass = SimpleNamespace(
-            config=SimpleNamespace(time_zone="Europe/Prague"),
-            bus=SimpleNamespace(async_fire=lambda *a, **kw: None),
+class TestGridActual(unittest.IsolatedAsyncioTestCase):
+    """The day's measured grid series, read off the two meters of an elapsed day."""
+
+    async def _actual(self, meters, **service_kwargs):
+        payload = await _day(
+            _make_service(**service_kwargs),
+            now=datetime.fromisoformat("2026-05-11T10:00:00+02:00"),
+            meters=meters,
         )
-        return service_mod.SolarInspector(
-            hass,
-            _DummyStore(),
-            _make_cfg(),
-            config=_bias_service_config(
-                _make_cfg(), grid_import=import_entity, grid_export=export_entity
-            ),
-        )
+        return payload
 
     async def test_nets_the_two_meters_per_slot(self):
-        service = self._make_service()
-        by_entity = {
-            "sensor.grid_import": {_slot(6): 0.3, _slot(12): 0.0},
-            "sensor.grid_export": {_slot(12): 0.8, _slot(13): 0.5},
-        }
-
-        points, _, _ = await service._load_grid_actual_for_date(
-            date(2026, 5, 10), by_entity
+        payload = await self._actual(
+            {
+                "sensor.grid_import": {_slot(6): 0.3, _slot(12): 0.0},
+                "sensor.grid_export": {_slot(12): 0.8, _slot(13): 0.5},
+            }
         )
 
         # Positive is exported to the grid, negative is imported from it.
         self.assertEqual(
-            [(p["timestamp"], p["wh"]) for p in points],
-            [
-                (_slot(6).isoformat(), -300.0),
-                (_slot(12).isoformat(), 800.0),
-                (_slot(13).isoformat(), 500.0),
-            ],
+            [(p["slot"], p["valueWh"]) for p in payload["series"]["gridActual"]],
+            [("06:00", -300.0), ("12:00", 800.0), ("13:00", 500.0)],
         )
 
     async def test_import_only_setup_still_yields_a_series(self):
-        service = self._make_service(export_entity=None)
-
-        points, _, _ = await service._load_grid_actual_for_date(
-            date(2026, 5, 10), {"sensor.grid_import": {_slot(6): 0.3}}
+        payload = await self._actual(
+            {"sensor.grid_import": {_slot(6): 0.3}}, export_entity=None
         )
 
-        self.assertEqual([(p["timestamp"], p["wh"]) for p in points], [(_slot(6).isoformat(), -300.0)])
+        self.assertEqual(_wh(payload, "gridActual"), [-300.0])
 
     async def test_export_only_setup_still_yields_a_series(self):
-        service = self._make_service(import_entity=None)
-
-        points, _, _ = await service._load_grid_actual_for_date(
-            date(2026, 5, 10), {"sensor.grid_export": {_slot(12): 0.8}}
+        payload = await self._actual(
+            {"sensor.grid_export": {_slot(12): 0.8}}, import_entity=None
         )
 
-        self.assertEqual([(p["timestamp"], p["wh"]) for p in points], [(_slot(12).isoformat(), 800.0)])
-
-    async def test_keeps_the_still_running_slot_for_the_daily_total(self):
-        service = self._make_service()
-
-        points, _, _ = await service._load_grid_actual_for_date(
-            date(2026, 5, 10),
-            {"sensor.grid_import": {_slot(9, 45): 0.2, _slot(10, 0): 0.1}},
-        )
-
-        # The loader reports every Wh the meter recorded; the running slot is
-        # dropped from the drawn series where the payload is assembled, so the
-        # day's total still counts it.
-        self.assertEqual(
-            [p["timestamp"] for p in points],
-            [_slot(9, 45).isoformat(), _slot(10, 0).isoformat()],
-        )
+        self.assertEqual(_wh(payload, "gridActual"), [800.0])
 
     async def test_returns_empty_when_neither_meter_is_configured(self):
-        service = self._make_service(import_entity=None, export_entity=None)
-        self.assertEqual(
-            await service._load_grid_actual_for_date(date(2026, 5, 10), PRAGUE),
-            ([], [], []),
+        payload = await self._actual(
+            {"sensor.grid_import": {_slot(6): 0.3}},
+            import_entity=None,
+            export_entity=None,
         )
 
+        self.assertEqual(payload["series"]["gridActual"], [])
 
-class TestInspectorGridPayload(unittest.IsolatedAsyncioTestCase):
     async def test_payload_exposes_grid_series_totals_and_availability(self):
-        hass = SimpleNamespace(
-            config=SimpleNamespace(time_zone="Europe/Prague"),
-            bus=SimpleNamespace(async_fire=lambda *a, **kw: None),
-        )
-        service = service_mod.SolarInspector(
-            hass,
-            _DummyStore(),
-            _make_cfg(),
-            config=_bias_service_config(
-                _make_cfg(),
-                grid_import="sensor.grid_import",
-                grid_export="sensor.grid_export",
-            ),
-        )
-        service._profile = models.SolarBiasProfile(factors={}, omitted_slots=[])
-        service._metadata = models.SolarBiasMetadata(
-            trained_at="2026-05-01T03:00:00+02:00",
-            training_config_fingerprint="fp",
-            usable_days=5,
-            dropped_days=[],
-            factor_min=None,
-            factor_max=None,
-            factor_median=None,
-            omitted_slot_count=0,
-            last_outcome="profile_trained",
+        payload = await self._actual(
+            {
+                "sensor.grid_import": {_slot(6): 0.3, _slot(12): 0.0},
+                "sensor.grid_export": {_slot(6): 0.0, _slot(12): 0.8},
+            }
         )
 
-        grid_actual = [
-            {"timestamp": _slot(6).isoformat(), "wh": -300.0},
-            {"timestamp": _slot(12).isoformat(), "wh": 800.0},
-        ]
-        grid_import_actual = [
-            {"timestamp": _slot(6).isoformat(), "wh": 300.0},
-            {"timestamp": _slot(12).isoformat(), "wh": 0.0},
-        ]
-        grid_export_actual = [
-            {"timestamp": _slot(6).isoformat(), "wh": 0.0},
-            {"timestamp": _slot(12).isoformat(), "wh": 800.0},
-        ]
+        self.assertEqual(_wh(payload, "gridActual"), [-300.0, 800.0])
+        self.assertEqual(payload["totals"]["gridActualWh"], 500.0)
+        self.assertIsNone(payload["totals"]["gridForecastWh"])
 
-        with frozen_now(datetime.fromisoformat("2026-05-11T10:00:00+02:00")), patch.object(
+
+class TestFailureStaysContained(unittest.IsolatedAsyncioTestCase):
+    """One dead read must not take the whole inspector day with it."""
+
+    async def test_a_failing_price_read_degrades_to_empty_rails(self):
+        # The price read returns two series at once, so its boundary's degraded
+        # value has to have that shape: a bare [] would be unpacked by the
+        # caller and raise, turning a contained failure into a failed request.
+        service = _make_service()
+        with frozen_now(
+            datetime.fromisoformat("2026-05-11T10:00:00+02:00")
+        ), inspector_recorder(
+            meters={"sensor.grid_import": {_slot(6): 0.3}}
+        ) as reads, patch.object(
+            recorder_statistics_span,
+            "query_price_history",
+            AsyncMock(side_effect=RuntimeError("recorder is down")),
+        ), patch.object(
             service_mod,
             "load_house_forecast_points_for_day",
             AsyncMock(return_value=[]),
-        ), patch.object(
-            service, "_load_house_actual_for_date", AsyncMock(return_value=[])
-        ), patch.object(
-            service,
-            "_load_numeric_history_by_slot_for_entities",
-            AsyncMock(return_value={}),
-        ), patch.object(
-            service,
-            "_load_grid_actual_for_date",
-            AsyncMock(
-                return_value=(grid_actual, grid_import_actual, grid_export_actual)
-            ),
         ):
             payload = await service.async_get_inspector_day(TARGET_DATE)
 
-        self.assertEqual(
-            [p["valueWh"] for p in payload["series"]["gridActual"]], [-300.0, 800.0]
+        self.assertEqual(len(reads.meter_reads), 1)
+
+        self.assertEqual(payload["series"]["importPrice"], [])
+        self.assertEqual(payload["series"]["exportPrice"], [])
+        self.assertEqual(_wh(payload, "gridActual"), [-300.0])
+
+
+class TestDstFallBackSlotsCollapse(unittest.IsolatedAsyncioTestCase):
+    """02:00 and 02:15 happen twice on the night the clocks go back: each series
+    draws one slot per label, holding both occurrences' energy."""
+
+    async def test_house_grid_and_battery_sum_the_repeated_slots(self):
+        first = datetime.fromisoformat("2026-10-25T02:00:00+02:00")
+        second = datetime.fromisoformat("2026-10-25T02:00:00+01:00")
+        service = solar_inspector(
+            SimpleNamespace(
+                config=SimpleNamespace(time_zone="Europe/Prague"),
+                bus=SimpleNamespace(async_fire=lambda *a, **kw: None),
+                states=SimpleNamespace(get=lambda entity_id: None),
+            ),
+            _DummyStore(),
+            _make_cfg(),
+            live_sources=FakeInspectorLiveSources(),
+            config=_bias_service_config(
+                _make_cfg(),
+                house="sensor.house_energy",
+                grid_import="sensor.grid_import",
+                battery_charge="sensor.battery_charge",
+            ),
         )
-        self.assertEqual(payload["totals"]["gridActualWh"], 500.0)
-        self.assertIsNone(payload["totals"]["gridForecastWh"])
+
+        def _twice(first_wh: float, second_wh: float) -> list[dict]:
+            return [
+                {"timestamp": first.isoformat(), "wh": first_wh},
+                {"timestamp": second.isoformat(), "wh": second_wh},
+            ]
+
+        payload = await _day(
+            service,
+            now=datetime.fromisoformat("2026-10-26T12:00:00+01:00"),
+            day="2026-10-25",
+            meters={
+                entity_id: {first: first_wh / 1000, second: second_wh / 1000}
+                for entity_id, first_wh, second_wh in (
+                    ("sensor.house_energy", 100.0, 150.0),
+                    ("sensor.grid_import", 200.0, 250.0),
+                    ("sensor.battery_charge", 300.0, 350.0),
+                )
+            },
+            house_forecast=_twice(10.0, 15.0),
+            battery_forecast=([], _twice(20.0, 25.0), _twice(30.0, 35.0), [], []),
+        )
+
+        def at_two(key: str) -> list[float]:
+            return [p["valueWh"] for p in payload["series"][key] if p["slot"] == "02:00"]
+
+        self.assertEqual(at_two("houseActual"), [250.0])
+        self.assertEqual(at_two("gridActual"), [-450.0])
+        self.assertEqual(at_two("batteryActual"), [650.0])
+        self.assertEqual(at_two("houseForecast"), [25.0])
+        self.assertEqual(at_two("gridForecast"), [45.0])
+        self.assertEqual(at_two("batteryForecast"), [65.0])

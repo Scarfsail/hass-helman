@@ -11,24 +11,37 @@ from __future__ import annotations
 import asyncio
 import unittest
 from datetime import datetime, timedelta, timezone
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 from homeassistant.components.sensor import SensorExtraStoredData
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.restore_state import RestoreEntity
 
-from custom_components.helman import live_power as live_power_module
+from homeassistant.core import CoreState
+
+from custom_components.helman import coordinator as coordinator_module
 from custom_components.helman import sensor as sensor_module
 from custom_components.helman.const import SIGNAL_LIVE_TICK, entry_signal
-from _fakes import FakeConfigEntry, FakeHass, capture_signal, make_coordinator
+from _fakes import (
+    FakeConfigEntry,
+    FakeHass,
+    FakeTreeBuilder,
+    frozen_now,
+    running_coordinator,
+)
 from test_share_power import (
     BREAKER_POWER,
     HEATER_POWER,
     HOUSE,
     ROOMS,
-    _make_tracker,
+    make_breaker_tracker,
 )
+
+_real_sleep = asyncio.sleep
+
+
+async def _no_wait(_seconds: float) -> None:
+    await _real_sleep(0)
 
 ENERGY = "sensor.helman_share_energy_klima_bartik"
 NOW = datetime(2026, 11, 1, 12, 0, 0, tzinfo=timezone.utc)
@@ -44,18 +57,13 @@ def _states(**extra: str) -> dict[str, str]:
 
 
 class TrackerShareEnergyTests(unittest.TestCase):
-    def _tracker(self, **extra: str):
-        c = _make_tracker(_states(**extra), metered_child=HEATER_POWER in extra)
-        c._source_sensor_ids = []
-        c._tick_seconds = 2.0
-        return c
+    def _tracker(self, started: datetime, **extra: str):
+        """The tracker, its tick started at ``started``; it ticks every second."""
+        with frozen_now(started):
+            return make_breaker_tracker(_states(**extra), metered_child=HEATER_POWER in extra)
 
     def _sent(self, **extra: str) -> dict:
-        c = self._tracker(**extra)
-        c._energy_since = NOW - timedelta(seconds=2)
-        sent = capture_signal(c._hass, SIGNAL_LIVE_TICK)
-        c._tick(NOW)
-        return sent[0]
+        return self._tracker(NOW - timedelta(seconds=2), **extra).tick(NOW)
 
     def test_each_share_sends_its_energy_over_the_tick(self) -> None:
         sent = self._sent()
@@ -65,23 +73,18 @@ class TrackerShareEnergyTests(unittest.TestCase):
         self.assertEqual(sent["sensor.helman_share_energy_klima_obyvak"], 0.0)
 
     def test_energy_spans_the_real_time_since_the_last_tick_across_a_restart(self) -> None:
-        c = self._tracker()
-        sent = capture_signal(c._hass, SIGNAL_LIVE_TICK)
-        with patch.object(live_power_module, "async_track_time_interval"):
-            c._start_tick()
-            started = c._energy_since
-            # A tree rebuild restarts the timer, but keeps the interval open.
-            c._stop_tick()
-            c._start_tick()
-        self.assertEqual(c._energy_since, started)
+        started = NOW
+        live = self._tracker(started)
+        # A tree rebuild restarts the timer, but keeps the interval open.
+        with frozen_now(started + timedelta(seconds=2)):
+            live.track(live.tracker.tree)
 
-        # The tracker's config ticks every second.
-        c._tick(started + timedelta(seconds=2.5))
+        first = live.tick(started + timedelta(seconds=2.5))
         # A stall far longer than a tick is capped at three ticks.
-        c._tick(started + timedelta(seconds=2.5 + 600))
+        second = live.tick(started + timedelta(seconds=2.5 + 600))
 
-        self.assertAlmostEqual(sent[0][ENERGY], 1000 * 2.5 / 3_600_000)
-        self.assertAlmostEqual(sent[1][ENERGY], 1000 * 3 / 3_600_000)
+        self.assertAlmostEqual(first[ENERGY], 1000 * 2.5 / 3_600_000)
+        self.assertAlmostEqual(second[ENERGY], 1000 * 3 / 3_600_000)
 
     def test_an_unavailable_share_sends_no_energy(self) -> None:
         sent = self._sent(**{HEATER_POWER: "unavailable"})
@@ -123,9 +126,8 @@ class ShareEnergySensorTests(unittest.IsolatedAsyncioTestCase):
                 AsyncMock(return_value=last),
             ),
             patch.object(sensor_module, "async_initial_share_energy_total", self.start),
-            patch.object(
-                sensor_module.HelmanShareEnergySensor, "_START_RETRY_SECONDS", 0
-            ),
+            # A failed start's retry comes round at once.
+            patch("asyncio.sleep", _no_wait),
         ):
             await sensor.async_added_to_hass()
             for _ in range(5):
@@ -154,7 +156,7 @@ class ShareEnergySensorTests(unittest.IsolatedAsyncioTestCase):
             self._tick({ENERGY: 1000 * 10 / 3_600_000})
 
         # 1 kW for 360 s is 0.1 kWh.
-        self.assertAlmostEqual(sensor._total, 1.1)
+        self.assertAlmostEqual(sensor.extra_restore_state_data.native_value, 1.1)
         self.assertEqual(sensor.native_value, 1.1)
 
     async def test_ticks_without_its_energy_add_nothing(self) -> None:
@@ -162,7 +164,7 @@ class ShareEnergySensorTests(unittest.IsolatedAsyncioTestCase):
 
         self._tick({"sensor.helman_share_power_klima_bartik": None})
 
-        self.assertEqual(sensor._total, 1.0)
+        self.assertEqual(sensor.extra_restore_state_data.native_value, 1.0)
         self.assertTrue(sensor.available)
 
     async def test_the_restored_total_is_handed_to_the_start_and_its_answer_published(
@@ -222,7 +224,7 @@ class ShareEnergySensorTests(unittest.IsolatedAsyncioTestCase):
             self._tick({ENERGY: watts * 60 / 3_600_000})
 
         self.assertEqual(published, sorted(published))
-        self.assertGreater(sensor._total, 2.0)
+        self.assertGreater(sensor.extra_restore_state_data.native_value, 2.0)
 
     async def test_unavailable_until_the_total_is_known_and_retried_after_a_failure(
         self,
@@ -248,50 +250,80 @@ class ShareEnergySensorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sensor.native_value, 7.75)
 
 
-class ShareEntityLifecycleTests(unittest.TestCase):
-    def test_a_share_energy_sensor_comes_and_goes_with_its_share_power_sensor(self) -> None:
-        coordinator = make_coordinator(_hass=FakeHass())
-        added: list = []
-        coordinator._async_add_entities = added.extend
+def _share_tree(*share_ids: str) -> dict:
+    """A breaker whose meterless children are ``share_ids``."""
+    return {
+        "sources": [],
+        "consumers": [
+            {
+                "id": "breaker",
+                "powerSensorId": BREAKER_POWER,
+                "children": [
+                    {
+                        "id": share_id,
+                        "deviceId": share_id,
+                        "isEstimated": True,
+                        "powerSensorId": f"sensor.helman_share_power_{share_id.replace('-', '_')}",
+                        "displayName": share_id,
+                    }
+                    for share_id in share_ids
+                ],
+            }
+        ],
+    }
+
+
+class ShareEntityLifecycleTests(unittest.IsolatedAsyncioTestCase):
+    async def test_a_share_energy_sensor_comes_and_goes_with_its_share_power_sensor(self) -> None:
+        hass = FakeHass()
+        hass.state = CoreState.starting
         entry = FakeConfigEntry()
-        coordinator._dynamic_sensor_factories = {
-            "share": lambda node_id, entity_id, name: [
-                sensor_module.HelmanSharePowerSensor(entry, node_id, entity_id),
-                sensor_module.HelmanShareEnergySensor(entry, node_id),
-            ]
-        }
-        coordinator._tree_index = SimpleNamespace(
-            qualifying_nodes={},
-            share_devices={
-                "klima-bartik": ("sensor.helman_share_power_klima_bartik", "Bartík")
-            },
+        trees = FakeTreeBuilder(_share_tree("klima-bartik"))
+        self.enterContext(patch.object(coordinator_module, "HelmanTreeBuilder", trees))
+        coordinator = await self.enterAsyncContext(
+            running_coordinator(_hass=hass, _entry=entry)
         )
+        added: list = []
         registry = Mock()
         with (
             patch(
                 "custom_components.helman.coordinator.er.async_get", return_value=registry
             ),
             patch(
+                "custom_components.helman.entity.er.async_entries_for_config_entry",
+                return_value=[],
+            ),
+            patch(
                 "custom_components.helman.coordinator.remove_stale_devices"
             ) as remove_stale_devices,
         ):
-            coordinator._sync_derived_sensors()
+            coordinator.set_entity_factory(
+                added.extend,
+                {
+                    "share": lambda node_id, entity_id, name: [
+                        sensor_module.HelmanSharePowerSensor(entry, node_id, entity_id),
+                        sensor_module.HelmanShareEnergySensor(entry, node_id),
+                    ]
+                },
+            )
             self.assertEqual(
                 [entity.entity_id for entity in added],
                 ["sensor.helman_share_power_klima_bartik", ENERGY],
             )
 
-            coordinator._tree_index = SimpleNamespace(qualifying_nodes={}, share_devices={})
+            # The child is gone from the tree.
+            trees.tree = _share_tree()
             remove_stale_devices.assert_not_called()
-            coordinator._sync_derived_sensors()
+            hass.bus.async_fire("entity_registry_updated", {"entity_id": "sensor.unrelated"})
+            for _ in range(5):
+                await asyncio.sleep(0)
 
         self.assertEqual(
             [c.args[0] for c in registry.async_remove.call_args_list],
             ["sensor.helman_share_power_klima_bartik", ENERGY],
         )
         # The device they sat on goes with them.
-        remove_stale_devices.assert_called_once_with(coordinator._hass, coordinator._entry)
-
+        remove_stale_devices.assert_called_once_with(hass, entry)
 
 if __name__ == "__main__":
     unittest.main()

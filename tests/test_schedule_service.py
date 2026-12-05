@@ -16,6 +16,7 @@ from _fakes import (
 
 from custom_components.helman.const import SCHEDULE_SLOT_MINUTES
 from custom_components.helman.scheduling.schedule import (
+    ScheduleNotConfiguredError,
     ScheduleDocument,
     schedule_document_to_dict,
 )
@@ -74,19 +75,15 @@ class OnePruneTests(unittest.IsolatedAsyncioTestCase):
         # them: the same document was "changed" for one and not the other.
         service_side, service_storage, _ = _build()
         executor_side, executor_storage, _ = _build()
-        executed = []
-
-        async def capture(*, schedule_document, request_now):
-            executed.append(schedule_document)
-
-        executor_side.executor._async_execute_snapshot = capture
 
         read = await service_side.read(REFERENCE_TIME)
-        await executor_side.executor.async_reconcile(
-            reason="test", reference_time=REFERENCE_TIME
-        )
+        # The executor reads (and prunes) before it finds no inverter to drive.
+        with self.assertRaises(ScheduleNotConfiguredError):
+            await executor_side.executor.async_reconcile(
+                reason="test", reference_time=REFERENCE_TIME
+            )
 
-        self.assertEqual(executed, [read])
+        # Both sides pruned the same document and persisted the same result.
         self.assertEqual(
             {**schedule_document_to_dict(read), "slotMinutes": SCHEDULE_SLOT_MINUTES},
             _EXPECTED_DOCUMENT,
@@ -119,7 +116,9 @@ class LockDisciplineTests(unittest.IsolatedAsyncioTestCase):
 
         async with asyncio.timeout(1):
             async with schedule.locked(REFERENCE_TIME) as document:
-                self.assertTrue(schedule._lock.locked())
+                # Held: another reader waits.
+                with self.assertRaises(TimeoutError):
+                    await asyncio.wait_for(schedule.read(REFERENCE_TIME), 0.05)
                 changed = await schedule.persist_automation_result(
                     automation_result=ScheduleDocument(
                         execution_enabled=document.execution_enabled,
@@ -131,7 +130,8 @@ class LockDisciplineTests(unittest.IsolatedAsyncioTestCase):
                 )
 
         self.assertTrue(changed)
-        self.assertFalse(schedule._lock.locked())
+        # Released: a reader gets it at once.
+        await asyncio.wait_for(schedule.read(REFERENCE_TIME), 1)
         self.assertEqual(
             storage.schedule_document["slots"][NEXT_SLOT_ID]["inverter"]["setBy"],
             "automation",

@@ -11,15 +11,24 @@ is tested, not a hand-written tree.
 
 from __future__ import annotations
 
-from custom_components.helman.tree_builder import TreeIndex
-from custom_components.helman.const import SIGNAL_LIVE_TICK
-from _fakes import FakeHass, capture_signal, make_live_tracker
+from _fakes import FakeHass, FakeRecorder, LiveTicks, make_live_tracker
 
 import asyncio
 import importlib
 import unittest
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from unittest.mock import patch
+
+from custom_components.helman.appliance_runtime_history import (
+    ApplianceRuntimeHistoryReader,
+    ApplianceRuntimeRequest,
+)
+from custom_components.helman.controllables.config import (
+    is_active_state,
+    running_active_states,
+)
+from custom_components.helman.power_reading import state_watts
 
 tree_builder = importlib.import_module("custom_components.helman.tree_builder")
 recorder_module = importlib.import_module(
@@ -71,23 +80,33 @@ def _devices(
 
 
 class _States:
-    def __init__(self, mapping: dict[str, str]) -> None:
+    """States by entity id; ``units`` gives an entity a unit of measurement."""
+
+    def __init__(self, mapping: dict[str, str], units: dict[str, str] | None = None) -> None:
         self.mapping = mapping
+        self.units = units or {}
 
     def get(self, entity_id: str):
         raw = self.mapping.get(entity_id)
         if raw is None:
             return None
-        return SimpleNamespace(state=raw, attributes={})
+        unit = self.units.get(entity_id)
+        return SimpleNamespace(
+            state=raw, attributes={} if unit is None else {"unit_of_measurement": unit}
+        )
 
 
-def _make_tracker(
+def make_breaker_tracker(
     states: dict[str, str],
     *,
     metered_child: bool = False,
     tolerance_percent: float | None = None,
     weights: dict[str, float | None] | None = None,
-):
+    units: dict[str, str] | None = None,
+    tree: dict | None = None,
+) -> LiveTicks:
+    """A live tracker on the tree the builder makes of the AC breaker config
+    (or on ``tree``), driven tick by tick."""
     config = {
         "data_and_learning": {"recent_power_history": {"samples": 60, "sampling_interval_seconds": 1}},
         "energy_nodes": {"house": {"entities": {"power": HOUSE}}},
@@ -98,20 +117,24 @@ def _make_tracker(
         },
     }
     hass = FakeHass()
-    hass.states = _States(states)
-    tree = asyncio.run(tree_builder.HelmanTreeBuilder(hass, config).build()).tree
+    hass.states = _States(states, units)
+    if tree is None:
+        tree = _build_tree(hass, config)
+    live = LiveTicks(hass, make_live_tracker(hass, config, weights=weights))
+    live.config = config
+    live.hass = hass
+    live.track(tree)
+    return live
 
-    tracker = make_live_tracker(hass, config, weights=weights)
-    tracker._init_buffers(tree, TreeIndex.from_tree(tree))
-    return tracker
+
+def _build_tree(hass, config) -> dict:
+    return asyncio.run(tree_builder.HelmanTreeBuilder(hass, config).build()).tree
 
 
-def _tick(c) -> tuple[dict, dict]:
-    unmeasured, shares = c._compute_derived_powers()
-    by_entity = {
-        entity_id: shares[node_id] for node_id, entity_id in c._share_entity_id_map.items()
-    }
-    return unmeasured[BREAKER], by_entity
+def _tick(live: LiveTicks) -> tuple[float | None, dict]:
+    """One tick: the breaker's remainder and each room's share, as sent."""
+    values = live.tick(datetime(2026, 9, 26, 12, 0, 0, tzinfo=timezone.utc))
+    return values.get(REMAINDER), {_share(room): values[_share(room)] for room in ROOMS}
 
 
 class SharePowerTests(unittest.TestCase):
@@ -128,42 +151,42 @@ class SharePowerTests(unittest.TestCase):
             **{f"climate.{room}": "heat" if room in running else "off" for room in ROOMS},
             **(extra or {}),
         }
-        c = _make_tracker(
+        live = make_breaker_tracker(
             states, metered_child=HEATER_POWER in states, **tracker_options
         )
-        return c, _tick(c)
+        return live, _tick(live)
 
     def test_power_reading_converts_live_units_before_polarity(self) -> None:
-        c = _make_tracker({HOUSE: "2.4"})
+        # The reading every live power goes through.
         for unit, expected in (("kW", 2400), ("KW", 2400), ("kw", 2400), ("MW", 2400000), ("mW", None), ("W", 2.4), ("w", 2.4), (None, 2.4), ("VA", None)):
             with self.subTest(unit=unit):
-                c._hass.states.get = lambda entity_id: SimpleNamespace(
+                state = SimpleNamespace(
                     state="-2.4", attributes={"unit_of_measurement": unit}
                 )
-                self.assertEqual(c._read_power_or_none(HOUSE, "negative"), expected)
+                self.assertEqual(state_watts(state, "negative"), expected)
 
     def test_tick_converts_mixed_units_before_computing_remainder(self) -> None:
-        c = _make_tracker({HOUSE: "2.4", BREAKER_POWER: "150", HEATER_POWER: "500"})
-        house = c.tree["consumers"][0]
-        house["children"] = [
-            {"id": "a", "powerSensorId": BREAKER_POWER, "children": []},
-            {"id": "b", "powerSensorId": HEATER_POWER, "children": []},
-            {"id": "rest", "powerSensorId": "sensor.house_rest", "isUnmeasured": True, "children": []},
-        ]
-        original_get = c._hass.states.get
-        def get(entity_id):
-            state = original_get(entity_id)
-            if state is not None and entity_id == HOUSE:
-                state.attributes["unit_of_measurement"] = "kW"
-            return state
-        c._hass.states.get = get
-        c._init_buffers(c.tree, TreeIndex.from_tree(c.tree))
-        c._source_sensor_ids = []
-        sent = capture_signal(c._hass, SIGNAL_LIVE_TICK)
+        tree = {
+            "sources": [],
+            "consumers": [
+                {
+                    "id": "house",
+                    "powerSensorId": HOUSE,
+                    "children": [
+                        {"id": "a", "powerSensorId": BREAKER_POWER, "children": []},
+                        {"id": "b", "powerSensorId": HEATER_POWER, "children": []},
+                        {"id": "rest", "powerSensorId": "sensor.house_rest", "isUnmeasured": True, "children": []},
+                    ],
+                }
+            ],
+        }
+        live = make_breaker_tracker(
+            {HOUSE: "2.4", BREAKER_POWER: "150", HEATER_POWER: "500"},
+            units={HOUSE: "kW"},
+            tree=tree,
+        )
 
-        c._tick(datetime(2026, 9, 26, 12, 0, 0))
-
-        self.assertEqual(sent[0]["sensor.house_rest"], 1750.0)
+        self.assertEqual(live.tick()["sensor.house_rest"], 1750.0)
 
     def test_no_child_running_leaves_everything_on_the_remainder(self) -> None:
         _c, (remainder, shares) = self._run(())
@@ -218,10 +241,10 @@ class SharePowerTests(unittest.TestCase):
         # them from their own input would shrink every following tick.
         extra = {_share(room): "500" for room in ROOMS}
         extra[REMAINDER] = "0"
-        c, first = self._run(("obyvak",), extra=extra)
+        live, first = self._run(("obyvak",), extra=extra)
 
         for _ in range(30):
-            self.assertEqual(_tick(c), first)
+            self.assertEqual(_tick(live), first)
         self.assertEqual(first[1][_share("obyvak")], 1000.0)
 
     def test_a_metered_child_is_subtracted_before_the_split(self) -> None:
@@ -247,31 +270,25 @@ class SharePowerTests(unittest.TestCase):
     def test_a_parent_without_power_publishes_unavailable_shares(self) -> None:
         # No power sensor, so no remainder node: the shares still get a value,
         # and it is unavailable, not a sensor stuck at "unknown".
-        c, _ = self._run(("obyvak",))
-        config = c._read_config()
-        del config["devices"]["consumers"][0]["consumption"]["power_entity_id"]
-        tree = asyncio.run(tree_builder.HelmanTreeBuilder(c._hass, config).build()).tree
-        c._init_buffers(tree, TreeIndex.from_tree(tree))
+        live, _ = self._run(("obyvak",))
+        del live.config["devices"]["consumers"][0]["consumption"]["power_entity_id"]
+        live.track(_build_tree(live.hass, live.config))
 
-        unmeasured, shares = c._compute_derived_powers()
+        remainder, shares = _tick(live)
 
-        self.assertNotIn(BREAKER, unmeasured)
-        self.assertEqual(
-            {c._share_entity_id_map[node_id]: value for node_id, value in shares.items()},
-            {_share(room): None for room in ROOMS},
-        )
+        self.assertNotIn(REMAINDER, live.sent[-1])
+        self.assertIsNone(remainder)
+        self.assertEqual(shares, {_share(room): None for room in ROOMS})
 
     def test_the_tick_publishes_unavailable_and_records_zero(self) -> None:
-        c, _ = self._run(("obyvak",), extra={HEATER_POWER: "unavailable"})
-        c._source_sensor_ids = []
-        sent = capture_signal(c._hass, SIGNAL_LIVE_TICK)
+        live, (remainder, shares) = self._run(
+            ("obyvak",), extra={HEATER_POWER: "unavailable"}
+        )
 
-        c._tick(datetime(2026, 9, 26, 12, 0, 0))
-
-        self.assertIsNone(sent[0][REMAINDER])
-        self.assertIsNone(sent[0][_share("obyvak")])
-        self.assertEqual(list(c._power_history[_share("obyvak")]), [0.0])
-        self.assertEqual(list(c._power_history[REMAINDER]), [0.0])
+        self.assertIsNone(remainder)
+        self.assertIsNone(shares[_share("obyvak")])
+        self.assertEqual(live.history(_share("obyvak")), [0.0])
+        self.assertEqual(live.history(REMAINDER), [0.0])
 
 
 class RunningPredicateTests(unittest.TestCase):
@@ -307,28 +324,46 @@ class RunningPredicateTests(unittest.TestCase):
             member = appliance_energy_module.SharedMeterMember.for_signal(
                 "device", entity_id, activity
             )
+            running_values = set()
             for value in self.VALUES:
                 with self.subTest(activity=activity, value=value):
-                    trained = bool(
-                        recorder_module._build_active_state_intervals(
-                            states=[SimpleNamespace(state=value, last_updated=start)],
-                            window_start=start,
-                            window_end=start + timedelta(hours=1),
-                            active_states=member.active_states,
-                        )
+                    # Training: an hour in this state, read as runtime or not.
+                    recorder = FakeRecorder(
+                        {entity_id: [SimpleNamespace(state=value, attributes={}, last_updated=start)]}
                     )
-                    c = make_live_tracker(
-                        SimpleNamespace(
-                            states=SimpleNamespace(
-                                get=lambda _entity_id, value=value: SimpleNamespace(state=value)
-                            )
+                    with (
+                        patch.object(
+                            recorder_module,
+                            "get_significant_states",
+                            recorder.get_significant_states,
                         ),
-                        {},
-                    )
-                    c._share_running_signals = {"device": (entity_id, activity)}
+                        patch.object(recorder_module, "get_instance", lambda _hass: recorder),
+                    ):
+                        hours = asyncio.run(
+                            ApplianceRuntimeHistoryReader(
+                                SimpleNamespace()
+                            ).async_query_active_hours_by_local_date(
+                                [
+                                    ApplianceRuntimeRequest(
+                                        key="device",
+                                        entity_id=entity_id,
+                                        active_states=member.active_states,
+                                        lookback_days=1,
+                                    )
+                                ],
+                                reference_time=start + timedelta(hours=1),
+                            )
+                        )
+                    trained = any(hours.get("device", {}).values())
 
-                    self.assertEqual(c._is_share_running("device"), trained)
+                    # Live: the predicate the share split asks of the signal.
+                    live = is_active_state(value, running_active_states(activity))
 
+                    self.assertEqual(live, trained)
+                    if trained:
+                        running_values.add(value)
+            # Both sides answered, not merely agreed on nothing.
+            self.assertTrue(running_values, activity)
 
 if __name__ == "__main__":
     unittest.main()

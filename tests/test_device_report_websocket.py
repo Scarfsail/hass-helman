@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import asyncio
 import unittest
-from collections import OrderedDict
 from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -20,13 +19,18 @@ from zoneinfo import ZoneInfo
 import voluptuous as vol
 from _fakes import (
     FakeConnection,
+    FakeHass,
     FakeRecorder,
+    FakeStorage,
+    FakeTreeBuilder,
     _bias_service_config,
     loaded_config_entries,
-    make_coordinator,
+    running_coordinator,
 )
+from homeassistant.core import CoreState
 
 from custom_components.helman import const
+from custom_components.helman import coordinator as coordinator_module
 from custom_components.helman import recorder_statistics_span as span_module
 from custom_components.helman import span_history as span_history_module
 from custom_components.helman import span_history_model as model
@@ -118,29 +122,14 @@ async def _executor(func, *args):
 
 
 class DeviceReportTestCase(unittest.IsolatedAsyncioTestCase):
-    def setUp(self) -> None:
+    async def asyncSetUp(self) -> None:
         self.recorder = _Recorder()
-        self.coordinator = make_coordinator()
-        self.coordinator._active_config = _bias_service_config(
-            SimpleNamespace(
-                total_energy_entity_id=METERS.solar, daily_energy_entity_ids=[]
-            ),
-            house=METERS.house,
-            grid_import=METERS.grid_import,
-            grid_export=METERS.grid_export,
-            battery_charge=METERS.battery_charge,
-            battery_discharge=METERS.battery_discharge,
-        )
-        self.coordinator._cached_tree = TREE
-        self.coordinator._device_datasets = OrderedDict()
-        self.coordinator._solar_inspector = FakeService()
-        self.hass = SimpleNamespace(
-            config=SimpleNamespace(time_zone="Europe/Prague"),
-            data={},
-            config_entries=loaded_config_entries(self.coordinator),
-            async_add_executor_job=_executor,
-        )
-        self.coordinator._hass = self.hass
+        self.hass = FakeHass()
+        self.hass.async_add_executor_job = _executor
+        # Home Assistant still starting: setup runs no startup refresh or training.
+        self.hass.state = CoreState.starting
+        self.enterContext(patch.object(coordinator_module, "SolarInspector", lambda *a, **kw: FakeService()))
+        self.coordinator = await self.running()
         empty_prices = {
             const.GRID_IMPORT_PRICE_ENTITY_ID: span_module.PriceHistory(by_slot={}),
             const.GRID_EXPORT_PRICE_ENTITY_ID: span_module.PriceHistory(by_slot={}),
@@ -166,6 +155,24 @@ class DeviceReportTestCase(unittest.IsolatedAsyncioTestCase):
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
+
+    async def running(self, *, tree: dict = TREE, house: str | None = METERS.house):
+        """A coordinator set up over ``tree`` and the meters, the one the websocket finds."""
+        self.trees = FakeTreeBuilder(tree)
+        self.enterContext(patch.object(coordinator_module, "HelmanTreeBuilder", self.trees))
+        config = _bias_service_config(
+            SimpleNamespace(total_energy_entity_id=METERS.solar, daily_energy_entity_ids=[]),
+            house=house,
+            grid_import=METERS.grid_import,
+            grid_export=METERS.grid_export,
+            battery_charge=METERS.battery_charge,
+            battery_discharge=METERS.battery_discharge,
+        )
+        coordinator = await self.enterAsyncContext(
+            running_coordinator(_hass=self.hass, _storage=FakeStorage(config=config))
+        )
+        self.hass.config_entries = loaded_config_entries(coordinator)
+        return coordinator
 
     async def request(
         self,
@@ -413,7 +420,7 @@ class TestDatasetCache(DeviceReportTestCase):
         self.assertEqual(len(self.hourly_calls()), reads)
 
         # And it is exactly what a cold build returns.
-        self.coordinator._device_datasets.clear()
+        self.coordinator = await self.running()
         cold = await self.request(now, "2026-09-07", "2026-09-08", report="daily_profile")
         self.assertEqual(cached.results, cold.results)
         self.assertGreater(len(self.hourly_calls()), reads)
@@ -425,7 +432,9 @@ class TestDatasetCache(DeviceReportTestCase):
         reads = len(self.hourly_calls())
 
         # Equal content, but a registry update replaces the tree object.
-        self.coordinator._cached_tree = dict(TREE)
+        self.trees.tree = dict(TREE)
+        self.hass.bus.async_fire("entity_registry_updated", {"entity_id": "sensor.unrelated"})
+        await asyncio.sleep(0)
         await self.report(now, "2026-09-07", "2026-09-08")
         self.assertGreater(len(self.hourly_calls()), reads)
 
@@ -438,7 +447,7 @@ class TestDatasetCache(DeviceReportTestCase):
         # A complete period is otherwise kept for good, so the backfill's
         # forget is what lets its new rows through.
         span_module.forget_cached_month_rows(
-            self.coordinator._hass, const.GRID_EXPORT_PRICE_ENTITY_ID
+            self.hass, const.GRID_EXPORT_PRICE_ENTITY_ID
         )
         await self.report(now, "2026-09-07", "2026-09-08")
         self.assertGreater(len(self.hourly_calls()), reads)
@@ -450,7 +459,7 @@ class TestDatasetCache(DeviceReportTestCase):
         reads = len(self.hourly_calls())
 
         # A core setting: it moves the dates' UTC bounds without a reload.
-        self.coordinator._hass.config.time_zone = "Europe/London"
+        self.hass.config.time_zone = "Europe/London"
         await self.report(now, "2026-09-07", "2026-09-08")
         self.assertGreater(len(self.hourly_calls()), reads)
 
@@ -509,13 +518,13 @@ class TestUnavailable(DeviceReportTestCase):
     NOW = _local(2026, 9, 15, 14, 0)
 
     async def test_without_a_house_node(self):
-        self.coordinator._cached_tree = {"consumers": []}
+        self.coordinator = await self.running(tree={"consumers": []})
         payload = await self.report(self.NOW, "2026-09-01", "2026-09-10")
         self.assertEqual(payload, {"unavailable": "no_house_node"})
         self.assertEqual(self.recorder.statistics_calls, [])
 
     async def test_without_a_house_meter(self):
-        self.coordinator._active_config["energy_nodes"]["house"]["forecast"]["total_energy_entity_id"] = None
+        self.coordinator = await self.running(house=None)
         payload = await self.report(self.NOW, "2026-09-01", "2026-09-10")
         self.assertEqual(payload, {"unavailable": "no_house_meter"})
         self.assertEqual(self.recorder.statistics_calls, [])
@@ -599,13 +608,13 @@ class TestNodeHistory(DeviceReportTestCase):
         self.assertEqual(payload, {"unavailable": "unknown_node"})
 
     async def test_without_a_house_node(self):
-        self.coordinator._cached_tree = {"consumers": []}
+        self.coordinator = await self.running(tree={"consumers": []})
         payload = await self.node_history(WASHER)
         self.assertEqual(payload, {"unavailable": "no_house_node"})
         self.assertEqual(self.recorder.statistics_calls, [])
 
     async def test_without_a_house_meter(self):
-        self.coordinator._active_config["energy_nodes"]["house"]["forecast"]["total_energy_entity_id"] = None
+        self.coordinator = await self.running(house=None)
         payload = await self.node_history(WASHER)
         self.assertEqual(payload, {"unavailable": "no_house_meter"})
         self.assertEqual(self.recorder.statistics_calls, [])
@@ -618,8 +627,8 @@ class TestNodeHistory(DeviceReportTestCase):
             schema(dict(message))
 
 
-class TestTariffSampling(unittest.TestCase):
-    def test_a_fractional_offset_hour_is_sampled_from_its_own_minute(self):
+class TestTariffSampling(unittest.IsolatedAsyncioTestCase):
+    async def test_a_fractional_offset_hour_is_sampled_from_its_own_minute(self):
         from custom_components.helman.grid_price_forecast_builder import (
             FixedGridImportPriceWindow,
         )
@@ -629,11 +638,31 @@ class TestTariffSampling(unittest.TestCase):
             FixedGridImportPriceWindow(start_minutes=8 * 60, end_minutes=24 * 60, price=3.0),
         )
         kolkata = ZoneInfo("Asia/Kolkata")
+        empty_prices = {
+            const.GRID_IMPORT_PRICE_ENTITY_ID: span_module.PriceHistory(by_slot={}),
+            const.GRID_EXPORT_PRICE_ENTITY_ID: span_module.PriceHistory(by_slot={}),
+        }
         # A statistics hour starting 07:30 local: half at the night rate, half at the day rate.
-        rate = span_history_module._config_import_rate(
-            windows, datetime(2026, 9, 15, 7, 30, tzinfo=kolkata)
-        )
-        self.assertAlmostEqual(rate, 2.0)
+        start = datetime(2026, 9, 15, 7, 30, tzinfo=kolkata)
+        with patch.object(
+            span_history_module,
+            "query_hourly_statistics",
+            AsyncMock(return_value=span_module.SpanStatistics(rows={}, energy_kwh={})),
+        ), patch.object(
+            span_history_module, "query_price_history", AsyncMock(return_value=empty_prices)
+        ):
+            history = await span_history_module.read_span_history(
+                SimpleNamespace(),
+                meter_ids=METERS,
+                extra_ids=[],
+                local_start=start,
+                local_end=start + timedelta(hours=1),
+                tail_start=None,
+                import_price_windows=windows,
+            )
+        self.assertEqual(list(history.import_rate), [start.astimezone(timezone.utc)])
+        self.assertAlmostEqual(history.import_rate[start.astimezone(timezone.utc)], 2.0)
+
 
 if __name__ == "__main__":
     unittest.main()

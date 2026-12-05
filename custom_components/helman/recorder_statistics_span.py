@@ -303,6 +303,11 @@ def _month_rows_cache(
     )
 
 
+def cached_month_keys(hass: HomeAssistant) -> list[tuple[str, datetime]]:
+    """The ``(statistic id, UTC month start)`` pairs cached, least recently used first."""
+    return list(hass.data.get(DOMAIN, {}).get(_MONTH_ROWS_CACHE_KEY, ()))
+
+
 def clear_month_rows_cache(hass: HomeAssistant) -> None:
     """Forget every cached month, so a reload reads the recorder again."""
     hass.data.get(DOMAIN, {}).pop(_MONTH_ROWS_CACHE_KEY, None)

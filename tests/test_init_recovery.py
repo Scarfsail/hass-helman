@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import unittest
+from datetime import timezone
 from types import SimpleNamespace
 from unittest.mock import patch
+
+from homeassistant.components.recorder import history
 
 from _fakes import FakeHass as SharedFakeHass
 
@@ -224,11 +227,31 @@ class InitRecoveryTests(unittest.IsolatedAsyncioTestCase):
         await self.helman_init.async_setup(hass, {})
         entry = FakeConfigEntry()
         await self.helman_init.async_setup_entry(hass, entry)
-        hass.data["helman"][span_mod._OLDEST_STATE_CACHE_KEY] = {"sensor.a": object()}
+        probes = []
 
-        await self.helman_init.async_unload_entry(hass, entry)
+        async def _executor(func, *args):
+            return func(*args)
 
-        self.assertNotIn(span_mod._OLDEST_STATE_CACHE_KEY, hass.data["helman"])
+        def _oldest_state(_hass, _start, _end, entity_id, *args, **kwargs):
+            probes.append(entity_id)
+            return {}
+
+        async def _ask():
+            await span_mod.query_oldest_state_date(hass, "sensor.a", local_tz=timezone.utc)
+
+        with patch.object(
+            span_mod,
+            "get_instance",
+            lambda _hass: SimpleNamespace(async_add_executor_job=_executor),
+        ), patch.object(history, "state_changes_during_period", _oldest_state):
+            await _ask()
+            await _ask()
+            self.assertEqual(probes, ["sensor.a"])
+
+            await self.helman_init.async_unload_entry(hass, entry)
+            await _ask()
+
+        self.assertEqual(probes, ["sensor.a", "sensor.a"])
 
 
 if __name__ == "__main__":

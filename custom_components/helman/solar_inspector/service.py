@@ -79,6 +79,7 @@ from ..span_history_model import read_span_meters
 
 if TYPE_CHECKING:
     from ..recorder_slot_energy import SlotEnergyBatch
+    from ..solar_bias_correction.service import SolarBiasCorrectionService
 
 from .day import (
     DayForecastAndActualSeries,
@@ -86,10 +87,8 @@ from .day import (
     DayPriceRails,
     DaySolar,
     _actual_points_for_date,
-    _battery_soc_points_from_raw,
     _build_day_house_forecast,
     _build_house_actual_breakdown,
-    _build_house_forecast_breakdown,
     _compose_inspector_series,
     _compose_inspector_totals,
     _consumer_own_energy,
@@ -98,48 +97,29 @@ from .day import (
     _drop_running_slot,
     _factor_points_for_profile,
     _fill_import_rail_from_config,
-    _filter_battery_forecast_future,
-    _filter_battery_soc_future,
-    _filter_grid_forecast_future,
     _filter_points_to_local_date,
-    _house_forecast_points_from_snapshot,
-    _house_forecast_total_for_slot,
-    _impact_points_for_day,
-    _inspector_points,
-    _inspector_points_from_raw,
     _live_price_rail,
     _merge_battery_forecast_future,
     _money_points,
-    _money_totals,
     _normalize_consumers,
     _numeric_history_by_slot,
     _partition_actual_points,
     _points_before,
     _points_from,
-    _price_points,
     _recorded_layer_points,
-    _round_kwh,
-    _round_wh,
     _slot_energy_points,
     _slot_points_before,
-    _sum_point_values,
 )
 from .span import (
-    _MAX_AGGREGATE_BUCKETS,
-    _bucket_house_breakdown,
-    _energy_by_bucket,
     _fold_span_aggregates_days,
-    _house_forecast_by_bucket,
     _money_by_bucket,
     _resolve_span_bounds,
-    _soc_bounds_by_bucket,
 )
 
 _LOGGER = logging.getLogger(__name__)
 
 _HISTORY_FLOOR_TTL = timedelta(hours=6)
 _HISTORY_FLOOR_RETRY = timedelta(minutes=5)
-_NOT_SET = object()
 
 
 class InspectorLiveSources(Protocol):
@@ -166,27 +146,15 @@ class SolarInspector:
     def __init__(
         self,
         hass: HomeAssistant,
-        store: Any = None,
-        cfg: BiasConfig | None = None,
         *,
+        bias_service: SolarBiasCorrectionService,
         config: dict[str, Any] | None = None,
         live_sources: InspectorLiveSources | None = None,
-        bias_service: Any = None,
     ) -> None:
         self._hass = hass
         self._config = config or {}
         self._live_sources = live_sources
         self._bias_service = bias_service
-        self._store = store
-        if self._bias_service is None and store is not None and cfg is not None:
-            from ..solar_bias_correction.service import SolarBiasCorrectionService
-            self._bias_service = SolarBiasCorrectionService(hass, store, cfg)
-
-        self._explicit_profile: Any = _NOT_SET
-        self._explicit_metadata: Any = _NOT_SET
-        self._explicit_explainability: Any = _NOT_SET
-        self._explicit_cfg: Any = cfg if cfg is not None else _NOT_SET
-        self._explicit_is_stale: Any = _NOT_SET
 
         self._history_floor: date | None = None
         self._history_floor_probed_at: datetime | None = None
@@ -195,99 +163,39 @@ class SolarInspector:
 
     @property
     def _profile(self) -> SolarBiasProfile | None:
-        if self._explicit_profile is not _NOT_SET:
-            return self._explicit_profile
-        if self._bias_service is not None:
-            return getattr(self._bias_service, "_profile", None)
-        return None
-
-    @_profile.setter
-    def _profile(self, value: SolarBiasProfile | None) -> None:
-        self._explicit_profile = value
+        return self._bias_service.profile
 
     @property
     def _metadata(self) -> SolarBiasMetadata:
-        if self._explicit_metadata is not _NOT_SET:
-            return self._explicit_metadata
-        if self._bias_service is not None:
-            return getattr(self._bias_service, "_metadata", self._build_default_metadata())
-        return self._build_default_metadata()
-
-    @_metadata.setter
-    def _metadata(self, value: SolarBiasMetadata) -> None:
-        self._explicit_metadata = value
+        return self._bias_service.metadata
 
     @property
     def _explainability(self) -> SolarBiasTrainingExplainability | None:
-        if self._explicit_explainability is not _NOT_SET:
-            return self._explicit_explainability
-        if self._bias_service is not None:
-            return getattr(self._bias_service, "_explainability", None)
-        return None
-
-    @_explainability.setter
-    def _explainability(self, value: SolarBiasTrainingExplainability | None) -> None:
-        self._explicit_explainability = value
+        return self._bias_service.explainability
 
     @property
-    def _cfg(self) -> BiasConfig | None:
-        if self._explicit_cfg is not _NOT_SET:
-            return self._explicit_cfg
-        if self._bias_service is not None:
-            return getattr(self._bias_service, "_cfg", None)
-        return None
-
-    @_cfg.setter
-    def _cfg(self, value: BiasConfig | None) -> None:
-        self._explicit_cfg = value
+    def _cfg(self) -> BiasConfig:
+        return self._bias_service.bias_config
 
     @property
     def _is_stale(self) -> bool:
-        if self._explicit_is_stale is not _NOT_SET:
-            return self._explicit_is_stale
-        if self._bias_service is not None:
-            return getattr(self._bias_service, "_is_stale", False)
-        return False
-
-    @_is_stale.setter
-    def _is_stale(self, value: bool) -> None:
-        self._explicit_is_stale = value
-
-    def _build_default_metadata(self, last_outcome: str = "no_training_yet") -> SolarBiasMetadata:
-        return SolarBiasMetadata(
-            trained_at="",
-            training_config_fingerprint="",
-            usable_days=0,
-            dropped_days=[],
-            factor_min=None,
-            factor_max=None,
-            factor_median=None,
-            omitted_slot_count=0,
-            last_outcome=last_outcome,
-            error_reason=None,
-        )
+        return self._bias_service.is_stale
 
     @property
     def _trained_at(self) -> str | None:
-        if self._explicit_metadata is not _NOT_SET and self._explicit_metadata is not None:
-            return getattr(self._explicit_metadata, "trained_at", None)
-        if self._bias_service is not None and hasattr(self._bias_service, "_trained_at"):
-            return self._bias_service._trained_at
-        metadata = self._metadata
-        return getattr(metadata, "trained_at", None) or None
+        return self._bias_service.trained_at
 
     def _resolve_status(self) -> tuple[str, str, str | None]:
-        if self._cfg is None or not getattr(self._cfg, "enabled", True):
+        if not self._cfg.enabled:
             return ("disabled", "raw", "disabled")
-        if getattr(self, "_is_stale", False):
+        if self._is_stale:
             return (
                 "config_changed_pending_retrain",
                 "raw",
                 "config_changed_pending_retrain",
             )
-        metadata = self._metadata
         profile = self._profile
-        last_outcome = getattr(metadata, "last_outcome", "no_training_yet") if metadata else "no_training_yet"
+        last_outcome = self._metadata.last_outcome
         if last_outcome == "profile_trained" and profile is not None:
             return ("applied", "adjusted", None)
         if last_outcome == "insufficient_history":
@@ -300,14 +208,12 @@ class SolarInspector:
 
     def _has_usable_profile(self) -> bool:
         profile = self._profile
-        metadata = self._metadata
-        if profile is None or metadata is None:
+        if profile is None:
             return False
-        if getattr(metadata, "last_outcome", None) == "profile_trained":
+        metadata = self._metadata
+        if metadata.last_outcome == "profile_trained":
             return True
-        if self._bias_service is not None:
-            return self._bias_service.profile_is_usable(profile, metadata)
-        return False
+        return self._bias_service.profile_is_usable(profile, metadata)
 
     async def _canonical_solar_forecast(self, reference_time: datetime) -> dict[str, Any] | None:
         if self._live_sources is not None and hasattr(self._live_sources, "canonical_solar_forecast"):

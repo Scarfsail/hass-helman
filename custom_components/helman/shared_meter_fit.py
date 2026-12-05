@@ -10,7 +10,7 @@ from homeassistant.components.recorder.history import state_changes_during_perio
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
-from .appliance_runtime_history import _build_active_state_intervals
+from .appliance_runtime_history import build_active_state_intervals
 from .energy_unwrap import (
     _ENERGY_TOLERANCE_KWH,
     _EnergyObservation,
@@ -37,7 +37,7 @@ class SharedMeterFit:
     weights: Mapping[str, float | None]
 
 
-def _estimate_shared_meter_hourly_energy_kwh(
+def estimate_shared_meter_hourly_energy_kwh(
     members: Mapping[str, tuple[list[Any], tuple[str, ...]]],
     energy_states: list[Any],
     window_start: datetime,
@@ -84,7 +84,7 @@ def _estimate_shared_meter_hourly_energy_kwh(
     members only what those children did not measure.
     """
     intervals_by_member = {
-        key: _build_active_state_intervals(
+        key: build_active_state_intervals(
             states=states,
             window_start=window_start,
             window_end=window_end,
@@ -289,7 +289,7 @@ def _observation_pairs(
     return [(item.updated_at, item.value_kwh) for item in observations]
 
 
-def _lookback_window(
+def lookback_window(
     reference_time: datetime, lookback_days: int
 ) -> tuple[datetime, datetime]:
     """``lookback_days`` back from ``reference_time``, as a UTC pair."""

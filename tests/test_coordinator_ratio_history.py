@@ -5,7 +5,7 @@ consumer's power to the sources (solar/battery/grid) using the *recorded* source
 ratio history returned by ``get_history()``. Two properties must hold:
 
 1. The ratio history must be **present** in ``get_history()`` at all. The ratio
-   deques are created in ``LivePowerTracker._init_buffers`` (run during the
+   deques are created when ``LivePowerTracker.track`` takes the tree (during the
    coordinator's ``async_setup``), but the ratio *sensor entities* are only added later, by
    the sensor platform. So the buffers must be derived from the device tree —
    otherwise the ratio history is missing entirely and the card paints every
@@ -17,12 +17,10 @@ ratio history returned by ``get_history()``. Two properties must hold:
 
 from __future__ import annotations
 
-from custom_components.helman.tree_builder import TreeIndex
-from custom_components.helman.const import SIGNAL_LIVE_TICK
-from _fakes import FakeHass, FakeState, capture_signal, make_live_tracker
+from _fakes import FakeHass, FakeState, LiveTicks, make_live_tracker
 
 import unittest
-from datetime import datetime
+from datetime import datetime, timezone
 
 HOUSE = "sensor.house_power"
 SOLAR = "sensor.solar_power"
@@ -33,7 +31,7 @@ GRID_RATIO = "sensor.helman_grid_source_ratio"
 BATTERY_RATIO = "sensor.helman_battery_source_ratio"
 
 # The device tree exactly as get_device_tree would return it: source nodes carry
-# their ratioSensorId, which is what _init_buffers derives the ratio buffers from.
+# their ratioSensorId, which is what tracking derives the ratio buffers from.
 TREE = {
     "sources": [
         {"id": SOLAR, "powerSensorId": SOLAR, "sourceType": "solar",
@@ -64,29 +62,34 @@ TREE_WITH_BATTERY = {
 }
 
 
-def _make_tracker(states: dict[str, str]):
+NOW = datetime(2026, 7, 11, 12, 0, 0, tzinfo=timezone.utc)
+
+
+def _track(states: dict[str, str], tree: dict = TREE) -> LiveTicks:
+    """A live tracker on ``tree`` over ``states``, driven tick by tick."""
     hass = FakeHass({entity_id: FakeState(raw) for entity_id, raw in states.items()})
-    c = make_live_tracker(
-        hass, {"data_and_learning": {"recent_power_history": {"samples": 5, "sampling_interval_seconds": 1}}}
+    live = LiveTicks(
+        hass,
+        make_live_tracker(
+            hass,
+            {"data_and_learning": {"recent_power_history": {"samples": 5, "sampling_interval_seconds": 1}}},
+        ),
     )
-    c._compute_derived_powers = lambda: ({}, {})
-    c._compute_consumption_total = lambda: 1000.0
-    c._compute_production_total = lambda: 1000.0
-    return c
+    live.track(tree)
+    return live
 
 
 class RatioHistoryTests(unittest.TestCase):
     def test_ratio_history_is_present_and_aligned_without_registered_sensors(self):
         # Solar carries the whole 1 kW house load; grid contributes nothing. The ratio
         # sensor entities are NOT registered yet (the startup ordering that broke this).
-        c = _make_tracker({HOUSE: "1000", SOLAR: "1000", GRID: "0"})
-        c._init_buffers(TREE, TreeIndex.from_tree(TREE))
+        live = _track({HOUSE: "1000", SOLAR: "1000", GRID: "0"})
 
         ticks = 3  # fewer than history_buckets (5) so any desync would show as length skew
         for _ in range(ticks):
-            c._tick(datetime(2026, 7, 11, 12, 0, 0))
+            live.tick(NOW)
 
-        history = c.get_history()["entity_history"]
+        history = live.tracker.get_history()["entity_history"]
 
         # (1) The ratio history must exist at all — this is the bug the card hit.
         self.assertIn(SOLAR_RATIO, history)
@@ -102,21 +105,14 @@ class RatioHistoryTests(unittest.TestCase):
         self.assertEqual(history[GRID_RATIO], [0.0, 0.0, 0.0])
 
     def test_the_tick_sends_each_ratio_under_its_entity_id(self):
-        c = _make_tracker({HOUSE: "1000", SOLAR: "1000", GRID: "0"})
-        c._init_buffers(TREE, TreeIndex.from_tree(TREE))
-        sent = capture_signal(c._hass, SIGNAL_LIVE_TICK)
+        sent = _track({HOUSE: "1000", SOLAR: "1000", GRID: "0"}).tick(NOW)
 
-        c._tick(datetime(2026, 7, 11, 12, 0, 0))
-
-        self.assertEqual(sent[0][SOLAR_RATIO], 100.0)
-        self.assertEqual(sent[0][GRID_RATIO], 0.0)
+        self.assertEqual(sent[SOLAR_RATIO], 100.0)
+        self.assertEqual(sent[GRID_RATIO], 0.0)
 
     def _ratios_for(self, states: dict[str, str]) -> dict[str, float]:
-        c = _make_tracker(states)
-        c._init_buffers(TREE_WITH_BATTERY, TreeIndex.from_tree(TREE_WITH_BATTERY))
-        sent = capture_signal(c._hass, SIGNAL_LIVE_TICK)
-        c._tick(datetime(2026, 7, 11, 12, 0, 0))
-        return {eid: sent[0][eid] for eid in (SOLAR_RATIO, BATTERY_RATIO, GRID_RATIO)}
+        sent = _track(states, TREE_WITH_BATTERY).tick(NOW)
+        return {eid: sent[eid] for eid in (SOLAR_RATIO, BATTERY_RATIO, GRID_RATIO)}
 
     def test_solar_charging_the_battery_leaves_the_house_to_the_grid(self):
         # Stop discharging with a little sun: solar 146 W charges the battery,
@@ -129,11 +125,16 @@ class RatioHistoryTests(unittest.TestCase):
         self.assertEqual(ratios, {SOLAR_RATIO: 100.0, BATTERY_RATIO: 0.0, GRID_RATIO: 0.0})
 
     def test_ratio_sensors_are_marked_virtual(self):
-        c = _make_tracker({HOUSE: "1000", SOLAR: "1000", GRID: "0"})
-        c._init_buffers(TREE, TreeIndex.from_tree(TREE))
-        # The derived ratio sensors must be excluded from the Step 1 read loop.
-        self.assertIn(SOLAR_RATIO, c._virtual_sensor_ids)
-        self.assertIn(GRID_RATIO, c._virtual_sensor_ids)
+        # The ratio sensors have states of their own, which the tick must not
+        # also read into their history: one computed value per tick.
+        live = _track(
+            {HOUSE: "1000", SOLAR: "1000", GRID: "0", SOLAR_RATIO: "55", GRID_RATIO: "45"}
+        )
+
+        live.tick(NOW)
+
+        self.assertEqual(live.history(SOLAR_RATIO), [100.0])
+        self.assertEqual(live.history(GRID_RATIO), [0.0])
 
 
 if __name__ == "__main__":

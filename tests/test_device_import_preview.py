@@ -1,9 +1,9 @@
 """Manual Energy imports preserve identity and expose physical overlaps."""
 from copy import deepcopy
-from custom_components.helman.controllables.import_preview import (
-    _new_errors_only,
-    preview_energy_import,
-)
+from unittest.mock import patch
+
+from custom_components.helman.controllables import import_preview
+from custom_components.helman.controllables.import_preview import preview_energy_import
 from custom_components.helman.config_validation import validate_config_document
 
 
@@ -284,11 +284,25 @@ def test_existing_draft_errors_do_not_block_an_import():
 
 
 def test_errors_the_import_introduces_still_block_it():
+    broken = {"id": "broken", "schedulable": True}
     config = {"devices": {"consumers": []}}
-    proposed = {"devices": {"consumers": [{"id": "broken", "schedulable": True}]}}
-    report = _new_errors_only(config, proposed)
-    assert not report["valid"]
-    assert report["errors"]
+
+    def validate_with_the_import_broken(document):
+        # The imported device stands in for one the validator rejects.
+        consumers = (document.get("devices") or {}).get("consumers") or []
+        if any(consumer.get("id") == "kettle" for consumer in consumers):
+            document = {"devices": {"consumers": [broken]}}
+        return validate_config_document(document)
+
+    with patch.object(
+        import_preview, "validate_config_document", validate_with_the_import_broken
+    ):
+        result = preview_energy_import(
+            config, {"device_consumption": [row("sensor.kettle")]}
+        )
+
+    assert not result["validation"]["valid"]
+    assert result["validation"]["errors"]
 
 
 def test_existing_error_on_a_device_shifted_by_a_move_does_not_block():

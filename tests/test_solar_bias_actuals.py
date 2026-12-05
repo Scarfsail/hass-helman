@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import unittest
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+from _fakes import FakeRecorder
 from homeassistant.util import dt as dt_util
 
 from custom_components.helman.solar_bias_correction import actuals
@@ -38,21 +39,45 @@ class _FakeForecastWindow:
 class _FakeRawDayReads:
     """Stands in for the one chunked raw-history read `load_actuals_window` does.
 
-    Takes one slot map per raw-state day, oldest first, and hands them back
-    keyed by the dates the loader asked for -- so a test still writes what each
-    day measured while the loader asks for all of them at once.
+    Takes one ``{"HH:MM": Wh}`` slot map per raw-state day, oldest first, and
+    hands each back as the slot energy of the day window the loader asked for
+    -- so a test still writes what each day measured while the loader asks for
+    all of them at once.
     """
 
     def __init__(self, *days: dict[str, float]) -> None:
         self._days = days
         self.date_calls: list[list[str]] = []
 
-    async def __call__(self, hass, entity_id, target_dates, *, local_now):
-        self.date_calls.append([str(day) for day in target_dates])
-        return {
-            str(day): dict(slots)
-            for day, slots in zip(target_dates, self._days)
-        }
+    async def __call__(self, hass, entity_id, windows, *, interval_minutes):
+        self.date_calls.append([str(start.date()) for start, _end in windows])
+        return [
+            {
+                datetime.combine(start.date(), time.fromisoformat(slot), tzinfo=TZ): wh / 1000.0
+                for slot, wh in slots.items()
+            }
+            for (start, _end), slots in zip(windows, self._days)
+        ]
+
+
+def _state_reads(recorder: FakeRecorder):
+    """Serve the invalidation rules' recorder state reads from ``recorder``."""
+    return patch.multiple(
+        actuals,
+        get_instance=lambda hass: recorder,
+        state_changes_during_period=recorder.state_changes_during_period,
+    )
+
+
+def _row(state: str, at: datetime) -> SimpleNamespace:
+    return SimpleNamespace(state=state, last_updated=at)
+
+
+#: A SoC and a grid power reading inside the window, for the rules that read them.
+_SOC_AND_GRID_ROWS = {
+    "sensor.battery_soc": [_row("55.0", datetime(2026, 4, 16, 12, 0, tzinfo=TZ))],
+    "sensor.grid_power": [_row("100.0", datetime(2026, 4, 16, 12, 0, tzinfo=TZ))],
+}
 
 
 class _FixedDateTime(datetime):
@@ -86,9 +111,9 @@ class SolarBiasActualsTests(unittest.IsolatedAsyncioTestCase):
                 }
             ),
         ):
-            slot_actuals = await actuals._read_day_slot_actuals(
+            slot_actuals = await actuals.load_actuals_for_day(
                 SimpleNamespace(),
-                "sensor.solax_total_solar_energy",
+                SimpleNamespace(total_energy_entity_id="sensor.solax_total_solar_energy"),
                 date(2026, 4, 15),
                 local_now=datetime(2026, 4, 16, 12, 0, tzinfo=TZ),
             )
@@ -123,9 +148,9 @@ class SolarBiasActualsTests(unittest.IsolatedAsyncioTestCase):
             "query_cumulative_slot_energy_changes",
             AsyncMock(side_effect=_query),
         ):
-            await actuals._read_day_slot_actuals(
+            await actuals.load_actuals_for_day(
                 SimpleNamespace(),
-                "sensor.solax_total_solar_energy",
+                SimpleNamespace(total_energy_entity_id="sensor.solax_total_solar_energy"),
                 date(2026, 4, 15),
                 local_now=datetime(2026, 4, 15, 10, 7, tzinfo=TZ),
             )
@@ -165,13 +190,9 @@ class SolarBiasActualsTests(unittest.IsolatedAsyncioTestCase):
             actuals, "load_spliced_forecast_slots_for_window", new=forecast_window
         ), patch.object(actuals, "datetime", _FixedDateTime), patch.object(
             actuals,
-            "_read_slot_actuals_for_dates",
+            "query_cumulative_slot_energy_changes_for_windows",
             new=raw_day_reads,
-        ), patch.object(
-            actuals,
-            "_load_state_samples_for_entity",
-            AsyncMock(),
-        ) as load_state_samples, patch.object(
+        ), _state_reads(recorder := FakeRecorder()), patch.object(
             actuals,
             "compute_invalidated_slots_for_window",
         ) as compute_invalidated:
@@ -183,7 +204,7 @@ class SolarBiasActualsTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(window.invalidated_slots_by_date, {})
         self.assertEqual(raw_day_reads.date_calls, [["2026-04-16"]])
-        load_state_samples.assert_not_awaited()
+        self.assertEqual(recorder.windows, [])
         compute_invalidated.assert_not_called()
 
     async def test_a_snow_episode_inside_an_hour_grain_hour_drops_the_whole_hour(self) -> None:
@@ -212,7 +233,7 @@ class SolarBiasActualsTests(unittest.IsolatedAsyncioTestCase):
             new=_FakeForecastWindow(dict(slots), hourly={"2026-04-16"}),
         ), patch.object(actuals, "datetime", _FixedDateTime), patch.object(
             actuals,
-            "_read_slot_actuals_for_dates",
+            "query_cumulative_slot_energy_changes_for_windows",
             new=_FakeRawDayReads(dict(slots)),
         ):
             window = await actuals.load_actuals_window(
@@ -254,13 +275,9 @@ class SolarBiasActualsTests(unittest.IsolatedAsyncioTestCase):
             actuals, "load_spliced_forecast_slots_for_window", new=forecast_window
         ), patch.object(actuals, "datetime", _FixedDateTime), patch.object(
             actuals,
-            "_read_slot_actuals_for_dates",
+            "query_cumulative_slot_energy_changes_for_windows",
             new=raw_day_reads,
-        ), patch.object(
-            actuals,
-            "_load_state_samples_for_entity",
-            AsyncMock(),
-        ), patch.object(
+        ), _state_reads(FakeRecorder()), patch.object(
             actuals,
             "compute_invalidated_slots_for_window",
         ):
@@ -316,13 +333,9 @@ class SolarBiasActualsTests(unittest.IsolatedAsyncioTestCase):
             actuals, "load_spliced_forecast_slots_for_window", new=forecast_window
         ), patch.object(actuals, "datetime", _FixedDateTime), patch.object(
             actuals,
-            "_read_slot_actuals_for_dates",
+            "query_cumulative_slot_energy_changes_for_windows",
             new=_FakeRawDayReads({"12:00": 600.0, "12:15": 400.0}, {"23:45": 50.0}),
-        ), patch.object(
-            actuals,
-            "_load_state_samples_for_entity",
-            AsyncMock(side_effect=[[SimpleNamespace()], [SimpleNamespace()]]),
-        ) as load_state_samples, patch.object(
+        ), _state_reads(recorder := FakeRecorder(_SOC_AND_GRID_ROWS)), patch.object(
             actuals,
             "compute_invalidated_slots_for_window",
             return_value=invalidated,
@@ -330,7 +343,7 @@ class SolarBiasActualsTests(unittest.IsolatedAsyncioTestCase):
             window = await actuals.load_actuals_window(hass, cfg, days=2)
 
         self.assertEqual(window.invalidated_slots_by_date, invalidated)
-        self.assertEqual(load_state_samples.await_count, 2)
+        self.assertEqual(len(recorder.windows), 2)
         inputs = compute_invalidated.call_args.args[0]
         self.assertEqual(inputs.max_battery_soc_percent, 87.0)
         self.assertEqual(set(inputs.slot_keys_by_date), {"2026-04-15", "2026-04-16"})
@@ -362,10 +375,10 @@ class SolarBiasActualsTests(unittest.IsolatedAsyncioTestCase):
             slot_invalidation_data_glitch_min_neighbour_forecast_wh=0.0,
             slot_invalidation_data_glitch_backfill_max_minutes=120,
         )
-        grid_samples = [
-            actuals.StateSample(timestamp=datetime(2026, 4, 15, 12, 0, tzinfo=TZ), value=3000.0),
-            actuals.StateSample(timestamp=datetime(2026, 4, 15, 12, 15, tzinfo=TZ), value=-800.0),
-            actuals.StateSample(timestamp=datetime(2026, 4, 15, 12, 30, tzinfo=TZ), value=None),
+        grid_rows = [
+            _row("3000.0", datetime(2026, 4, 15, 12, 0, tzinfo=TZ)),
+            _row("-800.0", datetime(2026, 4, 15, 12, 15, tzinfo=TZ)),
+            _row("unavailable", datetime(2026, 4, 15, 12, 30, tzinfo=TZ)),
         ]
 
         forecast_window = _FakeForecastWindow({"12:00": 900.0})
@@ -373,13 +386,9 @@ class SolarBiasActualsTests(unittest.IsolatedAsyncioTestCase):
             actuals, "load_spliced_forecast_slots_for_window", new=forecast_window
         ), patch.object(actuals, "datetime", _FixedDateTime), patch.object(
             actuals,
-            "_read_slot_actuals_for_dates",
+            "query_cumulative_slot_energy_changes_for_windows",
             new=_FakeRawDayReads({"12:00": 600.0}, {"23:45": 50.0}),
-        ), patch.object(
-            actuals,
-            "_load_state_samples_for_entity",
-            AsyncMock(side_effect=[[SimpleNamespace()], grid_samples]),
-        ), patch.object(
+        ), _state_reads(FakeRecorder({"sensor.grid_power": grid_rows})), patch.object(
             actuals,
             "compute_invalidated_slots_for_window",
             return_value={},
@@ -435,20 +444,16 @@ class SolarBiasActualsTests(unittest.IsolatedAsyncioTestCase):
             actuals, "load_spliced_forecast_slots_for_window", new=forecast_window
         ), patch.object(actuals, "datetime", _FixedDateTime), patch.object(
             actuals,
-            "_read_slot_actuals_for_dates",
+            "query_cumulative_slot_energy_changes_for_windows",
             new=_FakeRawDayReads({"12:00": 600.0}),
-        ), patch.object(
-            actuals,
-            "_load_state_samples_for_entity",
-            AsyncMock(),
-        ) as load_state_samples, patch.object(
+        ), _state_reads(recorder := FakeRecorder()), patch.object(
             actuals,
             "compute_invalidated_slots_for_window",
         ) as compute_invalidated:
             window = await actuals.load_actuals_window(hass, cfg, days=1)
 
         self.assertEqual(window.invalidated_slots_by_date, {})
-        load_state_samples.assert_not_awaited()
+        self.assertEqual(recorder.windows, [])
         compute_invalidated.assert_not_called()
 
     async def test_load_actuals_window_logs_warning_when_battery_soc_entity_is_missing(self) -> None:
@@ -474,7 +479,7 @@ class SolarBiasActualsTests(unittest.IsolatedAsyncioTestCase):
             actuals, "load_spliced_forecast_slots_for_window", new=forecast_window
         ), patch.object(actuals, "datetime", _FixedDateTime), patch.object(
             actuals,
-            "_read_slot_actuals_for_dates",
+            "query_cumulative_slot_energy_changes_for_windows",
             new=_FakeRawDayReads({"12:00": 600.0}),
         ), self.assertLogs(actuals.__name__, level="WARNING") as captured_logs:
             await actuals.load_actuals_window(hass, cfg, days=1)
@@ -508,13 +513,9 @@ class SolarBiasActualsTests(unittest.IsolatedAsyncioTestCase):
             actuals, "load_spliced_forecast_slots_for_window", new=forecast_window
         ), patch.object(actuals, "datetime", _FixedDateTime), patch.object(
             actuals,
-            "_read_slot_actuals_for_dates",
+            "query_cumulative_slot_energy_changes_for_windows",
             new=_FakeRawDayReads({"12:00": 600.0}),
-        ), patch.object(
-            actuals,
-            "_load_state_samples_for_entity",
-            AsyncMock(),
-        ) as load_state_samples, patch.object(
+        ), _state_reads(recorder := FakeRecorder()), patch.object(
             actuals,
             "compute_invalidated_slots_for_window",
         ) as compute_invalidated, self.assertLogs(
@@ -523,7 +524,7 @@ class SolarBiasActualsTests(unittest.IsolatedAsyncioTestCase):
             window = await actuals.load_actuals_window(hass, cfg, days=1)
 
         self.assertEqual(window.invalidated_slots_by_date, {})
-        load_state_samples.assert_not_awaited()
+        self.assertEqual(recorder.windows, [])
         compute_invalidated.assert_not_called()
         # Nothing needs the forecast once curtailment has stood down and the
         # data-glitch neighbour rule is off.
@@ -555,13 +556,9 @@ class SolarBiasActualsTests(unittest.IsolatedAsyncioTestCase):
             actuals, "load_spliced_forecast_slots_for_window", new=forecast_window
         ), patch.object(actuals, "datetime", _FixedDateTime), patch.object(
             actuals,
-            "_read_slot_actuals_for_dates",
+            "query_cumulative_slot_energy_changes_for_windows",
             new=_FakeRawDayReads({"12:00": 600.0}),
-        ), patch.object(
-            actuals,
-            "_load_state_samples_for_entity",
-            AsyncMock(side_effect=[[SimpleNamespace()], [SimpleNamespace()]]),
-        ) as load_state_samples, patch.object(
+        ), _state_reads(FakeRecorder(_SOC_AND_GRID_ROWS)), patch.object(
             actuals,
             "compute_invalidated_slots_for_window",
             return_value={"2026-04-16": {"12:00"}},
@@ -569,7 +566,9 @@ class SolarBiasActualsTests(unittest.IsolatedAsyncioTestCase):
             window = await actuals.load_actuals_window(hass, cfg, days=1)
 
         self.assertEqual(window.invalidated_slots_by_date, {"2026-04-16": {"12:00"}})
-        self.assertEqual(load_state_samples.await_args_list[0].args[1], "sensor.battery_soc")
+        self.assertEqual(
+            [s.value for s in compute_invalidated.call_args.args[0].soc_samples_utc], [55.0]
+        )
         slot_keys = compute_invalidated.call_args.args[0].slot_keys_by_date
         self.assertEqual(set(slot_keys), {"2026-04-16"})
         self.assertEqual(len(slot_keys["2026-04-16"]), 96)

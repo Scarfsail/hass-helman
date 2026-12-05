@@ -38,6 +38,8 @@ from custom_components.helman import grid_export_price_backfill as backfill
 from custom_components.helman import recorder_statistics_span as span_mod
 
 PRAGUE = ZoneInfo("Europe/Prague")
+#: Where the back-fill keeps its cursor.
+STORAGE_KEY = "helman.grid_export_price_backfill"
 #: The clock every test runs against.
 NOW = datetime(2026, 5, 25, 10, 30, tzinfo=PRAGUE)
 
@@ -139,7 +141,8 @@ def _recorder(monkeypatch):
     monkeypatch.setattr(backfill.storage, "Store", _FakeStore)
     monkeypatch.setattr(history, "state_changes_during_period", _fake_state_changes_during_period)
     monkeypatch.setattr(dt_util, "now", lambda: NOW)
-    monkeypatch.setattr(backfill, "_CHUNK_PAUSE_SECONDS", 0)
+    # No real pause between chunks.
+    monkeypatch.setattr(asyncio, "sleep", unittest.mock.AsyncMock())
 
 
 SOURCE = "sensor.spot_sell_price"
@@ -282,7 +285,7 @@ class TestWalk(unittest.IsolatedAsyncioTestCase):
         written = _imported_rows()
         self.assertEqual(min(written), oldest)
         self.assertEqual(max(written), CURRENT_HOUR - timedelta(hours=1))
-        self.assertTrue(STORED[backfill._STORAGE_KEY]["done"])
+        self.assertTrue(STORED[STORAGE_KEY]["done"])
 
     async def test_it_never_writes_an_hour_home_assistant_already_compiled(self):
         # The mirror has been publishing for two days, so the compiler owns
@@ -313,8 +316,8 @@ class TestWalk(unittest.IsolatedAsyncioTestCase):
                 for index in range(24 * 20)
             ],
             stored={
-                backfill._STORAGE_KEY: {
-                    "version": backfill._STORAGE_VERSION,
+                STORAGE_KEY: {
+                    "version": 1,
                     "source": SOURCE,
                     "oldest_hour": resume_from.isoformat(),
                     "done": False,
@@ -333,8 +336,8 @@ class TestWalk(unittest.IsolatedAsyncioTestCase):
         _reset(
             [(CURRENT_HOUR - timedelta(hours=3), "2.0")],
             stored={
-                backfill._STORAGE_KEY: {
-                    "version": backfill._STORAGE_VERSION,
+                STORAGE_KEY: {
+                    "version": 1,
                     "source": SOURCE,
                     "oldest_hour": (CURRENT_HOUR - timedelta(days=30)).isoformat(),
                     "done": True,
@@ -357,8 +360,8 @@ class TestWalk(unittest.IsolatedAsyncioTestCase):
         _reset(
             [(CURRENT_HOUR - timedelta(hours=3), "2.0")],
             stored={
-                backfill._STORAGE_KEY: {
-                    "version": backfill._STORAGE_VERSION,
+                STORAGE_KEY: {
+                    "version": 1,
                     "source": "sensor.the_previous_provider",
                     "oldest_hour": (CURRENT_HOUR - timedelta(days=30)).isoformat(),
                     "done": True,
@@ -371,7 +374,7 @@ class TestWalk(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(HISTORY_CALLS, [])
         self.assertNotEqual(IMPORTS, [])
         # And the cursor now belongs to the entity actually walked.
-        self.assertEqual(STORED[backfill._STORAGE_KEY]["source"], SOURCE)
+        self.assertEqual(STORED[STORAGE_KEY]["source"], SOURCE)
 
     async def test_a_source_with_no_history_at_all_costs_one_read(self):
         _reset([])
@@ -392,8 +395,8 @@ class TestWalk(unittest.IsolatedAsyncioTestCase):
         await _run()
 
         self.assertEqual(len(HISTORY_CALLS), 1)
-        self.assertFalse(STORED[backfill._STORAGE_KEY]["done"])
-        self.assertIsNone(STORED[backfill._STORAGE_KEY]["oldest_hour"])
+        self.assertFalse(STORED[STORAGE_KEY]["done"])
+        self.assertIsNone(STORED[STORAGE_KEY]["oldest_hour"])
 
         # Second start: because done was not latched and no history was found,
         # it probes again from the ownership boundary rather than walking backward.
@@ -401,8 +404,8 @@ class TestWalk(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(len(HISTORY_CALLS), 2)
         self.assertEqual(HISTORY_CALLS[1], HISTORY_CALLS[0])
-        self.assertFalse(STORED[backfill._STORAGE_KEY]["done"])
-        self.assertIsNone(STORED[backfill._STORAGE_KEY]["oldest_hour"])
+        self.assertFalse(STORED[STORAGE_KEY]["done"])
+        self.assertIsNone(STORED[STORAGE_KEY]["oldest_hour"])
 
     async def test_cancel_mid_walk_resumes_from_stored_cursor(self):
         # Walk covers several chunks; cancelling mid-walk saves the completed chunk's
@@ -415,24 +418,22 @@ class TestWalk(unittest.IsolatedAsyncioTestCase):
             ]
         )
 
-        call_count = 0
-        original_chunk_statistics = backfill._chunk_statistics
-
-        async def _cancelling_chunk_statistics(*args, **kwargs):
-            nonlocal call_count
-            call_count += 1
-            if call_count == 2:
+        def _cancelling_read(hass, start_time, end_time, entity_id, **kwargs):
+            # The second chunk's read is where the task gets cancelled.
+            if len(HISTORY_CALLS) == 1:
                 raise asyncio.CancelledError()
-            return await original_chunk_statistics(*args, **kwargs)
+            return _fake_state_changes_during_period(
+                hass, start_time, end_time, entity_id, **kwargs
+            )
 
         with unittest.mock.patch.object(
-            backfill, "_chunk_statistics", _cancelling_chunk_statistics
+            backfill, "state_changes_during_period", _cancelling_read
         ):
             with self.assertRaises(asyncio.CancelledError):
                 await _run()
 
         # The first chunk committed and stored its cursor before chunk 2 was cancelled
-        stored_doc = STORED[backfill._STORAGE_KEY]
+        stored_doc = STORED[STORAGE_KEY]
         self.assertFalse(stored_doc["done"])
         recorded_cursor = datetime.fromisoformat(stored_doc["oldest_hour"])
         self.assertEqual(recorded_cursor, CURRENT_HOUR - timedelta(days=7))
@@ -442,7 +443,7 @@ class TestWalk(unittest.IsolatedAsyncioTestCase):
         await _run()
 
         self.assertEqual(HISTORY_CALLS[0][1], recorded_cursor)
-        self.assertTrue(STORED[backfill._STORAGE_KEY]["done"])
+        self.assertTrue(STORED[STORAGE_KEY]["done"])
 
 
 
@@ -452,9 +453,15 @@ class TestMonthCacheInvalidation(unittest.IsolatedAsyncioTestCase):
     async def test_a_run_that_wrote_forgets_the_mirrors_months_and_only_those(self):
         _reset([(CURRENT_HOUR - timedelta(days=60), "2.0")])
         hass = FakeHass()
+        # Another id's closed January, read and cached before the run.
+        await span_mod.query_hourly_statistics(
+            hass,
+            ["sensor.other"],
+            local_start=datetime(2026, 1, 1, tzinfo=timezone.utc),
+            local_end=datetime(2026, 2, 1, tzinfo=timezone.utc),
+        )
         other_key = ("sensor.other", datetime(2026, 1, 1, tzinfo=timezone.utc))
-        cache = span_mod._month_rows_cache(hass)
-        cache[other_key] = []
+        self.assertEqual(span_mod.cached_month_keys(hass), [other_key])
 
         await _run(hass=hass)
 
@@ -469,8 +476,7 @@ class TestMonthCacheInvalidation(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(FLUSHES, expected)
         # The read of what the compiler owns cached the mirror's closed months
         # -- as empty -- and the rows just written have to replace them.
-        self.assertEqual([key for key in cache if key[0] == MIRROR], [])
-        self.assertEqual(list(cache), [other_key])
+        self.assertEqual(span_mod.cached_month_keys(hass), [other_key])
 
 
 class TestImportedMetadata(unittest.IsolatedAsyncioTestCase):

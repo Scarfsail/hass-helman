@@ -97,13 +97,11 @@ from .scheduling.normal_state import (
 from .scheduling.schedule import (
     ScheduleActionSetBy,
     ScheduleControlConfig,
-    ScheduleDocument,
     ScheduleResponseDict,
     ScheduleSlot,
     describe_schedule_control_config_issue,
     read_schedule_control_config,
 )
-from .scheduling.schedule_executor import ScheduleExecutor
 from .scheduling.schedule_service import ScheduleService
 from .solar_bias_correction.correction_layers import CorrectionLayer
 from .solar_bias_correction.models import read_bias_config
@@ -562,7 +560,7 @@ class HelmanCoordinator:
         # profile and the snapshot can never disagree about what is stale.
         self.training.adopt_house_consumption()
         reference_time = dt_util.now()
-        self.forecast._start_forecast_refresh()
+        self.forecast.start_refresh_timer()
 
         await self.schedule.async_normalize()
         automation_config = self._automation_config_or_disabled()
@@ -1187,11 +1185,8 @@ class HelmanCoordinator:
         """
         await self.training.async_reload()
 
-        bias_store = self._solar_bias_store
-        if bias_store is None and self._solar_bias_service is not None:
-            bias_store = getattr(self._solar_bias_service, "_store", None)
-        if bias_store is not None and hasattr(bias_store, "async_load"):
-            await bias_store.async_load()
+        if self._solar_bias_store is not None:
+            await self._solar_bias_store.async_load()
 
         if self._solar_bias_service is not None:
             self._solar_bias_service.load_stored_profile()
@@ -1444,32 +1439,6 @@ class HelmanCoordinator:
             )
         return response
 
-    # Delegates for tests/test_coordinator_schedule_execution.py, which reaches
-    # these coordinator attributes and is held unchanged across the move of the
-    # schedule into ScheduleService. Production code goes through
-    # ``self.schedule``.
-
-    @property
-    def _schedule_executor(self) -> ScheduleExecutor:
-        return self.schedule.executor
-
-    @_schedule_executor.setter
-    def _schedule_executor(self, executor: ScheduleExecutor) -> None:
-        self.schedule.executor = executor
-
-    @property
-    def _schedule_execution_lock(self) -> asyncio.Lock:
-        return self.schedule._execution_lock
-
-    def _load_schedule_document(self) -> ScheduleDocument:
-        return self.schedule.load()
-
-    async def _async_normalize_schedule_document(self) -> None:
-        await self.schedule.async_normalize()
-
-    async def _persist_automation_result_locked(self, **kwargs: Any) -> bool:
-        return await self.schedule.persist_automation_result(**kwargs)
-
     async def get_schedule(
         self, *, reference_time: datetime | None = None
     ) -> ScheduleResponseDict:
@@ -1486,11 +1455,11 @@ class HelmanCoordinator:
         fresh: bool = False,
     ) -> None:
         if fresh:
-            await self.forecast._async_refresh_forecast(reason=reason, fresh=True)
+            await self.forecast.async_refresh(reason=reason, fresh=True)
         elif reference_time is None:
-            await self.forecast._async_refresh_forecast(reason=reason)
+            await self.forecast.async_refresh(reason=reason)
         else:
-            await self.forecast._async_refresh_forecast(
+            await self.forecast.async_refresh(
                 reason=reason, reference_time=reference_time
             )
 

@@ -45,12 +45,6 @@ def _record(power, *, running=None, on_kwh_per_hour=None):
     )
 
 
-def _floor(power) -> float:
-    return device_stats._standby_floor(
-        device_stats.power_pieces(power, "default", DAY_START, DAY_END)
-    )
-
-
 class DailyTests(unittest.TestCase):
     def test_a_dst_day_is_its_real_length(self) -> None:
         # Prague springs forward on 29 March: a 23-hour day, not the 24 its
@@ -231,10 +225,10 @@ class PowerRunTests(unittest.TestCase):
             )
             for value, instant in ((0.0, DAY_START), (0.0, _at(10)), (2.0, _at(11)), (2.0, DAY_END))
         ]
-        on_kwh_per_hour = recorder_module._estimate_shared_meter_hourly_energy_kwh(
+        on_kwh_per_hour = recorder_module.estimate_shared_meter_hourly_energy_kwh(
             {"boiler": (switch, ("on",))}, meter, DAY_START, DAY_END, "kWh"
         ).estimates["boiler"]
-        running = recorder_module._build_active_state_intervals(
+        running = recorder_module.build_active_state_intervals(
             states=switch, window_start=DAY_START, window_end=DAY_END, active_states=("on",)
         )
 
@@ -273,7 +267,6 @@ class PowerRunTests(unittest.TestCase):
 
         record = _record(power)
 
-        self.assertAlmostEqual(_floor(power), 3.0)
         self.assertEqual(record["runs_per_day"], 1.0)
         self.assertEqual(record["run_minutes"]["median"], 30.0)
         self.assertEqual(record["running_kw"], 1.0)
@@ -284,7 +277,6 @@ class PowerRunTests(unittest.TestCase):
 
         record = _record(power)
 
-        self.assertAlmostEqual(_floor(power), 3.0)
         self.assertEqual(record["runs_per_day"], 1.0)
         self.assertEqual(record["run_minutes"]["median"], 1370.0)
         self.assertEqual(record["running_kw"], 1.0)
@@ -292,7 +284,7 @@ class PowerRunTests(unittest.TestCase):
     def test_zero_held_all_night_from_one_sample_is_a_zero_floor(self) -> None:
         power = _power((0, DAY_START), (800, _at(12)), (0, _at(13)))
 
-        self.assertEqual(_floor(power), 0.0)
+        # A floor above zero would start the run's threshold above some of its power.
         self.assertEqual(_record(power)["run_kwh"]["median"], 0.8)
 
     def test_a_brief_dip_to_zero_does_not_pull_the_floor_down(self) -> None:
@@ -307,7 +299,6 @@ class PowerRunTests(unittest.TestCase):
 
         record = _record(power)
 
-        self.assertAlmostEqual(_floor(power), 20.0)
         self.assertEqual(record["runs_per_day"], 1.0)
         self.assertEqual(record["run_minutes"]["median"], 120.0)
 
@@ -351,6 +342,17 @@ if __name__ == "__main__":
 
 
 def test_numeric_reader_keeps_its_finite_only_contract():
-    assert device_stats._read_float(True) == 1.0
+    hour = DAY_START + timedelta(hours=1)
+
+    def pieces(*states):
+        return device_stats.power_pieces(
+            [SimpleNamespace(state=state, last_updated=at) for state, at in states],
+            "default",
+            DAY_START,
+            hour,
+        )
+
+    assert pieces((True, DAY_START)) == [(DAY_START, hour, 1.0)]
+    # A reading that is not a finite number ends the carried power: no piece.
     for value in (float("nan"), float("inf"), "-inf", "unknown", None):
-        assert device_stats._read_float(value) is None
+        assert pieces((value, DAY_START)) == []

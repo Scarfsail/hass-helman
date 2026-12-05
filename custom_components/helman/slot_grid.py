@@ -99,9 +99,6 @@ def slot_starts(
     return result
 
 
-_build_local_slot_starts_until = slot_starts
-
-
 def day_slots(
     day: date, *, tzinfo: TzInfo | None = None, wall_clock: bool = False
 ) -> list[datetime]:

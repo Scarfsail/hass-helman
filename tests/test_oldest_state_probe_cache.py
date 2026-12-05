@@ -33,6 +33,10 @@ RECORDER: dict[str, object] = {
 }
 
 
+#: How long a found oldest state is trusted, and how soon a failed probe is retried.
+OLDEST_STATE_TTL = timedelta(hours=6)
+OLDEST_STATE_RETRY = timedelta(minutes=5)
+
 async def _run_in_executor(func, *args):
     # Yield so concurrent callers can overlap at the recorder boundary.
     await asyncio.sleep(0)
@@ -110,7 +114,7 @@ class TestCachedAnswers(unittest.IsolatedAsyncioTestCase):
         hass = _hass()
 
         await _ask(hass)
-        RECORDER["now"] += span_mod._OLDEST_STATE_TTL - timedelta(minutes=1)
+        RECORDER["now"] += OLDEST_STATE_TTL - timedelta(minutes=1)
         await _ask(hass)
         self.assertEqual(RECORDER["probes"], [ENTITY])
 
@@ -182,13 +186,12 @@ class TestCachedFailures(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(RuntimeError):
             await _ask(hass)
 
-        RECORDER["now"] += span_mod._OLDEST_STATE_RETRY
+        RECORDER["now"] += OLDEST_STATE_RETRY
         RECORDER["error"] = None
         RECORDER["oldest_state"] = {ENTITY: datetime(2026, 4, 27, 6, 30, tzinfo=PRAGUE)}
 
         # Well inside the six-hour TTL, and asked again anyway: a moment's
         # unavailability must not pin the recorder's silence for a session.
-        self.assertLess(span_mod._OLDEST_STATE_RETRY, span_mod._OLDEST_STATE_TTL)
         self.assertEqual(await _ask(hass), datetime(2026, 4, 27).date())
         self.assertEqual(RECORDER["probes"], [ENTITY, ENTITY])
 
@@ -198,7 +201,7 @@ class TestCachedFailures(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(await _ask(hass), datetime(2026, 4, 27).date())
 
-        RECORDER["now"] += span_mod._OLDEST_STATE_TTL
+        RECORDER["now"] += OLDEST_STATE_TTL
         RECORDER["error"] = RuntimeError("recorder busy")
 
         # A coverage date already learned beats a hard failure. Two of the
@@ -209,7 +212,7 @@ class TestCachedFailures(unittest.IsolatedAsyncioTestCase):
         # Still remembered as a failure, though: the recorder is not asked again
         # until the retry window has passed, and then it is.
         self.assertEqual(RECORDER["probes"], [ENTITY, ENTITY])
-        RECORDER["now"] += span_mod._OLDEST_STATE_RETRY
+        RECORDER["now"] += OLDEST_STATE_RETRY
         RECORDER["error"] = None
         self.assertEqual(await _ask(hass), datetime(2026, 4, 27).date())
         self.assertEqual(RECORDER["probes"], [ENTITY, ENTITY, ENTITY])

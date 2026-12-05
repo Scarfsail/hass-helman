@@ -30,10 +30,11 @@ import unittest
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from types import SimpleNamespace
+from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 import pytest
-from _fakes import DummyStore as _DummyStore
+from _fakes import DummyStore as _DummyStore, solar_inspector
 from _fakes import FakeInspectorLiveSources, _bias_service_config
 from homeassistant.components import recorder
 from homeassistant.util import dt as dt_util
@@ -201,11 +202,17 @@ def _make_service(*, with_consumers: bool = False):
         daily_energy_entity_ids=["sensor.solar_today"],
         total_energy_entity_id=SOLAR_METER,
     )
-    service = service_mod.SolarInspector(
+    service = solar_inspector(
         hass,
         _DummyStore(),
         cfg,
-        live_sources=FakeInspectorLiveSources(),
+        live_sources=FakeInspectorLiveSources(
+            house_device_consumers=(
+                [{"energy_entity_id": WASHER_METER, "label": "Washer"}]
+                if with_consumers
+                else None
+            )
+        ),
         config=_bias_service_config(
             cfg,
             house=HOUSE_METER,
@@ -216,11 +223,6 @@ def _make_service(*, with_consumers: bool = False):
             soc=BATTERY_SOC,
         ),
     )
-    if with_consumers:
-        async def _device_consumers():
-            return [{"energy_entity_id": WASHER_METER, "label": "Washer"}]
-
-        service._live_sources._house_device_consumers = _device_consumers
     return service
 
 
@@ -285,10 +287,8 @@ class TestSourceChoice(unittest.IsolatedAsyncioTestCase):
         # the raw read is attempted and its result is the answer.
         _set_rows({})
         service = _make_service()
-        service._load_slot_energy_kwh_for_entities = _solar_meter_batch(
-            {"08:00": 500.0}
-        )
-        payload = await service.async_get_inspector_day(PURGED_DAY)
+        with _solar_meter_batch({"08:00": 500.0}):
+            payload = await service.async_get_inspector_day(PURGED_DAY)
 
         self.assertEqual(payload["dataGranularityMinutes"], 15)
         self.assertEqual(payload["totals"]["actualWh"], 500.0)
@@ -324,8 +324,9 @@ class TestSourceChoice(unittest.IsolatedAsyncioTestCase):
         async def _boom(*args, **kwargs):
             raise RuntimeError("recorder unavailable")
 
-        service._load_slot_energy_kwh_for_entities = _boom
-        with _purging_after(10, auto_purge=False):
+        with patch.object(
+            recorder_series_mod, "query_cumulative_slot_energy_changes_for_entities", _boom
+        ), _purging_after(10, auto_purge=False):
             payload = await service.async_get_inspector_day(PURGED_DAY)
 
         self.assertEqual(payload["dataGranularityMinutes"], 15)
@@ -336,10 +337,7 @@ class TestSourceChoice(unittest.IsolatedAsyncioTestCase):
         # states the recorder is deliberately still holding.
         _set_rows({})
         service = _make_service()
-        service._load_slot_energy_kwh_for_entities = _solar_meter_batch(
-            {"08:00": 500.0}
-        )
-        with _purging_after(10, auto_purge=False):
+        with _solar_meter_batch({"08:00": 500.0}), _purging_after(10, auto_purge=False):
             payload = await service.async_get_inspector_day(PURGED_DAY)
 
         self.assertEqual(payload["dataGranularityMinutes"], 15)
@@ -667,12 +665,12 @@ def _solar_meter_batch(by_slot_wh: dict[str, float]):
     exist seeds the batch the inspector already issues.
     """
 
-    async def _load(entity_ids, target_date, local_tz):
+    async def _load(_hass, _entity_ids, *, local_start, **_kwargs):
         return recorder_series_mod.SlotEnergyBatch(
             by_entity={
                 SOLAR_METER: {
                     datetime.fromisoformat(
-                        f"{target_date.isoformat()}T{slot}:00"
+                        f"{local_start.date().isoformat()}T{slot}:00"
                     ).replace(tzinfo=PRAGUE): wh / 1000.0
                     for slot, wh in by_slot_wh.items()
                 }
@@ -680,7 +678,9 @@ def _solar_meter_batch(by_slot_wh: dict[str, float]):
             liveness_instants=[],
         )
 
-    return _load
+    return patch.object(
+        recorder_series_mod, "query_cumulative_slot_energy_changes_for_entities", _load
+    )
 
 
 if __name__ == "__main__":

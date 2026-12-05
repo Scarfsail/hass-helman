@@ -14,8 +14,10 @@ from _fakes import (
     _bias_service_config,
     frozen_now,
     loaded_config_entries,
+    solar_inspector,
 )
 
+from custom_components.helman.solar_bias_correction.trainer import compute_fingerprint
 from custom_components.helman import recorder_slot_energy as recorder_series_mod
 from custom_components.helman import recorder_statistics_span as span_mod
 from custom_components.helman.solar_bias_correction import models
@@ -82,7 +84,7 @@ class InspectorGoldenTests(unittest.IsolatedAsyncioTestCase):
         async def _fake_archived(h, d, tz):
             return {"raw": raw_15min}
 
-        service = service_mod.SolarInspector(
+        service = solar_inspector(
             hass,
             DummyStore(),
             cfg,
@@ -90,27 +92,25 @@ class InspectorGoldenTests(unittest.IsolatedAsyncioTestCase):
                 canonical_solar_forecast=_canonical_provider,
             ),
             config=_bias_service_config(cfg),
+            profile=models.SolarBiasProfile(
+                factors={"08:00": 1.5, "09:00": 0.5},
+                omitted_slots=[],
+            ),
+            metadata=models.SolarBiasMetadata(
+                trained_at="2026-04-25T03:00:00+02:00",
+                training_config_fingerprint=compute_fingerprint(cfg),
+                usable_days=12,
+                dropped_days=[],
+                factor_min=0.5,
+                factor_max=1.5,
+                factor_median=1.0,
+                omitted_slot_count=0,
+                last_outcome="profile_trained",
+                error_reason=None,
+            ),
         )
-        service._profile = models.SolarBiasProfile(
-            factors={"08:00": 1.5, "09:00": 0.5},
-            omitted_slots=[],
-        )
-        service._metadata = models.SolarBiasMetadata(
-            trained_at="2026-04-25T03:00:00+02:00",
-            training_config_fingerprint="fp",
-            usable_days=12,
-            dropped_days=[],
-            factor_min=0.5,
-            factor_max=1.5,
-            factor_median=1.0,
-            omitted_slot_count=0,
-            last_outcome="profile_trained",
-            error_reason=None,
-        )
-        service._async_probe_history_floor = AsyncMock(return_value=date(2026, 4, 1))
-
         target_d = date.fromisoformat("2026-04-25")
-        service._load_slot_energy_kwh_for_entities = AsyncMock(
+        meter_batch = AsyncMock(
             return_value=recorder_series_mod.SlotEnergyBatch(
                 by_entity={
                     "sensor.solar_total": {
@@ -126,6 +126,10 @@ class InspectorGoldenTests(unittest.IsolatedAsyncioTestCase):
         conn = FakeConnection()
 
         with frozen_now(NOW), patch.object(
+            span_mod, "query_oldest_statistics_date", AsyncMock(return_value=date(2026, 4, 1))
+        ), patch.object(
+            recorder_series_mod, "query_cumulative_slot_energy_changes_for_entities", meter_batch
+        ), patch.object(
             service_mod, "load_archived_forecast_layers", _fake_archived
         ), patch(
             "custom_components.helman.solar_bias_correction.house_forecast_history.load_house_forecast_points_for_day",
@@ -182,7 +186,6 @@ class InspectorGoldenTests(unittest.IsolatedAsyncioTestCase):
             }
         )
         service = span_test._make_service()
-        service._async_probe_history_floor = AsyncMock(return_value=date(2026, 4, 1))
 
         with patch.object(
             span_mod, "query_oldest_statistics_date", AsyncMock(return_value=date(2026, 4, 1))
@@ -191,9 +194,8 @@ class InspectorGoldenTests(unittest.IsolatedAsyncioTestCase):
         ), patch.object(
             span_mod, "statistics_during_period", span_test._fake_statistics_during_period
         ), frozen_now(NOW):
-            hass = service._hass
             coordinator = SimpleNamespace(solar_inspector=service)
-            hass.config_entries = loaded_config_entries(coordinator)
+            hass = SimpleNamespace(config_entries=loaded_config_entries(coordinator))
             conn = FakeConnection()
 
             await ws_get_solar_bias_day_aggregates.__wrapped__(

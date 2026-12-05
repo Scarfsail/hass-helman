@@ -1,17 +1,16 @@
 from __future__ import annotations
 
 import unittest
-from datetime import date, datetime
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from zoneinfo import ZoneInfo
 
-from _fakes import DummyStore as _DummyStore
+from _fakes import DummyStore as _DummyStore, inspector_recorder, solar_inspector
 from _fakes import FakeInspectorLiveSources, _bias_service_config, frozen_now
 
-from custom_components.helman.recorder_slot_energy import SlotEnergyBatch
+from custom_components.helman.solar_bias_correction.trainer import compute_fingerprint
 from custom_components.helman.solar_bias_correction import models
-from custom_components.helman.solar_inspector import day as day_mod
 from custom_components.helman.solar_inspector import service as service_mod
 
 NOW = "2026-05-11T10:07:00+02:00"
@@ -51,21 +50,6 @@ def _archived_points(
             if key in values:
                 bucket.append({"timestamp": timestamp, "wh": values[key]})
     return soc, grid_net, battery_net, grid_import, grid_export
-
-
-# Now is 10:07, so the slot in progress is 10:00 and the next one starts at 10:15.
-# Pinned rather than computed: the real helpers import the recorder integration
-# through the package __init__, which other test modules stub out differently.
-CURRENT_SLOT = datetime.fromisoformat(f"{TODAY}T10:00:00+02:00")
-NEXT_SLOT = datetime.fromisoformat(f"{TODAY}T10:15:00+02:00")
-
-
-def _pinned_slot_helpers():
-    return (
-        patch.object(service_mod, "_current_slot_start", lambda _now: CURRENT_SLOT),
-        patch.object(day_mod, "_current_slot_start", lambda _now: CURRENT_SLOT),
-        patch.object(day_mod, "_next_slot_boundary", lambda _now: NEXT_SLOT),
-    )
 
 
 def _snapshot(*entries: dict) -> dict:
@@ -114,35 +98,51 @@ class _InspectorHarness(unittest.IsolatedAsyncioTestCase):
     with the clock and every recorder read pinned. The five battery-forecast
     series' recorder history is fed through ``load_battery_forecast_points_for_day``."""
 
-    def _service(self, snapshot):
+    def _service(
+        self,
+        snapshot,
+        *,
+        house_forecast=None,
+        composition=None,
+        scheduled=(),
+        device_consumers=None,
+    ):
         hass = SimpleNamespace(
             config=SimpleNamespace(time_zone="Europe/Prague"),
             bus=SimpleNamespace(async_fire=lambda *a, **kw: None),
         )
-
-        async def _battery_forecast():
-            return snapshot
-
-        service = service_mod.SolarInspector(
+        service = solar_inspector(
             hass,
             _DummyStore(),
             _make_cfg(),
             live_sources=FakeInspectorLiveSources(
-                battery_forecast=_battery_forecast,
+                battery_forecast=lambda: snapshot,
+                house_forecast_snapshot=house_forecast,
+                house_forecast_composition=composition,
+                house_device_consumers=device_consumers,
             ),
-            config=_bias_service_config(_make_cfg(), soc="sensor.battery_soc"),
-        )
-        service._profile = models.SolarBiasProfile(factors={}, omitted_slots=[])
-        service._metadata = models.SolarBiasMetadata(
-            trained_at="2026-05-01T03:00:00+02:00",
-            training_config_fingerprint="fp",
-            usable_days=5,
-            dropped_days=[],
-            factor_min=None,
-            factor_max=None,
-            factor_median=None,
-            omitted_slot_count=0,
-            last_outcome="profile_trained",
+            config=_bias_service_config(
+                _make_cfg(),
+                soc="sensor.battery_soc",
+                house="sensor.house_energy",
+                grid_import="sensor.grid_import",
+                grid_export="sensor.grid_export",
+                battery_charge="sensor.battery_charge",
+                battery_discharge="sensor.battery_discharge",
+                scheduled=scheduled,
+            ),
+            profile=models.SolarBiasProfile(factors={}, omitted_slots=[]),
+            metadata=models.SolarBiasMetadata(
+                trained_at="2026-05-01T03:00:00+02:00",
+                training_config_fingerprint=compute_fingerprint(_make_cfg()),
+                usable_days=5,
+                dropped_days=[],
+                factor_min=None,
+                factor_max=None,
+                factor_median=None,
+                omitted_slot_count=0,
+                last_outcome="profile_trained",
+            ),
         )
         return service
 
@@ -161,30 +161,39 @@ class _InspectorHarness(unittest.IsolatedAsyncioTestCase):
         now: str | None = None,
     ):
         effective_now = now or NOW
-        current_slot, day_current_slot, next_slot = _pinned_slot_helpers()
-        # The day's solar actuals are the meter batch's solar column, so a test
-        # that wants actuals seeds them there rather than stubbing a read of
-        # their own. Slot keys are local ``HH:MM`` on the day under test; the
-        # batch carries kWh keyed by slot start.
-        meter_batch = {
+
+        def _kwh(points, *, sign=1.0):
+            # Signed Wh points as one side of a meter pair: the side whose sign
+            # matches keeps the energy, the other side records nothing.
+            return {
+                datetime.fromisoformat(point["timestamp"]): sign * point["wh"] / 1000.0
+                for point in points or []
+                if sign * point["wh"] > 0
+            }
+
+        # Every measured series comes out of the one meter batch; slot keys of
+        # the solar actuals are local ``HH:MM`` on the day under test. The
+        # probe keeps an elapsed day with no stated purge horizon on raw states.
+        meters = {
             "sensor.__probe__": {datetime.fromisoformat(effective_now): 1.0},
             "sensor.solar_total": {
                 datetime.fromisoformat(f"{target_date}T{slot}:00+02:00"): wh / 1000.0
                 for slot, wh in (actuals_by_slot or {}).items()
             },
+            "sensor.house_energy": _kwh(house_actual),
+            "sensor.grid_export": _kwh(grid_actual),
+            "sensor.grid_import": _kwh(grid_actual, sign=-1.0),
+            "sensor.battery_charge": _kwh(battery_actual),
+            "sensor.battery_discharge": _kwh(battery_actual, sign=-1.0),
         }
-        with frozen_now(datetime.fromisoformat(effective_now)), current_slot, day_current_slot, next_slot, patch.object(
-            service,
-            "_load_slot_energy_kwh_for_entities",
-            # Non-empty so an elapsed day with no stated purge horizon stays
-            # on raw states rather than falling back to hourly statistics --
-            # these tests are about the raw-state readers.
-            AsyncMock(
-                return_value=SlotEnergyBatch(
-                    by_entity=meter_batch,
-                    liveness_instants=[],
-                )
-            ),
+        numeric = {
+            "sensor.battery_soc": {
+                datetime.fromisoformat(f"{target_date}T{point['slot']}:00+02:00"): point["pct"]
+                for point in battery_soc_actual or []
+            }
+        }
+        with frozen_now(datetime.fromisoformat(effective_now)), inspector_recorder(
+            meters=meters, numeric=numeric
         ), patch.object(
             service_mod,
             "load_battery_forecast_points_for_day",
@@ -193,29 +202,6 @@ class _InspectorHarness(unittest.IsolatedAsyncioTestCase):
             service_mod,
             "load_house_forecast_points_for_day",
             AsyncMock(return_value=house_forecast_points or []),
-        ), patch.object(
-            service,
-            "_load_house_actual_for_date",
-            AsyncMock(return_value=house_actual or []),
-        ), patch.object(
-            service,
-            "_load_numeric_history_by_slot_for_entities",
-            AsyncMock(
-                return_value={
-                    "sensor.battery_soc": {
-                        point["slot"]: point["pct"]
-                        for point in battery_soc_actual or []
-                    }
-                }
-            ),
-        ), patch.object(
-            service,
-            "_load_grid_actual_for_date",
-            AsyncMock(return_value=(grid_actual or [], [], [])),
-        ), patch.object(
-            service,
-            "_load_battery_actual_for_date",
-            AsyncMock(return_value=battery_actual or []),
         ):
             return await service.async_get_inspector_day(target_date)
 
@@ -280,7 +266,6 @@ class _InspectorHarness(unittest.IsolatedAsyncioTestCase):
         boundary the recorder is useless anyway: it holds its last value flat all
         the way to midnight.
         """
-        service = self._service(_snapshot())
         recorder_points = [
             {"timestamp": f"{TODAY}T09:45:00+02:00", "wh": 100.0},
             # The archive's stale sample of the slot in progress, taken before the
@@ -289,15 +274,14 @@ class _InspectorHarness(unittest.IsolatedAsyncioTestCase):
             {"timestamp": f"{TODAY}T10:15:00+02:00", "wh": 999.0},
             {"timestamp": f"{TODAY}T10:30:00+02:00", "wh": 999.0},
         ]
-        service._live_sources._house_forecast_snapshot = lambda: {
+        house_forecast = {
             "status": "available",
             "series": [
                 {"timestamp": f"{TODAY}T10:15:00+02:00", "nonDeferrable": {"value": 0.4}},
                 {"timestamp": f"{TODAY}T10:30:00+02:00", "nonDeferrable": {"value": 0.5}},
             ],
         }
-        service._house_scheduled_consumers = lambda: SCHEDULED_CONSUMERS
-        service._live_sources._house_forecast_composition = lambda: {
+        composition = {
             "original_house_forecast": {
                 "status": "available",
                 "currentSlot": {
@@ -312,6 +296,12 @@ class _InspectorHarness(unittest.IsolatedAsyncioTestCase):
                 _demand("pool", f"{TODAY}T10:00:00+02:00", 0.05, 0.15),
             ),
         }
+        service = self._service(
+            _snapshot(),
+            house_forecast=house_forecast,
+            composition=composition,
+            scheduled=SCHEDULED_CONSUMERS,
+        )
         payload = await self._inspect(
             service, TODAY, house_forecast_points=recorder_points
         )
@@ -378,19 +368,21 @@ class _InspectorHarness(unittest.IsolatedAsyncioTestCase):
         against. Adding its deferrableConsumers band on top would count those
         appliances twice and push the demand stack above production.
         """
-        service = self._service(_snapshot())
-        service._live_sources._house_forecast_snapshot = lambda: {
-            "status": "available",
-            "series": [
-                {
-                    "timestamp": f"{TODAY}T10:15:00+02:00",
-                    "nonDeferrable": {"value": 0.4},
-                    "deferrableConsumers": [
-                        {"entityId": "sensor.boiler", "value": 0.75},
-                    ],
-                },
-            ],
-        }
+        service = self._service(
+            _snapshot(),
+            house_forecast={
+                "status": "available",
+                "series": [
+                    {
+                        "timestamp": f"{TODAY}T10:15:00+02:00",
+                        "nonDeferrable": {"value": 0.4},
+                        "deferrableConsumers": [
+                            {"entityId": "sensor.boiler", "value": 0.75},
+                        ],
+                    },
+                ],
+            },
+        )
         payload = await self._inspect(service, TODAY, house_forecast_points=[])
 
         house = payload["series"]["houseForecast"]
@@ -441,22 +433,10 @@ DEMAND_POINTS = (
     _demand("ev", f"{TODAY}T10:15:00+02:00", 0.1),
 )
 # Every schedulable controllable, keyed by the id the demand points use. The EV
-# has no meter and is still scheduled; the boiler is metered but opted out of
-# deferrability, so it must not be reported as shiftable on either side of now.
+# has no meter and is still scheduled.
 SCHEDULED_CONSUMERS = [
-    {
-        "id": "pool",
-        "label": "Pool pump",
-        "energy_entity_id": "sensor.pool_energy",
-        "deferrable": True,
-    },
-    {"id": "ev", "label": "EV charger", "energy_entity_id": None, "deferrable": True},
-    {
-        "id": "boiler",
-        "label": "Boiler",
-        "energy_entity_id": "sensor.boiler_energy",
-        "deferrable": False,
-    },
+    {"id": "pool", "label": "Pool pump", "energy_entity_id": "sensor.pool_energy"},
+    {"id": "ev", "label": "EV charger", "energy_entity_id": None},
 ]
 
 
@@ -487,17 +467,19 @@ class TestInspectorForecastComposition(_InspectorHarness):
     slot helpers; only the two composition providers are new.
     """
 
-    def _service(self, snapshot=None, *, composition=..., consumers=None):
-        service = super()._service(snapshot or _snapshot())
-        service._live_sources._house_forecast_snapshot = lambda: ADJUSTED_HOUSE_FORECAST
-        service._house_scheduled_consumers = lambda: SCHEDULED_CONSUMERS if consumers is None else consumers
+    def _service(self, snapshot=None, *, composition=..., **kwargs):
         if composition is ...:
             composition = {
                 "original_house_forecast": ORIGINAL_HOUSE_FORECAST,
                 "demand_points": DEMAND_POINTS,
             }
-        service._live_sources._house_forecast_composition = lambda: composition
-        return service
+        kwargs.setdefault("house_forecast", ADJUSTED_HOUSE_FORECAST)
+        kwargs.setdefault("scheduled", SCHEDULED_CONSUMERS)
+        return super()._service(
+            snapshot or _snapshot(),
+            composition=composition if callable(composition) else lambda: composition,
+            **kwargs,
+        )
 
     async def test_a_future_slot_is_itemised_per_scheduled_appliance(self):
         payload = await self._inspect(self._service(), TODAY)
@@ -528,7 +510,7 @@ class TestInspectorForecastComposition(_InspectorHarness):
         self.assertEqual([p["unmeasuredWh"] for p in breakdown], [400.0, 500.0])
         self.assertEqual(breakdown[1]["appliances"], [])
 
-    def test_the_slot_in_progress_is_itemised_from_the_currentSlot_entry(self):
+    async def test_the_slot_in_progress_is_itemised_from_the_currentSlot_entry(self):
         """The one slot the planner schedules into that is not in the series.
 
         `currentSlot` rides alongside the series and takes scheduled demand like
@@ -543,42 +525,20 @@ class TestInspectorForecastComposition(_InspectorHarness):
             },
             "series": ORIGINAL_HOUSE_FORECAST["series"],
         }
-        points = service_mod._build_house_forecast_breakdown(
-            {
-                "original_house_forecast": original,
-                "demand_points": (
-                    _demand("pool", f"{TODAY}T10:00:00+02:00", 0.2),
-                    *DEMAND_POINTS,
-                ),
-            },
-            SCHEDULED_CONSUMERS,
-            date.fromisoformat(TODAY),
-            next_slot=NEXT_SLOT,
-        )
-
-        self.assertEqual([p.slot for p in points], ["10:00", "10:15", "10:30"])
-        self.assertEqual(points[0].unmeasured_wh, 600.0)
-        self.assertEqual(
-            [(a.label, a.value_wh) for a in points[0].appliances], [("Pool pump", 200.0)]
-        )
-
-    async def test_an_appliance_that_opted_out_is_not_reported_deferrable(self):
-        """``consumption.deferrable: false`` holds on both sides of now.
-
-        The planner still schedules such a device, so it still has demand to
-        itemise — but reporting it shiftable here while the measured breakdown
-        picks it up from the device tree as non-deferrable would make one
-        appliance mean two different things either side of the clock.
-        """
         composition = {
-            "original_house_forecast": ORIGINAL_HOUSE_FORECAST,
-            "demand_points": (_demand("boiler", f"{TODAY}T10:15:00+02:00", 0.2),),
+            "original_house_forecast": original,
+            "demand_points": (
+                _demand("pool", f"{TODAY}T10:00:00+02:00", 0.2),
+                *DEMAND_POINTS,
+            ),
         }
         payload = await self._inspect(self._service(composition=composition), TODAY)
+        points = payload["series"]["houseForecastBreakdown"]
 
-        appliances = payload["series"]["houseForecastBreakdown"][0]["appliances"]
+        self.assertEqual([p["slot"] for p in points], ["10:00", "10:15", "10:30"])
+        self.assertEqual(points[0]["unmeasuredWh"], 600.0)
         self.assertEqual(
-            [(a["label"], a["deferrable"]) for a in appliances], [("Boiler", False)]
+            [(a["label"], a["wh"]) for a in points[0]["appliances"]], [("Pool pump", 200.0)]
         )
 
     async def test_an_unknown_controllable_is_named_but_never_given_an_entity(self):
@@ -600,66 +560,51 @@ class TestInspectorForecastComposition(_InspectorHarness):
             [(None, "ghost", False)],
         )
 
-    def test_a_forecast_row_adopts_its_measured_twins_sensors(self):
+    async def _appliances(self, metered: dict) -> list[dict]:
+        """The 10:15 forecast row's appliances, with ``metered`` in the device tree."""
+        payload = await self._inspect(
+            self._service(device_consumers=[metered]), TODAY
+        )
+        return payload["series"]["houseForecastBreakdown"][0]["appliances"]
+
+    async def test_a_forecast_row_adopts_its_measured_twins_sensors(self):
         """The same appliance opens the same sensor either side of now.
 
         Switch and power sensors are known only to the device tree, which the
         measured half has already read on any day that has one; the forecast row
-        takes them from that roster rather than reading it a second time. Built
-        directly, since the enrichment is a property of the builder and not of
-        the recorder plumbing that supplies it.
+        takes them from that roster rather than reading it a second time.
         """
-        points = service_mod._build_house_forecast_breakdown(
+        pool, ev = await self._appliances(
             {
-                "original_house_forecast": ORIGINAL_HOUSE_FORECAST,
-                "demand_points": DEMAND_POINTS,
-            },
-            SCHEDULED_CONSUMERS,
-            date.fromisoformat(TODAY),
-            next_slot=None,
-            metered_by_entity=[
-                {
-                    "energy_entity_id": "sensor.pool_energy",
-                    "switch_entity_id": "switch.pool",
-                    "power_entity_id": "sensor.pool_power",
-                }
-            ],
+                "energy_entity_id": "sensor.pool_energy",
+                "switch_entity_id": "switch.pool",
+                "power_entity_id": "sensor.pool_power",
+            }
         )
 
-        pool, ev = points[0].appliances
         self.assertEqual(
-            (pool.switch_entity_id, pool.power_entity_id),
+            (pool["switchEntityId"], pool["powerEntityId"]),
             ("switch.pool", "sensor.pool_power"),
         )
         # The meterless one has no tree entry to adopt anything from.
-        self.assertEqual((ev.switch_entity_id, ev.power_entity_id), (None, None))
+        self.assertEqual((ev["switchEntityId"], ev["powerEntityId"]), (None, None))
 
-    def test_a_forecast_row_on_a_shared_meter_adopts_no_sensors(self):
+    async def test_a_forecast_row_on_a_shared_meter_adopts_no_sensors(self):
         """A shared meter's switch and power belong to the circuit, not one device.
 
         Borrowing them would show every device on the meter the whole circuit's
         power, and offer a toggle that cuts all of them at once.
         """
-        points = service_mod._build_house_forecast_breakdown(
+        pool, _ev = await self._appliances(
             {
-                "original_house_forecast": ORIGINAL_HOUSE_FORECAST,
-                "demand_points": DEMAND_POINTS,
-            },
-            SCHEDULED_CONSUMERS,
-            date.fromisoformat(TODAY),
-            next_slot=None,
-            metered_by_entity=[
-                {
-                    "energy_entity_id": "sensor.pool_energy",
-                    "switch_entity_id": "switch.pool",
-                    "power_entity_id": "sensor.pool_power",
-                    "ids": ["pool", "pool_heater"],
-                }
-            ],
+                "energy_entity_id": "sensor.pool_energy",
+                "switch_entity_id": "switch.pool",
+                "power_entity_id": "sensor.pool_power",
+                "ids": ["pool", "pool_heater"],
+            }
         )
 
-        pool, _ev = points[0].appliances
-        self.assertEqual((pool.switch_entity_id, pool.power_entity_id), (None, None))
+        self.assertEqual((pool["switchEntityId"], pool["powerEntityId"]), (None, None))
 
     async def test_the_parts_sum_to_the_house_forecast_they_decompose(self):
         payload = await self._inspect(self._service(), TODAY)
@@ -781,12 +726,11 @@ class TestInspectorForecastComposition(_InspectorHarness):
         the user is only looking back at.
         """
         reads: list[str] = []
-        service = self._service()
 
         def _composition():
             reads.append("read")
 
-        service._live_sources._house_forecast_composition = _composition
+        service = self._service(composition=_composition)
         payload = await self._inspect(service, PAST_DAY)
 
         self.assertEqual(reads, [])
@@ -848,14 +792,16 @@ class TestInspectorForecastComposition(_InspectorHarness):
                 discharged=0.0,
             ),
         )
-        service = self._service(snapshot)
-        service._live_sources._house_forecast_snapshot = lambda: {
-            "status": "available",
-            "series": [
-                {"timestamp": f"{tomorrow_date}T00:00:00+01:00", "nonDeferrable": {"value": 0.35}},
-                {"timestamp": f"{tomorrow_date}T12:00:00+01:00", "nonDeferrable": {"value": 0.45}},
-            ],
-        }
+        service = self._service(
+            snapshot,
+            house_forecast={
+                "status": "available",
+                "series": [
+                    {"timestamp": f"{tomorrow_date}T00:00:00+01:00", "nonDeferrable": {"value": 0.35}},
+                    {"timestamp": f"{tomorrow_date}T12:00:00+01:00", "nonDeferrable": {"value": 0.45}},
+                ],
+            },
+        )
 
         payload = await self._inspect(service, tomorrow_date, now=fall_back_now)
 

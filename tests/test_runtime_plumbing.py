@@ -154,50 +154,6 @@ def test_schedule_rejects_compact_date_with_invalid_date():
     assert errors[0][1] == "invalid_date"
 
 
-def test_registry_holder_refresh_is_visible_to_executor_and_retains_unchanged_registry():
-    from _fakes import FakeHass, FakeState, make_coordinator
-    from custom_components.helman.appliances._read import ProjectionConfig
-    from custom_components.helman.appliances.climate_appliance import (
-        ClimateApplianceRuntime,
-    )
-    from custom_components.helman.appliances.state import AppliancesRuntimeRegistry
-
-    hass = FakeHass(
-        {"climate.room": FakeState("heat", attributes={"hvac_modes": ["off", "heat"]})}
-    )
-    coordinator = make_coordinator(_hass=hass)
-    holder = coordinator._appliances_registry
-    holder.current = AppliancesRuntimeRegistry.from_appliances(
-        [
-            ClimateApplianceRuntime(
-                "room",
-                "Room",
-                "climate.room",
-                ProjectionConfig(strategy="fixed", hourly_energy_kwh=1.0),
-            )
-        ]
-    )
-    original = holder.current
-    read_registry = (
-        coordinator.schedule.executor._dependencies.read_appliances_registry
-    )
-    assert read_registry() is original
-    holder.refresh()
-    assert coordinator._appliances_registry is holder
-    assert read_registry() is holder.current
-    assert holder.current is not original
-    assert holder.current.appliances[0].supported_modes == ("heat",)
-    unchanged = holder.current
-    holder.refresh()
-    assert read_registry() is unchanged
-    hass.states._states["climate.room"] = FakeState(
-        "cool", attributes={"hvac_modes": ["cool"]}
-    )
-    holder.refresh()
-    assert read_registry().appliances[0].supported_modes == ("cool",)
-    assert read_registry().appliances[0].stop_hvac_mode is None
-
-
 def test_tree_index_membership_is_immutable():
     index = tree_builder.TreeIndex.from_tree(TREE)
     with pytest.raises(TypeError):

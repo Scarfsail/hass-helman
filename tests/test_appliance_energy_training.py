@@ -319,8 +319,7 @@ class ApplianceEnergyTrainingJobTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(pump_record["on_kwh_per_hour"], 0.4)
 
     async def test_the_estimate_is_the_records_switch_on_figure(self) -> None:
-        """On 10:00-12:00 over 3 kWh: 1.5 kWh per switched-on hour, as the lone
-        estimator has always answered for the same history."""
+        """On 10:00-12:00 over 3 kWh: 1.5 kWh per switched-on hour."""
         switch = _switch(("off", 0), ("on", 10), ("off", 12))
         meter = _meter_readings((0.0, 0), (0.0, 10), (3.0, 12), (3.0, 23))
         store = _FakeStore()
@@ -336,10 +335,6 @@ class ApplianceEnergyTrainingJobTests(unittest.IsolatedAsyncioTestCase):
 
         await self._make_job(store, [dishwasher]).async_train()
 
-        lone = recorder_module._estimate_shared_meter_hourly_energy_kwh(
-            {"": (switch, ("on",))}, meter, _at(0), NOW, "kWh"
-        ).estimates[""]
-        self.assertEqual(lone, 1.5)
         self.assertEqual(store.section["data"], {"dishwasher": 1.5})
         self.assertEqual(
             store.section["devices"]["sensor.dishwasher_energy"]["on_kwh_per_hour"], 1.5
@@ -614,7 +609,7 @@ class ApplianceEnergyTrainingJobTests(unittest.IsolatedAsyncioTestCase):
             history_average=True,
         )
 
-        with self.assertLogs(appliance_energy_module._LOGGER, level="ERROR"):
+        with self.assertLogs(appliance_energy_module.__name__, level="ERROR"):
             outcome = await self._make_job(store, [dishwasher, washer]).async_train()
 
         self.assertEqual(outcome, "estimates_trained")
@@ -686,7 +681,7 @@ class ApplianceEnergyTrainingJobTests(unittest.IsolatedAsyncioTestCase):
             shared_meters={_SHARED_METER: _shared(a, pump)},
         )
 
-        with self.assertLogs(appliance_energy_module._LOGGER, level="WARNING") as logs:
+        with self.assertLogs(appliance_energy_module.__name__, level="WARNING") as logs:
             outcome = await job.async_train()
 
         self.assertEqual(outcome, "estimates_trained")
@@ -776,7 +771,7 @@ class ApplianceEnergyTrainingJobTests(unittest.IsolatedAsyncioTestCase):
         a, b = _child("ac-a"), _child("ac-b")
         job = self._make_job(store, [a, b], shared_meters={_SHARED_METER: _shared(a, b)})
 
-        with self.assertLogs(appliance_energy_module._LOGGER, level="ERROR"):
+        with self.assertLogs(appliance_energy_module.__name__, level="ERROR"):
             await job.async_train()
 
         self.assertEqual(
@@ -869,7 +864,7 @@ class ApplianceEnergyTrainingJobTests(unittest.IsolatedAsyncioTestCase):
             SimpleNamespace(), store, read_request=_raise, on_trained=_on_trained
         )
 
-        with self.assertLogs(appliance_energy_module._LOGGER, level="ERROR"):
+        with self.assertLogs(appliance_energy_module.__name__, level="ERROR"):
             outcome = await job.async_train()
 
         self.assertEqual(outcome, "training_failed")
@@ -895,7 +890,7 @@ class ApplianceEnergyTrainingJobTests(unittest.IsolatedAsyncioTestCase):
         self._install(_FakeRecorder({}))
         job = self._make_job(store, [_metered("sensor.dishwasher_energy")])
 
-        with self.assertLogs(appliance_energy_module._LOGGER, level="ERROR"):
+        with self.assertLogs(appliance_energy_module.__name__, level="ERROR"):
             outcome = await job.async_train()
 
         self.assertEqual(outcome, "training_failed")

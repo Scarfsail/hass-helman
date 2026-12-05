@@ -199,7 +199,7 @@ async def probe_first_compiled_hour(
     return min(oldest, current_hour)
 
 
-async def _first_hour_home_assistant_owns(
+async def first_hour_home_assistant_owns(
     hass: HomeAssistant, target_entity_id: str
 ) -> datetime:
     """The oldest hour the statistics compiler has written for the entity."""

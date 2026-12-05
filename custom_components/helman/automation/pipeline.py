@@ -987,7 +987,7 @@ def _run_optimizer_step(
                 trace=trace,
             ) from err
 
-        write_records = _collect_changed_writable_action_records(
+        write_records = collect_changed_writable_action_records(
             before_document=previous_schedule_document,
             after_document=working_schedule_document,
         )
@@ -1065,7 +1065,7 @@ def _write_action_to_dict(action: SlotAction | None) -> dict[str, Any] | None:
     return None if action is None else slot_action_to_dict(action)
 
 
-def _collect_changed_writable_action_records(
+def collect_changed_writable_action_records(
     *,
     before_document: ScheduleDocument,
     after_document: ScheduleDocument,

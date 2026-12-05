@@ -666,8 +666,8 @@ class HourlyPeakLookupTests(unittest.TestCase):
             }
             for offset in (0, 1)
         }
-        return actuals_mod._hourly_peak_samples(
-            rows, [hour_start], peak=actuals_mod._row_max
+        return actuals_mod.hourly_peak_samples(
+            rows, [hour_start], peak=actuals_mod.row_max
         )
 
     def test_a_whole_hour_offset_reads_its_one_row(self):

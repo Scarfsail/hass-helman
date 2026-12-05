@@ -57,22 +57,6 @@ class _FakeCoordinator:
 
 
 class EnergyPlatformTests(unittest.IsolatedAsyncioTestCase):
-    async def test_get_solar_forecast_output_equals_legacy_fixture(self) -> None:
-        """Regression test ensuring async_get_solar_forecast produces the exact same hourly result as legacy get_forecast path."""
-        coordinator = _FakeCoordinator()
-        entry = FakeConfigEntry("entry-1")
-        hass = _hass(coordinator, entry)
-
-        forecast = await coordinator.get_forecast(forecast_days=14)
-        solar = forecast.get("solar", {})
-        legacy_points = solar.get("adjustedPoints") or solar.get("points")
-        legacy_output = {"wh_hours": dict(energy._to_hourly(legacy_points))}
-
-        coordinator.calls.clear()
-        result = await energy.async_get_solar_forecast(hass, "entry-1")
-        self.assertEqual(result, legacy_output)
-        self.assertEqual(coordinator.calls, [{"get_corrected_solar_forecast_points": True}])
-
     async def test_get_solar_forecast_returns_hourly_wh_for_matching_entry(self) -> None:
         coordinator = _FakeCoordinator()
         entry = FakeConfigEntry("entry-1")

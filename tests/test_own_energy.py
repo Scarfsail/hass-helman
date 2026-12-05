@@ -13,6 +13,9 @@ import importlib
 import unittest
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from unittest.mock import patch
+
+from _fakes import FakeHass
 
 
 series = importlib.import_module("custom_components.helman.shared_meter_fit")
@@ -156,7 +159,7 @@ class SharedMeterOwnEnergyTests(unittest.TestCase):
         parent = _meter((_at(10), 0.0), (_at(11), 1.0), (_at(12), 2.0))
         sibling = _meter((_at(10), 0.0), (_at(11), 0.6), (_at(12), 1.2))
 
-        estimates = series._estimate_shared_meter_hourly_energy_kwh(
+        estimates = series.estimate_shared_meter_hourly_energy_kwh(
             {"lamp": (_switch(("on", _at(10)), ("off", _at(12))), ("on",))},
             parent,
             _at(10),
@@ -171,7 +174,7 @@ class SharedMeterOwnEnergyTests(unittest.TestCase):
         """0.8 kWh while A ran, 0.2 kWh while B ran -- not 0.5 kWh each."""
         meter = _meter((_at(10), 0.0), (_at(10, 30), 0.8), (_at(11), 1.0))
 
-        estimates = series._estimate_shared_meter_hourly_energy_kwh(
+        estimates = series.estimate_shared_meter_hourly_energy_kwh(
             {
                 "a": (_switch(("on", _at(10)), ("off", _at(10, 30))), ("on",)),
                 "b": (_switch(("on", _at(10, 30)), ("off", _at(11))), ("on",)),
@@ -284,16 +287,26 @@ class ForecastActualsOwnEnergyTests(unittest.IsolatedAsyncioTestCase):
             ):
                 return slots[entity_id]
 
-        builder = forecast_builder.ConsumptionForecastBuilder(
-            SimpleNamespace(), _study(lamp_schedulable=True), _SlotHistory()
+        slots[HOUSE] = {_at(10): 2.0, _at(10, 15): 2.0}
+        config = {
+            **_study(lamp_schedulable=True),
+            "energy_nodes": {"house": {"forecast": {"total_energy_entity_id": HOUSE}}},
+        }
+        builder = forecast_builder.ConsumptionForecastBuilder(FakeHass(), config, _SlotHistory())
+        band = forecast_builder.ForecastBand
+        profile = forecast_builder.HouseConsumptionProfile(
+            schema_version=1, history_days=28, non_deferrable=[band(1.0, 0.5, 1.5)] * 168, consumers={}
         )
-        consumers = devices.read_carved_meters(_study(lamp_schedulable=True))
 
-        histories = await builder._query_consumer_slot_histories(
-            consumers, reference_time=_at(11)
-        )
+        with patch.object(
+            forecast_builder, "get_today_completed_local_slots", return_value=[_at(10), _at(10, 15)]
+        ):
+            payload = await builder.build(reference_time=_at(11), profile=profile, forecast_days=1)
 
-        by_entity = {history.entity_id: history.values_by_slot for history in histories}
+        by_entity: dict[str, dict] = {}
+        for entry, slot in zip(payload["actualHistory"], (_at(10), _at(10, 15))):
+            for consumer in entry["deferrableConsumers"]:
+                by_entity.setdefault(consumer["entityId"], {})[slot] = consumer["value"]
         self.assertEqual(by_entity[LAMP], slots[LAMP])
         self.assertEqual(by_entity[PLUG], slots[PLUG])
 
@@ -303,12 +316,9 @@ class TopologyFingerprintTests(unittest.TestCase):
 
     @staticmethod
     def _house_fingerprint(config: dict) -> str:
-        return forecast_builder.ConsumptionForecastBuilder._build_config_fingerprint(
-            total_energy_entity_id=HOUSE,
-            training_window_days=56,
-            min_history_days=14,
-            consumers_config=devices.read_carved_meters(config),
-        )
+        """The house forecast's fingerprint for ``config`` on the default 56/14-day window."""
+        house = {"energy_nodes": {"house": {"forecast": {"total_energy_entity_id": HOUSE}}}}
+        return forecast_builder.read_house_forecast_request({**config, **house}).config_fingerprint
 
     @staticmethod
     def _appliance_fingerprint(config: dict) -> str:
@@ -338,32 +348,16 @@ class TopologyFingerprintTests(unittest.TestCase):
     def test_parent_carve_becomes_stale_but_metered_leaf_keeps_fingerprint(self) -> None:
         config = _study(lamp_schedulable=True)
         current = self._house_fingerprint(config)
-        old_parent = forecast_builder.ConsumptionForecastBuilder._build_config_fingerprint(
-            total_energy_entity_id=HOUSE,
-            training_window_days=56,
-            min_history_days=14,
-            consumers_config=[
-                {"energy_entity_id": STUDY, "label": STUDY, "ids": ["lamp"],
-                 "metered_children": [PLUG]},
-                {"energy_entity_id": PLUG, "label": PLUG, "ids": ["plug"],
-                 "metered_children": []},
-            ],
-        )
+        # Stored while the study breaker itself was carved, beside its plug.
+        old_parent = "51a0da4fc3208b9e41e161d61ab0260c6388545924191062bb4aa7ae5245a167"
         self.assertNotEqual(current, old_parent)
 
         metered = {"devices": {"consumers": [
             {"id": "plug", "schedulable": True,
              "consumption": {"energy_entity_id": PLUG}}
         ]}}
-        historical = forecast_builder.ConsumptionForecastBuilder._build_config_fingerprint(
-            total_energy_entity_id=HOUSE,
-            training_window_days=56,
-            min_history_days=14,
-            consumers_config=[
-                {"energy_entity_id": PLUG, "label": PLUG, "ids": ["plug"],
-                 "metered_children": []}
-            ],
-        )
+        # Stored for the plug carved on its own, before the hierarchy existed.
+        historical = "beaefe5bbba2bc5264890ba4d29c5b3aa0ed15b040b80e263cd51fb5965b4af7"
         self.assertEqual(self._house_fingerprint(metered), historical)
 
 

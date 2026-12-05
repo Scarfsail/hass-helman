@@ -6,8 +6,7 @@ the tariff's own lowest price, carried as ``dailyMinPrice`` on the import
 snapshot, so the remaining expensive hours stay expensive.
 
 Every case runs the real chain: ``GridPriceForecastBuilder`` ->
-``OptimizationSnapshot`` -> ``DayContextResolver`` ->
-``_build_import_band_timeline`` (-> ``battery_reserve``).
+``OptimizationSnapshot`` -> ``DayContextResolver`` (-> ``battery_reserve``).
 """
 
 from __future__ import annotations
@@ -24,7 +23,6 @@ from _fakes import make_optimization_context
 from automation_config_builders import make_optimizer_config
 from automation_trace_contract import run_optimizer_with_trace
 from custom_components.helman.automation.optimizers.battery_reserve import (
-    _build_import_band_timeline,
     build_battery_reserve_optimizer,
 )
 from custom_components.helman.automation.pipeline import DayContextResolver
@@ -109,16 +107,23 @@ def _today_bands(now: datetime, windows: list[dict] = WINDOWS):
 ])
 def test_evening_expensive_band_runs_through_3am(now_text):
     now = datetime.fromisoformat(now_text)
-    timeline = _build_import_band_timeline(_contexts(_snapshot(now, _prices(now))).values())
+    contexts = _contexts(_snapshot(now, _prices(now)))
     expensive_start = now.replace(hour=0 if now.hour < 3 else 22, minute=0)
     expensive_start = max(expensive_start, now)
-    band = next(b for b in timeline if b.start <= expensive_start < b.end)
-
-    assert band.level == "expensive"
     expected_end = now.replace(hour=3, minute=0)
     if now.hour >= 3:
         expected_end += timedelta(days=1)
-    assert band.end == expected_end
+    # Each calendar day keeps its own bands; across midnight they meet end to start.
+    bands = sorted(
+        (b for ctx in contexts.values() for b in ctx.import_bands),
+        key=lambda b: b.start,
+    )
+    run = [b for b in bands if b.start < expected_end and b.end > expensive_start]
+
+    assert all(b.level == "expensive" for b in run)
+    assert run[0].start <= expensive_start
+    assert run[-1].end == expected_end
+    assert all(a.end == b.start for a, b in zip(run, run[1:]))
 
 
 def test_before_the_last_cheap_window_ends_bands_are_unchanged():

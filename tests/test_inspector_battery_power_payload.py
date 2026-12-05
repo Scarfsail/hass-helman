@@ -6,13 +6,15 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from zoneinfo import ZoneInfo
 
-from _fakes import DummyStore as _DummyStore
-from _fakes import _bias_service_config
+from _fakes import DummyStore as _DummyStore, inspector_recorder, solar_inspector
+from _fakes import FakeInspectorLiveSources, _bias_service_config, frozen_now
+from homeassistant.components import recorder
 
 from custom_components.helman.solar_bias_correction import (
     battery_forecast_history as battery_history,
 )
 from custom_components.helman.solar_bias_correction import models
+from custom_components.helman.solar_bias_correction.statistics_day import StatisticsDay
 from custom_components.helman.solar_inspector import service as service_mod
 
 PRAGUE = ZoneInfo("Europe/Prague")
@@ -35,19 +37,67 @@ def _slot(hour: int, minute: int = 0, day: int = 10) -> datetime:
     return datetime(2026, 5, day, hour, minute, tzinfo=PRAGUE)
 
 
-class TestFilterBatteryForecastFuture(unittest.TestCase):
+def _make_service(
+    *,
+    charge_entity="sensor.batt_charge",
+    discharge_entity="sensor.batt_discharge",
+    snapshot=None,
+):
+    hass = SimpleNamespace(
+        config=SimpleNamespace(time_zone="Europe/Prague"),
+        bus=SimpleNamespace(async_fire=lambda *a, **kw: None),
+        states=SimpleNamespace(get=lambda entity_id: None),
+    )
+    return solar_inspector(
+        hass,
+        _DummyStore(),
+        _make_cfg(),
+        live_sources=FakeInspectorLiveSources(battery_forecast=snapshot),
+        config=_bias_service_config(
+            _make_cfg(),
+            battery_charge=charge_entity,
+            battery_discharge=discharge_entity,
+        ),
+    )
+
+
+async def _day(service, *, now: datetime, meters=None, archived=None):
+    """The inspector day for 2026-05-10 at ``now``.
+
+    ``meters`` are the battery meters' kWh by slot start; ``archived`` is the
+    recorded five-series tuple of the battery forecast.
+    """
+    loader = AsyncMock(return_value=archived or ([], [], [], [], []))
+    # A meter batch with something in it keeps an elapsed day with no stated
+    # purge horizon on raw states rather than falling back to statistics.
+    meters = {"sensor.__probe__": {now: 1.0}, **(meters or {})}
+    with frozen_now(now), inspector_recorder(meters=meters), patch.object(
+        service_mod,
+        "load_house_forecast_points_for_day",
+        AsyncMock(return_value=[]),
+    ), patch.object(service_mod, "load_battery_forecast_points_for_day", loader):
+        return await service.async_get_inspector_day("2026-05-10")
+
+
+#: An hour after the day under test has ended, so every slot of it is drawn.
+NEXT_MORNING = datetime(2026, 5, 11, 10, 0, tzinfo=PRAGUE)
+
+
+def _wh(payload, key: str) -> list[float]:
+    return [p["valueWh"] for p in payload["series"][key]]
+
+
+class TestFilterBatteryForecastFuture(unittest.IsolatedAsyncioTestCase):
     """Net battery forecast: positive is charging, negative is discharging."""
 
-    def _filter(self, series, local_now):
-        return service_mod._filter_battery_forecast_future(
-            {"series": series},
-            target_date=date(2026, 5, 10),
-            local_now=local_now,
-            timezone=PRAGUE,
-        )
+    async def _forecast(self, series):
+        """Today's battery forecast at noon, with ``series`` as the live snapshot."""
+        service = _make_service(snapshot={"status": "available", "series": series})
+        payload = await _day(service, now=_slot(12))
+        return _wh(payload, "batteryForecast")
 
-    def test_nets_charge_against_discharge(self):
-        points = self._filter(
+    async def test_nets_charge_against_discharge(self):
+        points = await self._forecast(
             [
                 {
                     "timestamp": _slot(13).isoformat(),
@@ -59,216 +109,127 @@ class TestFilterBatteryForecastFuture(unittest.TestCase):
                     "chargedKwh": 0.0,
                     "dischargedKwh": 0.5,
                 },
-            ],
-            local_now=_slot(12),
+            ]
         )
-        self.assertEqual([p["wh"] for p in points], [1200.0, -500.0])
+        self.assertEqual(points, [1200.0, -500.0])
 
-    def test_skips_slots_already_started(self):
-        points = self._filter(
+    async def test_skips_slots_already_started(self):
+        points = await self._forecast(
             [
                 {"timestamp": _slot(9).isoformat(), "chargedKwh": 1.0},
                 {"timestamp": _slot(18).isoformat(), "chargedKwh": 2.0},
-            ],
-            local_now=_slot(12),
+            ]
         )
-        self.assertEqual([p["wh"] for p in points], [2000.0])
+        self.assertEqual(points, [2000.0])
 
-    def test_skips_entries_without_battery_fields(self):
-        points = self._filter(
-            [{"timestamp": _slot(18).isoformat(), "socPct": 65.0}],
-            local_now=_slot(12),
+    async def test_skips_entries_without_battery_fields(self):
+        points = await self._forecast(
+            [{"timestamp": _slot(18).isoformat(), "socPct": 65.0}]
         )
         self.assertEqual(points, [])
 
-    def test_missing_side_counts_as_zero(self):
-        points = self._filter(
-            [{"timestamp": _slot(18).isoformat(), "dischargedKwh": 0.4}],
-            local_now=_slot(12),
+    async def test_missing_side_counts_as_zero(self):
+        points = await self._forecast(
+            [{"timestamp": _slot(18).isoformat(), "dischargedKwh": 0.4}]
         )
-        self.assertEqual([p["wh"] for p in points], [-400.0])
+        self.assertEqual(points, [-400.0])
 
 
-class TestLoadBatteryActual(unittest.IsolatedAsyncioTestCase):
-    def _make_service(
-        self,
-        *,
-        charge_entity="sensor.batt_charge",
-        discharge_entity="sensor.batt_discharge",
-    ):
-        hass = SimpleNamespace(
-            config=SimpleNamespace(time_zone="Europe/Prague"),
-            bus=SimpleNamespace(async_fire=lambda *a, **kw: None),
+class TestBatteryActual(unittest.IsolatedAsyncioTestCase):
+    async def _actual(self, meters, **service_kwargs):
+        payload = await _day(
+            _make_service(**service_kwargs), now=NEXT_MORNING, meters=meters
         )
-        return service_mod.SolarInspector(
-            hass,
-            _DummyStore(),
-            _make_cfg(),
-            config=_bias_service_config(
-                _make_cfg(),
-                battery_charge=charge_entity,
-                battery_discharge=discharge_entity,
-            ),
-        )
+        return [(p["slot"], p["valueWh"]) for p in payload["series"]["batteryActual"]]
 
     async def test_nets_the_two_meters_per_slot(self):
-        service = self._make_service()
-        by_entity = {
-            "sensor.batt_charge": {_slot(12): 0.8, _slot(13): 0.0},
-            "sensor.batt_discharge": {_slot(13): 0.5, _slot(19): 0.3},
-        }
-
-        points = await service._load_battery_actual_for_date(
-            date(2026, 5, 10), by_entity
+        points = await self._actual(
+            {
+                "sensor.batt_charge": {_slot(12): 0.8, _slot(13): 0.0},
+                "sensor.batt_discharge": {_slot(13): 0.5, _slot(19): 0.3},
+            }
         )
 
         # Positive is charged into the battery, negative is discharged out of it.
         self.assertEqual(
-            [(p["timestamp"], p["wh"]) for p in points],
-            [
-                (_slot(12).isoformat(), 800.0),
-                (_slot(13).isoformat(), -500.0),
-                (_slot(19).isoformat(), -300.0),
-            ],
+            points, [("12:00", 800.0), ("13:00", -500.0), ("19:00", -300.0)]
         )
 
     async def test_charge_only_setup_still_yields_a_series(self):
-        service = self._make_service(discharge_entity=None)
-
-        points = await service._load_battery_actual_for_date(
-            date(2026, 5, 10), {"sensor.batt_charge": {_slot(12): 0.8}}
+        points = await self._actual(
+            {"sensor.batt_charge": {_slot(12): 0.8}}, discharge_entity=None
         )
 
-        self.assertEqual(
-            [(p["timestamp"], p["wh"]) for p in points], [(_slot(12).isoformat(), 800.0)]
-        )
+        self.assertEqual(points, [("12:00", 800.0)])
 
     async def test_discharge_only_setup_still_yields_a_series(self):
-        service = self._make_service(charge_entity=None)
-
-        points = await service._load_battery_actual_for_date(
-            date(2026, 5, 10), {"sensor.batt_discharge": {_slot(19): 0.3}}
+        points = await self._actual(
+            {"sensor.batt_discharge": {_slot(19): 0.3}}, charge_entity=None
         )
 
-        self.assertEqual(
-            [(p["timestamp"], p["wh"]) for p in points], [(_slot(19).isoformat(), -300.0)]
-        )
-
-    async def test_keeps_the_still_running_slot_for_the_daily_total(self):
-        service = self._make_service()
-
-        points = await service._load_battery_actual_for_date(
-            date(2026, 5, 10),
-            {"sensor.batt_charge": {_slot(9, 45): 0.2, _slot(10, 0): 0.1}},
-        )
-
-        # The loader reports every Wh the meter recorded; the running slot is
-        # dropped from the drawn series where the payload is assembled, so the
-        # day's total still counts it.
-        self.assertEqual(
-            [p["timestamp"] for p in points],
-            [_slot(9, 45).isoformat(), _slot(10, 0).isoformat()],
-        )
+        self.assertEqual(points, [("19:00", -300.0)])
 
     async def test_returns_empty_when_neither_meter_is_configured(self):
-        service = self._make_service(charge_entity=None, discharge_entity=None)
-        points = await service._load_battery_actual_for_date(date(2026, 5, 10), PRAGUE)
+        points = await self._actual(
+            {"sensor.batt_charge": {_slot(12): 0.8}},
+            charge_entity=None,
+            discharge_entity=None,
+        )
         self.assertEqual(points, [])
 
 
 class TestRecordedBatteryForecastPoints(unittest.IsolatedAsyncioTestCase):
-    """The reader now reads the five published entities' recorder history.
+    """The day reads the five published entities' recorder history.
 
-    The store is gone, so these pin the branch and the trim rather than the
-    ``.storage`` derivation (which moved to
-    ``coordinator._battery_forecast_slot_values`` with the accessor).
+    The store is gone, so these pin the branch rather than the ``.storage``
+    derivation.
     """
 
-    def _make_service(self):
-        hass = SimpleNamespace(
-            config=SimpleNamespace(time_zone="Europe/Prague"),
-            bus=SimpleNamespace(async_fire=lambda *a, **kw: None),
-        )
-        return service_mod.SolarInspector(
-            hass,
-            _DummyStore(),
-            _make_cfg(),
-            config=_bias_service_config(_make_cfg()),
-        )
-
-    def _loader(self, *, soc=None, grid_net=None, battery_net=None):
-        return AsyncMock(
-            return_value=(
-                soc or [],
-                grid_net or [],
-                battery_net or [],
-                [],
-                [],
-            )
-        )
-
     async def test_reads_battery_net_alongside_soc_and_grid(self):
-        service = self._make_service()
-        loader = self._loader(
-            soc=[{"slot": "08:00", "pct": 40.0}],
-            grid_net=[{"timestamp": _slot(8).isoformat(), "wh": -100.0}],
-            battery_net=[{"timestamp": _slot(8).isoformat(), "wh": 250.0}],
+        payload = await _day(
+            _make_service(),
+            now=NEXT_MORNING,
+            archived=(
+                [{"slot": "08:00", "pct": 40.0}],
+                [{"timestamp": _slot(8).isoformat(), "wh": -100.0}],
+                [{"timestamp": _slot(8).isoformat(), "wh": 250.0}],
+                [],
+                [],
+            ),
         )
-        with patch.object(service_mod, "load_battery_forecast_points_for_day", loader):
-            soc, grid, battery, _, _ = await service._recorded_battery_forecast_points(
-                date(2026, 5, 10),
-                cutoff=None,
-                timezone=PRAGUE,
-                reads_statistics=False,
-                statistics_day=service_mod.StatisticsDay(),
-            )
-        self.assertEqual(soc, [{"slot": "08:00", "pct": 40.0}])
-        self.assertEqual([p["wh"] for p in grid], [-100.0])
+        series = payload["series"]
+        self.assertEqual(series["batterySocForecast"], [{"slot": "08:00", "pct": 40.0}])
+        self.assertEqual(_wh(payload, "gridForecast"), [-100.0])
         self.assertEqual(
-            [(p["timestamp"], p["wh"]) for p in battery],
-            [(_slot(8).isoformat(), 250.0)],
+            [(p["slot"], p["valueWh"]) for p in series["batteryForecast"]],
+            [("08:00", 250.0)],
         )
-
-    async def test_the_cutoff_trims_both_point_shapes(self):
-        service = self._make_service()
-        loader = self._loader(
-            soc=[{"slot": "08:00", "pct": 40.0}, {"slot": "10:00", "pct": 55.0}],
-            grid_net=[
-                {"timestamp": _slot(8).isoformat(), "wh": -100.0},
-                {"timestamp": _slot(10).isoformat(), "wh": 20.0},
-            ],
-        )
-        with patch.object(service_mod, "load_battery_forecast_points_for_day", loader):
-            soc, grid, *_ = await service._recorded_battery_forecast_points(
-                date(2026, 5, 10),
-                cutoff=_slot(9),
-                timezone=PRAGUE,
-                reads_statistics=False,
-                statistics_day=service_mod.StatisticsDay(),
-            )
-        self.assertEqual([p["slot"] for p in soc], ["08:00"])
-        self.assertEqual([p["wh"] for p in grid], [-100.0])
 
     async def test_a_purged_day_takes_the_five_from_the_statistics_day(self):
-        service = self._make_service()
-        stats = service_mod.StatisticsDay(
+        # A one-day purge horizon puts yesterday on long-term statistics.
+        stats = StatisticsDay(
             battery_soc_forecast_points=[{"slot": "08:00", "pct": 33.0}],
             grid_net_forecast_points=[{"timestamp": _slot(8).isoformat(), "wh": 12.0}],
             battery_net_forecast_points=[{"timestamp": _slot(8).isoformat(), "wh": 9.0}],
         )
-        loader = self._loader()
-        with patch.object(service_mod, "load_battery_forecast_points_for_day", loader):
-            soc, grid, battery, _, _ = await service._recorded_battery_forecast_points(
-                date(2026, 5, 10),
-                cutoff=None,
-                timezone=PRAGUE,
-                reads_statistics=True,
-                statistics_day=stats,
-            )
+        loader = AsyncMock(return_value=([], [], [], [], []))
+        with patch.object(
+            recorder,
+            "get_instance",
+            lambda hass: SimpleNamespace(keep_days=1, auto_purge=True),
+        ), patch.object(
+            service_mod, "load_statistics_day", AsyncMock(return_value=stats)
+        ), patch.object(
+            service_mod, "load_battery_forecast_points_for_day", loader
+        ), frozen_now(NEXT_MORNING):
+            payload = await _make_service().async_get_inspector_day("2026-05-10")
+
         loader.assert_not_awaited()
-        self.assertEqual(soc, [{"slot": "08:00", "pct": 33.0}])
-        self.assertEqual([p["wh"] for p in grid], [12.0])
-        self.assertEqual([p["wh"] for p in battery], [9.0])
+        self.assertEqual(
+            payload["series"]["batterySocForecast"], [{"slot": "08:00", "pct": 33.0}]
+        )
+        self.assertEqual(_wh(payload, "gridForecast"), [12.0])
+        self.assertEqual(_wh(payload, "batteryForecast"), [9.0])
 
 
 def _forecast_state(value: float, ts_iso: str):

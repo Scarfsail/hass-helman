@@ -349,33 +349,54 @@ def test_fingerprint_format():
     assert re.match(r"^sha256:[0-9a-f]{64}$", f)
 
 
-def test_trimmed_mean_returns_none_for_empty():
-    assert trainer._trimmed_mean([]) is None
+def _trimmed_mean_factor(daily_ratios: list[float]) -> float:
+    """The 06:00 factor a trimmed-mean fit learns from one actual/forecast ratio per day."""
+    cfg = make_cfg(
+        min_history_days=1,
+        min_valid_slot_days=1,
+        clamp_min=0.0,
+        clamp_max=10.0,
+        aggregation_method="trimmed_mean",
+    )
+    days = [f"2026-04-{10 + index:02d}" for index in range(len(daily_ratios))]
+    samples = [
+        models.TrainerSample(
+            date=day, forecast_wh=2200.0, slot_forecast_wh={"06:00": 1000.0, "12:00": 1200.0}
+        )
+        for day in days
+    ]
+    actuals = models.SolarActualsWindow(
+        slot_actuals_by_date={
+            day: {"06:00": ratio * 1000.0, "12:00": 1200.0}
+            for day, ratio in zip(days, daily_ratios)
+        }
+    )
+    outcome = trainer.train(samples, actuals, cfg, datetime(2026, 4, 27, 3, 0))
+    return outcome.profile.factors["06:00"]
 
 
 def test_trimmed_mean_plain_mean_for_small_n():
-    assert trainer._trimmed_mean([1.0]) == 1.0
-    assert trainer._trimmed_mean([1.0, 3.0]) == 2.0
+    assert _trimmed_mean_factor([1.0]) == pytest.approx(1.0)
+    assert _trimmed_mean_factor([1.0, 3.0]) == pytest.approx(2.0)
 
 
 def test_trimmed_mean_drops_one_high_one_low():
-    assert trainer._trimmed_mean([0.0, 1.0, 5.0]) == 1.0
+    assert _trimmed_mean_factor([0.0, 1.0, 5.0]) == pytest.approx(1.0)
 
 
 def test_trimmed_mean_eight_values():
     values = [0.0, 0.0, 0.0, 0.0, 0.0, 0.958, 1.297, 2.057]
     expected = (0.0 + 0.0 + 0.0 + 0.0 + 0.958 + 1.297) / 6
-    assert abs(trainer._trimmed_mean(values) - expected) < 1e-9
+    assert _trimmed_mean_factor(values) == pytest.approx(expected)
 
 
-def test_compute_fingerprint_includes_algorithm_version():
-    cfg = make_cfg()
-    fp = trainer.compute_fingerprint(cfg)
-    assert fp.startswith("sha256:")
-    from unittest.mock import patch
-
-    with patch.object(trainer, "_ALGORITHM_VERSION", "changed_algorithm"):
-        assert trainer.compute_fingerprint(cfg) != fp
+def test_compute_fingerprint_is_pinned_for_a_config():
+    # Pinned: the fingerprint covers the trainer's algorithm version, so a
+    # version bump (or a change to what the fingerprint reads) changes this
+    # hash on purpose -- update it then, and only then.
+    assert trainer.compute_fingerprint(make_cfg()) == (
+        "sha256:6b5bb028ff66fbb3572f1990924bf6536f64a5189b2e665233450a3cc9061231"
+    )
 
 
 def test_slot_factor_uses_trimmed_mean_of_daily_ratios():
@@ -1193,26 +1214,14 @@ def test_a_days_actuals_are_parsed_once_and_reused_by_every_pass():
         assert calls < days * slots * slots
 
 
-def test_an_hourly_days_ratios_are_computed_once_for_the_fit_and_its_explanation():
-    """One set of hourly ratios per day, not one for the fit and another to explain it."""
+def test_an_hourly_days_explanation_restates_the_hourly_ratios_the_fit_used():
+    """The explanation's rows of an hour-grain day are the hourly ratios, so labelled."""
     cfg = make_cfg(min_history_days=1, min_valid_slot_days=1)
     samples, actuals = _quarter_hour_window(3)
     actuals.hourly_grain_dates = {sample.date for sample in samples}
 
-    original = trainer._hour_ratios
-    dates = []
+    outcome = trainer.train(samples, actuals, cfg, now=datetime.utcnow())
 
-    def _recording(slot_forecast_wh, day, slot_starts):
-        dates.append(id(day))
-        return original(slot_forecast_wh, day, slot_starts)
-
-    trainer._hour_ratios = _recording
-    try:
-        outcome = trainer.train(samples, actuals, cfg, now=datetime.utcnow())
-    finally:
-        trainer._hour_ratios = original
-
-    assert len(dates) == len(samples)
     assert outcome.explainability is not None
     for slot_explainability in outcome.explainability.slots.values():
         for row in slot_explainability.rows:

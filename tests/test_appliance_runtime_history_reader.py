@@ -296,6 +296,14 @@ class EquivalenceTests(_ReaderHarness):
             },
         )
 
+    async def test_two_runs_on_one_day_add_up(self) -> None:
+        states = {"switch.pool": _runs((_at(0, 8), _at(0, 10)), (_at(0, 15), _at(0, 16, 30)))}
+        requests = [_request("pool", "switch.pool", lookback_days=0)]
+
+        hours = await self._cold(states, requests, at=_at(0, 18))
+
+        self.assertEqual(self._rounded(hours["pool"]), {date(2026, 5, 10): 3.5})
+
     async def test_the_carry_into_the_tail_survives_the_resume(self) -> None:
         """A run that opened before the tail window still counts inside it.
 
@@ -549,7 +557,6 @@ class InvalidationTests(_ReaderHarness):
             reader, recorder, [_request("pool", "switch.pool", lookback_days=2)],
             at=_at(0, 12),
         )
-        self.assertEqual(len(reader._settled), 1)
         await self._query(
             reader, recorder, [_request("pool", "switch.pool_new", lookback_days=2)],
             at=_at(0, 12, 15),
@@ -559,9 +566,15 @@ class InvalidationTests(_ReaderHarness):
             recorder.spans[1][0],
             dt_util.as_utc(_at(-2, 0)) - timedelta(microseconds=1),
         )
-        # The abandoned entity's prefix is dropped rather than kept forever.
+        # The abandoned entity's prefix is dropped rather than kept forever:
+        # going back to it reads the whole lookback again.
+        await self._query(
+            reader, recorder, [_request("pool", "switch.pool", lookback_days=2)],
+            at=_at(0, 12, 30),
+        )
         self.assertEqual(
-            [key[0] for key in reader._settled], ["switch.pool_new"]
+            recorder.spans[2][0],
+            dt_util.as_utc(_at(-2, 0)) - timedelta(microseconds=1),
         )
 
     async def test_a_timezone_change_discards_the_prefix(self) -> None:
@@ -637,10 +650,9 @@ class InvalidationTests(_ReaderHarness):
         for day in range(40):
             await self._query(reader, recorder, requests, at=_at(day, 12))
 
-        kept = next(iter(reader._settled.values()))
         # Yesterday and the day before it: the lookback plus the day still
         # settling. Not the forty days the reader has been running.
-        self.assertLessEqual(len(kept.hours_by_date), 2)
+        self.assertLessEqual(reader.kept_day_count, 2)
 
     async def test_a_request_with_no_active_states_asks_nothing(self) -> None:
         recorder = _Recorder(self._pool_states())
