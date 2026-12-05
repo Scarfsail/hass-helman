@@ -3,18 +3,27 @@
 A group's entities are its direct members' running signals, in tree order; a
 member without one is reported, never dropped. ``group_action`` goes through an
 always-open :class:`ScheduleActuator`, so disabled schedule execution does not
-block it, and one failing entity does not stop the rest.
+block it, and one failing entity does not stop the rest. It then checks each
+member reached the target state, retrying the misses and waiting for members
+that are unavailable (issue #829).
 """
 
 from __future__ import annotations
 
 import asyncio
+import math
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import voluptuous as vol
-from _fakes import FakeHass, FakeServices, loaded_config_entries
+from _fakes import (
+    FakeHass,
+    FakeServices,
+    FakeState,
+    FakeStateTracker,
+    loaded_config_entries,
+)
 from homeassistant.core import SupportsResponse
 from homeassistant.exceptions import (
     HomeAssistantError,
@@ -88,6 +97,7 @@ CONFIG = {
     }
 }
 NIGHT = ["switch.boiler", "light.boiler", "climate.ac"]
+LOGGER = "custom_components.helman.group_services"
 
 
 def _registered(hass: FakeHass, failing: set[str] = frozenset()) -> tuple[GroupServices, dict]:
@@ -172,14 +182,24 @@ CALLER_CONTEXT = object()
 
 
 class GroupServices(FakeServices):
-    """Registers Helman's services, records each call's context and fails the
-    calls on the ``failing`` entities, after recording them."""
+    """Registers Helman's services and plays the group's devices.
+
+    Each call is recorded with its context; the device then reports its new
+    state soon after, as a Zigbee2MQTT device does. A call on a ``failing``
+    entity raises after it is recorded. The first ``drops[entity]`` calls of an
+    entity are lost; ``reports[entity]`` is the state its device reports instead
+    of the one asked for; ``on_call[entity]()`` runs when the entity is called.
+    """
 
     def __init__(self, hass: FakeHass, failing: set[str] = frozenset()) -> None:
         super().__init__(hass)
         self.registered: dict[str, tuple] = {}
         self.contexts: list[object] = []
         self._failing = failing
+        self.tracker = FakeStateTracker(hass)
+        self.drops: dict[str, float] = {}
+        self.reports: dict[str, str] = {}
+        self.on_call: dict[str, object] = {}
 
     def async_register(
         self, domain, service, handler, schema=None, supports_response=None
@@ -188,33 +208,78 @@ class GroupServices(FakeServices):
         self.registered[service] = (handler, schema, supports_response)
 
     async def async_call(self, domain, service, data, *, blocking, context=None) -> None:
+        entity_id = data["entity_id"]
+        self.calls.append((domain, service, data, blocking))
         self.contexts.append(context)
-        await super().async_call(domain, service, data, blocking=blocking, context=context)
-        if data["entity_id"] in self._failing:
+        if entity_id in self.on_call:
+            self.on_call[entity_id]()
+        if entity_id in self._failing:
             raise HomeAssistantError("boom")
+        if self.drops.get(entity_id, 0) > 0:
+            self.drops[entity_id] -= 1
+            return
+        current = self._hass.states.get(entity_id)
+        if service == "toggle":
+            off = current is not None and current.state == "off"
+            service = "turn_on" if off else "turn_off"
+        reported = self.reports.get(entity_id) or (
+            "off" if service == "turn_off" else "heat" if domain == "climate" else "on"
+        )
+        asyncio.get_running_loop().call_soon(self.tracker.change, entity_id, reported)
 
 
 class GroupServicesTests(unittest.TestCase):
     def setUp(self) -> None:
         self.register_services()
 
-    def register_services(self, failing: set[str] = frozenset()) -> None:
+    def register_services(
+        self, failing: set[str] = frozenset(), states: dict[str, str] | None = None
+    ) -> None:
+        """Fresh services over the night group, its members ``off`` unless ``states`` says otherwise.
+
+        A member whose state is ``None`` has no state object at all.
+        """
         # Schedule execution disabled: the services must not care.
         self.storage = SimpleNamespace(config=CONFIG, execution_enabled=False)
-        self.hass = FakeHass()
+        states = {entity_id: "off" for entity_id in NIGHT} | (states or {})
+        self.hass = FakeHass(
+            {
+                entity_id: FakeState(state)
+                for entity_id, state in states.items()
+                if state is not None
+            }
+        )
         self.hass.data[DOMAIN] = {"storage": self.storage}
         self.services, self.schemas = _registered(self.hass, failing)
+        self.tracker = self.services.tracker
+        for name, seconds in (("CONFIRM_TIMEOUT_S", 0.05), ("UNAVAILABLE_WAIT_S", 0.5)):
+            patcher = patch.object(group_services, name, seconds)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def _call(self, service: str, **data):
+        return asyncio.run(self._handle(service, **data))
+
+    async def _handle(self, service: str, **data):
         handler, schema, _ = self.services.registered[service]
         call = SimpleNamespace(data=schema(data), context=CALLER_CONTEXT)
-        return asyncio.run(handler(call))
+        with self.tracker.patched(group_services):
+            return await handler(call)
+
+    def _act(self, **data) -> dict:
+        """``group_action`` on the night group, its response."""
+        return self._call("group_action", grouping="power", group="night", **data)
+
+    def _called(self) -> list[str]:
+        return [call[2]["entity_id"] for call in self.services.calls]
 
     def test_registration(self) -> None:
         self.assertIs(
             self.services.registered["get_group_entities"][2], SupportsResponse.ONLY
         )
-        self.assertIsNone(self.services.registered["group_action"][2])
+        self.assertIs(
+            self.services.registered["group_action"][2], SupportsResponse.OPTIONAL
+        )
 
     def test_pickers_list_configured_ids_and_accept_typed_text(self) -> None:
         for service in ("get_group_entities", "group_action"):
@@ -294,6 +359,8 @@ class GroupServicesTests(unittest.TestCase):
             {"grouping": "", "group": "night", "action": "turn_on"},
             {"grouping": "power", "group": "night", "action": "open"},
             {"grouping": "power", "group": "night", "action": "toggle", "delay_ms": -1},
+            {"grouping": "power", "group": "night", "action": "toggle", "retries": -1},
+            {"grouping": "power", "group": "night", "action": "toggle", "retries": 11},
         ]:
             with self.assertRaises(vol.Invalid):
                 self._call("group_action", **data)
@@ -350,32 +417,196 @@ class GroupServicesTests(unittest.TestCase):
             [call[1] for call in self.services.calls], ["turn_off"] * 3
         )
 
-    def test_failing_entity_is_logged_and_the_action_succeeds_by_default(self) -> None:
+    def test_failing_entity_is_retried_logged_and_the_action_succeeds_by_default(self) -> None:
         self.register_services(failing={"light.boiler"})
-        with patch.object(group_services.asyncio, "sleep", AsyncMock()):
-            self._call("group_action", grouping="power", group="night", action="turn_on")
+        with (
+            patch.object(group_services.asyncio, "sleep", AsyncMock()),
+            self.assertLogs(LOGGER, "WARNING"),
+        ):
+            result = self._act(action="turn_on")
+        self.assertEqual(self._called(), NIGHT + ["light.boiler"] * 2)
         self.assertEqual(
-            [call[2]["entity_id"] for call in self.services.calls], NIGHT
+            result,
+            {
+                "confirmed": ["switch.boiler", "climate.ac"],
+                "failed": ["light.boiler"],
+                "unavailable": [],
+            },
         )
 
     def test_failing_entity_does_not_stop_the_rest(self) -> None:
-        self.register_services(failing={"light.boiler"})
+        self.register_services(failing={"light.boiler"}, states={"climate.ac": "unavailable"})
         with (
             patch.object(group_services.asyncio, "sleep", AsyncMock()),
             self.assertRaises(HomeAssistantError) as raised,
         ):
-            self._call(
-                "group_action",
-                grouping="power",
-                group="night",
-                action="turn_on",
-                continue_on_error=False,
-            )
+            self._act(action="turn_on", continue_on_error=False)
         self.assertNotIsInstance(raised.exception, ServiceValidationError)
-        self.assertIn("light.boiler", str(raised.exception))
+        self.assertIn("failed: light.boiler", str(raised.exception))
+        self.assertIn("unavailable: climate.ac", str(raised.exception))
         self.assertEqual(
-            [call[2]["entity_id"] for call in self.services.calls], NIGHT
+            self._called(), ["switch.boiler"] + ["light.boiler"] * 3
         )
+
+    def test_every_member_confirms_without_a_retry(self) -> None:
+        result = self._act(action="turn_on", delay_ms=0)
+        self.assertEqual(result, {"confirmed": NIGHT, "failed": [], "unavailable": []})
+        self.assertEqual(self._called(), NIGHT)
+        # One subscription over the members, removed at the end.
+        self.assertEqual(self.tracker.tracked, [NIGHT])
+        self.assertEqual(self.tracker.removed, [NIGHT])
+
+    def test_member_that_stays_wrong_is_retried_then_failed(self) -> None:
+        for retries in (0, 1, 2):
+            with self.subTest(retries=retries):
+                self.register_services()
+                self.services.drops["light.boiler"] = math.inf
+                with self.assertLogs(LOGGER, "WARNING") as logs:
+                    result = self._act(action="turn_on", delay_ms=0, retries=retries)
+                self.assertEqual(result["failed"], ["light.boiler"])
+                self.assertEqual(result["confirmed"], ["switch.boiler", "climate.ac"])
+                # Retries go to the miss only.
+                self.assertEqual(self._called(), NIGHT + ["light.boiler"] * retries)
+                self.assertIn("failed: light.boiler", logs.output[-1])
+
+    def test_member_confirmed_on_the_second_attempt(self) -> None:
+        self.services.drops["light.boiler"] = 1
+        result = self._act(action="turn_on", delay_ms=0)
+        self.assertEqual(result, {"confirmed": NIGHT, "failed": [], "unavailable": []})
+        self.assertEqual(self._called(), NIGHT + ["light.boiler"])
+
+    def test_toggle_retry_sends_the_explicit_target(self) -> None:
+        self.services.drops["light.boiler"] = 1
+        result = self._act(action="toggle", delay_ms=0)
+        self.assertEqual(result["confirmed"], NIGHT)
+        # A retried toggle would flip the light back if the first one landed late.
+        self.assertEqual(
+            [call[:2] for call in self.services.calls],
+            [("switch", "toggle"), ("light", "toggle"), ("climate", "toggle"), ("light", "turn_on")],
+        )
+
+    def test_member_with_no_state_fails_at_once(self) -> None:
+        self.register_services(states={"light.boiler": None})
+        result = self._act(action="turn_on", delay_ms=0)
+        self.assertEqual(
+            result,
+            {"confirmed": ["switch.boiler", "climate.ac"], "failed": ["light.boiler"], "unavailable": []},
+        )
+        self.assertEqual(self._called(), ["switch.boiler", "climate.ac"])
+
+    def test_member_already_in_target_whose_call_raises_is_failed(self) -> None:
+        self.register_services(failing={"light.boiler"}, states={"light.boiler": "on"})
+        result = self._act(action="turn_on", delay_ms=0)
+        self.assertEqual(result["failed"], ["light.boiler"])
+        self.assertEqual(self._called(), NIGHT + ["light.boiler"] * 2)
+
+    def test_unavailable_member_that_comes_back_is_sent_and_confirmed(self) -> None:
+        self.register_services(states={"light.boiler": "unavailable"})
+        # It rejoins while the rest are being switched.
+        self.services.on_call["climate.ac"] = lambda: self.tracker.change(
+            "light.boiler", "off"
+        )
+        result = self._act(action="turn_on", delay_ms=0)
+        self.assertEqual(result, {"confirmed": NIGHT, "failed": [], "unavailable": []})
+        self.assertEqual(self._called(), ["switch.boiler", "climate.ac", "light.boiler"])
+
+    def test_members_that_never_come_back_share_one_deadline(self) -> None:
+        self.register_services(states={"light.boiler": "unavailable", "climate.ac": "unknown"})
+        deadlines: list[float] = []
+        wait_until = group_services._wait_until
+
+        async def recording_wait(changed, done, deadline) -> None:
+            deadlines.append(deadline)
+            if len(deadlines) == 2:
+                # light.boiler rejoins during the first wait for the two.
+                asyncio.get_running_loop().call_soon(self.tracker.change, "light.boiler", "off")
+            await wait_until(changed, done, deadline)
+
+        with (
+            patch.object(group_services, "_wait_until", recording_wait),
+            self.assertLogs(LOGGER, "WARNING") as logs,
+        ):
+            result = self._act(action="turn_on", delay_ms=0)
+        self.assertEqual(
+            result,
+            {
+                "confirmed": ["switch.boiler", "light.boiler"],
+                "failed": [],
+                "unavailable": ["climate.ac"],
+            },
+        )
+        self.assertEqual(self._called(), ["switch.boiler", "light.boiler"])
+        self.assertIn("unavailable: climate.ac", logs.output[-1])
+        # Waits: switch.boiler's round, both members, light.boiler's round, climate.ac.
+        # climate.ac waits until the same deadline as the first wait, not a new one.
+        self.assertEqual(len(deadlines), 4)
+        self.assertEqual(deadlines[3], deadlines[1])
+
+    def test_target_state_per_domain_and_action(self) -> None:
+        cases = [
+            # (action, states before, reported states, failed members)
+            ("turn_on", {}, {}, []),  # climate reports heat: that is on
+            ("turn_on", {}, {"climate.ac": "cool"}, []),
+            # Any on state of a switch control, such as a media player's idle.
+            ("turn_on", {}, {"light.boiler": "idle"}, []),
+            ("turn_on", {}, {"light.boiler": "off", "climate.ac": "off"}, ["light.boiler", "climate.ac"]),
+            ("turn_off", {"switch.boiler": "on", "light.boiler": "on", "climate.ac": "heat"}, {}, []),
+            ("turn_off", {"climate.ac": "heat"}, {"climate.ac": "cool"}, ["climate.ac"]),
+            # Toggle aims for the opposite of each member's own state.
+            ("toggle", {"switch.boiler": "on", "climate.ac": "heat"}, {}, []),
+            ("toggle", {"switch.boiler": "on"}, {"switch.boiler": "on", "light.boiler": "off"}, ["switch.boiler", "light.boiler"]),
+        ]
+        for action, before, reported, failed in cases:
+            with self.subTest(action=action, before=before, reported=reported):
+                self.register_services(states=before)
+                self.services.reports = reported
+                result = self._act(action=action, delay_ms=0, retries=0)
+                self.assertEqual(result["failed"], failed)
+                self.assertEqual(
+                    result["confirmed"], [e for e in NIGHT if e not in failed]
+                )
+
+    def test_toggle_on_a_member_unavailable_at_the_start_fails_without_a_guess(self) -> None:
+        self.register_services(states={"light.boiler": "unavailable"})
+        self.services.on_call["switch.boiler"] = lambda: self.tracker.change(
+            "light.boiler", "on"
+        )
+        result = self._act(action="toggle", delay_ms=0)
+        self.assertEqual(result["failed"], ["light.boiler"])
+        self.assertNotIn("light.boiler", self._called())
+
+    def test_without_verify_each_member_is_called_once_unchecked(self) -> None:
+        self.register_services(failing={"climate.ac"})
+        self.services.drops["light.boiler"] = math.inf
+        result = self._act(action="turn_on", delay_ms=0, verify=False)
+        self.assertEqual(self._called(), NIGHT)
+        self.assertEqual(
+            result,
+            {
+                "confirmed": ["switch.boiler", "light.boiler"],
+                "failed": ["climate.ac"],
+                "unavailable": [],
+            },
+        )
+        self.assertEqual(self.tracker.tracked, [])
+
+    def test_cancelling_the_call_stops_waits_and_retries(self) -> None:
+        self.services.drops["light.boiler"] = math.inf
+
+        async def scenario() -> None:
+            task = asyncio.create_task(
+                self._handle(
+                    "group_action", grouping="power", group="night", action="turn_on", delay_ms=0
+                )
+            )
+            # Cancelled as the round's last member is sent: during the wait.
+            self.services.on_call["climate.ac"] = task.cancel
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+
+        asyncio.run(scenario())
+        self.assertEqual(self.tracker.removed, self.tracker.tracked)
+        self.assertEqual(self._called(), NIGHT)
 
     def test_group_entities_includes_cover_but_group_action_skips_cover(self) -> None:
         self.storage.config = {
@@ -395,6 +626,7 @@ class GroupServicesTests(unittest.TestCase):
                 ],
             }
         }
+        self.hass.states.set("light.porch", FakeState("on"))
         res = self._call("get_group_entities", grouping="power", group="away")
         self.assertEqual(res, {"entity_ids": ["cover.gate", "light.porch"], "skipped": []})
 

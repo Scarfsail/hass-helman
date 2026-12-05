@@ -197,7 +197,15 @@
         },
         "continue_on_error": {
           "name": "Continue on error",
-          "description": "When on, an entity that fails is logged and the action still succeeds. When off, the action fails at the end naming the entities that did not respond."
+          "description": "When on, an entity that fails or does not reach the target state is logged and the action still succeeds. When off, the action fails at the end naming those entities."
+        },
+        "verify": {
+          "name": "Verify",
+          "description": "Check that each entity reached the target state, retry the ones that did not, and wait up to 2 minutes for entities that are unavailable."
+        },
+        "retries": {
+          "name": "Retries",
+          "description": "How many more times to send the action to an entity that did not reach the target state."
         }
       }
     }

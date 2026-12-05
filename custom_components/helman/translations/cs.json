@@ -197,7 +197,15 @@
         },
         "continue_on_error": {
           "name": "Pokračovat při chybě",
-          "description": "Je-li zapnuto, entita, která selže, se zapíše do logu a akce přesto uspěje. Je-li vypnuto, akce na konci selže a vyjmenuje entity, které nereagovaly."
+          "description": "Je-li zapnuto, entita, která selže nebo nedosáhne cílového stavu, se zapíše do logu a akce přesto uspěje. Je-li vypnuto, akce na konci selže a tyto entity vyjmenuje."
+        },
+        "verify": {
+          "name": "Ověřit",
+          "description": "Zkontrolovat, že každá entita dosáhla cílového stavu, zopakovat akci u těch, které ho nedosáhly, a až 2 minuty počkat na entity, které jsou nedostupné."
+        },
+        "retries": {
+          "name": "Opakování",
+          "description": "Kolikrát ještě poslat akci entitě, která nedosáhla cílového stavu."
         }
       }
     }

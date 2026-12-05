@@ -45,3 +45,14 @@ group_action:
       default: true
       selector:
         boolean:
+    verify:
+      default: true
+      selector:
+        boolean:
+    retries:
+      default: 2
+      selector:
+        number:
+          min: 0
+          max: 10
+          mode: box
