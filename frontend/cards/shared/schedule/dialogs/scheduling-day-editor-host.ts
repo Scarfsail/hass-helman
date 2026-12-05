@@ -238,7 +238,11 @@ export class SchedulingDayEditorHost extends LitElement {
      */
     public openFor(target: EntityScheduleTarget | null, single = false): void {
         const slotMinutes = this._lastSlotMinutes;
-        if (slotMinutes === null || (single && !this._lanes.some((lane) => lane.target === target))) {
+        // A press waits for the schedule itself, not only the last slot size
+        // seen: right after a reconnect the schedule is unread again
+        // (`_normalized.slotMinutes` is null) until the new connection reads it.
+        if (slotMinutes === null || this._normalized.slotMinutes === null
+            || (single && !this._lanes.some((lane) => lane.target === target))) {
             this._pendingOpen = { target, single };
             return;
         }
