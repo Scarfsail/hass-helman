@@ -135,19 +135,25 @@ class AutomationConfigTests(unittest.TestCase):
             "supported optimizer kinds are: appliance_runtime", str(ctx.exception)
         )
 
+    def test_unknown_optimizer_key_is_rejected(self) -> None:
+        with self.assertRaises(AutomationConfigError) as ctx:
+            AutomationConfig.from_dict(
+                {"system_optimizers": [_export_price(extra="ignored")]}
+            )
+
+        self.assertEqual(ctx.exception.code, "unknown_key")
+        self.assertEqual(ctx.exception.path, "automation.system_optimizers[0].extra")
+
     def test_is_no_op_when_automation_branch_is_absent(self) -> None:
         self.assertIsNone(read_automation_config({}))
         self.assertIsNone(read_automation_config(None))
 
     def test_rejects_the_old_flat_optimizers_key(self) -> None:
-        """There is no dual-schema path: the flat key is a hard config error."""
         with self.assertRaises(AutomationConfigError) as ctx:
             AutomationConfig.from_dict({"optimizers": [_export_price()]})
 
-        self.assertEqual(ctx.exception.code, "invalid_value")
+        self.assertEqual(ctx.exception.code, "unknown_key")
         self.assertEqual(ctx.exception.path, "automation.optimizers")
-        self.assertIn("appliance_optimizers", str(ctx.exception))
-        self.assertIn("system_optimizers", str(ctx.exception))
 
     def test_rejects_a_system_kind_in_appliance_optimizers(self) -> None:
         with self.assertRaises(AutomationConfigError) as ctx:
@@ -487,64 +493,6 @@ class ParamOverrideTests(unittest.TestCase):
         )
 
 
-class RelocatedKeyTests(unittest.TestCase):
-    """The old shape must fail loudly, naming where the value lives now."""
-
-    def test_top_level_condition_names_its_new_home(self) -> None:
-        with self.assertRaises(AutomationConfigError) as ctx:
-            AutomationConfig.from_dict(
-                {"system_optimizers": [_export_price(condition=[{"condition": "state"}])]}
-            )
-
-        self.assertEqual(ctx.exception.code, "invalid_value")
-        self.assertIn("conditions[0].custom", str(ctx.exception))
-
-    def test_dropped_action_param_is_rejected_rather_than_ignored(self) -> None:
-        with self.assertRaises(AutomationConfigError) as ctx:
-            AutomationConfig.from_dict(
-                {
-                    "system_optimizers": [
-                        _export_price(params={"action": "stop_export"}),
-                    ]
-                }
-            )
-
-        self.assertEqual(ctx.exception.code, "unknown_key")
-        self.assertEqual(
-            ctx.exception.path, "automation.system_optimizers[0].params.action"
-        )
-
-    def test_unknown_optimizer_key_is_rejected(self) -> None:
-        with self.assertRaises(AutomationConfigError) as ctx:
-            AutomationConfig.from_dict(
-                {"system_optimizers": [_export_price(extra="ignored")]}
-            )
-
-        self.assertEqual(ctx.exception.code, "unknown_key")
-        self.assertEqual(ctx.exception.path, "automation.system_optimizers[0].extra")
-
-    def test_top_level_appliance_id_points_at_target_member(self) -> None:
-        with self.assertRaises(AutomationConfigError) as ctx:
-            AutomationConfig.from_dict(
-                {
-                    "appliance_optimizers": [
-                        {
-                            "id": "boiler-surplus",
-                            "kind": "appliance_runtime",
-                            "appliance_id": "boiler",
-                            "target": {"controllables": [{"controllable_id": "boiler"}]},
-                            "params": {
-                                "window": {"start": "08:00", "end": "18:00"},
-                            },
-                            "conditions": [{}],
-                        }
-                    ]
-                }
-            )
-
-        self.assertIn("target.controllables[].controllable_id", str(ctx.exception))
-
-
 class TargetTests(unittest.TestCase):
     def test_requires_appliance_id_for_appliance_kinds(self) -> None:
         with self.assertRaises(AutomationConfigError) as ctx:
@@ -704,24 +652,6 @@ class TargetTests(unittest.TestCase):
             "automation.appliance_optimizers[0].conditions[0].min_soc_pct",
         )
 
-    def test_a_retired_kind_names_its_replacement(self) -> None:
-        with self.assertRaises(AutomationConfigError) as ctx:
-            AutomationConfig.from_dict(
-                {
-                    "appliance_optimizers": [
-                        {
-                            "id": "boiler-surplus",
-                            "kind": "surplus_appliance",
-                            "target": {"controllables": [{"controllable_id": "boiler"}]},
-                            "conditions": [{}],
-                        }
-                    ]
-                }
-            )
-
-        self.assertEqual(ctx.exception.code, "retired_optimizer_kind")
-        self.assertIn("appliance_runtime", str(ctx.exception))
-
     def test_rejects_a_non_numeric_export_price_threshold(self) -> None:
         with self.assertRaises(AutomationConfigError) as ctx:
             AutomationConfig.from_dict(
@@ -737,98 +667,6 @@ class TargetTests(unittest.TestCase):
             ctx.exception.path,
             "automation.system_optimizers[0].conditions[0].when_price_below",
         )
-
-
-class MigrationRoundTripTests(unittest.TestCase):
-    """The migration's output must be exactly what the reader accepts.
-
-    Migration and reading are written independently; without this, a rule that
-    moves a key to the wrong place only fails on a user's next restart.
-    """
-
-    def test_a_full_old_shape_document_reads_back_after_migration(self) -> None:
-        from custom_components.helman.automation.migration import (
-            migrate_config_document,
-        )
-
-        old = {
-            "automation": {
-                "optimizers": [
-                    {
-                        "id": "hold",
-                        "kind": "charge_hold",
-                        "params": {
-                            "only_on_days": ["surplus"],
-                            "hold_action": "stop_charging",
-                            "window": {"start": "06:00", "end": "12:00"},
-                            "battery_first": {"target_soc": 90, "margin_pct": 10},
-                        },
-                        "condition": [{"condition": "state", "entity_id": "x.y"}],
-                    },
-                    {
-                        "id": "export",
-                        "kind": "export_price",
-                        "params": {"when_price_below": -0.05, "action": "stop_export"},
-                    },
-                    {
-                        "id": "surplus",
-                        "kind": "surplus_appliance",
-                        "params": {
-                            "appliance_id": "boiler",
-                            "action": "on",
-                            "min_surplus_buffer_pct": 15,
-                        },
-                    },
-                    {
-                        "id": "bridge",
-                        "kind": "charge_from_grid",
-                        "params": {"reserve_floor_soc": 20, "margin_pct": 10},
-                    },
-                    {
-                        "id": "dhw",
-                        "kind": "daily_runtime",
-                        "params": {
-                            "appliance_id": "boiler",
-                            "min_hours_per_day": 3,
-                            "window": {"start": "06:00", "end": "22:00"},
-                            "skip": {
-                                "on_days": ["deficit"],
-                                "max_consecutive_skips": 2,
-                            },
-                        },
-                    },
-                ]
-            }
-        }
-        migrated, _ids = migrate_config_document(old)
-
-        parsed = read_automation_config(migrated)
-
-        # System-bucket kinds keep their relative order; so do appliance-bucket
-        # ones — but the two lists are separate now, so the flat interleaved
-        # order across both is not (and cannot be) preserved. See #271.
-        self.assertEqual(
-            [optimizer.id for optimizer in parsed.system_optimizers],
-            ["hold", "export", "bridge"],
-        )
-        self.assertEqual(
-            [optimizer.id for optimizer in parsed.appliance_optimizers],
-            ["surplus", "dhw"],
-        )
-
-        by_id = {optimizer.id: optimizer for optimizer in parsed.all_optimizers}
-        self.assertEqual(
-            by_id["hold"].conditions[0].custom,
-            ({"condition": "state", "entity_id": "x.y"},),
-        )
-        self.assertEqual(
-            by_id["dhw"].conditions[0].condition_values["run_when"],
-            ("surplus", "tight"),
-        )
-        self.assertEqual(
-            by_id["dhw"].params["daily_minimum"]["max_consecutive_skips"], 2
-        )
-        self.assertEqual(by_id["surplus"].controllable_ids, ("boiler",))
 
 
 class DayContextTests(unittest.TestCase):

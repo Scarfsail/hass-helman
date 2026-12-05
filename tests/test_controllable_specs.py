@@ -34,9 +34,6 @@ from custom_components.helman.appliances.ev_charger import (  # noqa: E402
 from custom_components.helman.appliances.generic_appliance import (  # noqa: E402
     GenericApplianceRuntime,
 )
-from custom_components.helman.automation.migration import (  # noqa: E402
-    migrate_config_document,
-)
 from custom_components.helman.automation.spec import (  # noqa: E402
     KNOWN_OPTIMIZER_KINDS,
     OPTIMIZER_SPECS,
@@ -424,69 +421,6 @@ class ApplianceRosterTests(unittest.TestCase):
         self.assertEqual(
             [entry["kind"] for entry in self._appliances(config)],
             ["climate", "ev_charger", "generic"],
-        )
-
-
-class MigratedRuntimeEquivalenceTests(unittest.TestCase):
-    """A v6 document must produce the runtime its v7 rewrite does.
-
-    The acceptance criterion for the config unification, checked where the
-    runtime objects actually live rather than on the migrated dict alone: a
-    faithful-looking dict that the readers then interpret differently would
-    pass a shape comparison and still break an installation on upgrade.
-    """
-
-    @staticmethod
-    def _v6_config() -> dict:
-        """The same installation as :func:`_config`, in the pre-v7 shape."""
-        config = _config()
-        inverter = config["energy_nodes"]["inverter"]
-        appliances = config["devices"]["consumers"]
-        mode = inverter["controls"]["mode"]
-        return {
-            "config_version": 6,
-            "scheduler": {
-                "control": {
-                    "mode_entity_id": mode["entity_id"],
-                    "action_option_map": dict(mode["options"]),
-                }
-            },
-            "appliances": appliances,
-        }
-
-    def test_the_migrated_document_matches_the_v7_authored_one(self) -> None:
-        migrated, _ids = migrate_config_document(self._v6_config())
-
-        self.assertEqual(migrated["devices"], _config()["devices"])
-        self.assertEqual(migrated["energy_nodes"], _config()["energy_nodes"])
-
-    def test_the_inverter_runtime_survives_the_migration(self) -> None:
-        migrated, _ids = migrate_config_document(self._v6_config())
-
-        self.assertEqual(
-            read_schedule_control_config(migrated),
-            read_schedule_control_config(_config()),
-        )
-
-    def test_the_appliance_registry_survives_the_migration(self) -> None:
-        migrated, _ids = migrate_config_document(self._v6_config())
-
-        self.assertEqual(
-            build_appliances_runtime_registry(migrated).appliances,
-            build_appliances_runtime_registry(_config()).appliances,
-        )
-
-    def test_the_controllable_roster_survives_the_migration(self) -> None:
-        migrated, _ids = migrate_config_document(self._v6_config())
-
-        def roster(config: dict) -> list:
-            return build_controllable_entities(
-                control_config=read_schedule_control_config(config),
-                registry=build_appliances_runtime_registry(config),
-            )
-
-        self.assertEqual(
-            json.dumps(roster(migrated)), json.dumps(roster(_config()))
         )
 
 

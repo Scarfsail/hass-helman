@@ -14,14 +14,17 @@ from custom_components.helman.storage import config_revision
 
 class _FakeStorage:
     load_calls = 0
+    #: Stands for a stored config too old to load.
+    refuses = False
 
     def __init__(self, _hass) -> None:
         self.loaded = False
         self.config = {}
 
-    async def async_load(self) -> None:
+    async def async_load(self) -> bool:
         self.loaded = True
         type(self).load_calls += 1
+        return not type(self).refuses
 
 
 class _FakeCoordinator:
@@ -74,6 +77,7 @@ class InitRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.storage_mod = SimpleNamespace(HelmanStorage=_FakeStorage)
         self.coordinator_mod = SimpleNamespace(HelmanCoordinator=_FakeCoordinator)
         _FakeStorage.load_calls = 0
+        _FakeStorage.refuses = False
         _FakeCoordinator.fail_setup = False
         _FakeCoordinator.unload_calls = 0
 
@@ -122,6 +126,33 @@ class InitRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.panel_mod.register_calls, 1)
         self.assertEqual(self.websockets_mod.register_calls, 1)
         self.assertEqual(self.group_services_mod.register_calls, 1)
+
+    async def test_async_setup_fails_when_the_stored_config_is_refused(self) -> None:
+        hass = FakeHass()
+        _FakeStorage.refuses = True
+
+        result = await self.helman_init.async_setup(hass, {})
+
+        self.assertFalse(result)
+        self.assertNotIn("storage", hass.data["helman"])
+        self.assertEqual(self.panel_mod.register_calls, 0)
+
+    async def test_an_entry_older_than_version_3_is_a_migration_error(self) -> None:
+        for version in (1, 2):
+            with self.subTest(version=version), self.assertLogs(
+                "custom_components.helman", "ERROR"
+            ):
+                self.assertFalse(
+                    await self.helman_init.async_migrate_entry(
+                        FakeHass(), SimpleNamespace(version=version)
+                    )
+                )
+
+        self.assertTrue(
+            await self.helman_init.async_migrate_entry(
+                FakeHass(), SimpleNamespace(version=3)
+            )
+        )
 
     async def test_runtime_entry_setup_announces_config_once(self) -> None:
         hass = FakeHass()

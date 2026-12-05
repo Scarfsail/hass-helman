@@ -210,5 +210,11 @@
         "toggle": "Toggle"
       }
     }
+  },
+  "issues": {
+    "config_version_unsupported": {
+      "title": "Helman config is too old to load",
+      "description": "Helman found a stored config at version {version}. This release loads version {minimum} or newer, so Helman did not start. The stored config is left unchanged.\n\nTo keep your config: install Helman {bridge_release}, restart Home Assistant once so it upgrades the config, then install the latest Helman again.\n\nTo start over instead: remove the Helman integration, delete `.storage/helman.config`, restart Home Assistant and add the integration again."
+    }
   }
 }

@@ -109,11 +109,8 @@ def test_a_training_time_under_solar_bias_means_nothing():
 
 
 def test_max_training_window_days_is_read_from_the_training_section():
-    # The legacy `training_window_days` alias was retired as a *read* concern
-    # by the v14 relocation: it is collapsed into `max_training_window_days`
-    # by `_migrate_v13_to_v14` on load, so read_bias_config never sees it --
-    # see tests/test_automation_migration.py::TrainingSectionRelocationTests
-    # for the alias-collapsing behaviour itself.
+    # The legacy `training_window_days` alias was retired in v14, and load
+    # refuses any document older than v32, so read_bias_config never sees it.
     config = {"data_and_learning": {"solar_bias": {"max_training_window_days": 30}}}
 
     bias = read_bias_config(config)

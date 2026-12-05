@@ -2416,11 +2416,6 @@ class SelfSustainabilityConfigTests(unittest.TestCase):
             [20.0, 2.0],
         )
 
-    def test_the_params_object_is_gone(self) -> None:
-        """It moved into the conditions; the old key must fail, not be ignored."""
-        with self.assertRaises(AutomationConfigError):
-            self._config(params={"self_sustainability": {"margin_pct": 5}})
-
     def test_the_budget_is_a_percentage_not_a_word(self) -> None:
         self._config(groups=[{"ensure_self_sustainability": 0}])
         self._config(groups=[{"ensure_self_sustainability": 100}])

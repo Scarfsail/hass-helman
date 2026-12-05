@@ -1,10 +1,9 @@
-"""The move off the old shared ``Helman`` device, on HA's real registries.
+"""Where Helman's entities land on HA's real registries, and the device cleanup.
 
-An install upgraded from one hub device holds every Helman row on it. Adding
-the entities again through a real entity platform moves each row to its node,
-consumer or real hardware device, and :func:`remove_stale_devices` then
-retires the hub. Everything the user set on a row survives the move, and the
-hardware device it links to stays its own integration's.
+A current install, set up through real entity platforms: each entity lands on
+its node, consumer or real hardware device, and the hardware device it links to
+stays its own integration's. :func:`remove_stale_devices` then removes a
+Helman device no entity is on any more, and nothing else.
 """
 
 from __future__ import annotations
@@ -16,6 +15,7 @@ from types import MappingProxyType
 from unittest.mock import AsyncMock, patch
 
 from homeassistant.config_entries import ConfigEntries, ConfigEntry
+from homeassistant import loader
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import (
     area_registry as ar,
@@ -29,6 +29,7 @@ from homeassistant.helpers import (
 from homeassistant.helpers import (
     floor_registry as fr,
 )
+from homeassistant.helpers import frame
 from homeassistant.helpers import (
     label_registry as lr,
 )
@@ -37,6 +38,7 @@ from homeassistant.helpers.entity_platform import EntityPlatform
 from custom_components.helman.const import DOMAIN
 from custom_components.helman.entity import (
     consumer_device_binding,
+    device_owner_entry_ids,
     remove_stale_devices,
 )
 from custom_components.helman.select import HelmanInverterModeSelect
@@ -85,7 +87,14 @@ def _config_entry(domain: str, entry_id: str) -> ConfigEntry:
 
 async def _hass(tmp_path) -> HomeAssistant:
     hass = HomeAssistant(str(tmp_path))
+    # What HA's bootstrap sets up: newer HA reports deprecated registry use
+    # through the frame helper, which names the integration via the loader.
+    loader.async_setup(hass)
+    frame.async_setup(hass)
     hass.config_entries = ConfigEntries(hass, {})
+    # The entity registry waits for the config entries to be loaded (an empty
+    # store here); without this it never finishes loading on newer HA.
+    await hass.config_entries.async_initialize()
     dr.async_setup(hass)
     for registry in (lr, fr, ar, dr, er):
         await registry.async_load(hass, load_empty=True)
@@ -106,21 +115,22 @@ async def _add(hass, entry, domain, entities) -> None:
     await platform.async_add_entities(entities)
 
 
-async def _migrate(tmp_path) -> dict:
+async def _install(tmp_path) -> dict:
     hass = await _hass(tmp_path)
     helman = _config_entry(DOMAIN, "helman-entry")
     shelly = _config_entry("shelly", "shelly-entry")
-    for entry in (helman, shelly):
-        hass.config_entries._entries[entry.entry_id] = entry
+    # Registered, not set up: neither integration runs in this test.
+    with patch.object(hass.config_entries, "async_setup", AsyncMock(return_value=True)):
+        for entry in (helman, shelly):
+            await hass.config_entries.async_add(entry)
     dev_reg = dr.async_get(hass)
     ent_reg = er.async_get(hass)
-    area = ar.async_get(hass).async_create("Garage")
 
-    hub = dev_reg.async_get_or_create(
+    # A consumer an earlier config had, whose entities are gone.
+    orphan = dev_reg.async_get_or_create(
         config_entry_id=helman.entry_id,
-        identifiers={(DOMAIN, helman.entry_id)},
-        name="Helman",
-        entry_type=dr.DeviceEntryType.SERVICE,
+        identifiers={(DOMAIN, f"{helman.entry_id}_device_gone")},
+        name="Gone",
     )
     hardware = dev_reg.async_get_or_create(
         config_entry_id=shelly.entry_id,
@@ -135,47 +145,6 @@ async def _migrate(tmp_path) -> dict:
         device_id=hardware.id,
         suggested_object_id="pump_power",
     )
-
-    def helman_row(domain, unique_id, object_id, **changes):
-        row = ent_reg.async_get_or_create(
-            domain,
-            DOMAIN,
-            unique_id,
-            config_entry=helman,
-            device_id=hub.id,
-            suggested_object_id=object_id,
-        )
-        return ent_reg.async_update_entity(row.entity_id, **changes) if changes else row
-
-    share_power = helman_row(
-        "sensor",
-        "helman-entry_share_power_pump",
-        "helman_share_power_pump",
-        new_entity_id="sensor.my_pump_share",
-        name="My pump share",
-    )
-    share_energy = helman_row(
-        "sensor",
-        "helman-entry_share_energy_pump",
-        "helman_share_energy_pump",
-        disabled_by=er.RegistryEntryDisabler.USER,
-    )
-    battery = helman_row(
-        "sensor",
-        "helman-entry_battery_time_to_full",
-        "helman_battery_time_to_full",
-        area_id=area.id,
-    )
-    unmeasured = helman_row(
-        "sensor",
-        "helman-entry_unmeasured_power_boiler_energy",
-        "helman_unmeasured_power_boiler_energy",
-    )
-    mode = helman_row("select", "helman_inverter_mode", "helman_inverter_mode")
-    charging = helman_row(
-        "switch", "helman_ev_charging_garage-ev", "helman_ev_charging_garage_ev"
-    )
-    before = [share_power, share_energy, battery, unmeasured, mode, charging]
 
     charger = VendorDevice(
         path="devices.consumers[1]",
@@ -234,74 +203,50 @@ async def _migrate(tmp_path) -> dict:
         )
     remove_stale_devices(hass, helman)
     result = {
-        "hass": hass,
         "dev_reg": dev_reg,
         "ent_reg": ent_reg,
-        "hub": hub,
+        "orphan": orphan,
         "hardware": hardware,
         "native": native,
-        "area": area,
-        "before": before,
-        "after": [ent_reg.async_get(row.entity_id) for row in before],
+        "rows": {
+            row.unique_id: row
+            for row in er.async_entries_for_config_entry(ent_reg, helman.entry_id)
+        },
         "device_count": len(dev_reg.devices),
     }
     await hass.async_stop(force=True)
     return result
 
 
-def _device(result, row):
-    return result["dev_reg"].async_get(row.device_id)
+def _device(result, unique_id):
+    return result["dev_reg"].async_get(result["rows"][unique_id].device_id)
 
 
-def test_rows_keep_their_identity_and_settings_on_the_move(tmp_path) -> None:
-    result = asyncio.run(_migrate(tmp_path))
-
-    for before, after in zip(result["before"], result["after"], strict=True):
-        assert after is not None, before.entity_id
-        assert (after.id, after.entity_id, after.unique_id) == (
-            before.id,
-            before.entity_id,
-            before.unique_id,
-        )
-        assert after.name == before.name
-        assert after.area_id == before.area_id
-        assert after.disabled_by == before.disabled_by
-        assert after.device_id != result["hub"].id
-    share_power, share_energy, battery, *_ = result["after"]
-    assert (share_power.entity_id, share_power.name) == (
-        "sensor.my_pump_share",
-        "My pump share",
-    )
-    assert share_energy.disabled_by is er.RegistryEntryDisabler.USER
-    assert battery.area_id == result["area"].id
-
-
-def test_each_row_lands_on_its_node_consumer_or_hardware_device(tmp_path) -> None:
-    result = asyncio.run(_migrate(tmp_path))
-    share_power, share_energy, battery, unmeasured, mode, charging = result["after"]
+def test_each_entity_lands_on_its_node_consumer_or_hardware_device(tmp_path) -> None:
+    result = asyncio.run(_install(tmp_path))
     hardware = result["hardware"]
 
-    assert _device(result, battery).name == "Helman Battery"
-    assert _device(result, mode).name == "Helman Inverter"
-    assert _device(result, unmeasured).identifiers == {
-        (DOMAIN, "helman-entry_device_boiler")
-    }
-    assert _device(result, unmeasured).name == "Boiler"
-    assert _device(result, charging).name == "Garage EV"
-    assert share_power.device_id == share_energy.device_id == hardware.id
-    linked = _device(result, share_power)
-    assert linked.identifiers == hardware.identifiers
-    assert linked.config_entries == hardware.config_entries == {"shelly-entry"}
+    assert _device(result, "helman-entry_battery_time_to_full").name == "Helman Battery"
+    assert _device(result, "helman_inverter_mode").name == "Helman Inverter"
+    unmeasured = _device(result, "helman-entry_unmeasured_power_boiler_energy")
+    assert unmeasured.identifiers == {(DOMAIN, "helman-entry_device_boiler")}
+    assert unmeasured.name == "Boiler"
+    assert _device(result, "helman_ev_charging_garage-ev").name == "Garage EV"
+    for unique_id in ("helman-entry_share_power_pump", "helman-entry_share_energy_pump"):
+        linked = _device(result, unique_id)
+        assert linked.id == hardware.id
+        assert linked.identifiers == hardware.identifiers
+        assert device_owner_entry_ids(linked) == {"shelly-entry"}
 
 
-def test_the_hub_goes_and_the_hardware_stays_its_integration_s_own(tmp_path) -> None:
-    result = asyncio.run(_migrate(tmp_path))
+def test_the_cleanup_removes_the_orphan_and_spares_the_hardware(tmp_path) -> None:
+    result = asyncio.run(_install(tmp_path))
     dev_reg = result["dev_reg"]
 
-    assert dev_reg.async_get(result["hub"].id) is None
-    assert dev_reg.async_get_device(identifiers={("shelly", "pump-relay")}) == (
-        dev_reg.async_get(result["hardware"].id)
-    )
+    assert dev_reg.async_get(result["orphan"].id) is None
+    hardware = dev_reg.async_get(result["hardware"].id)
+    assert hardware is not None
+    assert device_owner_entry_ids(hardware) == {"shelly-entry"}
     native = result["ent_reg"].async_get(result["native"].entity_id)
     assert native == result["native"]
     # The pump relay and four Helman devices: no duplicate of the hardware.

@@ -435,11 +435,7 @@ def resolve_runtime_history_requirements(
     for optimizer in automation_config.enabled_appliance_optimizers:
         max_consecutive_skips = 0
         # ``params.daily_minimum.max_consecutive_skips``, which is where the
-        # consumer reads it (``optimizers/appliance_runtime.py``). The old
-        # ``params.skip`` mapping is in ``RELOCATED_OPTIMIZER_KEYS`` and the
-        # loader migrates it away, so reading it found nothing and every
-        # appliance silently fell back to a one-day lookback -- the same
-        # class of miss as ``appliance_id`` below.
+        # consumer reads it (``optimizers/appliance_runtime.py``).
         daily_minimum = optimizer.params.get("daily_minimum")
         if isinstance(daily_minimum, Mapping):
             raw = daily_minimum.get("max_consecutive_skips")

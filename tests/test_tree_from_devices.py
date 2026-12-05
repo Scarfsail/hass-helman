@@ -1,21 +1,17 @@
 """The card's house tree is built from ``devices``, and nothing else.
 
-Before config version 21 the tree came from Home Assistant Energy preferences,
-with the power sensor, the switch and the labels inferred from the registries.
-The upgrade imports those preferences into ``devices`` once; from then on the
-card must show the same rows it showed before, except for the differences that
-are the point of the change — each asserted by name below:
+``fixtures/tree_from_devices_config.json`` is the live installation's devices
+in the current config shape. ``fixtures/energy_path_house_tree.json`` is the
+house tree the former Home Assistant Energy path built for the same devices,
+captured from the builder as it was then (commit c625ef0). The tree built from
+``devices`` must show the same rows, except for the differences that are the
+point of the device list — each asserted by name below:
 
 * a configured device name (and icon) replaces the cleaned sensor name,
 * a switch configured in ``controls`` appears,
 * an energy-only row is shown instead of dropped,
 * a meterless child is a row of its own under its parent, reading its share of
   the parent's own power, with a remainder beside it.
-
-``fixtures/energy_path_house_tree.json`` is the house tree the Energy path built
-for this very fixture, captured from the builder as it was before the change
-(commit c625ef0) — the Energy path itself no longer exists to be run. Its label
-fields are spelled as the groups the v26 upgrade derives from those labels.
 """
 
 from __future__ import annotations
@@ -33,9 +29,6 @@ from custom_components.helman import tree_builder  # noqa: E402
 from custom_components.helman.appliances.config import (  # noqa: E402
     build_appliances_runtime_registry,
 )
-from custom_components.helman.automation.migration import (  # noqa: E402
-    migrate_config_document,
-)
 from custom_components.helman.controllables.config import (  # noqa: E402
     entity_friendly_name,
 )
@@ -45,46 +38,14 @@ from custom_components.helman.house_device_consumers import (  # noqa: E402
 )
 
 FIXTURES = ROOT / "tests" / "fixtures"
-LIVE_PREFERENCES = json.loads((FIXTURES / "live_energy_preferences.json").read_text())
+LIVE_CONFIG = (FIXTURES / "tree_from_devices_config.json").read_text()
 ENERGY_PATH_TREE = json.loads((FIXTURES / "energy_path_house_tree.json").read_text())
 
-#: A row with no ``stat_rate`` whose meter's HA device has no power sensor: the
-#: Energy path dropped it, the device list keeps it.
+#: A row with no power sensor of its own: the Energy path dropped it, the
+#: device list keeps it.
 ENERGY_ONLY_METER = "sensor.jistic_bojler_energy"
 
-LABEL_BACKED = "Jističe - Technická zálohované z FV"
-LABEL_NIGHT = "Elektřina - Vypnout na noc"
-
-#: ``(entity_id, HA device, labels)``. The AC breaker's HA device carries a
-#: switch that registry inference never resolved (its friendly name is not the
-#: device's), as live; its label still becomes the row's group.
-REGISTRY = [
-    ("sensor.jistic_klimatizace_energy", "dev_ac", []),
-    ("sensor.jistic_klimatizace_power", "dev_ac", []),
-    ("switch.jistic_klimatizace", "dev_ac", ["backed"]),
-    ("switch.jistic_klimatizace_led", "dev_ac", []),
-    ("sensor.zasuvka_pracovna_ondra_energy", "dev_plug", []),
-    ("switch.zasuvka_pracovna_ondra", "dev_plug", ["night"]),
-    (ENERGY_ONLY_METER, "dev_boiler", []),
-    # A meterless AC's own HA device: its labels become its share row's group.
-    ("climate.obyvak", "dev_ac_obyvak", ["night"]),
-]
-LABELS = {"backed": LABEL_BACKED, "night": LABEL_NIGHT}
-#: The ids the v26 upgrade slugs from the label texts' category and label.
 NIGHT_GROUP = {"rezimy": "elektrina_vypnout_na_noc"}
-
-
-def _device_labels(entity_id: str) -> list[str]:
-    """Label names on every entity of ``entity_id``'s HA device, as storage reads them."""
-    device = next((dev for entity, dev, _labels in REGISTRY if entity == entity_id), None)
-    return sorted(
-        {
-            LABELS[label]
-            for _entity, dev, labels in REGISTRY
-            if dev == device
-            for label in labels
-        }
-    )
 
 
 def _friendly_name(entity_id: str) -> str:
@@ -110,73 +71,9 @@ class _States:
         )
 
 
-def _v20_document() -> dict:
-    """The live devices as P1 migrated them, trimmed to what the card reads."""
-    return {
-        "config_version": 20,
-        "visualization": {
-            "power_sensor_name_cleaner_regex": " Výkon$",
-            "device_label_text": {
-                "Skříně": {LABEL_BACKED: "🔋T"},
-                "Režimy": {LABEL_NIGHT: "⏻😴"},
-            },
-        },
-        "energy_nodes": {
-            "house": {
-                "entities": {"power": "sensor.house_power"},
-                "power_sensor_label": "Měření spotřeby elektřiny",
-                "power_switch_label": "Ovládání spotřeby elektřiny",
-            }
-        },
-        "devices": [
-            {"kind": "inverter", "id": "inverter"},
-            {
-                "kind": "generic",
-                "id": "pool-filtration",
-                "name": "Bazén filtrace",
-                "icon": "mdi:pool",
-                "schedulable": True,
-                "controls": {"switch": {"entity_id": "switch.jistic_bazen_filtrace"}},
-                "consumption": {
-                    "energy_entity_id": "sensor.jistic_bazen_filtrace_energy",
-                    "projection": {"strategy": "fixed", "hourly_energy_kwh": 0.75},
-                },
-            },
-            {
-                "id": "jistic_klimatizace_energy",
-                "consumption": {"energy_entity_id": "sensor.jistic_klimatizace_energy"},
-                "children": [
-                    {
-                        "kind": "climate",
-                        "id": f"klima-{room}",
-                        "schedulable": True,
-                        "controls": {"climate": {"entity_id": f"climate.{room}"}},
-                        "consumption": {
-                            "projection": {"strategy": "fixed", "hourly_energy_kwh": 0.25}
-                        },
-                    }
-                    for room in ("obyvak", "bartik", "adelka", "loznice")
-                ],
-            },
-        ],
-    }
-
-
-def _preferences(*extra_rows: dict) -> dict:
-    return {
-        "device_consumption": [
-            *LIVE_PREFERENCES["device_consumption"],
-            {"stat_consumption": ENERGY_ONLY_METER},
-            *extra_rows,
-        ]
-    }
-
-
-def _upgrade(*extra_rows: dict) -> dict:
-    migrated, _ids = migrate_config_document(
-        _v20_document(), _preferences(*extra_rows), None, _device_labels
-    )
-    return migrated
+def _live_config() -> dict:
+    """A fresh copy of the live devices, for tests that change it."""
+    return json.loads(LIVE_CONFIG)
 
 
 def _build(config: dict, states: _States | None = None) -> dict:
@@ -228,7 +125,7 @@ AC_ROOMS = ("obyvak", "bartik", "adelka", "loznice")
 
 class TreeFromDevicesTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.tree = _build(_upgrade())
+        self.tree = _build(_live_config())
         self.house = _house(self.tree)
 
     def test_meterless_children_carry_their_own_configured_kind(self) -> None:
@@ -355,7 +252,7 @@ class SharedMeterRowsTests(unittest.TestCase):
     """The AC breaker's four air conditioners are rows of their own."""
 
     def setUp(self) -> None:
-        config = _upgrade()
+        config = _live_config()
         breaker = next(d for d in config["devices"]["consumers"] if d.get("id") == "jistic_klimatizace_energy")
         breaker["controls"] = {"switch": {"entity_id": "switch.jistic_klimatizace"}}
         self.breaker = next(
@@ -415,7 +312,7 @@ class PowerlessParentTests(unittest.TestCase):
     def test_a_parent_without_power_gets_no_remainder_but_its_children_do(self) -> None:
         # An energy-only Energy parent: nothing to subtract its children from.
         config = {
-            **_upgrade(),
+            **_live_config(),
             "devices": {"consumers": [
                 {
                     "id": "garage",
@@ -616,7 +513,7 @@ class MissingEntityTests(unittest.TestCase):
 
     def test_the_row_stays_with_its_configured_sensor(self) -> None:
         missing = "sensor.jistic_klimatizace_power"
-        config = _upgrade()
+        config = _live_config()
 
         house = _house(_build(config, _States(missing=frozenset({missing}))))
 
@@ -642,33 +539,6 @@ class MissingEntityTests(unittest.TestCase):
         self.assertEqual(inspection.entity_id, missing)
         self.assertEqual(inspection.status, "unavailable")
         self.assertEqual([fact.token for fact in inspection.facts], ["entity_missing"])
-
-
-class ConflictTests(unittest.TestCase):
-    """A row Energy nests under a schedulable device is not imported, so never counted twice."""
-
-    PLUG = "sensor.zasuvka_bazen_energy"
-
-    def test_the_conflict_has_no_row_and_the_parent_is_counted_once(self) -> None:
-        tree = _build(
-            _upgrade(
-                {
-                    "stat_consumption": self.PLUG,
-                    "stat_rate": "sensor.zasuvka_bazen_power",
-                    "included_in_stat": "sensor.jistic_bazen_filtrace_energy",
-                }
-            )
-        )
-
-        meters = [c["energy_entity_id"] for c in extract_house_device_consumers(tree)]
-        self.assertNotIn(self.PLUG, json.dumps(tree))
-        self.assertEqual(meters.count("sensor.jistic_bazen_filtrace_energy"), 1)
-        pool = next(
-            node
-            for node in _house(tree)["children"]
-            if node["id"] == "sensor.jistic_bazen_filtrace_energy"
-        )
-        self.assertEqual(pool["children"], [])
 
 
 class CoverAndFanTreeTests(unittest.TestCase):

@@ -138,7 +138,7 @@ class SolarBiasConfigValidationTests(unittest.TestCase):
         self.assertTrue(report.valid)
 
     def test_the_relocated_bias_correction_block_is_refused(self) -> None:
-        """Load migrates (see ``_migrate_v18_to_v19``); save refuses.
+        """The block moved in v19; save refuses it at its old home.
 
         The whole block moved into ``training.solar_bias``, so any
         ``bias_correction`` key -- the day-count keys that left it in v14

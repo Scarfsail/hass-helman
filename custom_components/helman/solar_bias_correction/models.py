@@ -693,8 +693,8 @@ def _read_number(raw_value: Any, default: float | None) -> float | None:
 def read_bias_config(config: dict[str, Any]) -> BiasConfig:
     forecast = read_mapping(config_value(config, "energy_nodes.solar.forecast"))
     # Every solar bias setting lives under ``data_and_learning.solar_bias`` (the
-    # v19 relocation, renamed in v32) -- read on load, so what arrives here has already been
-    # migrated; no legacy path or alias handling is needed at this layer.
+    # v19 relocation, renamed in v32). Load refuses any document older than v32,
+    # so no legacy path or alias handling is needed at this layer.
     training = read_mapping(config.get("data_and_learning"))
     bias = read_mapping(training.get("solar_bias"))
 

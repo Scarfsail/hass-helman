@@ -57,14 +57,14 @@ from .vendors import PROFILE_KEY, PROFILES as VENDOR_PROFILES
 
 #: The config keys config versions 7 and 20 retired. Named here so the save path
 #: can refuse them by name instead of silently ignoring a user's hand-edited
-#: YAML: migration runs on load only, and rewriting someone's document under
-#: them is worse than telling them what it is called now.
+#: YAML: load refuses any document older than v32, so these only come back by
+#: hand, and telling the user what a key is called now beats dropping it.
 _RETIRED_CONFIG_KEYS = ("appliances", "scheduler", "controllables")
 
 #: Where config version 32 moved the live-history settings, old dotted path to
 #: new, under both their v18 ``visualization`` home and their pre-v18 top-level
-#: spelling. Same reasoning as ``_RETIRED_CONFIG_KEYS``: migration runs on load
-#: only, so the save path has to name the old spellings rather than ignore them.
+#: spelling. Same reasoning as ``_RETIRED_CONFIG_KEYS``: the save path names the
+#: old spellings rather than ignoring them.
 _RELOCATED_RECENT_POWER_HISTORY_KEYS = {
     f"{prefix}{old_key}": f"data_and_learning.recent_power_history.{new_key}"
     for prefix in ("", "visualization.")
@@ -198,8 +198,8 @@ def _validate_retired_visualization(
 ) -> None:
     """Refuse ``visualization`` (retired in v32) and every spelling of its keys.
 
-    The save-side half of "load migrates, save refuses": a hand-edited
-    document that still has them is named rather than silently ignored.
+    Save refuses them: a hand-edited document that still has them is named
+    rather than silently ignored.
     """
     section = "data_and_learning"
     if "visualization" in config:
@@ -251,8 +251,7 @@ def _validate_energy_nodes_config(
 
     The four flow nodes moved here in v24, the inverter in v28.
 
-    The save-side half of "load migrates, save refuses" for the old
-    ``power_devices`` spelling.
+    Save refuses the old ``power_devices`` spelling by name.
     """
     if "power_devices" in config:
         report.add_error(
@@ -335,7 +334,7 @@ def _report_relocated_vendor(
 ) -> None:
     """A device's pre-v29 ``vendor`` key, renamed to ``profile``.
 
-    Load migrates it (v29); save refuses the old spelling.
+    Save refuses the old spelling by name.
     """
     if "vendor" in device:
         report.add_error(
@@ -379,9 +378,7 @@ def _validate_data_and_learning_config(
     A peer of ``energy_nodes``, not nested under it -- these settings are
     read by several entities' history rather than owned by one, which is the
     whole reason they moved. The section was ``training`` until v32, which
-    renamed it after the editor tab; see ``_migrate_v31_to_v32`` for the
-    load-side counterpart. This is the save-side half of "load migrates, save
-    refuses" for their old paths.
+    renamed it after the editor tab. The save path refuses their old paths.
     """
     section = "data_and_learning"
     if "training" in config:
@@ -691,8 +688,7 @@ def _validate_solar_config(
     )
 
     # The correction settings moved into training.solar_bias in v19 (now
-    # data_and_learning.solar_bias) (see
-    # ``_migrate_v18_to_v19``); load migrates, save refuses the old block.
+    # data_and_learning.solar_bias); save refuses the old block.
     if "bias_correction" in forecast_map:
         report.add_error(
             section=section,
@@ -1156,7 +1152,7 @@ def _validate_controllables_config(
                 ),
             )
         elif key == "system":
-            # Load migrates the inverter out (v28); save refuses the old spelling.
+            # The inverter moved out in v28; save refuses the old spelling.
             report.add_error(
                 section=section,
                 path="devices.system",

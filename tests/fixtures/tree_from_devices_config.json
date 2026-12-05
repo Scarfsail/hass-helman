@@ -1,0 +1,226 @@
+{
+  "config_version": 32,
+  "energy_nodes": {
+    "house": {
+      "entities": {
+        "power": "sensor.house_power"
+      },
+      "power_sensor_label": "Měření spotřeby elektřiny",
+      "power_switch_label": "Ovládání spotřeby elektřiny"
+    },
+    "inverter": {}
+  },
+  "devices": {
+    "name_cleaner_regex": " Výkon$",
+    "consumers": [
+      {
+        "kind": "generic",
+        "id": "pool-filtration",
+        "name": "Bazén filtrace",
+        "icon": "mdi:pool",
+        "schedulable": true,
+        "controls": {
+          "switch": {
+            "entity_id": "switch.jistic_bazen_filtrace"
+          }
+        },
+        "consumption": {
+          "energy_entity_id": "sensor.jistic_bazen_filtrace_energy",
+          "projection": {
+            "strategy": "fixed",
+            "hourly_energy_kwh": 0.75
+          },
+          "power_entity_id": "sensor.jistic_bazen_filtrace_power"
+        }
+      },
+      {
+        "id": "jistic_klimatizace_energy",
+        "consumption": {
+          "energy_entity_id": "sensor.jistic_klimatizace_energy",
+          "power_entity_id": "sensor.jistic_klimatizace_power"
+        },
+        "children": [
+          {
+            "kind": "climate",
+            "id": "klima-obyvak",
+            "schedulable": true,
+            "controls": {
+              "climate": {
+                "entity_id": "climate.obyvak"
+              }
+            },
+            "consumption": {
+              "projection": {
+                "strategy": "fixed",
+                "hourly_energy_kwh": 0.25
+              }
+            },
+            "groups": {
+              "rezimy": "elektrina_vypnout_na_noc"
+            }
+          },
+          {
+            "kind": "climate",
+            "id": "klima-bartik",
+            "schedulable": true,
+            "controls": {
+              "climate": {
+                "entity_id": "climate.bartik"
+              }
+            },
+            "consumption": {
+              "projection": {
+                "strategy": "fixed",
+                "hourly_energy_kwh": 0.25
+              }
+            }
+          },
+          {
+            "kind": "climate",
+            "id": "klima-adelka",
+            "schedulable": true,
+            "controls": {
+              "climate": {
+                "entity_id": "climate.adelka"
+              }
+            },
+            "consumption": {
+              "projection": {
+                "strategy": "fixed",
+                "hourly_energy_kwh": 0.25
+              }
+            }
+          },
+          {
+            "kind": "climate",
+            "id": "klima-loznice",
+            "schedulable": true,
+            "controls": {
+              "climate": {
+                "entity_id": "climate.loznice"
+              }
+            },
+            "consumption": {
+              "projection": {
+                "strategy": "fixed",
+                "hourly_energy_kwh": 0.25
+              }
+            }
+          }
+        ],
+        "groups": {
+          "skrine": "jistice_technicka_zalohovane_z_fv"
+        }
+      },
+      {
+        "id": "jistic_indukce_energy",
+        "consumption": {
+          "energy_entity_id": "sensor.jistic_indukce_energy",
+          "power_entity_id": "sensor.jistic_indukce_power"
+        }
+      },
+      {
+        "id": "jistic_kotel_energy",
+        "consumption": {
+          "energy_entity_id": "sensor.jistic_kotel_energy",
+          "power_entity_id": "sensor.jistic_kotel_power"
+        }
+      },
+      {
+        "id": "jistic_trouba_energy",
+        "consumption": {
+          "energy_entity_id": "sensor.jistic_trouba_energy",
+          "power_entity_id": "sensor.jistic_trouba_power"
+        }
+      },
+      {
+        "id": "jistic_zasuvky_pracovny_energy",
+        "consumption": {
+          "energy_entity_id": "sensor.jistic_zasuvky_pracovny_energy",
+          "power_entity_id": "sensor.jistic_zasuvky_pracovny_power"
+        },
+        "children": [
+          {
+            "id": "zasuvka_pracovna_verca_energy",
+            "consumption": {
+              "energy_entity_id": "sensor.zasuvka_pracovna_verca_energy",
+              "power_entity_id": "sensor.zasuvka_pracovna_verca_power"
+            }
+          },
+          {
+            "id": "zasuvka_pracovna_ondra_energy",
+            "consumption": {
+              "energy_entity_id": "sensor.zasuvka_pracovna_ondra_energy",
+              "power_entity_id": "sensor.zasuvka_pracovna_ondra_power"
+            },
+            "groups": {
+              "rezimy": "elektrina_vypnout_na_noc"
+            }
+          }
+        ]
+      },
+      {
+        "id": "jistic_zasuvky_obyvak_a_loznice_energy",
+        "consumption": {
+          "energy_entity_id": "sensor.jistic_zasuvky_obyvak_a_loznice_energy",
+          "power_entity_id": "sensor.jistic_zasuvky_obyvak_a_loznice_power"
+        },
+        "children": [
+          {
+            "id": "zasuvka_tv_energy",
+            "consumption": {
+              "energy_entity_id": "sensor.zasuvka_tv_energy",
+              "power_entity_id": "sensor.zasuvka_tv_power"
+            }
+          }
+        ]
+      },
+      {
+        "id": "jistic_zasuvky_spiz_a_jidelna_energy",
+        "consumption": {
+          "energy_entity_id": "sensor.jistic_zasuvky_spiz_a_jidelna_energy",
+          "power_entity_id": "sensor.jistic_zasuvky_spiz_a_jidelna_power"
+        },
+        "children": [
+          {
+            "id": "zasuvka_lednicka_energy",
+            "consumption": {
+              "energy_entity_id": "sensor.zasuvka_lednicka_energy",
+              "power_entity_id": "sensor.zasuvka_lednicka_power"
+            }
+          }
+        ]
+      },
+      {
+        "id": "jistic_bojler_energy",
+        "consumption": {
+          "energy_entity_id": "sensor.jistic_bojler_energy"
+        }
+      }
+    ],
+    "groupings": [
+      {
+        "id": "skrine",
+        "name": "Skříně",
+        "groups": [
+          {
+            "id": "jistice_technicka_zalohovane_z_fv",
+            "name": "Jističe - Technická zálohované z FV",
+            "short_name": "🔋T"
+          }
+        ]
+      },
+      {
+        "id": "rezimy",
+        "name": "Režimy",
+        "groups": [
+          {
+            "id": "elektrina_vypnout_na_noc",
+            "name": "Elektřina - Vypnout na noc",
+            "short_name": "⏻😴"
+          }
+        ]
+      }
+    ]
+  }
+}

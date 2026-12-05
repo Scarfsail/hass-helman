@@ -210,5 +210,11 @@
         "toggle": "Přepnout"
       }
     }
+  },
+  "issues": {
+    "config_version_unsupported": {
+      "title": "Konfigurace Helmanu je příliš stará",
+      "description": "Helman našel uloženou konfiguraci ve verzi {version}. Tato verze načte jen verzi {minimum} nebo novější, takže se Helman nespustil. Uložená konfigurace zůstala beze změny.\n\nChcete-li konfiguraci zachovat: nainstalujte Helman {bridge_release}, jednou restartujte Home Assistant, aby konfiguraci převedl, a pak znovu nainstalujte nejnovější Helman.\n\nChcete-li začít znovu: odeberte integraci Helman, smažte `.storage/helman.config`, restartujte Home Assistant a integraci přidejte znovu."
+    }
   }
 }

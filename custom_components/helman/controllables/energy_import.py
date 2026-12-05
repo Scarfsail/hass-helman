@@ -1,8 +1,7 @@
 """Home Assistant Energy preferences as ``devices:`` entries.
 
-Energy preferences are an import source only: the upgrade to config version 21
-runs this once, and a manual re-import reuses it. Nothing reads Energy at
-runtime.
+Energy preferences are an import source only: the editor's device import runs
+this. Nothing reads Energy at runtime.
 
 Pure: the preferences come in as an argument, so the caller decides where they
 come from and what to do with what could not be imported.

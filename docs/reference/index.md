@@ -18,7 +18,7 @@ The config itself is documented in the editor: every field has a **?** with its 
 | `automation` (`enabled`, `system_optimizers`, `appliance_optimizers`) | Automation |
 | `data_and_learning` (`training_time`, `solar_bias`, `house_consumption`, `recent_power_history`) | Data and learning |
 
-Older configs are migrated automatically when loaded.
+Helman loads a stored config of version 32 or newer. An older one is refused with a repair issue and left unchanged; see [Troubleshooting](troubleshooting.md) for how to upgrade it.
 
 ## Deep dives
 

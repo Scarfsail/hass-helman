@@ -68,10 +68,17 @@ SLOT_ALIGNED_REFRESH_REASON = "slot_refresh"
 # Version of the stored config document. Bumped when a stored shape changes in
 # a way that needs migrating on load; absent means version 1 (pre-unification).
 CONFIG_DOCUMENT_VERSION = 32
+# The oldest stored document the load path still accepts. An older one is
+# refused with a repair issue, left untouched on disk.
+MINIMUM_CONFIG_DOCUMENT_VERSION = 32
+# A release that still migrates configs older than the minimum to v32, and
+# config entries below version 3: the repair issue points users to it.
+# Re-check it when the minimum moves.
+CONFIG_BRIDGE_RELEASE = "5.113.0"
 
 # The card texts config version 27 retired, under ``visualization`` and under
-# each ``energy_nodes`` block: the card localizes them. The migration drops
-# them on load and validation refuses them on save.
+# each ``energy_nodes`` block: the card localizes them. Validation refuses
+# them on save.
 RETIRED_UI_TEXT_KEYS = (
     "sources_title",
     "consumers_title",
@@ -162,45 +169,6 @@ INVERTER_MODE_ENTITY_ID = "select.helman_inverter_mode"
 #: ``charging``: its unique id is this prefix and the device's id.
 EV_CHARGING_UNIQUE_ID_PREFIX = "helman_ev_charging_"
 
-#: Single source of truth for the sensor-platform entity registry migration
-#: (``__init__.async_migrate_entry``) run when a config entry upgrades from
-#: version 1 to version 2. Each row is
-#: ``(old_unique_id_suffix, new_suffix, migrate_entity_id)`` where ``new_suffix``
-#: is what both the new ``unique_id`` (``f"{entry_id}_{new_suffix}"``) and, when
-#: ``migrate_entity_id`` is true, the new entity id
-#: (``f"sensor.helman_{new_suffix}"``) are built from -- the same rule
-#: ``sensor.py`` itself follows, so migrated and freshly-created entities always
-#: land on the same ids. ``migrate_entity_id`` is false only for the battery
-#: time-to-full/empty sensors: their *entity* id was already right, and only
-#: their ``unique_id`` (missing the ``time_`` segment) needed the fix.
-#: The dynamically-created unmeasured-power sensors are not listed here --
-#: they are migrated by pattern, since their ids are only known from the tree
-#: at runtime -- see ``async_migrate_entry``.
-SENSOR_UNIQUE_ID_MIGRATIONS: tuple[tuple[str, str, bool], ...] = (
-    ("battery_to_full", "battery_time_to_full", False),
-    ("battery_to_empty", "battery_time_to_empty", False),
-    ("consumption_total", "house_consumption_power", True),
-    ("production_total", "house_supply_power", True),
-    ("energy_production_today", "solar_forecast_today", True),
-    ("energy_production_tomorrow", "solar_forecast_tomorrow", True),
-    ("energy_production_d2", "solar_forecast_d2", True),
-    ("energy_production_d3", "solar_forecast_d3", True),
-    ("energy_production_d4", "solar_forecast_d4", True),
-    ("energy_production_d5", "solar_forecast_d5", True),
-    ("energy_production_d6", "solar_forecast_d6", True),
-    ("energy_production_d7", "solar_forecast_d7", True),
-    ("energy_production_today_remaining", "solar_forecast_today_remaining", True),
-)
-#: The version 2 -> 3 rows, same shape as above: the consumer-side total moves
-#: off ``house_consumption_power`` so the measured house consumption sensor can
-#: take that id with a clean history.
-SENSOR_UNIQUE_ID_MIGRATIONS_V3: tuple[tuple[str, str, bool], ...] = (
-    ("house_consumption_power", "consumer_total_power", True),
-)
-#: Suffix that marks a unique id as an unmeasured-power sensor under the old
-#: scheme (``f"{entry_id}_{node_id}_unmeasured_power"``), for the migration's
-#: pattern-based branch.
-UNMEASURED_POWER_UNIQUE_ID_SUFFIX = "_unmeasured_power"
 HOUSE_FORECAST_DEFAULT_MIN_HISTORY_DAYS = 14
 HOUSE_FORECAST_DEFAULT_TRAINING_WINDOW_DAYS = 56
 HOUSE_FORECAST_DEFAULT_MIN_SLOT_POINTS = 2

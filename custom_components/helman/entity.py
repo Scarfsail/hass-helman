@@ -242,17 +242,10 @@ def consumer_device_binding(
 def remove_stale_devices(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Remove the devices only this entry owns that none of its entities is on.
 
-    Rows still on the retired ``Helman`` hub are for unique ids Helman no
-    longer creates, which no platform setup moves off it: they are detached
-    first, so the hub goes too. A device another entry also owns is left alone.
+    A device another entry also owns is left alone.
     """
     ent_reg = er.async_get(hass)
     dev_reg = dr.async_get(hass)
-    hub = dev_reg.async_get_device(identifiers={(DOMAIN, entry.entry_id)})
-    if hub is not None:
-        for row in er.async_entries_for_config_entry(ent_reg, entry.entry_id):
-            if row.device_id == hub.id:
-                ent_reg.async_update_entity(row.entity_id, device_id=None)
     referenced = {
         row.device_id for row in er.async_entries_for_config_entry(ent_reg, entry.entry_id)
     }

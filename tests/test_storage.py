@@ -1,72 +1,46 @@
 from __future__ import annotations
 
 import asyncio
-from importlib import import_module
+from copy import deepcopy
 import pytest
-from types import SimpleNamespace
 
-#: What the energy manager hands out, and how often it was asked.
-ENERGY_PREFERENCES = {
-    "device_consumption": [{"stat_consumption": "sensor.oven_energy"}]
-}
-energy_requests: list[object] = []
-
-
-async def _async_get_manager(hass):
-    energy_requests.append(hass)
-    return SimpleNamespace(data=ENERGY_PREFERENCES)
-
-
-SUGGESTIONS = {
-    "energy": [],
-    "power": [{"entityId": "sensor.oven_power", "reasons": []}],
-    "switch": [{"entityId": "switch.oven", "reasons": [{"code": "name_match"}]}],
-}
-suggestion_requests: list[tuple[object, list[str]]] = []
-
-
-def _suggest_entities(hass, anchor_entity_ids, config):
-    suggestion_requests.append((hass, list(anchor_entity_ids)))
-    return SUGGESTIONS
-
-
-_ENTITIES = {
-    "sensor.oven_energy": SimpleNamespace(device_id="dev_oven", labels=set()),
-    "switch.oven": SimpleNamespace(device_id="dev_oven", labels={"kitchen"}),
-}
+#: Every repair issue raised, as ``(domain, issue_id, kwargs)``.
+issues: list[tuple[str, str, dict]] = []
 
 
 @pytest.fixture(autouse=True)
-def _ha_dependencies(monkeypatch):
-    from homeassistant.components.energy import data as energy_data
-    from homeassistant.helpers import entity_registry, label_registry
-    suggestions = import_module("custom_components.helman.controllables.suggestions")
+def _issue_registry(monkeypatch):
+    from homeassistant.helpers import issue_registry
 
-    monkeypatch.setattr(energy_data, "async_get_manager", _async_get_manager)
-    monkeypatch.setattr(suggestions, "suggest_entities", _suggest_entities)
-    monkeypatch.setattr(entity_registry, "async_get", lambda hass: SimpleNamespace(
-        entities=_ENTITIES, async_get=_ENTITIES.get
-    ))
-    monkeypatch.setattr(label_registry, "async_get", lambda hass: SimpleNamespace(
-        async_get_label=lambda label_id: SimpleNamespace(name="Kitchen")
-        if label_id == "kitchen" else None
-    ))
+    issues.clear()
+    monkeypatch.setattr(
+        issue_registry,
+        "async_create_issue",
+        lambda hass, domain, issue_id, **kwargs: issues.append((domain, issue_id, kwargs)),
+    )
 
 
-from custom_components.helman.const import CONFIG_DOCUMENT_VERSION
+from custom_components.helman.const import (
+    CONFIG_BRIDGE_RELEASE,
+    CONFIG_DOCUMENT_VERSION,
+    MINIMUM_CONFIG_DOCUMENT_VERSION,
+    STORAGE_KEY,
+)
+from custom_components.helman import storage as helman_storage
 from custom_components.helman.storage import HelmanStorage
 from custom_components.helman.recent_power_history import read_recent_power_history
 
 
 class _FakeStore:
-    def __init__(self) -> None:
+    def __init__(self, document: dict | None = None) -> None:
+        self.document = document
         self.saved: list[dict] = []
 
     async def async_save(self, payload: dict) -> None:
         self.saved.append(payload)
 
     async def async_load(self) -> dict | None:
-        return None
+        return self.document
 
 
 def test_save_snapshots_skips_when_unchanged(monkeypatch) -> None:
@@ -81,31 +55,36 @@ def test_save_snapshots_skips_when_unchanged(monkeypatch) -> None:
     assert len(storage._snapshot_store.saved) == 1
 
 
-class _StoredConfig(_FakeStore):
-    def __init__(self, document: dict) -> None:
-        super().__init__()
-        self._document = document
+@pytest.fixture
+def config_store(monkeypatch) -> _FakeStore:
+    """The config ``Store`` a ``HelmanStorage`` built in the test reads and writes."""
+    store = _FakeStore()
+    monkeypatch.setattr(
+        helman_storage.storage,
+        "Store",
+        lambda hass, version, key: store if key == STORAGE_KEY else _FakeStore(),
+    )
+    return store
 
-    async def async_load(self) -> dict | None:
-        return self._document
 
-
-def _load(document: dict | None) -> HelmanStorage:
-    storage = HelmanStorage.__new__(HelmanStorage)
-    storage._hass = object()
-    storage._store = _StoredConfig(document)
-    storage._snapshot_store = _FakeStore()
-    storage._schedule_store = _FakeStore()
-    asyncio.run(storage.async_load())
+def _load(
+    config_store: _FakeStore, document: dict | None, *, loads: bool = True
+) -> HelmanStorage:
+    config_store.document = document
+    storage = HelmanStorage(object())
+    assert asyncio.run(storage.async_load()) is loads
     return storage
 
 
-def test_a_partial_recent_power_history_resolves_omitted_defaults_without_storing_them() -> None:
+def test_a_partial_recent_power_history_resolves_omitted_defaults_without_storing_them(
+    config_store: _FakeStore,
+) -> None:
     # Regression (PR #302 review): readers must agree on omitted values without
     # materializing defaults in the revision-bearing stored document.
     stored = {"recent_power_history": {"samples": 90}}
     storage = _load(
-        {"config_version": CONFIG_DOCUMENT_VERSION, "data_and_learning": stored}
+        config_store,
+        {"config_version": CONFIG_DOCUMENT_VERSION, "data_and_learning": stored},
     )
 
     assert storage.config["data_and_learning"] == stored
@@ -115,98 +94,62 @@ def test_a_partial_recent_power_history_resolves_omitted_defaults_without_storin
     }
 
 
-def test_a_relocated_v17_value_still_beats_the_defaults() -> None:
-    storage = _load({"config_version": 17, "history_bucket_duration": 2})
+def test_a_fresh_install_starts_on_the_defaults_and_writes_nothing(
+    config_store: _FakeStore,
+) -> None:
+    storage = _load(config_store, None)
 
-    assert storage.config["data_and_learning"]["recent_power_history"] == {
-        "sampling_interval_seconds": 2
-    }
-    assert "history_bucket_duration" not in storage.config
-    assert "visualization" not in storage.config
-
-
-def test_an_upgrade_turns_ha_labels_into_device_groups() -> None:
-    oven = {"id": "oven", "consumption": {"energy_entity_id": "sensor.oven_energy"}}
-
-    storage = _load(
-        {
-            "config_version": 25,
-            "visualization": {"device_label_text": {"Rooms": {"Kitchen": "K"}}},
-            "devices": {"consumers": [oven]},
-        }
-    )
-
-    expected = {
-        "groupings": [
-            {
-                "id": "rooms",
-                "name": "Rooms",
-                "groups": [{"id": "kitchen", "name": "Kitchen", "short_name": "K"}],
-            }
-        ],
-        "consumers": [{**oven, "groups": {"rooms": "kitchen"}}],
-    }
-    assert "visualization" not in storage.config
-    assert storage.config["devices"] == expected
-    assert storage._store.saved[-1]["devices"] == expected
+    assert storage.config == {"energy_nodes": {}, "config_version": CONFIG_DOCUMENT_VERSION}
+    assert config_store.saved == []
+    assert issues == []
 
 
-def test_an_upgrade_imports_the_energy_devices() -> None:
-    energy_requests.clear()
+def test_a_current_document_loads_without_writing_the_store(
+    config_store: _FakeStore,
+) -> None:
+    document = {"config_version": CONFIG_DOCUMENT_VERSION, "devices": {"consumers": []}}
 
-    storage = _load({"config_version": 20, "power_devices": {}})
+    storage = _load(config_store, document)
 
-    assert len(energy_requests) == 1
-    # Imported by v21, then backfilled from the (stubbed) registry by v23.
-    assert storage.config["devices"]["consumers"] == [
-        {
-            "id": "oven_energy",
-            "consumption": {
-                "energy_entity_id": "sensor.oven_energy",
-                "power_entity_id": "sensor.oven_power",
-            },
-            "controls": {"switch": {"entity_id": "switch.oven"}},
-        }
+    assert storage.config == {"energy_nodes": {}, **document}
+    assert config_store.saved == []
+    assert issues == []
+
+
+@pytest.mark.parametrize(
+    ("document", "version"),
+    [
+        (
+            {"config_version": MINIMUM_CONFIG_DOCUMENT_VERSION - 1, "devices": {"consumers": []}},
+            MINIMUM_CONFIG_DOCUMENT_VERSION - 1,
+        ),
+        # A persisted empty document is not a fresh install: it has no version.
+        ({}, 1),
+    ],
+)
+def test_an_older_document_is_refused_with_a_repair_issue_and_left_unchanged(
+    config_store: _FakeStore, document: dict, version: int
+) -> None:
+    stored = deepcopy(document)
+
+    _load(config_store, stored, loads=False)
+
+    assert stored == document
+    assert config_store.saved == []
+    assert [(domain, issue_id) for domain, issue_id, _ in issues] == [
+        ("helman", "config_version_unsupported")
     ]
-
-
-def test_a_fresh_install_starts_with_no_devices() -> None:
-    energy_requests.clear()
-
-    storage = _load(None)
-
-    assert energy_requests == []
-    assert "devices" not in storage.config
-
-
-def test_a_current_document_never_reads_energy() -> None:
-    energy_requests.clear()
-
-    suggestion_requests.clear()
-
-    _load({"config_version": CONFIG_DOCUMENT_VERSION})
-
-    assert energy_requests == []
-    assert suggestion_requests == []
-
-
-def test_an_upgrade_backfills_power_and_switch_from_the_registry() -> None:
-    suggestion_requests.clear()
-    oven = {"id": "oven", "consumption": {"energy_entity_id": "sensor.oven_energy"}}
-
-    storage = _load({"config_version": 22, "devices": {"items": [oven]}})
-
-    assert [anchors for _hass, anchors in suggestion_requests] == [
-        ["sensor.oven_energy"]
-    ]
-    assert suggestion_requests[0][0] is storage._hass
-    expected = {
-        "id": "oven",
-        "consumption": {
-            "energy_entity_id": "sensor.oven_energy",
-            "power_entity_id": "sensor.oven_power",
-        },
-        "controls": {"switch": {"entity_id": "switch.oven"}},
+    placeholders = issues[0][2]["translation_placeholders"]
+    assert placeholders == {
+        "version": str(version),
+        "minimum": str(MINIMUM_CONFIG_DOCUMENT_VERSION),
+        "bridge_release": CONFIG_BRIDGE_RELEASE,
     }
-    assert storage.config["devices"]["consumers"] == [expected]
-    assert storage._store.saved[-1]["devices"]["consumers"] == [expected]
+
+
+def test_a_save_stamps_the_current_version(config_store: _FakeStore) -> None:
+    storage = _load(config_store, None)
+
+    asyncio.run(storage.async_save({"energy_nodes": {}}))
+
+    assert config_store.saved[-1]["config_version"] == CONFIG_DOCUMENT_VERSION
