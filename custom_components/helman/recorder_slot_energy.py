@@ -127,7 +127,9 @@ def _plan_slot_window(
         local_slot_starts=local_slot_starts,
         utc_boundaries=utc_boundaries,
         query_start=utc_boundaries[0] - staleness_limit,
-        query_end=utc_boundaries[-1],
+        # Recorder bounds are exclusive: pad the end so a reading exactly on the
+        # last boundary closes the last slot, as it does every inner one.
+        query_end=utc_boundaries[-1] + timedelta(microseconds=1),
         staleness_limit=staleness_limit,
     )
 

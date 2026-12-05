@@ -32,6 +32,8 @@ declare global {
         /** Hold the next roster reads until `__releaseRoster`. */
         __holdRoster: boolean;
         __releaseRoster?: () => void;
+        /** Answer every schedule read the new connection holds. */
+        __releaseSchedule?: () => void;
     }
 }
 
@@ -577,21 +579,31 @@ test.describe("+ Schedule…", () => {
         expect(slots.every((slot) => JSON.stringify(slot.controllables) === JSON.stringify({ inverter: { kind: "stop_charging" } }))).toBe(true);
     });
 
-    test("pressed before the schedule is read, it opens once the schedule arrives", async ({ page }) => {
+    test("pressed while a reconnect reads the schedule again, it opens once the schedule arrives", async ({ page }) => {
         await mount(page);
         await openControl(page);
-        // The card's host forgets the day, as it is right after a load or a reconnect.
-        await page.locator("helman-simple-card").evaluate(async (card) => {
-            const host = card.shadowRoot!.querySelector("scheduling-day-editor-host") as any;
-            host._lastSlotMinutes = null;
-            host._derivedFor = null;
+        const scheduleReads = () => requests(page, "helman/get_schedule").then((list) => list.length);
+        const before = await scheduleReads();
+        // A reconnect: a new connection, whose schedule read is held.
+        await page.evaluate(() => {
+            const previous = window.__NodeDetailHass;
+            const held: Array<() => void> = [];
+            window.__releaseSchedule = () => held.splice(0).forEach((release) => release());
+            const callWS = (request: { type: string }) => {
+                if (request.type !== "helman/get_schedule") return previous.callWS(request);
+                window.__NodeDetailRequests.push({ ...request });
+                return new Promise((resolve) => { held.push(() => resolve(window.__schedule)); });
+            };
+            window.__NodeDetailHass = { ...previous, callWS, connection: { ...previous.connection, sendMessagePromise: callWS } };
+            (document.querySelector("helman-simple-card") as HTMLElement & { hass: unknown }).hass = window.__NodeDetailHass;
         });
+        await expect.poll(scheduleReads).toBeGreaterThan(before);
         await control(page).locator("[data-add]").click();
         expect((await dayEditor(page)).open).toBe(false);
-        await page.locator("helman-simple-card").evaluate((card) => {
-            (card.shadowRoot!.querySelector("scheduling-day-editor-host") as DayEditorHost).requestUpdate();
-        });
+        expect(await page.evaluate(() => window.__toasts)).toEqual([]);
+        await page.evaluate(() => window.__releaseSchedule!());
         await expect.poll(() => dayEditor(page)).toEqual({ open: true, selected: "inverter", single: true });
+        expect(await page.evaluate(() => window.__toasts)).toEqual([]);
     });
 
     test("pressed before its lane is listed, it opens on that lane alone once it is, never on every lane", async ({ page }) => {

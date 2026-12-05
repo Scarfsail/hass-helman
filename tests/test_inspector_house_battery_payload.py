@@ -2,13 +2,13 @@ from __future__ import annotations
 
 import unittest
 from contextlib import ExitStack
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
 from _fakes import DummyStore as _DummyStore, inspector_recorder, solar_inspector
-from _fakes import FakeInspectorLiveSources, _bias_service_config
+from _fakes import FakeInspectorLiveSources, _bias_service_config, frozen_now
 from homeassistant.components import recorder
 
 from custom_components.helman import recorder_slot_energy, recorder_statistics_span
@@ -76,8 +76,12 @@ async def _inspector_payload(
     _consumer_slot_by_entity=None,
     _numeric_read_fails=False,
     _meter_batch_fails=False,
+    _soc_readings=None,
+    _target_date=TARGET_DATE,
     **service_kwargs,
 ):
+    """The inspector day for ``_target_date``; ``_soc_readings`` replaces the SoC
+    sensor's readings with its own ``{instant: pct}``."""
     hass = SimpleNamespace(
         config=SimpleNamespace(time_zone="Europe/Prague"),
         bus=SimpleNamespace(async_fire=lambda *a, **kw: None),
@@ -139,7 +143,8 @@ async def _inspector_payload(
                 for slot, value in by_slot.items()
             }
             for entity_id, by_slot in numeric_history.items()
-        },
+        }
+        | ({"sensor.battery_soc": _soc_readings} if _soc_readings else {}),
     ), patch.object(
         recorder,
         "get_instance",
@@ -165,7 +170,7 @@ async def _inspector_payload(
                     busy,
                 )
             )
-        return await service.async_get_inspector_day(TARGET_DATE)
+        return await service.async_get_inspector_day(_target_date)
 
 
 class TestInspectorHouseBatteryPayload(unittest.IsolatedAsyncioTestCase):
@@ -435,6 +440,46 @@ class TestInspectorHouseBatteryPayload(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(actual[0]["slot"], "09:00")
         # The series the batch owed are the ones that went missing.
         self.assertEqual(payload["series"]["houseActualBreakdown"], [])
+
+    async def test_the_soc_history_reads_one_repeated_hour_on_the_fall_back_night(self):
+        # 00:00-01:45 UTC on 25 Oct 2026 is 02:00-02:45 in Prague twice: the
+        # first pass reads 50-53 %, the second 60-63 %. Each wall-clock slot
+        # takes the first pass; 03:00 comes after both.
+        night = datetime(2026, 10, 25, 0, 0, tzinfo=timezone.utc)
+        readings = {
+            night + timedelta(minutes=15 * index): float(pct)
+            for index, pct in enumerate([50, 51, 52, 53, 60, 61, 62, 63])
+        }
+        with frozen_now(datetime.fromisoformat("2026-10-25T10:00:00+01:00")):
+            payload = await _inspector_payload(
+                _soc_readings=readings, _target_date="2026-10-25"
+            )
+
+        soc = {point["slot"]: point["pct"] for point in payload["series"]["batterySocActual"]}
+        self.assertEqual(
+            [soc[slot] for slot in ("02:00", "02:15", "02:30", "02:45", "03:00")],
+            [50.0, 51.0, 52.0, 53.0, 63.0],
+        )
+
+    async def test_the_soc_history_skips_the_missing_hour_on_the_spring_forward_night(self):
+        # 01:00-01:45 UTC on 29 Mar 2026 is 03:00-03:45 CEST in Prague; the
+        # 02:xx wall-clock slots do not exist and must not take those readings.
+        morning = datetime(2026, 3, 29, 1, 0, tzinfo=timezone.utc)
+        readings = {
+            morning + timedelta(minutes=15 * index): float(pct)
+            for index, pct in enumerate([50, 51, 52, 53])
+        }
+        with frozen_now(datetime.fromisoformat("2026-03-29T10:00:00+02:00")):
+            payload = await _inspector_payload(
+                _soc_readings=readings, _target_date="2026-03-29"
+            )
+
+        soc = {point["slot"]: point["pct"] for point in payload["series"]["batterySocActual"]}
+        self.assertEqual(
+            [soc[slot] for slot in ("03:00", "03:15", "03:30", "03:45")],
+            [50.0, 51.0, 52.0, 53.0],
+        )
+        self.assertFalse({"02:00", "02:15", "02:30", "02:45"} & soc.keys())
 
     async def test_a_failed_numeric_read_falls_back_and_manufactures_no_zeros(self):
         # SoC and both bounds share one recorder read now, so a read that fails

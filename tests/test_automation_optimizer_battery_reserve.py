@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import types
 import unittest
 from copy import deepcopy
@@ -24,7 +23,6 @@ from custom_components.helman.automation.optimizers.battery_reserve import (
     build_battery_reserve_optimizer,
 )
 from _fakes import make_optimization_context
-from custom_components.helman.automation.trace import ReserveFloorObservation
 from custom_components.helman.automation.snapshot import (
     OptimizationSnapshot,
 )
@@ -495,8 +493,6 @@ class BatteryReserveOptimizerTests(unittest.TestCase):
         params = _gate(_slots_by_id(trace)[_slot_id(7, 45)], "charge_needed")["params"]
         self.assertEqual(params["targetSoc"], 90)
         self.assertEqual(params["maxGridChargeSoc"], 90)
-        (observation,) = trace.reserve_floor_observations
-        self.assertEqual(observation.limit, "cap")
 
     def test_rail_gate_omits_a_grid_charge_cap_that_does_not_bind(self) -> None:
         soc = _soc_series({0: 55, 6: 55, 8: 55, 9: 5, 10: 60})
@@ -747,8 +743,6 @@ class BatteryReserveOptimizerTests(unittest.TestCase):
         self.assertEqual(params["projectedWindowMinSoc"], 30.0)
         self.assertNotIn("projectedBoundarySoc", params)
         self.assertEqual(_gate(slot, "cheap_window_capacity")["state"], "true")
-        (observation,) = trace.reserve_floor_observations
-        self.assertIsNone(observation.limit)
 
     def test_real_simulation_reports_cap_when_the_gap_needs_more(self) -> None:
         # Even charging to the 50 % cap leaves 18 % at 12:00, pinned at the
@@ -756,18 +750,16 @@ class BatteryReserveOptimizerTests(unittest.TestCase):
         # charge: the clamp hides the deficit, so every cheap slot charges to
         # the cap.  A higher battery `max_soc` would help, so the cap is the
         # limit.
-        result, trace = self._run_with_real_simulator(battery_max_soc=50.0)
+        battery_max_soc = 50.0
+        result, trace = self._run_with_real_simulator(battery_max_soc=battery_max_soc)
 
-        self.assertEqual(set(_charge_slots(result).values()), {50})
+        self.assertEqual(set(_charge_slots(result).values()), {battery_max_soc})
         slot = _slots_by_id(trace)[_slot_id(7, 45)]
         params = _gate(slot, "charge_needed")["params"]
-        self.assertEqual(params["chargeTargetSoc"], 50)
+        self.assertEqual(params["chargeTargetSoc"], battery_max_soc)
         self.assertEqual(params["goalSoc"], 30)
         self.assertEqual(params["projectedWindowMinSoc"], 10.0)
         self.assertEqual(_gate(slot, "cheap_window_capacity")["state"], "false")
-        (observation,) = trace.reserve_floor_observations
-        self.assertEqual(observation.limit, "cap")
-        self.assertTrue(observation.bridge_written)
 
     def test_real_simulation_floor_step_reaches_the_autumn_dst_ambiguous_hour(self) -> None:
         # Europe/Prague falls back 03:00 CEST -> 02:00 CET on 2026-10-25.  The
@@ -882,8 +874,10 @@ class BatteryReserveOptimizerTests(unittest.TestCase):
             battery_max_soc=100.0, params={"max_grid_charge_soc": 90}
         )
         self.assertEqual(set(_charge_slots(result).values()), {78})
-        (observation,) = trace.reserve_floor_observations
-        self.assertIsNone(observation.limit)
+        self.assertEqual(
+            _gate(_slots_by_id(trace)[_slot_id(7, 45)], "cheap_window_capacity")["state"],
+            "true",
+        )
 
     def test_real_simulation_is_capped_by_max_grid_charge_soc(self) -> None:
         # The same gap as the 50 % battery cap above, with a 100 % inverter
@@ -895,8 +889,6 @@ class BatteryReserveOptimizerTests(unittest.TestCase):
         params = _gate(_slots_by_id(trace)[_slot_id(7, 45)], "charge_needed")["params"]
         self.assertEqual(params["chargeTargetSoc"], 50)
         self.assertEqual(params["maxGridChargeSoc"], 50)
-        (observation,) = trace.reserve_floor_observations
-        self.assertEqual(observation.limit, "cap")
 
     def _run_with_real_simulator(
         self, *, battery_max_soc: float, params: dict | None = None
@@ -1227,8 +1219,6 @@ class BatteryReserveCheapWindowFloorTests(unittest.TestCase):
             _charge_slots(result),
             {_id(_at(22)): 20, **{slot_id: 84 for slot_id in top_up}},
         )
-        (observation,) = trace.reserve_floor_observations
-        self.assertIsNone(observation.limit)
         self.assertEqual(
             _gate(_slots_by_id(trace)[top_up[-1]], "cheap_window_capacity")["state"],
             "true",
@@ -1248,8 +1238,6 @@ class BatteryReserveCheapWindowFloorTests(unittest.TestCase):
         self.assertEqual(
             _gate(slot, "charge_needed")["params"]["projectedWindowMinSoc"], 16.0
         )
-        (observation,) = trace.reserve_floor_observations
-        self.assertEqual(observation.limit, "cap")
 
     def test_max_grid_charge_soc_caps_the_top_up_but_not_the_floor(self) -> None:
         # Row A with a 25 % grid-charge cap: the floor charge back to 20 %
@@ -1260,8 +1248,6 @@ class BatteryReserveCheapWindowFloorTests(unittest.TestCase):
         charged = _charge_slots(result)
         self.assertEqual(charged.pop(_id(_at(22))), 20)
         self.assertEqual(set(charged.values()), {25})
-        (observation,) = trace.reserve_floor_observations
-        self.assertEqual(observation.limit, "cap")
 
     def test_max_grid_charge_soc_caps_the_cheap_band_floor_charge(self) -> None:
         # A cap below the floor bounds the recovery charge too.
@@ -1356,9 +1342,6 @@ class BatteryReserveCheapWindowFloorTests(unittest.TestCase):
         result, trace = self._run_overnight(soc=64.0, solar=solar, house=house)
 
         self.assertEqual(result.slots, {})
-        (observation,) = trace.reserve_floor_observations
-        self.assertEqual(observation.limit, "cap")
-        self.assertFalse(observation.bridge_written)
         gate = _gate(_slots_by_id(trace)[_id(_at(22))], "charge_needed")
         self.assertEqual(gate["state"], "false")
         self.assertEqual(gate["params"], {"goalSoc": 10.0, "solarDipFloorSoc": None, "solarDipBufferPct": None, "expensiveWindowBufferPct": None, "projectedWindowMinSoc": 10.0})
@@ -1380,8 +1363,6 @@ class BatteryReserveCheapWindowFloorTests(unittest.TestCase):
         slot = _slots_by_id(trace)[_id(_at(22))]
         self.assertEqual(_gate(slot, "cheap_window_floor")["state"], "true")
         self.assertEqual(_node(slot, "reserve_floor_soc")["state"], "true")
-        (observation,) = trace.reserve_floor_observations
-        self.assertTrue(observation.bridge_written)
         assert_trace_contract(self, trace)
 
     def test_g_charges_the_first_horizon_slot_from_the_live_soc(self) -> None:
@@ -1445,7 +1426,7 @@ class BatteryReserveCheapWindowFloorTests(unittest.TestCase):
         # Entered at 69 %, the minimum before the sun is 25 % at 07:45: above
         # the 20 % reserve, below reserve + a 10 pp buffer.  The last five
         # cheap slots are held to keep 30 %.
-        bare, bare_trace = self._run_overnight(soc=69.0, solar=_sunny)
+        bare, _ = self._run_overnight(soc=69.0, solar=_sunny)
         zero, _ = self._run_overnight(
             soc=69.0, solar=_sunny, conditions={"expensive_window_buffer_pct": 0}
         )
@@ -1455,7 +1436,6 @@ class BatteryReserveCheapWindowFloorTests(unittest.TestCase):
 
         self.assertEqual(bare.slots, {})
         self.assertEqual(zero.slots, {})
-        self.assertFalse(bare_trace.reserve_floor_observations[0].bridge_written)
         self.assertEqual(_charge_slots(result), {})
         self.assertEqual(_holds(result), _ids_between(_tomorrow(4, 45), _tomorrow(6)))
         params = _gate(_slots_by_id(trace)[_id(_tomorrow(5, 45))], "charge_needed")["params"]
@@ -1463,13 +1443,9 @@ class BatteryReserveCheapWindowFloorTests(unittest.TestCase):
         self.assertEqual(params["expensiveWindowBufferPct"], 10)
         self.assertEqual(params["projectedWindowMinSoc"], 30.0)
         # A buffer-only miss: the 20 % reserve itself is never breached.
-        self.assertEqual(
-            _node(_slots_by_id(trace)[_id(_tomorrow(5, 45))], "reserve_floor_soc")["state"],
-            "false",
-        )
-        (observation,) = trace.reserve_floor_observations
-        self.assertEqual(observation.reserve_floor_soc, 20)
-        self.assertTrue(observation.bridge_written)
+        floor = _node(_slots_by_id(trace)[_id(_tomorrow(5, 45))], "reserve_floor_soc")
+        self.assertEqual(floor["state"], "false")
+        self.assertEqual(floor["value"], 20)
         assert_trace_contract(self, trace)
 
     def test_l_buffer_leaves_the_cheap_band_floor_at_the_reserve(self) -> None:
@@ -1521,8 +1497,6 @@ class BatteryReserveCheapWindowFloorTests(unittest.TestCase):
 
         self.assertTrue(_charge_slots(result))
         self.assertEqual(set(_charge_slots(result).values()), {70})
-        (observation,) = trace.reserve_floor_observations
-        self.assertTrue(observation.bridge_written)
 
     def _run_overnight(
         self,
@@ -1736,9 +1710,7 @@ class BatteryReserveTraceContractTests(unittest.TestCase):
         self.assertEqual(_node(untouched, "reserve_floor_soc")["state"], "not_evaluated")
         self.assertIsNone(_gate(untouched, "window_soc_known"))
 
-    def test_reserve_floor_observation_records_a_capacity_bound_bridge(
-        self,
-    ) -> None:
+    def test_a_capacity_bound_bridge_charges_the_one_slot_it_has(self) -> None:
         # The window dips to 5 % against a 30 % floor: entering it at 40 %
         # needs a 65 % target, two cheap slots' worth of charge from 45 %,
         # but the user owns every cheap slot except 07:00.
@@ -1755,7 +1727,7 @@ class BatteryReserveTraceContractTests(unittest.TestCase):
                 )
             },
         )
-        _result, trace = run_optimizer_with_trace(
+        result, trace = run_optimizer_with_trace(
             build_battery_reserve_optimizer(_make_config()),
             _make_snapshot(
                 soc_series=soc,
@@ -1767,14 +1739,15 @@ class BatteryReserveTraceContractTests(unittest.TestCase):
             reference_time=REFERENCE_TIME,
         )
 
-        (observation,) = trace.reserve_floor_observations
-        self.assertEqual(observation.limit, "capacity")
-        self.assertTrue(observation.bridge_written)
+        self.assertEqual(set(_charge_slots(result)), {_slot_id(7, 0)})
+        self.assertEqual(
+            _gate(_slots_by_id(trace)[_slot_id(7, 0)], "cheap_window_capacity")["state"],
+            "false",
+        )
 
-    def test_reserve_floor_observations_record_each_overlapping_window(self) -> None:
-        # Two expensive bands overlap at 09:00-10:00: the trace keeps one raw
-        # observation per evaluated window, not one per slot.  The first
-        # group's condition is off, so the second group answers.
+    def test_overlapping_windows_bridge_on_the_active_groups_floor(self) -> None:
+        # Two expensive bands overlap at 09:00-10:00.  The first group's
+        # condition is off, so the second group's floor is the one bridged.
         bands = _BANDS + (ImportBand(level="expensive", start=_at(9), end=_at(11)),)
         soc = _soc_series({0: 45, 6: 45, 7: 40, 9: 5, 10: 60, 11: 60})
         prices = _import_points({6: 3.0, 8: 6.0})
@@ -1790,7 +1763,7 @@ class BatteryReserveTraceContractTests(unittest.TestCase):
             ]
         )
 
-        _result, trace = run_optimizer_with_trace(
+        result, trace = run_optimizer_with_trace(
             build_battery_reserve_optimizer(config),
             _make_snapshot(
                 soc_series=soc,
@@ -1802,40 +1775,26 @@ class BatteryReserveTraceContractTests(unittest.TestCase):
             reference_time=REFERENCE_TIME,
         )
 
+        charged = _charge_slots(result)
+        self.assertTrue(charged)
+        slots = _slots_by_id(trace)
+        slot = slots[min(charged)]
+        floor = _node(slot, "reserve_floor_soc", group_index=1)
+        self.assertEqual(floor["state"], "true")
+        self.assertEqual(floor["value"], 30)
+        self.assertEqual(_gate(slot, "cheap_window_capacity")["state"], "true")
+        # Both windows were evaluated: the cheap slots explain one or the other.
         self.assertEqual(
-            trace.reserve_floor_observations,
-            tuple(
-                ReserveFloorObservation(
-                    optimizer_id=config.id,
-                    group_index=1,
-                    window=window,
-                    reserve_floor_soc=30,
-                    conditions_active=True,
-                    projected_min_soc=5.0,
-                    bridge_written=True,
-                    limit=None,
+            {
+                tuple(gate["params"]["expensiveWindow"])
+                for gate in (
+                    _gate(slots[_slot_id(hour, minute)], "window_soc_known")
+                    for hour in (6, 7)
+                    for minute in (0, 15, 30, 45)
                 )
-                for window in ((_slot_id(8), _slot_id(10)), (_slot_id(9), _slot_id(11)))
-            ),
+            },
+            {(_slot_id(8), _slot_id(10)), (_slot_id(9), _slot_id(11))},
         )
-
-    def test_reserve_floor_observations_never_reach_the_payload(self) -> None:
-        # They are a diagnostic collector only: neither the trace rows nor the
-        # optimizer explanations carry them to the wire or the inspector.
-        soc = _soc_series({0: 45, 6: 45, 8: 40, 9: 20, 10: 60})
-        prices = _import_points({6: 3.0, 8: 6.0})
-
-        _result, trace = run_optimizer_with_trace(
-            build_battery_reserve_optimizer(_make_config()),
-            _make_snapshot(soc_series=soc, import_points=prices, bands=_BANDS),
-            _make_config(),
-            reference_time=REFERENCE_TIME,
-        )
-
-        self.assertEqual(len(trace.reserve_floor_observations), 1)
-        self.assertNotIn("reserveFloorObservation", json.dumps(trace_rows_payload(trace)))
-        for explanation in trace.optimizer_explanations():
-            self.assertNotIn("reserveFloor", json.dumps(explanation.to_rows()))
 
     def test_battery_params_missing_is_a_skipped_step(self) -> None:
         soc = _soc_series({0: 45, 6: 45, 8: 40, 9: 20, 10: 60})

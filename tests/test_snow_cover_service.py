@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -354,6 +354,22 @@ def test_a_failing_weather_call_predicts_from_the_cover_alone():
     _update(service, _at("27T08:00"), _points(_at("27T08:00"), [0.0] * 4))
 
     assert service.cover_by_slot[_at("27T08:00")] == 1.0
+
+
+def test_snow_in_the_first_repeated_fall_back_hour_is_predicted():
+    # 00:00 and 01:00 UTC on the night the clocks go back are both 02:00 in Prague.
+    # Snow falls in the first of them only, and the weather lists its hours
+    # newest first: sorted on the wall clock, the dry second hour came first.
+    start = datetime(2026, 10, 24, 23, 0, tzinfo=timezone.utc)
+    forecast = _snowy_hours(start, 4, mm=0.0)
+    forecast[1]["precipitation"] = 2.0
+    service = _service(list(reversed(forecast)))
+    local_start = dt_util.as_local(start)
+
+    _update(service, local_start, _points(local_start, [0.0] * 16))
+
+    after_the_night = dt_util.as_local(datetime(2026, 10, 25, 2, 0, tzinfo=timezone.utc))
+    assert service.cover_by_slot.get(after_the_night) == pytest.approx(1.0)
 
 
 def test_a_hung_weather_call_times_out_and_the_update_runs_on(monkeypatch):

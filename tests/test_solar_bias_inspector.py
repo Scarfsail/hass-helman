@@ -1667,6 +1667,23 @@ def test_inspector_day_sums_the_repeated_dst_fallback_slots(freeze_now):
     ]
 
 
+def test_the_fall_back_days_forecast_impact_comes_out_in_instant_order(freeze_now):
+    # 02:00-02:45 happens twice on the night the clocks go back; the impact
+    # lists the snapshot's points one by one, the first pass before the second.
+    raw = [
+        {"timestamp": f"2026-10-25T02:{minute:02d}:00{offset}", "value": float(10 * index + minute)}
+        for index, offset in enumerate(("+02:00", "+01:00"))
+        for minute in (0, 15, 30, 45)
+    ]
+    service = _make_service(_canonical_provider(raw, raw))
+    freeze_now(datetime.fromisoformat("2026-10-24T22:00:00+02:00"))
+    payload = asyncio.run(service.async_get_inspector_day("2026-10-25"))
+
+    assert [(point["slot"], point["rawWh"]) for point in payload["series"]["impact"]] == [
+        (point["timestamp"][11:16], point["value"]) for point in raw
+    ]
+
+
 def test_inspector_adjusted_curve_uses_bias_service_rule(freeze_now):
     """The inspector's 'adjusted' curve uses the bias service's rule (a failed
 

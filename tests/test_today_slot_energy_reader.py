@@ -184,16 +184,18 @@ class TodaySlotEnergyReaderTests(unittest.IsolatedAsyncioTestCase):
             recorder.windows[0],
             (
                 dt_util.as_utc(DAY - timedelta(minutes=30)),
-                dt_util.as_utc(DAY + timedelta(minutes=15)),
+                dt_util.as_utc(DAY + timedelta(minutes=15, microseconds=1)),
             ),
         )
         # Last read of the day: not the 95 completed slots, only the ones the
         # rebound window still leaves open plus the quarter hour since the
         # previous refresh.
         last_start, last_end = recorder.windows[-1]
-        self.assertEqual(last_end, dt_util.as_utc(DAY + timedelta(hours=23, minutes=45)))
+        self.assertEqual(
+            last_end, dt_util.as_utc(DAY + timedelta(hours=23, minutes=45, microseconds=1))
+        )
         self.assertEqual(last_start, dt_util.as_utc(DAY + timedelta(hours=22, minutes=45)))
-        self.assertEqual((last_end - last_start), timedelta(hours=1))
+        self.assertEqual((last_end - last_start), timedelta(hours=1, microseconds=1))
 
     async def test_a_midnight_reset_is_carried_into_the_resumed_read(self) -> None:
         """Trap 1: the unwrap offset is stateful.

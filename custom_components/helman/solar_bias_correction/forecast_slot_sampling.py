@@ -3,6 +3,10 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 from datetime import datetime, timedelta
 
+from homeassistant.util import dt as dt_util
+
+from ..slot_grid import wall_time_exists
+
 
 def resolve_forecast_slot_values(
     timeline: Sequence[tuple[datetime, float | None]],
@@ -56,23 +60,34 @@ def resolve_forecast_slot_values(
     A slot starting at or after ``hold_until`` takes only a row of its own and
     is otherwise absent: a slot still in progress may simply not have been
     published (or committed) yet, and the standing value is the slot before it.
+
+    Rows and slots are compared as UTC instants, the order ``numeric_timeline``
+    sorts in: a same-zone comparison ignores ``fold``, so wall-clock slots would
+    read the repeated fall-back hour's two passes as one. A wall-clock slot in
+    that hour is its first pass; the second pass only updates what stands. A
+    spring-forward slot the clock skips has no rows and holds what stands.
     """
     result: dict[datetime, float] = {}
     cursor = 0
     count = len(timeline)
     standing: float | None = None
+    hold_until_instant = None if hold_until is None else dt_util.as_utc(hold_until)
     for slot_start in slot_starts:
-        slot_end = slot_start + timedelta(minutes=slot_minutes)
+        slot_instant = dt_util.as_utc(slot_start)
+        slot_end = slot_instant + timedelta(minutes=slot_minutes)
+        # A skipped spring-forward slot converts to the next real hour's
+        # instant; it reads no rows, so that hour's rows stay that hour's.
+        exists = wall_time_exists(slot_start)
         # Everything before this slot only updates what is standing; a ``None``
         # among them clears it rather than being skipped.
-        while cursor < count and timeline[cursor][0] < slot_start:
+        while exists and cursor < count and dt_util.as_utc(timeline[cursor][0]) < slot_instant:
             standing = timeline[cursor][1]
             cursor += 1
         # The slot's own writes. The first numeric one is the boundary write,
         # however late the rebuild published it; a later republication carries a
         # revision and is passed over.
         slot_value: float | None = None
-        while cursor < count and timeline[cursor][0] < slot_end:
+        while exists and cursor < count and dt_util.as_utc(timeline[cursor][0]) < slot_end:
             value = timeline[cursor][1]
             if slot_value is None and value is not None:
                 slot_value = value
@@ -80,7 +95,7 @@ def resolve_forecast_slot_values(
             cursor += 1
         if slot_value is not None:
             resolved = slot_value
-        elif hold_until is None or slot_start < hold_until:
+        elif hold_until_instant is None or slot_instant < hold_until_instant:
             resolved = standing
         else:
             resolved = None

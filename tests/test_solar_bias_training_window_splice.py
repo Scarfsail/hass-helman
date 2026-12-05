@@ -23,7 +23,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
-from _fakes import hass_with_coordinator
+from _fakes import FakeRecorder, hass_with_coordinator, power_state
 from homeassistant.components.recorder import history as history_mod
 
 from custom_components.helman import recorder_slot_energy as series_mod
@@ -70,10 +70,10 @@ def _is_production(local_hour: datetime) -> bool:
     return FIRST_PRODUCTION_HOUR <= local_hour.hour <= LAST_PRODUCTION_HOUR
 
 
-class _Recorder:
-    """One recorder, two tables, and a count of every read of either.
+class _Installation:
+    """The modelled installation, and the recorder's two tables of it.
 
-    Both tables describe the same modelled installation, so a spliced day can be
+    Both tables describe the same installation, so a spliced day can be
     checked against the same expectation whichever side of the seam it fell on.
     ``actual_scale`` is how the tests bend one against the other: a factor
     applied to the meter, per local hour, leaving the forecast alone.
@@ -91,11 +91,28 @@ class _Recorder:
         #: begin where the meter's do, which is what makes a day the forecast
         #: sensor is hourly for still have state-grain evidence.
         self.sensor_states: dict[str, float] = {}
-        self.statistics_calls: list[set[str]] = []
-        self.state_reads: list[str] = []
 
-    async def async_add_executor_job(self, func, *args):
-        return func(*args)
+    def recorder(self) -> FakeRecorder:
+        """The recorder as it holds this installation, built once its fields are set."""
+        statistics = {
+            entity_id: self._statistics_rows(entity_id)
+            for entity_id in (METER, FORECAST, *self.sensor_rows)
+        }
+        states = {
+            METER: self._meter_readings(self.meter_states_from, step_minutes=15),
+            FORECAST: self._forecast_states(),
+            **{
+                entity_id: self._flat_states(value)
+                for entity_id, value in self.sensor_states.items()
+            },
+        }
+        return FakeRecorder(
+            {
+                entity_id: [power_state(value, instant, "kWh") for instant, value in readings]
+                for entity_id, readings in states.items()
+            },
+            {"hour": statistics},
+        )
 
     # -- the modelled installation --------------------------------------
 
@@ -134,21 +151,7 @@ class _Recorder:
 
     # -- the long-term statistics table ---------------------------------
 
-    def statistics_during_period(
-        self, hass, start_time, end_time, statistic_ids, period, units, types_
-    ):
-        self.statistics_calls.append(set(statistic_ids or ()))
-        result: dict[str, list[dict]] = {}
-        for entity_id in statistic_ids or ():
-            rows = self._statistics_rows(entity_id, start_time, end_time)
-            if rows:
-                result[entity_id] = rows
-        return result
-
-    def _statistics_rows(self, entity_id, start_time, end_time) -> list[dict]:
-        def _inside(instant: datetime) -> bool:
-            return start_time <= instant and (end_time is None or instant < end_time)
-
+    def _statistics_rows(self, entity_id) -> list[dict]:
         if entity_id == METER:
             # A statistics row carries the meter's reading at its hour's *end*,
             # which is what makes an hour's energy the difference between its own
@@ -160,7 +163,6 @@ class _Recorder:
             return [
                 {"start": instant.timestamp(), "state": next_total}
                 for (instant, _), (_, next_total) in zip(readings, readings[1:])
-                if _inside(instant)
             ]
         if entity_id == FORECAST:
             # What ``solar_forecast_backfill`` writes: the hour's time-weighted
@@ -171,9 +173,8 @@ class _Recorder:
             cursor = self.statistics_from.astimezone(timezone.utc)
             end = NOW.astimezone(timezone.utc)
             while cursor <= end:
-                if _inside(cursor):
-                    mean_wh = self._slot_wh(cursor.astimezone(PRAGUE), actual=False)
-                    rows.append({"start": cursor.timestamp(), "mean": mean_wh / 1000.0})
+                mean_wh = self._slot_wh(cursor.astimezone(PRAGUE), actual=False)
+                rows.append({"start": cursor.timestamp(), "mean": mean_wh / 1000.0})
                 cursor += timedelta(hours=1)
             return rows
         if entity_id in self.sensor_rows:
@@ -182,53 +183,12 @@ class _Recorder:
             cursor = self.statistics_from.astimezone(timezone.utc)
             end = NOW.astimezone(timezone.utc)
             while cursor <= end:
-                if _inside(cursor):
-                    rows.append(
-                        {"start": cursor.timestamp(), "min": low, "max": high}
-                    )
+                rows.append({"start": cursor.timestamp(), "min": low, "max": high})
                 cursor += timedelta(hours=1)
             return rows
         return []
 
     # -- the raw states table -------------------------------------------
-
-    def state_changes_during_period(
-        self, hass, start_time, end_time, entity_id, *args, **kwargs
-    ):
-        self.state_reads.append(entity_id)
-        states = self._raw_states(entity_id, start_time, end_time, kwargs, args)
-        limit = kwargs.get("limit")
-        if limit is not None:
-            states = states[:limit]
-        return {entity_id: states} if states else {}
-
-    def _raw_states(self, entity_id, start_time, end_time, kwargs, args):
-        include_start = kwargs.get(
-            "include_start_time_state", args[-1] if args else False
-        )
-        if entity_id == METER:
-            readings = list(self._meter_readings(self.meter_states_from, step_minutes=15))
-        elif entity_id == FORECAST:
-            readings = list(self._forecast_states())
-        elif entity_id in self.sensor_states:
-            readings = list(self._flat_states(self.sensor_states[entity_id]))
-        else:
-            return []
-
-        states = [
-            _FakeState(value, instant)
-            for instant, value in readings
-            if start_time <= instant and (end_time is None or instant <= end_time)
-        ]
-        carried = [
-            (instant, value)
-            for instant, value in readings
-            if instant < start_time
-        ]
-        if carried and include_start:
-            instant, value = carried[-1]
-            states.insert(0, _FakeState(value, instant))
-        return states
 
     def _flat_states(self, value: float):
         """One reading per slot, unchanging, from where the meter's states do."""
@@ -246,20 +206,6 @@ class _Recorder:
             yield cursor, self._slot_wh(cursor.astimezone(PRAGUE), actual=False)
             cursor += timedelta(minutes=15)
 
-    def get_significant_states(self, hass, start, end, entity_ids, **kwargs):
-        entity_id = entity_ids[0]
-        states = self._raw_states(entity_id, start, end, kwargs, ())
-        self.state_reads.append(entity_id)
-        return {entity_id: states} if states else {}
-
-
-class _FakeState:
-    def __init__(self, value: float, when: datetime) -> None:
-        self.state = str(value)
-        self.last_updated = when
-        self.last_changed = when
-        self.attributes = {"unit_of_measurement": "kWh"}
-
 
 def _make_hass(config: dict | None = None):
     return hass_with_coordinator(SimpleNamespace(config=config or {}))
@@ -271,7 +217,7 @@ class _FixedDateTime(datetime):
         return NOW.astimezone(tz or timezone.utc)
 
 
-def _patches(recorder: _Recorder):
+def _patches(recorder: FakeRecorder):
     """Point every reader at the fake recorder for the duration of a block."""
     return [
         patch.object(span_mod, "statistics_during_period", recorder.statistics_during_period),
@@ -322,7 +268,7 @@ def _cfg(**overrides):
     return models_mod.BiasConfig(**defaults)
 
 
-async def _train(recorder: _Recorder, cfg, *, hass=None):
+async def _train(recorder: FakeRecorder, cfg, *, hass=None):
     hass = hass or _make_hass()
     started = _patches(recorder)
     for item in started:
@@ -341,7 +287,7 @@ async def _train(recorder: _Recorder, cfg, *, hass=None):
 class SplicedTrainingWindowTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_purged_window_trains_on_every_day_the_statistics_hold(self):
         """The bug itself: 8 days of states, 195 of statistics, 90 asked for."""
-        recorder = _Recorder()
+        recorder = _Installation().recorder()
 
         samples, actuals, outcome = await _train(recorder, _cfg())
 
@@ -360,7 +306,7 @@ class SplicedTrainingWindowTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_tail_day_matching_its_forecast_gives_factors_of_one(self):
         """An hour whose actual is exactly its forecast moves nothing."""
-        recorder = _Recorder()
+        recorder = _Installation().recorder()
 
         _, _, outcome = await _train(recorder, _cfg())
 
@@ -375,10 +321,10 @@ class SplicedTrainingWindowTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_one_underdelivering_hour_moves_only_its_own_four_slots(self):
         """The hour's ratio is not smeared across the day or re-shaped inside it."""
-        recorder = _Recorder()
-        recorder.actual_scale = {11: 0.5}
+        installation = _Installation()
+        installation.actual_scale = {11: 0.5}
 
-        _, _, outcome = await _train(recorder, _cfg())
+        _, _, outcome = await _train(installation.recorder(), _cfg())
 
         for minute in (0, 15, 30, 45):
             self.assertAlmostEqual(
@@ -389,7 +335,7 @@ class SplicedTrainingWindowTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_an_hour_grain_day_says_so_in_its_contribution_rows(self):
         """G3: an hour-derived ratio is never presented as a 15-minute one."""
-        recorder = _Recorder()
+        recorder = _Installation().recorder()
 
         _, actuals, outcome = await _train(recorder, _cfg())
 
@@ -404,7 +350,7 @@ class SplicedTrainingWindowTests(unittest.IsolatedAsyncioTestCase):
         """G4: the tail's cost stops growing with ``max_training_window_days``."""
         counts = {}
         for days in (30, WINDOW_DAYS):
-            recorder = _Recorder()
+            recorder = _Installation().recorder()
             await _train(recorder, _cfg(max_training_window_days=days))
             counts[days] = (
                 len(recorder.statistics_calls),
@@ -505,14 +451,14 @@ class HourGrainCurtailmentTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def _window(self, *, inverted: bool, export_w: float):
-        recorder = _Recorder()
+        installation = _Installation()
         # A battery at the threshold all hour, and a grid that never exported.
-        recorder.sensor_rows[SOC] = (95.0, 96.0)
-        recorder.sensor_rows[GRID] = (
+        installation.sensor_rows[SOC] = (95.0, 96.0)
+        installation.sensor_rows[GRID] = (
             (-export_w, 0.0) if inverted else (0.0, export_w)
         )
         # Every hour underdelivers against its forecast, which is rule (3).
-        recorder.actual_scale = {hour: 0.4 for hour in range(24)}
+        installation.actual_scale = {hour: 0.4 for hour in range(24)}
 
         cfg = _cfg(
             battery_soc_entity_id=SOC,
@@ -522,7 +468,7 @@ class HourGrainCurtailmentTests(unittest.IsolatedAsyncioTestCase):
             slot_invalidation_curtailment_max_export_w=50.0,
             slot_invalidation_curtailment_max_actual_forecast_ratio=0.8,
         )
-        started = _patches(recorder)
+        started = _patches(installation.recorder())
         for item in started:
             item.start()
         try:
@@ -589,15 +535,15 @@ class SplitHorizonTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def _window(self, *, export_w: float, actual_scale: float):
-        recorder = _Recorder()
-        recorder.forecast_states_from = _local_midnight(
+        installation = _Installation()
+        installation.forecast_states_from = _local_midnight(
             self.FORECAST_STATE_DAYS
         ) + timedelta(hours=6)
         # A battery at the threshold and a grid exporting whatever the case
         # under test needs, as raw states rather than as statistics rows.
-        recorder.sensor_states = {SOC: 96.0, GRID: export_w}
-        recorder.sensor_rows = {SOC: (95.0, 96.0), GRID: (0.0, export_w)}
-        recorder.actual_scale = {hour: actual_scale for hour in range(24)}
+        installation.sensor_states = {SOC: 96.0, GRID: export_w}
+        installation.sensor_rows = {SOC: (95.0, 96.0), GRID: (0.0, export_w)}
+        installation.actual_scale = {hour: actual_scale for hour in range(24)}
 
         cfg = _cfg(
             battery_soc_entity_id=SOC,
@@ -607,7 +553,7 @@ class SplitHorizonTests(unittest.IsolatedAsyncioTestCase):
             slot_invalidation_curtailment_max_export_w=50.0,
             slot_invalidation_curtailment_max_actual_forecast_ratio=0.8,
         )
-        started = _patches(recorder)
+        started = _patches(installation.recorder())
         for item in started:
             item.start()
         try:

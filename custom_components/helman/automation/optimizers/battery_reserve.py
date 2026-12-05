@@ -61,7 +61,7 @@ from ..rails import (
     read_price_by_bucket,
     read_soc_by_bucket,
 )
-from ..trace import NULL_TRACE, ReserveFloorObservation
+from ..trace import NULL_TRACE
 
 if TYPE_CHECKING:
     from ..conditions import SlotEligibility
@@ -371,35 +371,10 @@ class BatteryReserveOptimizer:
         # The grid-charge cap, only where it binds below the inverter's ceiling.
         grid_charge_cap = upper_target if upper_target < inverter_max_soc else None
 
-        # One raw observation per evaluated expensive window, regardless of
-        # outcome: a diagnostic on the trace that tests read.
-        # Deliberately a plain closure, not `emit`: `_BatteryReserveEmission`
-        # dedupes/reduces per slot by design and must stay lossy; this must
-        # not be.
-        def _observe(
-            *,
-            min_soc: float | None,
-            bridge_written: bool,
-            limit: str | None = None,
-        ) -> None:
-            emit.observe_reserve_floor(
-                ReserveFloorObservation(
-                    optimizer_id=self.id,
-                    group_index=group_index,
-                    window=(expensive_window[0], expensive_window[1]),
-                    reserve_floor_soc=floor,
-                    conditions_active=resolved.condition_met,
-                    projected_min_soc=min_soc,
-                    bridge_written=bridge_written,
-                    limit=limit,
-                )
-            )
-
         window_min_soc = _min_soc_over(
             soc_by_bucket, expensive_band.start, expensive_band.end
         )
         if window_min_soc is None:
-            _observe(min_soc=None, bridge_written=False)
             emit.window_unknown(
                 cheap_slots,
                 expensive_window=expensive_window,
@@ -460,7 +435,6 @@ class BatteryReserveOptimizer:
             grid_charge_cap=grid_charge_cap,
             lower_target=lower_target,
             live_soc=live_soc,
-            window_min_soc=window_min_soc,
             soc_known=soc_known,
             floor=resolution,
             buffer=buffer,
@@ -472,7 +446,6 @@ class BatteryReserveOptimizer:
             return
         if dip <= 0:
             # covered — SoC never dips below the reserve floor.
-            _observe(min_soc=window_min_soc, bridge_written=False)
             emit.window_covered(cheap_slots, gates=[soc_known], floor=covered)
             return
 
@@ -482,7 +455,6 @@ class BatteryReserveOptimizer:
             read_forecast_soc_at(snapshot, expensive_band.start), live_soc
         )
         if window_start_soc is None:
-            _observe(min_soc=window_min_soc, bridge_written=False)
             emit.window_unknown(
                 cheap_slots,
                 expensive_window=expensive_window,
@@ -491,7 +463,6 @@ class BatteryReserveOptimizer:
             return
         raw_target = window_start_soc + dip
         target = max(lower_target, min(upper_target, raw_target))
-        capped_at_max_soc = raw_target > upper_target
 
         # Inverter targets are integral percentages.  Round upward so the
         # target action can actually satisfy the fractional bridge target used
@@ -499,13 +470,11 @@ class BatteryReserveOptimizer:
         # In that case the highest valid integral action is below the bridge
         # target and the remainder is necessarily cap-limited.
         target_soc = min(ceil(target), int(upper_target))
-        capped_at_max_soc = capped_at_max_soc or target_soc < target
 
         cheap_start_soc = _first_known(
             read_forecast_soc_at(snapshot, cheap_band.start), live_soc
         )
         if cheap_start_soc is None:
-            _observe(min_soc=window_min_soc, bridge_written=False)
             emit.window_unknown(
                 cheap_slots,
                 expensive_window=expensive_window,
@@ -537,15 +506,6 @@ class BatteryReserveOptimizer:
         slots_needed = ceil(required_energy_kwh / (max_charge_power_kw * _SLOT_HOURS))
         if soc_gap <= 0 or slots_needed <= 0:
             # already at/above target entering the cheap window.
-            # A cap can itself make this branch reachable: the uncapped target
-            # may require a bridge even though the clamped target is already
-            # below the cheap-window starting SoC.  Record that binding limit
-            # on the observation.
-            _observe(
-                min_soc=window_min_soc,
-                bridge_written=False,
-                limit="cap" if capped_at_max_soc else None,
-            )
             emit.charge_not_needed(
                 cheap_slots,
                 gates=[
@@ -597,17 +557,6 @@ class BatteryReserveOptimizer:
 
         chosen = ranked[:slots_needed]
         chosen_price = max((price for price, _ in chosen), default=0.0)
-        capacity_short = len(ranked) < slots_needed
-        _observe(
-            min_soc=window_min_soc,
-            bridge_written=bool(chosen),
-            # `capacity` takes priority: when both are true, a higher battery
-            # `max_soc` alone would not close the gap either, since
-            # there are not enough rankable slots to charge into regardless.
-            limit=(
-                "capacity" if capacity_short else "cap" if capped_at_max_soc else None
-            ),
-        )
 
         def _rank_gates(index: int, price: float, made_the_cut: bool) -> list["_Gate"]:
             return [
@@ -658,7 +607,6 @@ class BatteryReserveOptimizer:
         grid_charge_cap: float | None,
         lower_target: float,
         live_soc: float | None,
-        window_min_soc: float,
         soc_known: "_Gate",
         floor: "_FloorResolution",
         buffer: float,
@@ -790,7 +738,6 @@ class BatteryReserveOptimizer:
         # and merged into ``planned_actions``, so the bridge below builds on it
         # and never weakens it.  A cheap band shared by two expensive windows
         # gets it once: the second finds the same actions already in place.
-        floor_written = False
         soc_by_bucket = simulate(planned_actions)
         first_bucket = min(dt_util.as_utc(key) for key in soc_by_bucket)
         entry: tuple[int, float] | None = None
@@ -843,7 +790,6 @@ class BatteryReserveOptimizer:
                 action = floor_actions[keys[index]]
                 if planned_actions.get(keys[index]) == action:
                     continue
-                floor_written = True
                 planned_actions[keys[index]] = action
                 writer.set(writable[index], action)
                 emit.applied(writable[index], gates=floor_gates, floor=floor_breached)
@@ -878,51 +824,17 @@ class BatteryReserveOptimizer:
             and window_import(maximal) < window_import(planned_actions) - 1e-6
         )
         goal = 0.0 if pinned else min(0.0, best)
-        # Short of the floor with the battery pinned at the cap inside the
-        # cheap band: a higher battery ``max_soc`` would carry more across the
-        # gap, so the cap binds.  Short below it, the slots themselves ran out.
-        # Judged on the maximal plan, so the cause does not depend on which
-        # plan below ends up written.
+        # Short of the floor even on the maximal plan: the cheap band cannot
+        # carry the window, whichever plan below ends up written.
         capacity_short = best < -1e-6
-        limit: str | None = None
-        if capacity_short:
-            utc_keys = {dt_util.as_utc(key) for key in keys}
-            peak_soc = max(
-                (soc for key, soc in simulate(maximal).items() if key in utc_keys),
-                default=None,
-            )
-            limit = (
-                "cap"
-                if peak_soc is not None and peak_soc >= max_charge_soc - 1e-6
-                else "capacity"
-            )
 
         def reaches(soc: float | None) -> bool:
             return soc is not None and soc >= goal - 1e-6
-
-        observation = dict(
-            optimizer_id=self.id,
-            group_index=resolved.group.index,
-            window=(
-                format_slot_id(expensive_band.start),
-                format_slot_id(expensive_band.end),
-            ),
-            reserve_floor_soc=floor_soc,
-            conditions_active=resolved.condition_met,
-            projected_min_soc=window_min_soc,
-        )
 
         # The run so far (or the forecast's own overlay) may already keep the
         # window at the goal; nothing to place then.
         _, window_soc, window_min_raw = window_slack(planned_actions)
         if reaches(window_soc):
-            emit.observe_reserve_floor(
-                ReserveFloorObservation(
-                    **observation,
-                    bridge_written=floor_written,
-                    limit=limit,
-                )
-            )
             if unplanned_slack >= -1e-6:
                 # Covered before this window's floor step placed anything.
                 emit.window_covered(
@@ -1100,13 +1012,6 @@ class BatteryReserveOptimizer:
                 ],
                 floor=floor,
             )
-        emit.observe_reserve_floor(
-            ReserveFloorObservation(
-                **observation,
-                bridge_written=bool(charge_set or hold_set) or floor_written,
-                limit=limit,
-            )
-        )
         return True
 
 
@@ -1179,15 +1084,6 @@ class _BatteryReserveEmission:
     def __init__(self, trace) -> None:
         self._trace = trace
         self._by_slot: dict[str, _SlotRecord] = {}
-
-    def observe_reserve_floor(self, observation: "ReserveFloorObservation") -> None:
-        """Forward one raw observation straight to the trace.
-
-        Unlike every other method here, this is not accumulated/deduped by
-        slot: it is recorded once per evaluated window immediately, so the
-        trace keeps the raw, unreduced list.
-        """
-        self._trace.record_reserve_floor_observation(observation)
 
     def _add(self, slot_id: str, record: _SlotRecord) -> None:
         current = self._by_slot.get(slot_id)

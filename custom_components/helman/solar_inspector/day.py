@@ -16,6 +16,7 @@ from ..slot_grid import (
     SLOT_LABELS,
     day_slots,
     slot_to_minutes,
+    wall_time_exists,
 )
 from ..slot_grid import (
     floor_to_slot as _current_slot_start,
@@ -201,7 +202,7 @@ def _filter_points_to_local_date(
         if local_timestamp.date() != target_date:
             continue
         filtered.append((local_timestamp, {"timestamp": timestamp, "value": float(value)}))
-    filtered.sort(key=lambda item: item[0])
+    filtered.sort(key=lambda item: dt_util.as_utc(item[0]))
     return [point for _, point in filtered]
 
 
@@ -405,7 +406,12 @@ def _numeric_history_by_slot(
     for slot_start in day_slots(target_date, tzinfo=local_tz, wall_clock=True):
         if is_today and slot_start > local_now:
             break
-        while cursor < len(timeline) and timeline[cursor][0] <= slot_start:
+        # In UTC: the timeline is in instant order, and a same-zone comparison
+        # ignores fold, so the repeated fall-back hour would read as one.
+        slot_instant = dt_util.as_utc(slot_start)
+        # A spring-forward slot that does not exist holds the previous reading.
+        exists = wall_time_exists(slot_start)
+        while exists and cursor < len(timeline) and dt_util.as_utc(timeline[cursor][0]) <= slot_instant:
             current = timeline[cursor][1]
             cursor += 1
         if current is None:

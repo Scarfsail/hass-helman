@@ -44,44 +44,6 @@ class TraceWrite:
 
 
 @dataclass(frozen=True)
-class ReserveFloorObservation:
-    """One evaluated expensive window from a ``battery_reserve`` step.
-
-    Raw and unreduced — one entry per evaluated window, including overlapping
-    windows — unlike ``_BatteryReserveEmission`` (battery_reserve.py), which
-    is lossy per slot by design. A raw diagnostic on :class:`OptimizerTrace`
-    that tests read, deliberately excluded from
-    ``optimizer_explanations()`` so it never reaches the wire format or the
-    inspector.
-
-    ``limit`` records which cap bound the write: ``"cap"`` (target_soc clamped
-    at the effective charge ceiling: the battery's ``max_soc`` or
-    battery_reserve's ``max_grid_charge_soc``, whichever is lower),
-    ``"capacity"`` (the cheap window held fewer rankable slots than needed),
-    or ``None``. Never ``"power"`` — charge power
-    is already folded into ``slots_needed`` before this point.
-    """
-
-    #: The ``battery_reserve`` instance that evaluated this window.
-    optimizer_id: str
-    #: The condition group whose ``reserve_floor_soc`` was consulted.
-    group_index: int
-    #: ``(start_slot_id, end_slot_id)`` of the expensive band being bridged.
-    window: tuple[str, str]
-    #: The resolved ``reserve_floor_soc`` for this group.
-    reserve_floor_soc: float
-    #: Whether the group's execution conditions were active this run.
-    conditions_active: bool
-    #: The projected SoC minimum across the window, as this step read it.
-    #: ``None`` when the trajectory did not cover the window.
-    projected_min_soc: float | None
-    #: Whether this step actually wrote a bridge for the window.
-    bridge_written: bool
-    #: ``"cap"``, ``"capacity"``, or ``None``.
-    limit: str | None = None
-
-
-@dataclass(frozen=True)
 class TraceStep:
     """A read-only snapshot of one ended step: its identity, status and writes."""
 
@@ -208,10 +170,6 @@ class OptimizerTrace:
         self._slot_id_set: frozenset[str] = frozenset(slot_ids)
         self._steps: list[_MutableStep] = []
         self._current: _MutableStep | None = None
-        # Raw diagnostic collector, kept strictly separate from the
-        # explanation gates above: see `ReserveFloorObservation`. Never
-        # serialized.
-        self._reserve_floor_observations: list[ReserveFloorObservation] = []
 
     @property
     def slot_ids(self) -> tuple[str, ...]:
@@ -474,34 +432,6 @@ class OptimizerTrace:
             _LOGGER.warning("trace step has unknown status %r", status)
         step.explain_status = status
         step.explain_status_reason = reason
-
-    # --- reserve-floor observations --------------------------------
-
-    def record_reserve_floor_observation(
-        self, observation: ReserveFloorObservation
-    ) -> None:
-        """Append one raw observation for the current step.
-
-        No-ops with no open step, mirroring every other mutator — so calling
-        an optimizer against ``NULL_TRACE`` (no ``begin_step``) never leaks
-        into the shared singleton. Swallows its own errors: observability must
-        never fail the run.
-        """
-        if self._current is None:
-            return
-        try:
-            self._reserve_floor_observations.append(observation)
-        except Exception:  # pragma: no cover - observability must not fail runs
-            _LOGGER.debug("trace reserve floor observation failed", exc_info=True)
-
-    @property
-    def reserve_floor_observations(self) -> tuple[ReserveFloorObservation, ...]:
-        """The raw, unreduced observations recorded this run.
-
-        Deliberately absent from ``optimizer_explanations()``
-        — see :class:`ReserveFloorObservation`.
-        """
-        return tuple(self._reserve_floor_observations)
 
     def winning_optimizers(self) -> dict[tuple[str, str], str]:
         """``(lane, slot id) -> the optimizer whose write survived``.

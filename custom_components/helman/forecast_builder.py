@@ -86,7 +86,7 @@ class SolarForecastBuilder:
                 entities_with_points += 1
             points_with_sort_keys.extend(entity_points)
 
-        points_with_sort_keys.sort(key=lambda item: item[0])
+        points_with_sort_keys.sort(key=lambda item: dt_util.as_utc(item[0]))
         points = [point for _, point in points_with_sort_keys]
         unit = self._read_first_unit(daily_entity_ids)
 

@@ -657,14 +657,16 @@ class ConsumptionForecastBuilderCacheTests(unittest.IsolatedAsyncioTestCase):
             windows[0],
             (
                 dt_util.as_utc(datetime(2026, 5, 9, 23, 30, tzinfo=TZ)),
-                dt_util.as_utc(datetime(2026, 5, 10, 23, 30, tzinfo=TZ)),
+                dt_util.as_utc(datetime(2026, 5, 10, 23, 30, tzinfo=TZ))
+                + timedelta(microseconds=1),
             ),
         )
         self.assertEqual(
             windows[1],
             (
                 dt_util.as_utc(datetime(2026, 5, 10, 22, 45, tzinfo=TZ)),
-                dt_util.as_utc(datetime(2026, 5, 10, 23, 45, tzinfo=TZ)),
+                dt_util.as_utc(datetime(2026, 5, 10, 23, 45, tzinfo=TZ))
+                + timedelta(microseconds=1),
             ),
         )
         # And the answer is still the whole day, not just the tail.

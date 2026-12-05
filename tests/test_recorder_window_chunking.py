@@ -187,7 +187,9 @@ class ChunkedWindowReadTests(unittest.IsolatedAsyncioTestCase):
             windows[0][0].astimezone(UTC) - timedelta(minutes=30),
         )
         last_end = max(end for _, end in recorder.windows)
-        self.assertEqual(last_end, windows[-1][1].astimezone(UTC))
+        self.assertEqual(
+            last_end, windows[-1][1].astimezone(UTC) + timedelta(microseconds=1)
+        )
 
     async def test_windows_with_no_slots_come_back_empty(self) -> None:
         recorder = _Recorder(first_day=self.FIRST_DAY, days=self.DAYS)

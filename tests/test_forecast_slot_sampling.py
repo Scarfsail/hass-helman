@@ -11,12 +11,13 @@ slot, else whatever was standing".
 from __future__ import annotations
 
 import unittest
-from datetime import datetime, timedelta, timezone
-
+from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 from custom_components.helman.solar_bias_correction.forecast_slot_sampling import (  # noqa: E402
     resolve_forecast_slot_values,
 )
+from custom_components.helman.slot_grid import day_slots  # noqa: E402
 
 TZ = timezone(timedelta(hours=2))
 DAY = datetime(2026, 5, 10, tzinfo=TZ)
@@ -134,6 +135,54 @@ class ResolveForecastSlotValuesTests(unittest.TestCase):
         self.assertEqual(
             resolve_forecast_slot_values([], SLOT_STARTS, slot_minutes=15), {}
         )
+
+
+PRAGUE = ZoneInfo("Europe/Prague")
+
+
+def _prague(day: date, hhmm: str, *, fold: int = 0) -> datetime:
+    hour, minute = (int(part) for part in hhmm.split(":"))
+    return datetime(day.year, day.month, day.day, hour, minute, tzinfo=PRAGUE, fold=fold)
+
+
+class DstWallClockSlotTests(unittest.TestCase):
+    """Wall-clock slots read a timeline sorted by instant, as numeric_timeline sorts it.
+
+    A wall-clock slot in the repeated fall-back hour is its first pass, like the
+    inspector's SoC history; the second pass only updates what stands for the
+    slot after the hour. A spring-forward slot the clock skips holds what stood
+    before it rather than taking the next real hour's rows.
+    """
+
+    def test_dst_days_keep_each_reading_in_its_own_wall_clock_slot(self):
+        fall_back, spring_forward = date(2026, 10, 25), date(2026, 3, 29)
+        cases = [
+            (
+                "fall-back",
+                fall_back,
+                # First-pass 02:15 = 51, second-pass 02:00 = 60.
+                [(_prague(fall_back, "02:15"), 51.0), (_prague(fall_back, "02:00", fold=1), 60.0)],
+                {"01:45": None, "02:00": None, "02:15": 51.0, "02:30": 51.0, "02:45": 51.0, "03:00": 60.0},
+            ),
+            (
+                "spring-forward",
+                spring_forward,
+                [
+                    (_prague(spring_forward, "01:45"), 40.0),
+                    (_prague(spring_forward, "03:00"), 70.0),
+                    (_prague(spring_forward, "03:15"), 75.0),
+                ],
+                {"02:00": 40.0, "02:15": 40.0, "02:45": 40.0, "03:00": 70.0, "03:15": 75.0},
+            ),
+        ]
+        for name, day, rows, expected in cases:
+            with self.subTest(name):
+                timeline = sorted(rows, key=lambda row: row[0].astimezone(timezone.utc))
+                resolved = resolve_forecast_slot_values(
+                    timeline, day_slots(day, tzinfo=PRAGUE, wall_clock=True), slot_minutes=15
+                )
+                by_label = {start.strftime("%H:%M"): value for start, value in resolved.items()}
+                self.assertEqual({label: by_label.get(label) for label in expected}, expected)
 
 
 if __name__ == "__main__":
