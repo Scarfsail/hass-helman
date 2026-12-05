@@ -1,7 +1,8 @@
 """HA services that let automations act on a helman device group.
 
 ``helman.get_group_entities`` lists a group's entities; ``helman.group_action``
-turns them on, off or toggles them. A group's entities are its direct members'
+turns them on, off or toggles them, and by default checks that each one reached
+the target state, retrying the ones that did not. A group's entities are its direct members'
 running signals (:func:`.controllables.config.group_member_entities`); a member
 without one is logged and reported, never silently dropped.
 
@@ -15,14 +16,22 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import Any
 
 import voluptuous as vol
-from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse, callback
+from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
+from homeassistant.core import (
+    Event,
+    HomeAssistant,
+    ServiceCall,
+    SupportsResponse,
+    callback,
+)
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.service import async_set_service_schema
 from homeassistant.util.yaml import load_yaml_dict
 
@@ -30,6 +39,7 @@ from .const import DOMAIN
 from .controllables.config import (
     group_exists,
     group_member_entities,
+    is_switch_on,
     read_groupings,
 )
 from .scheduling.actuation import ScheduleActuator
@@ -41,6 +51,13 @@ _LOGGER = logging.getLogger(__name__)
 SERVICE_GET_GROUP_ENTITIES = "get_group_entities"
 SERVICE_GROUP_ACTION = "group_action"
 GROUP_ACTIONS = ("turn_on", "turn_off", "toggle")
+# How long one round waits for its members to report the target state. The
+# slowest confirmation measured on a Zigbee2MQTT group took 3.5 s.
+CONFIRM_TIMEOUT_S = 5
+# How long, from the start of a call, members that are unavailable are waited
+# for. A Zigbee device rejoining after its router lost power took about 90 s.
+UNAVAILABLE_WAIT_S = 120
+_NOT_AVAILABLE = (None, STATE_UNAVAILABLE, STATE_UNKNOWN)
 
 _GROUP_FIELDS = {
     vol.Required("grouping"): vol.All(cv.string, vol.Length(min=1)),
@@ -55,6 +72,10 @@ GROUP_ACTION_SCHEMA = vol.Schema(
             vol.Coerce(int), vol.Range(min=0)
         ),
         vol.Optional("continue_on_error", default=True): cv.boolean,
+        vol.Optional("verify", default=True): cv.boolean,
+        vol.Optional("retries", default=2): vol.All(
+            vol.Coerce(int), vol.Range(min=0, max=10)
+        ),
     }
 )
 
@@ -87,6 +108,152 @@ def _resolve_group(
             group_id,
         )
     return entity_ids, skipped
+
+
+def _explicit_action(action: str, before_state: str | None) -> str:
+    """``action`` as ``turn_on`` or ``turn_off``: a toggle aims for the opposite of ``before_state``."""
+    if action == "toggle":
+        return "turn_on" if before_state == "off" else "turn_off"
+    return action
+
+
+def _target_matches(
+    domain: str, action: str, before_state: str | None, state: str | None
+) -> bool:
+    """Whether a member showing ``state`` has reached ``action``'s target.
+
+    ``turn_on`` means a switch control's on state (:func:`is_switch_on`), or
+    for a climate any state but ``off``; ``turn_off`` means ``off``;
+    ``toggle`` means the opposite of ``before_state``, the member's state
+    just before the call.
+    """
+    action = _explicit_action(action, before_state)
+    if action == "turn_off":
+        return state == "off"
+    if domain == "climate":
+        return state not in (*_NOT_AVAILABLE, "off")
+    return is_switch_on(state)
+
+
+async def _wait_until(
+    changed: asyncio.Event, done: Callable[[], bool], deadline: float
+) -> None:
+    """Return once ``done()`` holds or the loop clock reaches ``deadline``.
+
+    ``done`` is checked again on every state change that sets ``changed``.
+    """
+    loop = asyncio.get_running_loop()
+    while True:
+        changed.clear()
+        remaining = deadline - loop.time()
+        if done() or remaining <= 0:
+            return
+        try:
+            async with asyncio.timeout(remaining):
+                await changed.wait()
+        except TimeoutError:
+            return
+
+
+async def _send_and_verify(
+    hass: HomeAssistant,
+    send: Callable[[dict[str, str]], Awaitable[list[str]]],
+    entity_ids: list[str],
+    action: str,
+    retries: int,
+) -> dict[str, list[str]]:
+    """Send ``action`` in rounds until each member is confirmed, failed or unavailable.
+
+    Each round sends to the pending members that are available, then waits up to
+    ``CONFIRM_TIMEOUT_S`` for all of them together; the next round sends only
+    to the misses, until a member has had ``retries + 1`` attempts. A retry of
+    a toggle sends the explicit ``turn_on``/``turn_off`` it aims for, so a
+    late report cannot make it flip the member back. ``send`` takes each
+    member's service and returns the members whose call raised: a failed
+    attempt, not waited for. A member with no state at all fails at once. A
+    member that is unavailable is not sent; it is waited for until
+    ``UNAVAILABLE_WAIT_S`` after the call started, then joins the next round
+    with its full attempt budget. Cancelling the call stops everything.
+    """
+    loop = asyncio.get_running_loop()
+    unavailable_deadline = loop.time() + UNAVAILABLE_WAIT_S
+
+    def state(entity_id: str) -> str | None:
+        current = hass.states.get(entity_id)
+        return None if current is None else current.state
+
+    before = {entity_id: state(entity_id) for entity_id in entity_ids}
+
+    def matches(entity_id: str) -> bool:
+        domain = entity_id.split(".", 1)[0]
+        return _target_matches(domain, action, before[entity_id], state(entity_id))
+
+    def available(entity_id: str) -> bool:
+        return state(entity_id) not in _NOT_AVAILABLE
+
+    # A missing entity cannot come back within the call; a toggle has no
+    # target for a member with no state before the call.
+    failed = {
+        entity_id
+        for entity_id in entity_ids
+        if before[entity_id] is None
+        or (action == "toggle" and before[entity_id] in _NOT_AVAILABLE)
+    }
+    pending = [entity_id for entity_id in entity_ids if entity_id not in failed]
+    confirmed: set[str] = set()
+    unavailable: set[str] = set()
+    attempts = dict.fromkeys(pending, 0)
+    changed = asyncio.Event()
+
+    @callback
+    def _on_state_changed(_event: Event) -> None:
+        changed.set()
+
+    unsubscribe = async_track_state_change_event(hass, pending, _on_state_changed)
+    try:
+        while pending:
+            ready = [entity_id for entity_id in pending if available(entity_id)]
+            if not ready:
+                await _wait_until(
+                    changed, lambda: any(map(available, pending)), unavailable_deadline
+                )
+                if not any(map(available, pending)):
+                    unavailable.update(pending)
+                    break
+                continue
+            raised = await send(
+                {
+                    entity_id: action
+                    if attempts[entity_id] == 0
+                    else _explicit_action(action, before[entity_id])
+                    for entity_id in ready
+                }
+            )
+            sent = [entity_id for entity_id in ready if entity_id not in raised]
+            await _wait_until(
+                changed,
+                lambda: all(map(matches, sent)),
+                loop.time() + CONFIRM_TIMEOUT_S,
+            )
+            for entity_id in ready:
+                attempts[entity_id] += 1
+                if entity_id not in raised and matches(entity_id):
+                    confirmed.add(entity_id)
+                elif attempts[entity_id] > retries:
+                    failed.add(entity_id)
+                else:
+                    continue
+                pending.remove(entity_id)
+    finally:
+        unsubscribe()
+    return {
+        name: [entity_id for entity_id in entity_ids if entity_id in members]
+        for name, members in (
+            ("confirmed", confirmed),
+            ("failed", failed),
+            ("unavailable", unavailable),
+        )
+    }
 
 
 def group_field_selectors(
@@ -159,39 +326,65 @@ async def async_register_group_services(hass: HomeAssistant) -> None:
         entity_ids, skipped = _resolve_group(hass, call.data)
         return {"entity_ids": entity_ids, "skipped": skipped}
 
-    async def group_action(call: ServiceCall) -> None:
+    async def group_action(call: ServiceCall) -> dict[str, list[str]]:
         entity_ids, _skipped = _resolve_group(hass, call.data)
         action = call.data["action"]
         delay_seconds = call.data["delay_ms"] / 1000
-        failed: list[str] = []
-        called_any = False
+        members: list[str] = []
         for entity_id in entity_ids:
-            domain = entity_id.split(".", 1)[0]
-            if domain == "cover":
+            if entity_id.startswith("cover."):
                 _LOGGER.info(
                     "helman.group_action: skipping cover entity %s; covers do not take power actions",
                     entity_id,
                 )
                 continue
-            if called_any and delay_seconds:
-                await asyncio.sleep(delay_seconds)
-            called_any = True
-            try:
-                await actuator.async_call(
-                    domain, action, {"entity_id": entity_id}, context=call.context
-                )
-            except Exception:
-                _LOGGER.exception(
-                    "helman.group_action: %s.%s failed for %s",
-                    domain,
-                    action,
-                    entity_id,
-                )
-                failed.append(entity_id)
-        if failed and not call.data["continue_on_error"]:
-            raise HomeAssistantError(
-                f"helman.group_action {action} failed for: {', '.join(failed)}"
+            members.append(entity_id)
+
+        async def send(services: dict[str, str]) -> list[str]:
+            """Call each entity's service, ``delay_ms`` apart; the ones that raised."""
+            raised: list[str] = []
+            for index, (entity_id, service) in enumerate(services.items()):
+                if index and delay_seconds:
+                    await asyncio.sleep(delay_seconds)
+                domain = entity_id.split(".", 1)[0]
+                try:
+                    await actuator.async_call(
+                        domain, service, {"entity_id": entity_id}, context=call.context
+                    )
+                except Exception:
+                    _LOGGER.exception(
+                        "helman.group_action: %s.%s failed for %s",
+                        domain,
+                        service,
+                        entity_id,
+                    )
+                    raised.append(entity_id)
+            return raised
+
+        if call.data["verify"]:
+            result = await _send_and_verify(
+                hass, send, members, action, call.data["retries"]
             )
+        else:
+            # Unchecked, as before verification: a call that did not raise counts.
+            raised = await send(dict.fromkeys(members, action))
+            result = {
+                "confirmed": [e for e in members if e not in raised],
+                "failed": raised,
+                "unavailable": [],
+            }
+        failed, unavailable = result["failed"], result["unavailable"]
+        if failed or unavailable:
+            summary = (
+                f"helman.group_action {action} on {call.data['grouping']}/"
+                f"{call.data['group']} did not reach the target state; "
+                f"failed: {', '.join(failed) or '-'}; "
+                f"unavailable: {', '.join(unavailable) or '-'}"
+            )
+            _LOGGER.warning(summary)
+            if not call.data["continue_on_error"]:
+                raise HomeAssistantError(summary)
+        return result
 
     hass.services.async_register(
         DOMAIN,
@@ -205,6 +398,7 @@ async def async_register_group_services(hass: HomeAssistant) -> None:
         SERVICE_GROUP_ACTION,
         group_action,
         schema=GROUP_ACTION_SCHEMA,
+        supports_response=SupportsResponse.OPTIONAL,
     )
     # services.yaml stays the source of every field; only the two pickers'
     # options are swapped in from the config.

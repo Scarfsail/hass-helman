@@ -90,6 +90,46 @@ class FakeStates:
         self._states[entity_id] = state
 
 
+class FakeStateTracker:
+    """Stands in for ``async_track_state_change_event`` over ``hass.states``.
+
+    ``patched(module)`` routes the module's subscriptions here; ``change`` sets
+    an entity's state and tells the listeners tracking it, as Home Assistant
+    does. ``tracked`` and ``removed`` record each subscription's entity ids.
+    """
+
+    def __init__(self, hass: Any) -> None:
+        self._hass = hass
+        self._listeners: list[tuple[list[str], Any]] = []
+        self.tracked: list[list[str]] = []
+        self.removed: list[list[str]] = []
+
+    def track(self, _hass: Any, entity_ids: Any, action: Any) -> Any:
+        listener = (list(entity_ids), action)
+        self._listeners.append(listener)
+        self.tracked.append(listener[0])
+
+        def remove() -> None:
+            self._listeners.remove(listener)
+            self.removed.append(listener[0])
+
+        return remove
+
+    @contextmanager
+    def patched(self, module: Any) -> Iterator[None]:
+        with patch.object(module, "async_track_state_change_event", self.track):
+            yield
+
+    def change(self, entity_id: str, state: str) -> None:
+        self._hass.states.set(entity_id, FakeState(state))
+        event = SimpleNamespace(
+            data={"entity_id": entity_id, "new_state": self._hass.states.get(entity_id)}
+        )
+        for entity_ids, action in list(self._listeners):
+            if entity_id in entity_ids:
+                action(event)
+
+
 class FakeRecorder:
     """The recorder instance and its reads, over in-memory rows.
 
