@@ -96,7 +96,7 @@ def test_identity():
     assert entity.unique_id == "helman_ev_charging_garage-ev"
     assert entity.entity_id == "switch.helman_ev_charging_garage_ev"
     assert entity.translation_key == "ev_charging"
-    assert entity.device_info["name"] == "Garage EV"
+    assert entity.device_info.name == "Garage EV"
 
 
 @pytest.mark.parametrize(

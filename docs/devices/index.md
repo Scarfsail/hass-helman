@@ -26,6 +26,8 @@ House (house meter)
 
 **Import from Energy dashboard** builds a first tree from the individual devices configured in Home Assistant's Energy dashboard.
 
+A device without a **name** is named after its power, energy or control entity. For an integration that doesn't name its entities after their device, Helman uses the entity's own name (your rename, else its original name), not the device name Home Assistant puts in front of it.
+
 ## Passive or schedulable
 
 | | Passive | Schedulable |

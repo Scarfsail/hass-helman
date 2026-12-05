@@ -23,6 +23,8 @@ import re
 from collections.abc import Callable, Collection, Iterator, Mapping
 from typing import TYPE_CHECKING, Any
 
+from homeassistant.helpers import entity_registry as er
+
 from .kinds import (
     CONTROLLABLE_KIND_CLIMATE,
     CONTROLLABLE_KIND_EV_CHARGER,
@@ -166,7 +168,17 @@ def read_name_cleaner_regex(config: Mapping[str, Any] | None) -> str | None:
 
 
 def entity_friendly_name(hass: HomeAssistant, entity_id: str) -> str | None:
-    """An entity's ``friendly_name`` attribute — only ever a non-empty string.
+    """An entity's display name for Helman — only ever a non-empty string.
+
+    Its own name (the registry ``name`` a user set, else ``original_name``)
+    when its registry entry does not set ``has_entity_name``, belongs to a
+    device and the own name is not empty: since HA 2026 such a legacy entity's
+    ``friendly_name`` is prefixed with its device's name, which is the board
+    or hub it is wired to, not the thing it controls. The own name is what the
+    friendly name was before, and keeps a name that already contained the
+    device's. Otherwise its ``friendly_name`` attribute, where the device
+    prefix of a ``has_entity_name`` entity is the meaningful part. ``None``
+    when the entity has no state.
 
     The one lookup every surface names a device through, so the card, the
     inspector, the runtimes and the Devices editor cannot drift apart.
@@ -174,6 +186,14 @@ def entity_friendly_name(hass: HomeAssistant, entity_id: str) -> str | None:
     state = hass.states.get(entity_id)
     if state is None:
         return None
+    entry = er.async_get(hass).async_get(entity_id)
+    if (
+        entry is not None
+        and not entry.has_entity_name
+        and entry.device_id
+        and (own_name := entry.name or entry.original_name)
+    ):
+        return own_name
     name = state.attributes.get("friendly_name")
     return name if isinstance(name, str) and name else None
 

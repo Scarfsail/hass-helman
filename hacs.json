@@ -2,5 +2,6 @@
   "name": "Helman Energy",
   "render_readme": true,
   "zip_release": true,
-  "filename": "helman.zip"
+  "filename": "helman.zip",
+  "homeassistant": "2026.11.0"
 }

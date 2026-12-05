@@ -285,13 +285,43 @@ class FakeConfigEntries:
         return next((e for e in self.entries if e.entry_id == entry_id), None)
 
 
+class FakeEntityRegistry:
+    """The entity registry ``er.async_get`` returns for a ``FakeHass``; empty until a test seeds it."""
+
+    def __init__(self) -> None:
+        self._entries: dict[str, SimpleNamespace] = {}
+
+    def add(
+        self,
+        entity_id: str,
+        *,
+        has_entity_name: bool = False,
+        device_id: str | None = None,
+        name: str | None = None,
+        original_name: str | None = None,
+    ) -> None:
+        """Register ``entity_id`` with the fields Helman reads off a ``RegistryEntry``."""
+        self._entries[entity_id] = SimpleNamespace(
+            entity_id=entity_id,
+            has_entity_name=has_entity_name,
+            device_id=device_id,
+            name=name,
+            original_name=original_name,
+        )
+
+    def async_get(self, entity_id: str) -> SimpleNamespace | None:
+        return self._entries.get(entity_id)
+
+
 class FakeHass:
     """Home Assistant's core object; ``config_dir`` is where a real ``Store`` reads and writes."""
 
     def __init__(
         self, states: dict[str, FakeState] | None = None, *, config_dir: str = "/tmp"
     ) -> None:
-        self.data: dict = {}
+        from homeassistant.helpers import entity_registry as er
+
+        self.data: dict = {er.DATA_REGISTRY: FakeEntityRegistry()}
         self.config = SimpleNamespace(
             config_dir=config_dir,
             time_zone="Europe/Prague",
