@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import contextmanager
 from types import SimpleNamespace as NS
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -26,7 +26,8 @@ from custom_components.helman.entity import (
     device_owner_entry_ids,
     remove_stale_devices,
 )
-from custom_components.helman.tree_builder import TreeIndex
+from custom_components.helman import coordinator as coordinator_module
+from homeassistant.core import CoreState
 from custom_components.helman.vendors import PROFILES, VendorDevice
 from _fakes import (
     FakeConfigEntries,
@@ -34,6 +35,9 @@ from _fakes import (
     FakeHass,
     FakeState,
     make_coordinator,
+    FakeStorage,
+    FakeTreeBuilder,
+    running_coordinator,
 )
 from test_entity_identity import SENSOR_IDS, TREE
 
@@ -195,11 +199,10 @@ def _setup(platform, entry, hass) -> list:
 def test_every_sensor_sits_on_its_node_device() -> None:
     hass = _hass()
     coordinator = make_coordinator(_hass=hass)
-    coordinator._tree_index = TreeIndex.from_tree(TREE)
-    coordinator.get_device_tree = AsyncMock(return_value=TREE)
     entry = FakeConfigEntry(ENTRY_ID, runtime_data=coordinator)
 
-    added = _setup(sensor_module, entry, hass)
+    with patch.object(coordinator_module, "HelmanTreeBuilder", FakeTreeBuilder(TREE)):
+        added = _setup(sensor_module, entry, hass)
 
     assert len(added) == len(SENSOR_IDS)
     for entity in added:
@@ -412,22 +415,29 @@ def test_a_consumer_never_links_to_helman_itself(row, device) -> None:
 
 def test_the_house_unmeasured_sensor_sits_on_the_house_device() -> None:
     hass = _hass()
-    coordinator = make_coordinator(_hass=hass)
-    entry = FakeConfigEntry(ENTRY_ID, runtime_data=coordinator)
-    coordinator.get_device_tree = AsyncMock(return_value={"sources": [], "consumers": []})
-    coordinator.set_entity_factory = Mock()
-    coordinator._tree_index = TreeIndex.from_tree(TREE)
-    coordinator._active_config = _consumers(
-        {
-            "id": "boiler",
-            "consumption": {"energy_entity_id": "sensor.boiler_energy"},
-            "children": [{"id": "pump", "consumption": {"energy_entity_id": "sensor.pump_energy"}}],
-        }
+    coordinator = make_coordinator(
+        _hass=hass,
+        _storage=FakeStorage(
+            config=_consumers(
+                {
+                    "id": "boiler",
+                    "consumption": {"energy_entity_id": "sensor.boiler_energy"},
+                    "children": [
+                        {"id": "pump", "consumption": {"energy_entity_id": "sensor.pump_energy"}}
+                    ],
+                }
+            )
+        ),
     )
+    entry = FakeConfigEntry(ENTRY_ID, runtime_data=coordinator)
+    coordinator.set_entity_factory = Mock()
     rows = [
         FakeRow("sensor.boiler_energy", "relay", platform="shelly", config_entry_id="shelly-entry")
     ]
-    with registries(rows, [RELAY]):
+    with (
+        registries(rows, [RELAY]),
+        patch.object(coordinator_module, "HelmanTreeBuilder", FakeTreeBuilder(TREE)),
+    ):
         asyncio.run(sensor_module.async_setup_entry(hass, entry, lambda _: None))
         unmeasured = coordinator.set_entity_factory.call_args.args[1]["unmeasured"]
         (house,) = unmeasured("house", "sensor.house_power")
@@ -480,27 +490,37 @@ def test_helmans_own_switch_never_names_its_charger() -> None:
 
 
 def test_the_consumer_counts_are_computed_once_per_tree_build() -> None:
-    hass = _hass()
-    coordinator = make_coordinator(_hass=hass)
-    entry = FakeConfigEntry(ENTRY_ID, runtime_data=coordinator)
-    coordinator.get_device_tree = AsyncMock(return_value={"sources": [], "consumers": []})
-    coordinator.set_entity_factory = Mock()
-    coordinator._tree_index = TreeIndex.from_tree(TREE)
-    coordinator._active_config = _consumers(_on_relay("pump", 0), _on_relay("heater", 1))
-    with (
-        registries(),
-        patch.object(
-            sensor_module, "foreign_device_consumer_counts", return_value={}
-        ) as counts,
-    ):
-        asyncio.run(sensor_module.async_setup_entry(hass, entry, lambda _: None))
-        factories = coordinator.set_entity_factory.call_args.args[1]
-        factories["share"]("pump", "sensor.helman_share_power_pump", "Pump")
-        factories["share"]("heater", "sensor.helman_share_power_heater", "Heater")
-        assert counts.call_count == 1
-        coordinator._tree_index = TreeIndex.from_tree(TREE)
-        factories["share"]("pump", "sensor.helman_share_power_pump", "Pump")
-        assert counts.call_count == 2
+    async def scenario() -> None:
+        hass = _hass()
+        hass.state = CoreState.starting
+        storage = FakeStorage(config=_consumers(_on_relay("pump", 0), _on_relay("heater", 1)))
+        with (
+            registries(),
+            patch.object(coordinator_module, "HelmanTreeBuilder", FakeTreeBuilder(TREE)),
+            patch.object(
+                sensor_module, "foreign_device_consumer_counts", return_value={}
+            ) as counts,
+        ):
+            async with running_coordinator(_hass=hass, _storage=storage) as coordinator:
+                entry = FakeConfigEntry(ENTRY_ID, runtime_data=coordinator)
+                coordinator.set_entity_factory = Mock()
+                await sensor_module.async_setup_entry(hass, entry, lambda _: None)
+                factories = coordinator.set_entity_factory.call_args.args[1]
+                factories["share"]("pump", "sensor.helman_share_power_pump", "Pump")
+                factories["share"]("heater", "sensor.helman_share_power_heater", "Heater")
+                assert counts.call_count == 1
+
+                # A registry change rebuilds the tree.
+                hass.bus.async_fire(
+                    "entity_registry_updated", {"action": "update", "entity_id": "sensor.x"}
+                )
+                for _ in range(5):
+                    await asyncio.sleep(0)
+                await coordinator.get_device_tree()
+                factories["share"]("pump", "sensor.helman_share_power_pump", "Pump")
+                assert counts.call_count == 2
+
+    asyncio.run(scenario())
 
 
 def test_the_ev_charging_switches_share_one_consumer_count() -> None:

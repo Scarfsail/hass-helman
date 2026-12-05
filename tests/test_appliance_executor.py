@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from _fakes import FakeHass, FakeState
 
-from custom_components.helman.appliances._read import ProjectionConfig
+from custom_components.helman.appliances.read import ProjectionConfig
 from custom_components.helman.appliances.climate_appliance import (
     ClimateApplianceRuntime,
 )
@@ -34,9 +34,6 @@ from custom_components.helman.appliances.execution import (
 )
 from custom_components.helman.scheduling.actuation import (
     ScheduleActuator,
-)
-from custom_components.helman.scheduling.slots import (
-    ScheduleChargeNotAcceptedError,
 )
 from custom_components.helman.vendors import resolve_vendor_config
 
@@ -943,14 +940,20 @@ class EvNotAcceptingLatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(memory.not_accepting)
 
     async def test_switch_on_just_past_the_wait_does_not_latch(self) -> None:
-        driver = self.executor._driver
+        # The charger reports on a moment after the wait gave up: the service
+        # call's own look and the wait's look still see it off.
+        switch = self.hass.states.get("switch.ev_nabijeni")
+        read = self.hass.states.get
+        looks_after_turn_on = []
 
-        async def _on_too_late(actuator, *, switch_controller) -> None:
-            # The charger reports on a moment after the wait gave up.
-            self.hass.states._states["switch.ev_nabijeni"].state = "on"
-            raise ScheduleChargeNotAcceptedError("Timed out waiting")
+        def _get(entity_id):
+            if entity_id == "switch.ev_nabijeni" and self.hass.services.calls:
+                looks_after_turn_on.append(entity_id)
+                if len(looks_after_turn_on) > 2:
+                    switch.state = "on"
+            return read(entity_id)
 
-        with patch.object(driver, "_async_wait_until_charge_on", _on_too_late):
+        with patch.object(self.hass.states, "get", _get):
             runtime, memory = await self._execute(None)
 
         self.assertEqual(runtime.reason, "vehicle_not_accepting")

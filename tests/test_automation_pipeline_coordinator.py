@@ -4,9 +4,28 @@ from automation_pipeline_support import *
 
 import functools
 
-from _fakes import FakeExecutor, FakeStorage
+from _fakes import FakeExecutor, FakeHass, FakeStorage, make_forecast_service
 
+from custom_components.helman.const import DATA_CHANGED_KIND_PLAN, EVENT_DATA_CHANGED
 from custom_components.helman.forecast import assembly
+from custom_components.helman.forecast import service as forecast_service_module
+
+
+class _ExecutorHopsHass(FakeHass):
+    """A hass that runs executor hops inline and records them."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.executor_hops: list[object] = []
+
+    async def async_add_executor_job(self, func, *args):
+        self.executor_hops.append(func)
+        return func(*args)
+
+
+async def _assert_schedule_lock_released(coordinator) -> None:
+    """The schedule lock is free: a locked read gets it at once."""
+    await asyncio.wait_for(coordinator.schedule.read(REFERENCE_TIME), timeout=1)
 
 
 class CoordinatorAutomationSnapshotTests(unittest.IsolatedAsyncioTestCase):
@@ -51,12 +70,7 @@ class CoordinatorAutomationSnapshotTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(coordinator.schedule.persist_calls, [])
         self.assertEqual(coordinator.schedule.reconcile_requests, [])
 
-    async def test_async_build_forecast_rebuild_uses_pinned_inputs_and_composes_grid(self) -> None:
-        coordinator = make_coordinator()
-        coordinator._hass = _make_executor_hass()
-        coordinator.forecast._hass = coordinator._hass
-        coordinator._active_config = {}
-        coordinator._appliances_registry.current = AppliancesRuntimeRegistry()
+    def test_forecast_rebuild_uses_pinned_inputs_and_composes_grid(self) -> None:
         build_battery_forecast = Mock(
             return_value={
                 "status": "available",
@@ -79,6 +93,7 @@ class CoordinatorAutomationSnapshotTests(unittest.IsolatedAsyncioTestCase):
             demand_points=(),
         )
         pinned_inputs = {"boiler": 1.25}
+        registry = AppliancesRuntimeRegistry()
         original_house_forecast = {
             "status": "available",
             "generatedAt": REFERENCE_TIME.isoformat(),
@@ -117,7 +132,9 @@ class CoordinatorAutomationSnapshotTests(unittest.IsolatedAsyncioTestCase):
                 build_battery_forecast,
             ),
         ):
-            result = await coordinator.forecast._async_build_forecast_rebuild(
+            result = assembly.build_forecast_rebuild(
+                config={},
+                appliances_registry=registry,
                 solar_forecast={"status": "available", "points": []},
                 original_house_forecast=original_house_forecast,
                 started_at=REFERENCE_TIME,
@@ -125,11 +142,12 @@ class CoordinatorAutomationSnapshotTests(unittest.IsolatedAsyncioTestCase):
                 projection_schedule_document=_make_schedule_document(),
                 when_active_hourly_energy_kwh_by_appliance_id=pinned_inputs,
                 grid_price_forecast=_make_grid_price_response(),
+                compute_inputs=ComputeInputs(appliances_registry=registry),
             )
 
         build_projection_plan.assert_called_once_with(
             generated_at=REFERENCE_TIME.isoformat(),
-            registry=coordinator._appliances_registry.current,
+            registry=registry,
             schedule_document=_make_schedule_document(),
             inputs={"projection": "bundle"},
             hass=None,
@@ -152,12 +170,26 @@ class CoordinatorAutomationSnapshotTests(unittest.IsolatedAsyncioTestCase):
             result.grid_forecast["series"][0]["importedFromGridKwh"],
             1.4,
         )
-        # The simulation is pure CPU: it goes to the executor, not the loop.
-        self.assertEqual(len(coordinator._hass.executor_hops), 1)
-        self.assertIs(
-            coordinator._hass.executor_hops[0].func,
-            assembly.build_forecast_rebuild,
+
+    async def test_the_forecast_rebuild_runs_in_the_executor(self) -> None:
+        hass = _ExecutorHopsHass()
+        service = make_forecast_service(hass=hass)
+        rebuild = assembly.ForecastRebuildSnapshot(
+            adjusted_house_forecast={"status": "available"},
+            battery_forecast={"status": "available"},
+            projection_plan=None,
+            grid_forecast=None,
         )
+
+        with patch.object(
+            forecast_service_module, "build_forecast_rebuild", return_value=rebuild
+        ) as build:
+            battery_forecast = await service.battery_forecast()
+
+        # The simulation is pure CPU: it goes to the executor, not the loop.
+        self.assertEqual(battery_forecast, {"status": "available"})
+        self.assertEqual(len(hass.executor_hops), 1)
+        self.assertIs(hass.executor_hops[0].func, build)
 
     async def test_initial_snapshot_is_built_off_loop_from_the_bundle_and_live_inputs(
         self,
@@ -191,10 +223,21 @@ class CoordinatorAutomationSnapshotTests(unittest.IsolatedAsyncioTestCase):
             )
         )
         executor_hops: list[object] = []
+        in_executor = False
+        rebuilt_in_executor: list[bool] = []
 
         async def run_in_executor(func, *args):
+            nonlocal in_executor
             executor_hops.append(func)
-            return func(*args)
+            in_executor = True
+            try:
+                return func(*args)
+            finally:
+                in_executor = False
+
+        def build_forecast_rebuild(**_kwargs):
+            rebuilt_in_executor.append(in_executor)
+            return rebuild
 
         runner = AutomationRunner(
             automation_config=_make_automation_config(_make_optimizer_instance()),
@@ -208,7 +251,7 @@ class CoordinatorAutomationSnapshotTests(unittest.IsolatedAsyncioTestCase):
             run_in_executor=run_in_executor,
         )
         with (
-            patch.object(assembly, "build_forecast_rebuild", return_value=rebuild),
+            patch.object(assembly, "build_forecast_rebuild", build_forecast_rebuild),
             # Stop right after the initial snapshot: a failed optimizer reports
             # the snapshot it was handed.
             patch.object(
@@ -232,7 +275,7 @@ class CoordinatorAutomationSnapshotTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(snapshot.context.battery_state, battery_state)
         # The initial snapshot hop, then the optimizer loop's own.
         self.assertEqual(len(executor_hops), 2)
-        self.assertEqual(executor_hops[0].func.__name__, "_snapshot_for")
+        self.assertEqual(rebuilt_in_executor, [True])
         self.assertIs(executor_hops[1].func, pipeline_module.run_optimizer_loop_pure)
 
 
@@ -254,8 +297,6 @@ class CoordinatorRunAutomationTests(unittest.IsolatedAsyncioTestCase):
             }
         )
         coordinator = make_coordinator(_storage=storage)
-        coordinator._active_config = {}
-        coordinator._hass.async_add_executor_job = _FakeRunDeps.run_in_executor
         executor = FakeExecutor()
         coordinator.schedule.executor = executor
 
@@ -270,27 +311,25 @@ class CoordinatorRunAutomationTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(storage.schedule_document["slots"], {})
         self.assertEqual(executor.requested_reconciles, ["automation_updated"])
-        self.assertFalse(coordinator.schedule._lock.locked())
+        await _assert_schedule_lock_released(coordinator)
 
     async def test_run_automation_returns_runner_failed_when_control_config_read_raises(
         self,
     ) -> None:
+        hass = FakeHass()
         coordinator = make_coordinator(
+            _hass=hass,
             _storage=FakeStorage(
                 schedule_document={
                     "executionEnabled": True,
                     "slotMinutes": SCHEDULE_SLOT_MINUTES,
                     "slots": {},
                 }
-            )
+            ),
         )
-        coordinator._active_config = {}
-        coordinator._hass.async_add_executor_job = _FakeRunDeps.run_in_executor
-        coordinator._record_automation_run = Mock()
-
         with patch.object(
-            coordinator,
-            "_read_schedule_control_config",
+            coordinator_module,
+            "read_schedule_control_config",
             side_effect=ValueError("malformed inverter mode config"),
         ):
             result = await coordinator.run_automation(
@@ -301,5 +340,13 @@ class CoordinatorRunAutomationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.reason, "runner_failed")
         self.assertEqual(result.failure.stage, "baseline_schedule")
         self.assertIn("malformed inverter mode config", result.failure.message)
-        coordinator._record_automation_run.assert_called_once_with(result)
-        self.assertFalse(coordinator.schedule._lock.locked())
+        # The failed run is still recorded: the plan event goes out once.
+        self.assertEqual(
+            [
+                data["kind"]
+                for event_type, data in hass.bus.fired
+                if event_type == EVENT_DATA_CHANGED
+            ],
+            [DATA_CHANGED_KIND_PLAN],
+        )
+        await _assert_schedule_lock_released(coordinator)

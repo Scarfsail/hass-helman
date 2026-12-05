@@ -24,23 +24,22 @@ from __future__ import annotations
 import asyncio
 import unittest
 from contextlib import contextmanager
-from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 import pytest
-from _fakes import DummyStore as _DummyStore
+from _fakes import DummyStore as _DummyStore, inspector_recorder, solar_inspector
 from _fakes import FakeInspectorLiveSources, _bias_service_config, frozen_now
 from homeassistant.components import recorder
 from homeassistant.components.recorder import history
 
+from custom_components.helman.solar_bias_correction.trainer import compute_fingerprint
 from custom_components.helman import grid_price_forecast_builder as price_builder
 from custom_components.helman import recorder_slot_energy as recorder_series_mod
 from custom_components.helman import recorder_statistics_span as span_mod
 from custom_components.helman.solar_bias_correction import models
-from custom_components.helman.solar_inspector import service as service_mod
 
 #: Every ``statistics_during_period`` call the fake recorder saw, in order.
 STATISTICS_CALLS: list[dict] = []
@@ -127,20 +126,22 @@ def _solar_meter_batch(by_slot_wh: dict[str, float]):
     recorder returns nothing, so without seeding the batch every day reads empty.
     """
 
-    async def _load(entity_ids, target_date, local_tz):
+    async def _load(_hass, _entity_ids, *, local_start, **_kwargs):
         return recorder_series_mod.SlotEnergyBatch(
             by_entity={
                 SOLAR_METER: {
                     datetime.fromisoformat(
-                        f"{target_date.isoformat()}T{slot}:00"
-                    ).replace(tzinfo=local_tz): wh / 1000.0
+                        f"{local_start.date().isoformat()}T{slot}:00"
+                    ).replace(tzinfo=PRAGUE): wh / 1000.0
                     for slot, wh in by_slot_wh.items()
                 }
             },
             liveness_instants=[],
         )
 
-    return _load
+    return patch.object(
+        recorder_series_mod, "query_cumulative_slot_energy_changes_for_entities", _load
+    )
 
 
 @contextmanager
@@ -189,7 +190,11 @@ def _hass(**fields) -> SimpleNamespace:
     )
 
 
-def _make_service(*, import_price_config=None):
+def _make_service(*, import_price_config=None, usable_days=None, device_consumers=None):
+    """An inspector; ``usable_days`` is the trainer's window, the floor's fallback.
+
+    ``device_consumers`` is the device tree's house consumer roster.
+    """
     hass = _hass(
         config=SimpleNamespace(time_zone="Europe/Prague"),
         bus=SimpleNamespace(async_fire=lambda *a, **kw: None),
@@ -204,11 +209,26 @@ def _make_service(*, import_price_config=None):
         daily_energy_entity_ids=["sensor.solar_today"],
         total_energy_entity_id=SOLAR_METER,
     )
-    return service_mod.SolarInspector(
+    metadata = None
+    if usable_days is not None:
+        metadata = models.SolarBiasMetadata(
+            trained_at="",
+            training_config_fingerprint=compute_fingerprint(cfg),
+            usable_days=usable_days,
+            dropped_days=[],
+            factor_min=None,
+            factor_max=None,
+            factor_median=None,
+            omitted_slot_count=0,
+            last_outcome="no_training_yet",
+            error_reason=None,
+        )
+    return solar_inspector(
         hass,
         _DummyStore(),
         cfg,
-        live_sources=FakeInspectorLiveSources(),
+        metadata=metadata,
+        live_sources=FakeInspectorLiveSources(house_device_consumers=device_consumers),
         config=_bias_service_config(
             cfg,
             house=HOUSE_METER,
@@ -227,29 +247,25 @@ WASHER_METER = "sensor.washer_energy"
 FRIDGE_METER = "sensor.fridge_energy"
 
 
-def _make_service_with_consumers():
-    """A service whose house actual is split by a washer and a fridge.
+def _washer_and_fridge() -> list[dict]:
+    """The day and aggregate views both read this one tree descriptor roster:
+    the washer owns deferrable load, while the fridge owns passive load."""
+    return [
+        {
+            "energy_entity_id": WASHER_METER,
+            "label": "Washer",
+            "deferrable": True,
+            "ids": ["washer"],
+            "switch_entity_id": "switch.washer",
+            "power_entity_id": "sensor.washer_power",
+        },
+        {"energy_entity_id": FRIDGE_METER, "label": "Fridge"},
+    ]
 
-    The day and aggregate views both read this one tree descriptor roster:
-    the washer owns deferrable load, while the fridge owns passive load.
-    """
-    service = _make_service()
 
-    async def _device_consumers():
-        return [
-            {
-                "energy_entity_id": WASHER_METER,
-                "label": "Washer",
-                "deferrable": True,
-                "ids": ["washer"],
-                "switch_entity_id": "switch.washer",
-                "power_entity_id": "sensor.washer_power",
-            },
-            {"energy_entity_id": FRIDGE_METER, "label": "Fridge"},
-        ]
-
-    service._live_sources._house_device_consumers = _device_consumers
-    return service
+def _make_service_with_consumers(consumers=_washer_and_fridge):
+    """A service whose house actual is split by the tree's ``consumers``."""
+    return _make_service(device_consumers=consumers)
 
 
 def _five_minute_row(local_instant: datetime, **fields) -> dict:
@@ -475,7 +491,7 @@ class TestDayBuckets(unittest.IsolatedAsyncioTestCase):
 
         # Trimmed to the cap, keeping the recent end.
         self.assertEqual(
-            len(payload["days"]), service_mod._MAX_AGGREGATE_BUCKETS["day"]
+            len(payload["days"]), 366
         )
         self.assertEqual(payload["days"][-1]["date"], "2026-05-25")
         # One hourly call whatever the span's width. The span reaches today, so
@@ -656,38 +672,87 @@ class TestHouseBreakdown(unittest.IsolatedAsyncioTestCase):
         from custom_components.helman.house_device_consumers import (
                 extract_house_device_consumers,
         )
-        service = _make_service()
         tree = {"consumers": [{"id": "house", "children": [{
             "energyEntityId": FRIDGE_METER, "displayName": "Circuit",
             "children": [{"energyEntityId": WASHER_METER, "displayName": "Washer",
                           "deferrable": True, "controllableIds": ["washer"],
                           "switchEntityId": "switch.washer"}],
         }]}]}
+        _set_rows(
+            {
+                HOUSE_METER: [
+                    _row(_hour("2026-04-22T23:00:00+02:00"), state=100.0),
+                    _row(_hour("2026-04-23T08:00:00+02:00"), state=110.0),
+                ],
+                WASHER_METER: [
+                    _row(_hour("2026-04-22T23:00:00+02:00"), state=5.0),
+                    _row(_hour("2026-04-23T08:00:00+02:00"), state=6.0),
+                ],
+                FRIDGE_METER: [
+                    _row(_hour("2026-04-22T23:00:00+02:00"), state=2.0),
+                    _row(_hour("2026-04-23T08:00:00+02:00"), state=5.0),
+                ],
+            }
+        )
+        service = _make_service_with_consumers(lambda: extract_house_device_consumers(tree))
 
-        async def _devices():
-            return extract_house_device_consumers(tree)
+        span = await service.async_get_span_aggregates(
+            "2026-04-23", "2026-04-23", house_breakdown=True
+        )
+        slot = _hour("2026-04-23T08:00:00+02:00")
+        with inspector_recorder(
+            meters={HOUSE_METER: {slot: 10.0}, FRIDGE_METER: {slot: 3.0}, WASHER_METER: {slot: 1.0}}
+        ) as reads:
+            day = await service.async_get_inspector_day("2026-04-23")
 
-        service._live_sources._house_device_consumers = _devices
-        day_rows = await service._house_breakdown_consumers()
-        span_rows, entities = await service._resolve_span_consumer_roster(True)
-        self.assertEqual(day_rows, span_rows)
-        self.assertEqual(entities, [FRIDGE_METER, WASHER_METER])
-        self.assertEqual(day_rows[0]["metered_children"], [WASHER_METER])
-        self.assertEqual(day_rows[1]["ids"], ["washer"])
-        self.assertEqual(day_rows[1]["switch_entity_id"], "switch.washer")
+        def _rows(appliances):
+            return [
+                (a["entityId"], a["label"], a["switchEntityId"], a["deferrable"],
+                 a["controllableIds"], a["wh"])
+                for a in appliances
+            ]
 
-    def test_own_energy_missing_children_and_excess_keep_inspector_policy(self):
+        # One roster for both views: the circuit is its meter minus the washer
+        # nested in it, and the washer keeps the tree's switch and controllable.
+        span_rows = _rows(span["days"][0]["houseBreakdown"]["appliances"])
+        self.assertEqual(span_rows, _rows(day["series"]["houseActualBreakdown"][0]["appliances"]))
+        self.assertEqual(
+            span_rows,
+            [
+                (FRIDGE_METER, "Circuit", None, False, [], 2000.0),
+                (WASHER_METER, "Washer", "switch.washer", True, ["washer"], 1000.0),
+            ],
+        )
+        # Both meters ride in the one batched read of each view.
+        self.assertEqual(len(reads.meter_reads), 1)
+        self.assertLessEqual({FRIDGE_METER, WASHER_METER}, set(reads.meter_reads[0]))
+        self.assertEqual(len(_calls("hour")), 1)
+        self.assertLessEqual({FRIDGE_METER, WASHER_METER}, _calls("hour")[0]["statistic_ids"])
+
+    async def test_own_energy_missing_children_and_excess_keep_inspector_policy(self):
         start = _hour("2026-04-23T08:00:00+02:00")
         later = start + timedelta(minutes=15)
-        rows = _make_service()._consumer_own_energy(
-            {"energy_entity_id": WASHER_METER, "metered_children": [FRIDGE_METER]},
-            {WASHER_METER: {start: 0.10004, later: 0.02},
-             FRIDGE_METER: {later: 0.03}},
-            slot=timedelta(minutes=15),
+        service = _make_service_with_consumers(
+            [{"energy_entity_id": WASHER_METER, "label": "Washer",
+              "metered_children": [FRIDGE_METER]}]
         )
-        # A missing child subtracts nothing; excess children omit the own interval.
-        self.assertAlmostEqual(rows[start], 0.10004)
-        self.assertNotIn(later, rows)
+        with inspector_recorder(
+            meters={
+                HOUSE_METER: {start: 0.5, later: 0.5},
+                WASHER_METER: {start: 0.10004, later: 0.02},
+                FRIDGE_METER: {later: 0.03},
+            }
+        ):
+            day = await service.async_get_inspector_day("2026-04-23")
+
+        by_slot = {
+            point["slot"]: {a["entityId"]: a["wh"] for a in point["appliances"]}
+            for point in day["series"]["houseActualBreakdown"]
+        }
+        # A missing child subtracts nothing; excess children omit the own
+        # interval, so the row draws nothing there rather than a negative.
+        self.assertAlmostEqual(by_slot["08:00"][WASHER_METER], 100.04)
+        self.assertEqual(by_slot["08:15"][WASHER_METER], 0.0)
 
     async def test_a_carved_meter_is_itemised_by_its_own_energy(self):
         # The fridge is a sub-meter behind the washer's meter and a row of its
@@ -709,15 +774,12 @@ class TestHouseBreakdown(unittest.IsolatedAsyncioTestCase):
                 ],
             }
         )
-        service = _make_service_with_consumers()
-        original = service._live_sources._house_device_consumers
-
-        async def _device_consumers():
-            rows = await original()
+        def _device_consumers():
+            rows = _washer_and_fridge()
             rows[0]["metered_children"] = [FRIDGE_METER]
             return rows
 
-        service._live_sources._house_device_consumers = _device_consumers
+        service = _make_service_with_consumers(_device_consumers)
 
         payload = await service.async_get_span_aggregates(
             "2026-04-23", "2026-04-23", house_breakdown=True
@@ -750,10 +812,8 @@ class TestHouseBreakdown(unittest.IsolatedAsyncioTestCase):
                 ],
             }
         )
-        service = _make_service_with_consumers()
-
-        async def _device_consumers():
-            return [
+        service = _make_service_with_consumers(
+            [
                 {
                     "energy_entity_id": FRIDGE_METER,
                     "label": "Circuit",
@@ -762,8 +822,7 @@ class TestHouseBreakdown(unittest.IsolatedAsyncioTestCase):
                 {"energy_entity_id": WASHER_METER, "label": "Washer",
                  "deferrable": True, "ids": ["washer"]},
             ]
-
-        service._live_sources._house_device_consumers = _device_consumers
+        )
 
         payload = await service.async_get_span_aggregates(
             "2026-04-23", "2026-04-23", house_breakdown=True
@@ -1189,7 +1248,7 @@ class TestMonthBuckets(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertEqual(
-            len(payload["days"]), service_mod._MAX_AGGREGATE_BUCKETS["month"]
+            len(payload["days"]), 13
         )
         self.assertEqual(payload["days"][0]["date"], "2025-05-01")
         self.assertEqual(payload["days"][-1]["date"], "2026-05-01")
@@ -1576,12 +1635,6 @@ def _month_row(local_first: datetime) -> dict:
     return {"start": start, "end": start}
 
 
-def _with_usable_days(service, usable_days: int):
-    """Move the trainer's window, which is the floor's fallback."""
-    service._metadata = replace(service._metadata, usable_days=usable_days)
-    return service
-
-
 class TestHistoryFloor(unittest.IsolatedAsyncioTestCase):
     """How far back the inspector says it can be browsed.
 
@@ -1628,7 +1681,7 @@ class TestHistoryFloor(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(probe["types"], set())
         self.assertIsNone(probe["units"])
         self.assertIsNone(probe["end_time"])
-        self.assertEqual(probe["start_time"], span_mod._HISTORY_PROBE_EPOCH)
+        self.assertEqual(probe["start_time"], datetime(1970, 1, 1, tzinfo=timezone.utc))
         # The six meters, and nothing else. The SoC sensor and the price rails
         # are read by the span itself but do not decide whether a bucket has
         # history to draw, so probing them would only widen the scan.
@@ -1646,7 +1699,7 @@ class TestHistoryFloor(unittest.IsolatedAsyncioTestCase):
 
     async def test_no_statistics_falls_back_to_the_training_window(self):
         _set_rows({}, month={})
-        service = _with_usable_days(_make_service(), 12)
+        service = _make_service(usable_days=12)
 
         payload = await service.async_get_span_aggregates("2026-05-25", "2026-05-25")
 
@@ -1658,7 +1711,7 @@ class TestHistoryFloor(unittest.IsolatedAsyncioTestCase):
         # narrow a range the trainer can reach past: the day view reads raw
         # states, not statistics, so those days are still there.
         _set_rows({}, month={SOLAR_METER: [_month_row(_hour("2026-05-01T00:00:00+02:00"))]})
-        service = _with_usable_days(_make_service(), 90)
+        service = _make_service(usable_days=90)
 
         payload = await service.async_get_span_aggregates("2026-05-25", "2026-05-25")
 
@@ -1674,13 +1727,13 @@ class TestHistoryFloor(unittest.IsolatedAsyncioTestCase):
         # Past the TTL the question is asked again -- a purge moves the true
         # floor forward and a back-fill moves it back, and neither should go
         # unnoticed for the life of the process.
-        with frozen_now(NOW + service_mod._HISTORY_FLOOR_TTL):
+        with frozen_now(NOW + timedelta(hours=6)):
             await service.async_get_span_aggregates("2026-05-23", "2026-05-23")
         self.assertEqual(len(_calls("month")), 2)
 
     async def test_a_recorder_that_raises_leaves_the_trainer_window_standing(self):
         _set_rows({}, month={})
-        service = _with_usable_days(_make_service(), 12)
+        service = _make_service(usable_days=12)
 
         def _explode(*args, **kwargs):
             raise RuntimeError("recorder is down")
@@ -1697,7 +1750,7 @@ class TestHistoryFloor(unittest.IsolatedAsyncioTestCase):
         # for as long as the recorder stayed unwell -- on the one executor thread
         # the day view's own reads queue behind.
         _set_rows({}, month={SOLAR_METER: [_month_row(_hour("2024-03-01T00:00:00+01:00"))]})
-        service = _with_usable_days(_make_service(), 12)
+        service = _make_service(usable_days=12)
 
         def _explode(*args, **kwargs):
             raise RuntimeError("recorder is down")
@@ -1714,7 +1767,7 @@ class TestHistoryFloor(unittest.IsolatedAsyncioTestCase):
 
         # Past it the recorder is asked again, and its answer lands -- well
         # inside the six hours a successful probe would have been trusted for.
-        with frozen_now(NOW + service_mod._HISTORY_FLOOR_RETRY):
+        with frozen_now(NOW + timedelta(minutes=5)):
             after = await service.async_get_span_aggregates("2026-05-23", "2026-05-23")
         self.assertEqual(after["range"]["minDate"], "2024-03-01")
 
@@ -1723,7 +1776,7 @@ class TestHistoryFloor(unittest.IsolatedAsyncioTestCase):
         # under a reader mid-session: the floor already learned is still the best
         # answer available.
         _set_rows({}, month={SOLAR_METER: [_month_row(_hour("2024-03-01T00:00:00+01:00"))]})
-        service = _with_usable_days(_make_service(), 12)
+        service = _make_service(usable_days=12)
 
         good = await service.async_get_span_aggregates("2026-05-25", "2026-05-25")
         self.assertEqual(good["range"]["minDate"], "2024-03-01")
@@ -1732,7 +1785,7 @@ class TestHistoryFloor(unittest.IsolatedAsyncioTestCase):
             raise RuntimeError("recorder is down")
 
         with patch.object(span_mod, "statistics_during_period", _explode), frozen_now(
-            NOW + service_mod._HISTORY_FLOOR_TTL
+            NOW + timedelta(hours=6)
         ):
             after = await service.async_get_span_aggregates("2026-05-24", "2026-05-24")
 
@@ -1748,28 +1801,27 @@ class TestHistoryFloor(unittest.IsolatedAsyncioTestCase):
         # exists to fix. The barrier holds the probe open so the overlap is the
         # test's, not the scheduler's to grant.
         _set_rows({}, month={SOLAR_METER: [_month_row(_hour("2024-03-01T00:00:00+01:00"))]})
-        service = _with_usable_days(_make_service(), 12)
+        service = _make_service(usable_days=12)
 
         probing = asyncio.Event()
         release = asyncio.Event()
-        real_probe = service._async_probe_history_floor
+        real_probe = span_mod.query_oldest_statistics_date
 
-        async def _held_probe():
+        async def _held_probe(*args, **kwargs):
             probing.set()
             await release.wait()
-            return await real_probe()
+            return await real_probe(*args, **kwargs)
 
-        service._async_probe_history_floor = _held_probe
+        with patch.object(span_mod, "query_oldest_statistics_date", _held_probe):
+            first = asyncio.ensure_future(service.async_history_floor(NOW))
+            await probing.wait()
+            second = asyncio.ensure_future(service.async_history_floor(NOW))
+            # Let the late caller run as far as it can get on its own.
+            await asyncio.sleep(0)
+            release.set()
 
-        first = asyncio.ensure_future(service._async_history_floor(NOW))
-        await probing.wait()
-        second = asyncio.ensure_future(service._async_history_floor(NOW))
-        # Let the late caller run as far as it can get on its own.
-        await asyncio.sleep(0)
-        release.set()
-
-        self.assertEqual(await first, date(2024, 3, 1))
-        self.assertEqual(await second, date(2024, 3, 1))
+            self.assertEqual(await first, date(2024, 3, 1))
+            self.assertEqual(await second, date(2024, 3, 1))
         self.assertEqual(len(_calls("month")), 1)
 
     async def test_an_empty_span_still_carries_the_range(self):
@@ -1791,7 +1843,7 @@ class TestHistoryFloor(unittest.IsolatedAsyncioTestCase):
         # minutes, so the floors agree again and the horizon decides only the
         # width of a bar.
         _set_rows({}, month={SOLAR_METER: [_month_row(_hour("2024-03-01T00:00:00+01:00"))]})
-        service = _with_usable_days(_make_service(), 5)
+        service = _make_service(usable_days=5)
 
         with _purging_after(10):
             span = await service.async_get_span_aggregates("2026-05-25", "2026-05-25")
@@ -1815,7 +1867,7 @@ class TestHistoryFloor(unittest.IsolatedAsyncioTestCase):
         # shortened purge horizon does not enter into the floor any more -- the
         # days it purged are still openable, from statistics.
         _set_rows({}, month={SOLAR_METER: [_month_row(_hour("2024-03-01T00:00:00+01:00"))]})
-        service = _with_usable_days(_make_service(), 60)
+        service = _make_service(usable_days=60)
 
         with _purging_after(3):
             day = await service.async_get_inspector_day("2026-05-25")
@@ -1827,12 +1879,9 @@ class TestHistoryFloor(unittest.IsolatedAsyncioTestCase):
         # raw read actually brings back rather than by a date. Actuals in hand
         # means raw states are there and the day is drawn at fifteen minutes.
         _set_rows({}, month={SOLAR_METER: [_month_row(_hour("2024-03-01T00:00:00+01:00"))]})
-        service = _with_usable_days(_make_service(), 5)
-        service._load_slot_energy_kwh_for_entities = _solar_meter_batch(
-            {"08:00": 500.0}
-        )
-
-        day = await service.async_get_inspector_day("2026-05-24")
+        service = _make_service(usable_days=5)
+        with _solar_meter_batch({"08:00": 500.0}):
+            day = await service.async_get_inspector_day("2026-05-24")
 
         self.assertEqual(day["range"]["minDate"], "2024-03-01")
         self.assertEqual(day["dataGranularityMinutes"], 15)
@@ -1842,7 +1891,7 @@ class TestHistoryFloor(unittest.IsolatedAsyncioTestCase):
         # nothing in raw states for an elapsed day is the same evidence a stated
         # horizon would have given, so the statistics source is tried.
         _set_rows({}, month={SOLAR_METER: [_month_row(_hour("2024-03-01T00:00:00+01:00"))]})
-        service = _with_usable_days(_make_service(), 5)
+        service = _make_service(usable_days=5)
 
         day = await service.async_get_inspector_day("2026-05-24")
 
@@ -1866,12 +1915,8 @@ class TestHistoryFloor(unittest.IsolatedAsyncioTestCase):
         # a day whose raw read brings actuals back stays at fifteen minutes --
         # which is the property that would break if auto_purge were ignored.
         _set_rows({}, month={SOLAR_METER: [_month_row(_hour("2024-03-01T00:00:00+01:00"))]})
-        service = _with_usable_days(_make_service(), 5)
-        service._load_slot_energy_kwh_for_entities = _solar_meter_batch(
-            {"08:00": 500.0}
-        )
-
-        with _purging_after(10, auto_purge=False):
+        service = _make_service(usable_days=5)
+        with _solar_meter_batch({"08:00": 500.0}), _purging_after(10, auto_purge=False):
             day = await service.async_get_inspector_day("2026-05-01")
 
         self.assertEqual(day["range"]["minDate"], "2024-03-01")

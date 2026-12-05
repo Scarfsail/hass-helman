@@ -11,7 +11,7 @@ from _fakes import FakeConnection as SharedFakeConnection, FakeHass as SharedFak
 
 from custom_components import helman as helman_init
 from custom_components.helman.automation import config as automation_config_module
-from custom_components.helman.const import CONFIG_DOCUMENT_VERSION, DOMAIN
+from custom_components.helman.const import CONFIG_DOCUMENT_VERSION, DOMAIN, STORAGE_KEY
 from custom_components.helman.config_defaults import CONFIG_FIELD_DEFAULTS
 from custom_components.helman.solar_bias_correction.models import read_bias_config
 from custom_components.helman.storage import HelmanStorage, config_revision
@@ -459,10 +459,23 @@ class ConfigEditorContractTests(unittest.IsolatedAsyncioTestCase):
         # This fake reload does not run async_setup_entry, the sole config emitter.
         self.assertEqual(hass.bus.fired, [])
 
+    @staticmethod
+    def _storage_over(config_store) -> HelmanStorage:
+        """A fresh storage (nothing loaded) whose config is saved to ``config_store``."""
+        from custom_components.helman import storage as storage_module
+
+        with patch.object(
+            storage_module.storage,
+            "Store",
+            lambda hass, version, key: config_store
+            if key == STORAGE_KEY
+            else SimpleNamespace(async_save=AsyncMock()),
+        ):
+            return HelmanStorage(object())
+
     async def test_save_profile_with_slot_invalidation_uses_resolved_prerequisites(self) -> None:
-        storage = HelmanStorage.__new__(HelmanStorage)
-        storage._config = {}
-        storage._store = SimpleNamespace(async_save=AsyncMock())
+        config_store = SimpleNamespace(async_save=AsyncMock())
+        storage = self._storage_over(config_store)
         hass = FakeHass(storage)
         entry = config_entry()
         hass.config_entries.async_get_entry = lambda entry_id: entry if entry_id == entry.entry_id else None
@@ -493,14 +506,13 @@ class ConfigEditorContractTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(connection.results[0][1]["config"], canonical)
         self.assertEqual(connection.results[0][1]["revision"], config_revision(canonical))
         self.assertEqual(storage.config, canonical)
-        storage._store.async_save.assert_awaited_once_with(canonical)
+        config_store.async_save.assert_awaited_once_with(canonical)
         self.assertNotIn("entities", storage.config["energy_nodes"]["grid"])
         self.assertNotIn("battery", storage.config["energy_nodes"])
 
     async def test_save_returns_canonical_revision_after_reload_failure(self) -> None:
-        storage = HelmanStorage.__new__(HelmanStorage)
-        storage._config = {}
-        storage._store = SimpleNamespace(async_save=AsyncMock())
+        config_store = SimpleNamespace(async_save=AsyncMock())
+        storage = self._storage_over(config_store)
         hass = FakeHass(storage, config_entries=FakeConfigEntries(reload_result=False))
         connection = FakeConnection(is_admin=True)
         submitted = {
@@ -524,7 +536,7 @@ class ConfigEditorContractTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result["success"])
         self.assertEqual(result["config"], canonical)
         self.assertEqual(result["revision"], config_revision(canonical))
-        storage._store.async_save.assert_awaited_once_with(canonical)
+        config_store.async_save.assert_awaited_once_with(canonical)
         self.assertEqual(
             submitted["data_and_learning"]["recent_power_history"]["samples"], 60
         )
@@ -537,7 +549,7 @@ class ConfigEditorContractTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(conflict.results[0][1]["conflict"])
         self.assertEqual(conflict.results[0][1]["revision"], config_revision(canonical))
-        storage._store.async_save.assert_awaited_once()
+        config_store.async_save.assert_awaited_once()
 
     async def test_second_save_with_same_revision_conflicts(self) -> None:
         storage = FakeStorage()

@@ -2,16 +2,29 @@
 
 from __future__ import annotations
 
-from custom_components.helman.tree_builder import TreeIndex
-
 import asyncio
 import unittest
-from collections import deque
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock, call, patch
+from unittest.mock import Mock, call, patch
 
-from _fakes import FakeHass, FakeState, make_coordinator, make_live_tracker
+from homeassistant.core import CoreState
+
+from _fakes import (
+    FakeConfigEntry,
+    FakeTreeBuilder,
+    FakeHass,
+    FakeState,
+    capture_signal,
+    make_live_tracker,
+    running_coordinator,
+)
+from custom_components.helman import coordinator as coordinator_module
 from custom_components.helman import live_power as live_power_module
+from custom_components.helman.const import (
+    SIGNAL_LIVE_TICK,
+    house_consumption_phase_entity_id,
+)
+from custom_components.helman.tree_builder import TreeIndex
 from custom_components.helman.vendors import DeviceTelemetry, PROFILES
 
 
@@ -24,13 +37,66 @@ TREE = {
 
 
 class RegistryRebuildTests(unittest.IsolatedAsyncioTestCase):
-    async def test_factory_setup_removes_only_orphaned_dynamic_sensor_rows(self) -> None:
-        coordinator = make_coordinator(
-            _hass=FakeHass(), _entry=SimpleNamespace(entry_id="entry")
+    async def _running(self, tree: dict = TREE, *, hass: FakeHass | None = None, **overrides):
+        """A set-up coordinator over ``tree``, its live ticks captured.
+
+        Home Assistant is still starting, so no startup refresh or training runs.
+        """
+        hass = FakeHass() if hass is None else hass
+        hass.state = CoreState.starting
+        entry = overrides.setdefault("_entry", FakeConfigEntry())
+        self.trees = FakeTreeBuilder(tree)
+        self.ticks: list = []
+        self.stopped: list = []
+
+        def _arm(_hass, action, _interval):
+            self.ticks.append(action)
+            return lambda: self.stopped.append(True)
+
+        self.enterContext(
+            patch.object(coordinator_module, "HelmanTreeBuilder", self.trees)
         )
-        coordinator._tree_index = SimpleNamespace(
-            qualifying_nodes={"sensor.house": "sensor.house"},
-            share_devices={"share": ("sensor.parent", "Share")},
+        self.enterContext(
+            patch.object(live_power_module, "async_track_time_interval", side_effect=_arm)
+        )
+        coordinator = await self.enterAsyncContext(
+            running_coordinator(_hass=hass, **overrides)
+        )
+        self.sent = capture_signal(hass, SIGNAL_LIVE_TICK, entry.entry_id)
+        return coordinator, hass
+
+    def _fire_tick(self) -> dict:
+        """Run the live tick now armed; returns the values it sent."""
+        self.ticks[-1](live_power_module.dt_util.utcnow())
+        return self.sent[-1]
+
+    @staticmethod
+    async def _registry_updated(hass, entity_id: str) -> None:
+        hass.bus.async_fire("entity_registry_updated", {"entity_id": entity_id})
+        await asyncio.sleep(0)
+
+    async def test_factory_setup_removes_only_orphaned_dynamic_sensor_rows(self) -> None:
+        coordinator, _hass = await self._running(
+            {
+                "sources": [],
+                "consumers": [
+                    {
+                        "id": "house",
+                        "powerSensorId": "sensor.house",
+                        "children": [
+                            {"id": "house_unmeasured", "isUnmeasured": True},
+                            {
+                                "id": "share",
+                                "deviceId": "share",
+                                "isEstimated": True,
+                                "powerSensorId": "sensor.share",
+                                "displayName": "Share",
+                            },
+                        ],
+                    }
+                ],
+            },
+            _entry=FakeConfigEntry("entry"),
         )
         rows = [
             SimpleNamespace(
@@ -76,62 +142,40 @@ class RegistryRebuildTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_registry_rebuild_cannot_arm_tick_after_unload(self) -> None:
-        coordinator = make_coordinator(_hass=FakeHass())
-        coordinator._cached_tree = TREE
-        coordinator.live._tree = TREE
-        entered = asyncio.Event()
-        release = asyncio.Event()
-        armed = []
-        stopped = []
+        coordinator, hass = await self._running()
+        self.assertEqual(len(self.ticks), 1)
+        self.trees.tree = {**TREE, "consumers": []}
+        self.trees.release = asyncio.Event()
+        self.trees.entered.clear()
 
-        async def slow_tree():
-            entered.set()
-            await release.wait()
-            coordinator._tree_index = TreeIndex.from_tree({**TREE, "consumers": []})
-            return {**TREE, "consumers": []}
-
-        coordinator.get_device_tree = slow_tree
-        coordinator._sync_derived_sensors = Mock()
-        coordinator.live._unsub_tick = lambda: stopped.append(True)
-        coordinator._automation_triggers.async_shutdown = AsyncMock()
-        coordinator.schedule.executor.async_unload = AsyncMock()
-        with patch.object(
-            live_power_module,
-            "async_track_time_interval",
-            side_effect=lambda *_args: armed.append(True) or (lambda: None),
-        ):
-            coordinator._on_registry_updated(
-                SimpleNamespace(data={"entity_id": "sensor.unrelated"})
-            )
-            await entered.wait()
-            await coordinator.async_unload()
-            release.set()
-            await asyncio.sleep(0)
-
-        self.assertEqual(stopped, [True])
-        self.assertEqual(armed, [])
-        self.assertIsNone(coordinator.live._unsub_tick)
-
-    async def test_unrelated_registry_event_keeps_history(self) -> None:
-        coordinator = make_coordinator(_hass=FakeHass())
-        coordinator._cached_tree = TREE
-        coordinator.live._init_buffers(TREE, TreeIndex.from_tree(TREE))
-        history = coordinator.live._power_history["sensor.house_power"]
-        history.append(123.0)
-        coordinator.get_device_tree = AsyncMock(return_value=TREE)
-        coordinator._sync_derived_sensors = Mock()
-        coordinator.live._start_tick = lambda: None
-
-        coordinator._on_registry_updated(
-            SimpleNamespace(data={"entity_id": "sensor.unrelated"})
-        )
+        hass.bus.async_fire("entity_registry_updated", {"entity_id": "sensor.unrelated"})
+        await self.trees.entered.wait()
+        await coordinator.async_unload()
+        self.trees.release.set()
         await asyncio.sleep(0)
 
-        self.assertIs(coordinator.live._power_history["sensor.house_power"], history)
-        self.assertEqual(list(history), [123.0])
+        # Setup's tick stopped at unload; the rebuild armed no other.
+        self.assertEqual(self.stopped, [True])
+        self.assertEqual(len(self.ticks), 1)
+
+    async def test_unrelated_registry_event_keeps_history(self) -> None:
+        coordinator, hass = await self._running(
+            hass=FakeHass({"sensor.house_power": FakeState("123")})
+        )
+        self._fire_tick()
+
+        await self._registry_updated(hass, "sensor.unrelated")
+
+        # The same tree: the tick is not even restarted.
+        self.assertEqual((len(self.ticks), self.stopped), (1, []))
+        self.assertEqual(
+            coordinator.live.get_history()["entity_history"]["sensor.house_power"],
+            [123.0],
+        )
 
     async def test_unchanged_tree_refreshes_renamed_inverter_telemetry(self) -> None:
         states = {
+            "sensor.house_power": FakeState("123"),
             "sensor.old_ac_l1": FakeState("100"),
             "sensor.new_ac_l1": FakeState("300"),
         }
@@ -139,8 +183,6 @@ class RegistryRebuildTests(unittest.IsolatedAsyncioTestCase):
             states[f"sensor.grid_l{phase}"] = FakeState("0")
             if phase != 1:
                 states[f"sensor.ac_l{phase}"] = FakeState("100")
-        coordinator = make_coordinator(_hass=FakeHass(states))
-        coordinator._cached_tree = TREE
         profile = PROFILES["solax_inverter"]
         entities = {key: None for key in profile.telemetry}
         entities.update(
@@ -158,50 +200,51 @@ class RegistryRebuildTests(unittest.IsolatedAsyncioTestCase):
                 )
             }
 
-        with patch.object(live_power_module, "resolve_vendor_telemetry", side_effect=resolve_telemetry):
-            coordinator.live._init_buffers(TREE, TreeIndex.from_tree(TREE))
-            history = coordinator.live._power_history["sensor.house_power"]
-            history.append(123.0)
-            self.assertEqual(coordinator.live._compute_house_phase_powers()[1], 100.0)
-            entities["ac_power_l1"] = "sensor.new_ac_l1"
-            coordinator.get_device_tree = AsyncMock(return_value=TREE)
-
-            coordinator._on_registry_updated(
-                SimpleNamespace(data={"entity_id": "sensor.new_ac_l1"})
+        self.enterContext(
+            patch.object(
+                live_power_module, "resolve_vendor_telemetry", side_effect=resolve_telemetry
             )
-            await asyncio.sleep(0)
+        )
+        coordinator, hass = await self._running(hass=FakeHass(states))
+        phase_1 = house_consumption_phase_entity_id(1)
+        self.assertEqual(self._fire_tick()[phase_1], 100.0)
 
-        self.assertEqual(coordinator.live._compute_house_phase_powers()[1], 300.0)
-        self.assertIs(coordinator.live._power_history["sensor.house_power"], history)
-        self.assertEqual(list(history), [123.0])
+        entities["ac_power_l1"] = "sensor.new_ac_l1"
+        await self._registry_updated(hass, "sensor.new_ac_l1")
+
+        self.assertEqual(self._fire_tick()[phase_1], 300.0)
+        self.assertEqual(
+            coordinator.live.get_history()["entity_history"]["sensor.house_power"],
+            [123.0, 123.0],
+        )
 
     async def test_changed_tree_keeps_surviving_history(self) -> None:
-        coordinator = make_coordinator(_hass=FakeHass())
-        coordinator._cached_tree = TREE
-        coordinator.live._init_buffers(TREE, TreeIndex.from_tree(TREE))
-        history = coordinator.live._power_history["sensor.house_power"]
-        history.append(123.0)
-        raw_history = deque([20.0, 30.0], maxlen=3)
-        coordinator.live._unmeasured_raw_history["house"] = raw_history
-        new_tree = {
+        coordinator, hass = await self._running(
+            hass=FakeHass({"sensor.house_power": FakeState("20")})
+        )
+        self._fire_tick()
+        hass.states.set("sensor.house_power", FakeState("30"))
+        self._fire_tick()
+        self.trees.tree = {
             **TREE,
             "consumers": [
                 *TREE["consumers"],
                 {"id": "other", "powerSensorId": "sensor.other_power", "children": []},
             ],
         }
-        coordinator._tree_index = TreeIndex.from_tree(new_tree)
-        coordinator.get_device_tree = AsyncMock(return_value=new_tree)
-        coordinator._sync_derived_sensors = Mock()
-        coordinator.live._start_tick = lambda: None
 
-        await coordinator._async_rebuild_subscriptions()
+        await self._registry_updated(hass, "sensor.unrelated")
+        hass.states.set("sensor.house_power", FakeState("40"))
+        values = self._fire_tick()
 
-        self.assertEqual(
-            list(coordinator.live._power_history["sensor.house_power"]), [123.0]
-        )
-        self.assertEqual(list(coordinator.live._power_history["sensor.other_power"]), [])
-        self.assertIs(coordinator.live._unmeasured_raw_history["house"], raw_history)
+        # A new tick runs on the new tree; the house keeps its readings.
+        self.assertEqual(len(self.ticks), 2)
+        history = coordinator.live.get_history()["entity_history"]
+        self.assertEqual(history["sensor.house_power"], [20.0, 30.0, 40.0])
+        self.assertEqual(history["sensor.other_power"], [0.0])
+        # The unmeasured remainder's smoothing window survived too: the median
+        # of 20, 30 and 40, not a fresh window's 40.
+        self.assertEqual(values["sensor.helman_unmeasured"], 30.0)
 
 
 class LivePowerTrackerLifecycleTests(unittest.TestCase):

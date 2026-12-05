@@ -4,6 +4,9 @@ from _fakes import FakeHass, FakeState
 
 from custom_components.helman import sensor as sensor_module
 
+#: The smallest change in watts a power sensor writes.
+HYSTERESIS_W = 5.0
+
 
 class _FakeEntry:
     entry_id = "abc"
@@ -20,7 +23,7 @@ def test_unmeasured_skips_small_delta() -> None:
     sensor = sensor_module.HelmanUnmeasuredPowerSensor(_FakeEntry(), "node", None)
     written = _install(sensor)
     sensor.update_value(100.0)
-    sensor.update_value(100.0 + (sensor_module._HYSTERESIS_W - 0.1))
+    sensor.update_value(100.0 + (HYSTERESIS_W - 0.1))
     assert written == [100]
 
 
@@ -28,7 +31,7 @@ def test_unmeasured_emits_on_large_delta() -> None:
     sensor = sensor_module.HelmanUnmeasuredPowerSensor(_FakeEntry(), "node", None)
     written = _install(sensor)
     sensor.update_value(100.0)
-    sensor.update_value(100.0 + sensor_module._HYSTERESIS_W + 1)
+    sensor.update_value(100.0 + HYSTERESIS_W + 1)
     assert len(written) == 2
 
 
@@ -59,7 +62,7 @@ def _share_sensor():
 def test_share_sensor_takes_the_tree_s_entity_id_and_a_translated_name() -> None:
     sensor = _share_sensor()
     assert sensor.entity_id == "sensor.helman_share_power_klima_obyvak"
-    assert sensor._attr_unique_id == "abc_share_power_klima-obyvak"
+    assert sensor.unique_id == "abc_share_power_klima-obyvak"
     assert sensor.translation_key == "share_power"
 
 

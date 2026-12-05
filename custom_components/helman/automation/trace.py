@@ -81,6 +81,17 @@ class ReserveFloorObservation:
     limit: str | None = None
 
 
+@dataclass(frozen=True)
+class TraceStep:
+    """A read-only snapshot of one ended step: its identity, status and writes."""
+
+    optimizer_id: str
+    kind: str
+    status: str
+    writes: tuple[TraceWrite, ...]
+    has_explanation: bool
+
+
 @dataclass
 class _MutableStep:
     optimizer_id: str
@@ -205,6 +216,20 @@ class OptimizerTrace:
     @property
     def slot_ids(self) -> tuple[str, ...]:
         return self._slot_ids
+
+    @property
+    def steps(self) -> tuple[TraceStep, ...]:
+        """The ended steps in pipeline order, as read-only snapshots."""
+        return tuple(
+            TraceStep(
+                optimizer_id=step.optimizer_id,
+                kind=step.kind,
+                status=step.status,
+                writes=tuple(step.writes),
+                has_explanation=step.has_explanation(),
+            )
+            for step in self._steps
+        )
 
     # --- step lifecycle ------------------------------------------------------
 

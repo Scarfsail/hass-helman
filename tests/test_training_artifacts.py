@@ -8,17 +8,20 @@ Assistant has started when adoption says one is due.
 
 from __future__ import annotations
 
-import types
+import asyncio
 import unittest
-import unittest.mock
 from datetime import datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
-from _fakes import FakeHass, make_coordinator
+from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
+from homeassistant.core import CoreState
+
+from _fakes import FakeHass, in_memory_stores, running_coordinator
 from automation_pipeline_support import clock_at_reference_time  # noqa: F401  (autouse)
-from custom_components.helman import coordinator as coordinator_module
+from custom_components.helman.storage import TRAINING_ARTIFACTS_STORAGE_KEY
 from custom_components.helman.training.artifacts import TrainingArtifacts
+from custom_components.helman.training.batch import TrainingBatch
 
 REFERENCE_TIME = datetime.fromisoformat("2026-03-20T21:16:00+01:00")
 
@@ -196,7 +199,6 @@ class AdoptionPlumbingTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_a_finished_job_is_adopted_before_the_one_hook_runs(self) -> None:
-        artifacts = _make_artifacts()
         seen: list = []
 
         async def _on_adopted(reason: str) -> None:
@@ -208,12 +210,39 @@ class AdoptionPlumbingTests(unittest.IsolatedAsyncioTestCase):
                 )
             )
 
-        artifacts._on_adopted = _on_adopted
-        artifacts.store.house_consumption = _make_section()
-        artifacts.store.appliance_energy = {"data": {"pump": 0.4}, "fingerprint": "ap-1"}
+        def _unreadable_request():
+            raise RuntimeError("config is broken")
 
-        await artifacts.house_consumption_job._on_trained()
-        await artifacts.appliance_energy_job._on_trained()
+        appliance_reads = iter([_unreadable_request])
+
+        def _appliance_request():
+            # The run's read fails; adoption then reads the fingerprint.
+            return next(appliance_reads, lambda: SimpleNamespace(fingerprint="ap-1"))()
+
+        # Each job's run fails: the store keeps the section it already held,
+        # and that is what the finished job adopts.
+        documents = {
+            TRAINING_ARTIFACTS_STORAGE_KEY: {
+                "version": 1,
+                "house_consumption": _make_section(),
+                "appliance_energy": {"data": {"pump": 0.4}, "fingerprint": "ap-1"},
+            }
+        }
+        self.enterContext(in_memory_stores(documents))
+        artifacts = TrainingArtifacts(
+            FakeHass(),
+            read_house_request=_unreadable_request,
+            read_house_fingerprint=lambda: "fp-1",
+            read_appliance_request=_appliance_request,
+            training_batch=lambda: None,
+            run_when_started=lambda _factory: None,
+            on_adopted=_on_adopted,
+        )
+        await artifacts.async_load()
+
+        with self.assertLogs(level="ERROR"):
+            await artifacts.house_consumption_job.async_train()
+            await artifacts.appliance_energy_job.async_train()
 
         self.assertEqual(
             seen,
@@ -224,16 +253,18 @@ class AdoptionPlumbingTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_an_adoption_after_unload_does_not_refresh_the_forecast(self) -> None:
-        coordinator = make_coordinator()
-        coordinator.forecast._async_refresh_forecast = AsyncMock()
-        coordinator.training.store = SimpleNamespace(
-            house_consumption=None, appliance_energy=None
+        hass = FakeHass()
+        hass.state = CoreState.starting
+        coordinator = await self.enterAsyncContext(running_coordinator(_hass=hass))
+        refresh = self.enterContext(
+            patch.object(coordinator.forecast, "async_refresh", AsyncMock())
         )
-        coordinator._unloaded = True
+        await coordinator.async_unload()
 
-        await coordinator.training.house_consumption_job._on_trained()
+        # A run that outlived the unload finishes.
+        await coordinator.training.house_consumption_job.async_train()
 
-        coordinator.forecast._async_refresh_forecast.assert_not_awaited()
+        refresh.assert_not_awaited()
 
     async def test_a_reload_adopts_both_sections_and_schedules_no_refit(self) -> None:
         started: list = []
@@ -252,7 +283,7 @@ class AdoptionPlumbingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(started, [])
 
 
-class HouseProfileRefitDeferralTests(unittest.TestCase):
+class HouseProfileRefitDeferralTests(unittest.IsolatedAsyncioTestCase):
     """The startup refit waits for Home Assistant to finish starting.
 
     Regression guard. Run during ``async_setup``, the fit can read the house
@@ -262,63 +293,45 @@ class HouseProfileRefitDeferralTests(unittest.TestCase):
     setup.
     """
 
-    def _make_coordinator(self):
-        runs: list[str] = []
-
-        coordinator = make_coordinator()
-        coordinator._hass = types.SimpleNamespace()
-        coordinator._unsub_listeners = []
-        coordinator._training_batch = types.SimpleNamespace(
-            async_run_house_consumption=lambda *, reason: runs.append(reason)
+    async def _starting(self):
+        """A coordinator set up while Home Assistant starts, with no stored profile."""
+        self.refit = self.enterContext(
+            patch.object(TrainingBatch, "async_run_house_consumption", autospec=True)
         )
-        coordinator._create_tracked_refresh_task = lambda awaitable: awaitable
-        coordinator.training.store = types.SimpleNamespace(house_consumption=None)
-        return coordinator, runs
+        hass = FakeHass()
+        hass.state = CoreState.starting
+        coordinator = await self.enterAsyncContext(running_coordinator(_hass=hass))
+        return coordinator, hass
 
-    def test_the_refit_does_not_run_before_home_assistant_has_started(self) -> None:
-        coordinator, runs = self._make_coordinator()
-        started_callbacks: list = []
+    def _refit_reasons(self) -> list[str]:
+        return [call.kwargs["reason"] for call in self.refit.await_args_list]
 
-        with unittest.mock.patch.object(
-            coordinator_module,
-            "async_at_started",
-            side_effect=lambda hass, cb: (
-                started_callbacks.append(cb) or (lambda: None)
-            ),
-        ):
-            coordinator.training.adopt_house_consumption()
+    async def test_the_refit_does_not_run_before_home_assistant_has_started(self) -> None:
+        _coordinator, hass = await self._starting()
 
-        self.assertEqual(runs, [])
-        self.assertEqual(len(started_callbacks), 1)
+        self.assertEqual(self._refit_reasons(), [])
 
-        started_callbacks[0](coordinator._hass)
+        hass.bus.async_fire(EVENT_HOMEASSISTANT_STARTED)
+        await asyncio.sleep(0)
 
-        self.assertEqual(runs, ["no_stored_profile"])
+        self.assertEqual(self._refit_reasons(), ["no_stored_profile"])
 
-    def test_the_registration_is_unsubscribed_on_teardown(self) -> None:
-        coordinator, _runs = self._make_coordinator()
+    async def test_the_registration_is_unsubscribed_on_teardown(self) -> None:
+        coordinator, hass = await self._starting()
 
-        with unittest.mock.patch.object(
-            coordinator_module,
-            "async_at_started",
-            return_value=lambda: None,
-        ):
-            coordinator.training.adopt_house_consumption()
+        await coordinator.async_unload()
+        hass.bus.async_fire(EVENT_HOMEASSISTANT_STARTED)
+        await asyncio.sleep(0)
 
-        self.assertEqual(len(coordinator._unsub_listeners), 1)
+        self.assertEqual(self._refit_reasons(), [])
 
     def test_no_batch_means_no_registration(self) -> None:
-        coordinator, _runs = self._make_coordinator()
-        coordinator._training_batch = None
+        started: list = []
+        artifacts = _make_artifacts(batch=None, started=started)
 
-        with unittest.mock.patch.object(
-            coordinator_module, "async_at_started"
-        ) as at_started:
-            coordinator.training.adopt_house_consumption()
+        artifacts.adopt_house_consumption()
 
-        at_started.assert_not_called()
-        self.assertEqual(coordinator._unsub_listeners, [])
-
+        self.assertEqual(started, [])
 
 if __name__ == "__main__":
     unittest.main()

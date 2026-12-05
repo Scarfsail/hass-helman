@@ -93,6 +93,17 @@ def build(states=None, *, grid=None):
     return entity, calls
 
 
+def restore(entity, option):
+    """Add ``entity`` to hass with ``option`` as its last recorded state."""
+    with (
+        patch.object(RestoreEntity, "async_added_to_hass", AsyncMock()),
+        patch.object(
+            RestoreEntity, "async_get_last_state", AsyncMock(return_value=NS(state=option))
+        ),
+    ):
+        asyncio.run(entity.async_added_to_hass())
+
+
 def select(entity, option):
     with patch.object(select_module, "resolve_unique_ids", side_effect=_resolve):
         asyncio.run(entity.async_select_option(option))
@@ -145,7 +156,7 @@ def test_the_same_option_rewrites_a_drifted_register_and_warns(caplog):
             EXPORT_LIMIT: "9900",
         }
     )
-    entity._attr_current_option = "stop_discharging"
+    restore(entity, "stop_discharging")
 
     with caplog.at_level("WARNING", logger=select_module.__name__):
         select(entity, "stop_discharging")
@@ -165,7 +176,7 @@ def test_the_same_option_rechecks_a_register_an_earlier_repair_resets():
         EXPORT_LIMIT: "9900",
     }
     entity, calls = build(states)
-    entity._attr_current_option = "stop_discharging"
+    restore(entity, "stop_discharging")
     recorded = entity.hass.services.async_call.side_effect
 
     async def resetting(domain, service, data, *, blocking):
@@ -202,7 +213,7 @@ def test_the_same_option_writes_nothing(caplog, use_mode):
             EXPORT_LIMIT: "9900",
         }
     )
-    entity._attr_current_option = "stop_discharging"
+    restore(entity, "stop_discharging")
 
     with caplog.at_level("WARNING", logger=select_module.__name__):
         select(entity, "stop_discharging")
@@ -231,7 +242,7 @@ def test_drifted_writes_lists_only_registers_definitively_off_target():
 
 def test_a_failed_write_surfaces_and_keeps_the_last_option():
     entity, _calls = build()
-    entity._attr_current_option = "normal"
+    restore(entity, "normal")
     entity.hass.services.async_call = AsyncMock(side_effect=RuntimeError("modbus"))
 
     with pytest.raises(HomeAssistantError, match=USE_MODE):
@@ -254,7 +265,11 @@ def test_a_stalled_write_times_out_and_releases_the_lock():
     ):
         select(entity, "stop_charging")
 
-    assert not entity._lock.locked()
+    # The lock is free again: the next pick goes through.
+    entity.hass.services.async_call = AsyncMock()
+    with patch.object(select_module, "resolve_unique_ids", side_effect=_resolve):
+        asyncio.run(asyncio.wait_for(entity.async_select_option("stop_charging"), 1))
+    assert entity.current_option == "stop_charging"
 
 
 def test_without_an_export_cap_nothing_is_written():
@@ -410,8 +425,14 @@ def test_a_register_matches_mismatches_or_is_unreadable(state, entity_id, target
 def test_an_unreadable_register_matches_no_option_and_writes_anyway():
     entity, calls = build({USE_MODE: "unavailable", EXPORT_LIMIT: "9900"})
 
-    with patch.object(select_module, "resolve_unique_ids", side_effect=_resolve):
-        assert entity._vendor_option() is None
+    with (
+        patch.object(select_module, "resolve_unique_ids", side_effect=_resolve),
+        patch.object(RestoreEntity, "async_added_to_hass", AsyncMock()),
+        patch.object(RestoreEntity, "async_get_last_state", AsyncMock(return_value=None)),
+    ):
+        # Nothing to restore: the option is read off the registers, and none matches.
+        asyncio.run(entity.async_added_to_hass())
+    assert entity.current_option is None
     select(entity, "normal")
 
     # The write is not skipped on a register that cannot be read.

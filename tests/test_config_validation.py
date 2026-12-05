@@ -1895,16 +1895,24 @@ class DeviceTreeValidationTests(unittest.TestCase):
         config["devices"]["consumers"] = [breaker]
         self.assertTrue(validate_config_document(config).valid)
 
-        store = DummyStore()
-        storage = HelmanStorage.__new__(HelmanStorage)
-        storage._store = store
-        asyncio.run(storage.async_save(config))
+        from unittest.mock import patch
 
-        reloaded = HelmanStorage.__new__(HelmanStorage)
-        reloaded._store = store
-        reloaded._snapshot_store = DummyStore()
-        reloaded._schedule_store = DummyStore()
-        asyncio.run(reloaded.async_load())
+        from custom_components.helman import storage as storage_module
+        from custom_components.helman.const import STORAGE_KEY
+
+        store = DummyStore()
+        # The config store is shared, so the second storage reloads what the
+        # first one saved; every other store starts empty.
+        with patch.object(
+            storage_module.storage,
+            "Store",
+            lambda hass, version, key: store if key == STORAGE_KEY else DummyStore(),
+        ):
+            storage = HelmanStorage(object())
+            asyncio.run(storage.async_save(config))
+
+            reloaded = HelmanStorage(object())
+            asyncio.run(reloaded.async_load())
         children = reloaded.config["devices"]["consumers"][0]["children"]
         self.assertFalse(children[0]["schedulable"])
         self.assertTrue(all(child["schedulable"] for child in children[1:]))
@@ -2020,17 +2028,24 @@ if __name__ == "__main__":
 
 
 def test_legacy_numeric_validation_codes_are_stable():
-    from custom_components.helman.config_validation import (
-        ValidationReport,
-        _validate_optional_positive_int,
-        _validate_optional_probability,
-    )
-
-    for validator, code in (
-        (_validate_optional_positive_int, "invalid_positive_int"),
-        (_validate_optional_probability, "invalid_probability"),
+    for path, code, place in (
+        (
+            "data_and_learning.house_consumption.min_history_days",
+            "invalid_positive_int",
+            lambda config, value: config.setdefault("data_and_learning", {}).setdefault(
+                "house_consumption", {}
+            ).__setitem__("min_history_days", value),
+        ),
+        (
+            "energy_nodes.battery.forecast.charge_efficiency",
+            "invalid_probability",
+            lambda config, value: config.setdefault("energy_nodes", {}).setdefault(
+                "battery", {}
+            ).setdefault("forecast", {}).__setitem__("charge_efficiency", value),
+        ),
     ):
         for value in (True, "1", -1, 0):
-            report = ValidationReport()
-            validator(report, "training", "training.value", value)
-            assert [error.code for error in report.errors] == [code]
+            config = _valid_config()
+            place(config, value)
+            report = validate_config_document(config)
+            assert [error.code for error in report.errors if error.path == path] == [code]

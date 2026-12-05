@@ -1,13 +1,20 @@
 from __future__ import annotations
 
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 
-from _fakes import FakeConfigEntry, FakeHass, make_coordinator
+from _fakes import (
+    FakeConfigEntry,
+    FakeHass,
+    FakeStorage,
+    forecast_builders,
+    make_forecast_service,
+    price_beat,
+)
 from custom_components.helman import sensor as sensor_module
 from custom_components.helman.const import (
     SIGNAL_FORECAST_PUBLISHED,
@@ -18,6 +25,20 @@ from custom_components.helman.const import (
 from custom_components.helman.forecast import service as coordinator_module
 
 REFERENCE_TIME = datetime.fromisoformat("2026-03-20T21:16:00+01:00")
+
+
+async def _price_beat(service, snapshot: dict) -> None:
+    """A refresh beat on which the price builder computes ``snapshot``."""
+    builder = SimpleNamespace(
+        build=lambda **_kwargs: snapshot,
+        build_export_price_snapshot=lambda: snapshot.get("export", {}),
+    )
+    await price_beat(service, builder, REFERENCE_TIME)
+
+
+def _solar_service(snapshot):
+    """A forecast service holding ``snapshot`` as its stored solar forecast."""
+    return make_forecast_service(storage=FakeStorage(solar_forecast_snapshot=snapshot))
 
 
 class ForecastSensorEntityTests(unittest.IsolatedAsyncioTestCase):
@@ -54,11 +75,10 @@ class ForecastSensorEntityTests(unittest.IsolatedAsyncioTestCase):
             snow_cover=None,
         )
         added_entities: list[object] = []
+        entry = FakeConfigEntry(runtime_data=coordinator)
 
         await sensor_module.async_setup_entry(
-            SimpleNamespace(),
-            FakeConfigEntry(runtime_data=coordinator),
-            added_entities.extend,
+            SimpleNamespace(), entry, added_entities.extend
         )
 
         # The nine day-total forecast sensors, then the twelve that read the
@@ -87,11 +107,15 @@ class ForecastSensorEntityTests(unittest.IsolatedAsyncioTestCase):
             ],
         )
         # Every one of them is written by the forecast publish signal.
-        self.assertTrue(
-            all(
-                isinstance(entity, sensor_module._HelmanPublishedSensor)
-                for entity in added_entities[-19:]
-            )
+        self._hass = FakeHass()
+        published = [await self._added(entity) for entity in added_entities[-19:]]
+        async_dispatcher_send(
+            self._hass,
+            entry_signal(SIGNAL_FORECAST_PUBLISHED, entry.entry_id),
+            SLOT_ALIGNED_REFRESH_REASON,
+        )
+        self.assertEqual(
+            [entity.async_write_ha_state.call_count for entity in published], [1] * 19
         )
         # The tree-sized sensors are the coordinator's to add.
         async_add_entities, factories = coordinator.set_entity_factory.call_args.args
@@ -208,18 +232,18 @@ class ForecastSensorEntityTests(unittest.IsolatedAsyncioTestCase):
             FakeConfigEntry(),
         )
 
-        self.assertEqual(today_entity._attr_native_unit_of_measurement, "kWh")
-        self.assertEqual(today_entity._attr_translation_key, "solar_forecast_today")
-        self.assertTrue(today_entity._attr_has_entity_name)
+        self.assertEqual(today_entity.native_unit_of_measurement, "kWh")
+        self.assertEqual(today_entity.translation_key, "solar_forecast_today")
+        self.assertTrue(today_entity.has_entity_name)
         self.assertEqual(
-            remaining_entity._attr_native_unit_of_measurement,
+            remaining_entity.native_unit_of_measurement,
             "kWh",
         )
         self.assertEqual(
-            remaining_entity._attr_translation_key,
+            remaining_entity.translation_key,
             "solar_forecast_today_remaining",
         )
-        self.assertTrue(remaining_entity._attr_has_entity_name)
+        self.assertTrue(remaining_entity.has_entity_name)
 
     async def test_current_slot_entities_publish_wh_with_no_device_class(self) -> None:
         # The device class is off deliberately, and the reason is easy to undo
@@ -229,47 +253,47 @@ class ForecastSensorEntityTests(unittest.IsolatedAsyncioTestCase):
         # recorder read every decrease as a meter reset. Statistics survive the
         # omission because they are gated on state_class, and the recorder
         # derives the unit class from "Wh" alone.
+        current_wh = SimpleNamespace(get_solar_forecast_current_wh=lambda layer: 1244.25)
 
         for entity, key in (
             (
                 sensor_module.HelmanSolarForecastCurrentSensor(
-                    SimpleNamespace(), FakeConfigEntry()
+                    current_wh, FakeConfigEntry()
                 ),
                 "solar_forecast_current",
             ),
             (
                 sensor_module.HelmanSolarForecastCurrentProfiledSensor(
-                    SimpleNamespace(), FakeConfigEntry()
+                    current_wh, FakeConfigEntry()
                 ),
                 "solar_forecast_current_profiled",
             ),
             (
                 sensor_module.HelmanSolarForecastCurrentSnowAwareSensor(
-                    SimpleNamespace(), FakeConfigEntry()
+                    current_wh, FakeConfigEntry()
                 ),
                 "solar_forecast_current_snow_aware",
             ),
             (
                 sensor_module.HelmanSolarForecastCurrentCorrectedSensor(
-                    SimpleNamespace(), FakeConfigEntry()
+                    current_wh, FakeConfigEntry()
                 ),
                 "solar_forecast_current_corrected",
             ),
         ):
             with self.subTest(key=key):
-                self.assertEqual(entity._attr_native_unit_of_measurement, "Wh")
+                self.assertEqual(entity.native_unit_of_measurement, "Wh")
                 # The source publishes slot energies at two decimals, and the
                 # trainer reads its past from this entity, so the published
                 # figure must not be rounded harder than the source's own.
-                entity._read = lambda: 1244.25
                 self.assertEqual(entity.native_value, 1244.25)
-                self.assertIsNone(getattr(entity, "_attr_device_class", None))
+                self.assertIsNone(entity.device_class)
                 self.assertEqual(
-                    entity._attr_state_class,
+                    entity.state_class,
                     sensor_module.SensorStateClass.MEASUREMENT,
                 )
-                self.assertEqual(entity._attr_translation_key, key)
-                self.assertTrue(entity._attr_has_entity_name)
+                self.assertEqual(entity.translation_key, key)
+                self.assertTrue(entity.has_entity_name)
 
     async def test_current_slot_forecast_entities_force_update(self) -> None:
         # Every current-slot forecast entity must write a recorder row on each
@@ -298,7 +322,7 @@ class ForecastSensorEntityTests(unittest.IsolatedAsyncioTestCase):
         for cls in classes:
             with self.subTest(cls=cls.__name__):
                 entity = cls(coordinator, FakeConfigEntry())
-                self.assertTrue(entity._attr_force_update)
+                self.assertTrue(entity.force_update)
 
     async def test_battery_forecast_current_entities_shapes(self) -> None:
         # Four Wh series with no device class, for the reason the solar base
@@ -330,16 +354,16 @@ class ForecastSensorEntityTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(key=key):
                 entity = cls(coordinator, FakeConfigEntry())
                 self.assertEqual(entity.entity_id, f"sensor.helman_{key}")
-                self.assertEqual(entity._attr_translation_key, key)
-                self.assertEqual(entity._attr_native_unit_of_measurement, unit)
+                self.assertEqual(entity.translation_key, key)
+                self.assertEqual(entity.native_unit_of_measurement, unit)
                 self.assertEqual(
-                    getattr(entity, "_attr_device_class", None), device_class
+                    entity.device_class, device_class
                 )
                 self.assertEqual(
-                    entity._attr_state_class,
+                    entity.state_class,
                     sensor_module.SensorStateClass.MEASUREMENT,
                 )
-                self.assertTrue(entity._attr_has_entity_name)
+                self.assertTrue(entity.has_entity_name)
                 self.assertTrue(entity.available)
                 self.assertEqual(entity.native_value, expected)
 
@@ -363,34 +387,36 @@ class ForecastSensorEntityTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(none_entity.available)
 
     async def test_daily_entities_sum_local_day_buckets(self) -> None:
-        coordinator = make_coordinator()
-        coordinator.forecast._cached_solar_forecast = {
-            "points": [
-                {"timestamp": "2026-03-20T08:00:00+01:00", "value": 500.0},
-                {"timestamp": "2026-03-20T12:00:00+01:00", "value": 1500.0},
-                {"timestamp": "2026-03-21T10:00:00+01:00", "value": 2000.0},
-            ]
-        }
+        service = _solar_service(
+            {
+                "points": [
+                    {"timestamp": "2026-03-20T08:00:00+01:00", "value": 500.0},
+                    {"timestamp": "2026-03-20T12:00:00+01:00", "value": 1500.0},
+                    {"timestamp": "2026-03-21T10:00:00+01:00", "value": 2000.0},
+                ]
+            }
+        )
 
-        self.assertEqual(coordinator.get_solar_forecast_day_total(0), 2.0)
-        self.assertEqual(coordinator.get_solar_forecast_day_total(1), 2.0)
+        self.assertEqual(service.get_solar_forecast_day_total(0), 2.0)
+        self.assertEqual(service.get_solar_forecast_day_total(1), 2.0)
 
     async def test_today_remaining_excludes_elapsed_points(self) -> None:
-        coordinator = make_coordinator()
-        coordinator.forecast._cached_solar_forecast = {
-            "points": [
-                {"timestamp": "2026-03-20T08:00:00+01:00", "value": 500.0},
-                {"timestamp": "2026-03-20T09:15:00+01:00", "value": 750.0},
-                {"timestamp": "2026-03-20T12:00:00+01:00", "value": 1500.0},
-            ]
-        }
+        service = _solar_service(
+            {
+                "points": [
+                    {"timestamp": "2026-03-20T08:00:00+01:00", "value": 500.0},
+                    {"timestamp": "2026-03-20T09:15:00+01:00", "value": 750.0},
+                    {"timestamp": "2026-03-20T12:00:00+01:00", "value": 1500.0},
+                ]
+            }
+        )
 
         with patch.object(
             coordinator_module.dt_util,
             "now",
             return_value=REFERENCE_TIME.replace(hour=9, minute=15),
         ):
-            self.assertEqual(coordinator.get_solar_forecast_today_remaining(), 2.25)
+            self.assertEqual(service.get_solar_forecast_today_remaining(), 2.25)
 
     async def test_missing_d4_bucket_is_unavailable(self) -> None:
         class FakeCoordinator:
@@ -411,30 +437,31 @@ class ForecastSensorEntityTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(entity.native_value)
 
     async def test_sparse_day_offsets_and_today_remaining_use_shared_snapshot(self) -> None:
-        coordinator = make_coordinator()
-        coordinator.forecast._cached_solar_forecast = {
-            "points": [
-                {"timestamp": "2026-03-20T08:00:00+01:00", "value": 500.0},
-                {"timestamp": "2026-03-20T12:00:00+01:00", "value": 1500.0},
-                {"timestamp": "2026-03-21T10:00:00+01:00", "value": 2000.0},
-                {"timestamp": "2026-03-24T09:15:00+01:00", "value": 3250.0},
-            ]
-        }
+        service = _solar_service(
+            {
+                "points": [
+                    {"timestamp": "2026-03-20T08:00:00+01:00", "value": 500.0},
+                    {"timestamp": "2026-03-20T12:00:00+01:00", "value": 1500.0},
+                    {"timestamp": "2026-03-21T10:00:00+01:00", "value": 2000.0},
+                    {"timestamp": "2026-03-24T09:15:00+01:00", "value": 3250.0},
+                ]
+            }
+        )
 
         with patch.object(
             coordinator_module.dt_util,
             "now",
             return_value=REFERENCE_TIME.replace(hour=9, minute=15),
         ):
-            self.assertEqual(coordinator.get_solar_forecast_day_total(0), 2.0)
-            self.assertEqual(coordinator.get_solar_forecast_day_total(1), 2.0)
-            self.assertIsNone(coordinator.get_solar_forecast_day_total(2))
-            self.assertIsNone(coordinator.get_solar_forecast_day_total(3))
-            self.assertEqual(coordinator.get_solar_forecast_day_total(4), 3.25)
-            self.assertIsNone(coordinator.get_solar_forecast_day_total(5))
-            self.assertIsNone(coordinator.get_solar_forecast_day_total(6))
-            self.assertIsNone(coordinator.get_solar_forecast_day_total(7))
-            self.assertEqual(coordinator.get_solar_forecast_today_remaining(), 1.5)
+            self.assertEqual(service.get_solar_forecast_day_total(0), 2.0)
+            self.assertEqual(service.get_solar_forecast_day_total(1), 2.0)
+            self.assertIsNone(service.get_solar_forecast_day_total(2))
+            self.assertIsNone(service.get_solar_forecast_day_total(3))
+            self.assertEqual(service.get_solar_forecast_day_total(4), 3.25)
+            self.assertIsNone(service.get_solar_forecast_day_total(5))
+            self.assertIsNone(service.get_solar_forecast_day_total(6))
+            self.assertIsNone(service.get_solar_forecast_day_total(7))
+            self.assertEqual(service.get_solar_forecast_today_remaining(), 1.5)
 
     async def test_grid_import_price_entity_shape(self) -> None:
         class FakeCoordinator:
@@ -454,10 +481,10 @@ class ForecastSensorEntityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(entity.native_value, 4.25)
         self.assertEqual(entity.native_unit_of_measurement, "CZK/kWh")
         self.assertTrue(entity.available)
-        self.assertEqual(entity._attr_state_class, "measurement")
+        self.assertEqual(entity.state_class, "measurement")
         # A price is a rate, not an accumulating cost: MONETARY would tell the
         # energy dashboard to sum it.
-        self.assertFalse(hasattr(entity, "_attr_device_class"))
+        self.assertIsNone(entity.device_class)
 
         # Unconfigured, or a config the builder could not price: unavailable
         # rather than a stale rate the recorder would archive as still current.
@@ -468,19 +495,19 @@ class ForecastSensorEntityTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(entity.native_unit_of_measurement)
 
     async def test_coordinator_absorbs_the_import_price_from_the_snapshot(self) -> None:
-        coordinator = make_coordinator()
+        service = make_forecast_service()
 
-        coordinator.forecast._absorb_grid_import_price(
+        await _price_beat(service, 
             {"import": {"status": "available", "unit": "CZK/kWh", "currentPrice": 4.25}}
         )
-        self.assertEqual(coordinator.get_grid_import_price_current(), 4.25)
-        self.assertEqual(coordinator.get_grid_import_price_unit(), "CZK/kWh")
+        self.assertEqual(service.get_grid_import_price_current(), 4.25)
+        self.assertEqual(service.get_grid_import_price_unit(), "CZK/kWh")
 
         # A channel that stopped being priced clears the value: a price that is
         # no longer computed is not a price that has not moved.
-        coordinator.forecast._absorb_grid_import_price({"import": {"status": "not_configured"}})
-        self.assertIsNone(coordinator.get_grid_import_price_current())
-        self.assertIsNone(coordinator.get_grid_import_price_unit())
+        await _price_beat(service, {"import": {"status": "not_configured"}})
+        self.assertIsNone(service.get_grid_import_price_current())
+        self.assertIsNone(service.get_grid_import_price_unit())
 
     async def test_grid_export_price_entity_shape(self) -> None:
         class FakeCoordinator:
@@ -507,8 +534,8 @@ class ForecastSensorEntityTests(unittest.IsolatedAsyncioTestCase):
         # MEASUREMENT is the whole point of this entity: it is what makes the
         # recorder compile long-term statistics, which the configured
         # sell-price entity does not declare and so never gets.
-        self.assertEqual(entity._attr_state_class, "measurement")
-        self.assertFalse(hasattr(entity, "_attr_device_class"))
+        self.assertEqual(entity.state_class, "measurement")
+        self.assertIsNone(entity.device_class)
 
         coordinator.price = None
         coordinator.unit = None
@@ -567,34 +594,34 @@ class ForecastSensorEntityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(entity.extra_state_attributes, {})
 
     async def test_coordinator_absorbs_the_export_price_from_the_snapshot(self) -> None:
-        coordinator = make_coordinator()
+        service = make_forecast_service()
 
-        coordinator.forecast._absorb_grid_export_price(
+        await _price_beat(service, 
             {"export": {"status": "available", "unit": "CZK/kWh", "currentPrice": 1.85}}
         )
-        self.assertEqual(coordinator.get_grid_export_price_current(), 1.85)
-        self.assertEqual(coordinator.get_grid_export_price_unit(), "CZK/kWh")
+        self.assertEqual(service.get_grid_export_price_current(), 1.85)
+        self.assertEqual(service.get_grid_export_price_unit(), "CZK/kWh")
 
         # "partial" grades the *forecast* -- a sell-price entity that publishes
         # a price but no forward points. The price is exactly what this mirror
         # asks for, so it is taken; refusing it would leave the whole series
         # empty on any setup whose spot integration publishes no attributes.
-        coordinator.forecast._absorb_grid_export_price(
+        await _price_beat(service, 
             {"export": {"status": "partial", "unit": "CZK/kWh", "currentPrice": 2.5}}
         )
-        self.assertEqual(coordinator.get_grid_export_price_current(), 2.5)
+        self.assertEqual(service.get_grid_export_price_current(), 2.5)
 
         # A channel with no price at all clears the value rather than holding
         # the last one: the recorder must not archive a stale rate as current.
-        coordinator.forecast._absorb_grid_export_price({"export": {"status": "unavailable"}})
-        self.assertIsNone(coordinator.get_grid_export_price_current())
-        self.assertIsNone(coordinator.get_grid_export_price_unit())
+        await _price_beat(service, {"export": {"status": "unavailable"}})
+        self.assertIsNone(service.get_grid_export_price_current())
+        self.assertIsNone(service.get_grid_export_price_unit())
 
         # The unit is the source's, not the reading's. A source that went
         # `unknown` while its attribute map still holds tomorrow's prices keeps
         # the mirror available, and an available mirror publishing a schedule
         # without a unit would say something the source never did.
-        coordinator.forecast._absorb_grid_export_price(
+        await _price_beat(service, 
             {
                 "export": {
                     "status": "partial",
@@ -603,13 +630,13 @@ class ForecastSensorEntityTests(unittest.IsolatedAsyncioTestCase):
                 }
             }
         )
-        self.assertIsNone(coordinator.get_grid_export_price_current())
-        self.assertEqual(coordinator.get_grid_export_price_unit(), "CZK/kWh")
+        self.assertIsNone(service.get_grid_export_price_current())
+        self.assertEqual(service.get_grid_export_price_unit(), "CZK/kWh")
 
     async def test_coordinator_owns_the_export_schedule_from_one_ingestion(self) -> None:
-        coordinator = make_coordinator()
+        service = make_forecast_service()
 
-        coordinator.forecast._absorb_grid_export_price(
+        await _price_beat(service, 
             {
                 "export": {
                     "status": "available",
@@ -623,7 +650,7 @@ class ForecastSensorEntityTests(unittest.IsolatedAsyncioTestCase):
             }
         )
         self.assertEqual(
-            coordinator.get_grid_export_price_schedule(),
+            service.get_grid_export_price_schedule(),
             {
                 "2026-09-09T10:00:00+02:00": 1.85,
                 "2026-09-09T11:00:00+02:00": 0.0,
@@ -633,7 +660,7 @@ class ForecastSensorEntityTests(unittest.IsolatedAsyncioTestCase):
         # An attribute-only update: the price has not moved, the schedule has,
         # and the owned channel must move with it or the sensor would keep
         # publishing yesterday's attributes.
-        coordinator.forecast._absorb_grid_export_price(
+        await _price_beat(service, 
             {
                 "export": {
                     "status": "available",
@@ -646,10 +673,10 @@ class ForecastSensorEntityTests(unittest.IsolatedAsyncioTestCase):
                 }
             }
         )
-        self.assertEqual(coordinator.get_grid_export_price_current(), 1.85)
+        self.assertEqual(service.get_grid_export_price_current(), 1.85)
         # Replaced whole: the 11:00 entry the source dropped is gone, not kept.
         self.assertEqual(
-            coordinator.get_grid_export_price_schedule(),
+            service.get_grid_export_price_schedule(),
             {
                 "2026-09-09T10:00:00+02:00": 2.4,
                 "2026-09-10T02:00:00+02:00": -0.4,
@@ -659,7 +686,7 @@ class ForecastSensorEntityTests(unittest.IsolatedAsyncioTestCase):
         # The current price can go missing while the schedule stands -- a spot
         # provider that stops publishing a state keeps publishing tomorrow --
         # and neither answer is allowed to stand in for the other.
-        coordinator.forecast._absorb_grid_export_price(
+        await _price_beat(service, 
             {
                 "export": {
                     "status": "partial",
@@ -668,35 +695,30 @@ class ForecastSensorEntityTests(unittest.IsolatedAsyncioTestCase):
                 }
             }
         )
-        self.assertIsNone(coordinator.get_grid_export_price_current())
+        self.assertIsNone(service.get_grid_export_price_current())
         self.assertEqual(
-            coordinator.get_grid_export_price_schedule(),
+            service.get_grid_export_price_schedule(),
             {"2026-09-10T02:00:00+02:00": -0.4},
         )
 
         # A source or configuration change: nothing of the old provider's
         # schedule survives into the new one's.
-        coordinator.forecast._absorb_grid_export_price({"export": {"status": "not_configured"}})
-        self.assertIsNone(coordinator.get_grid_export_price_current())
-        self.assertEqual(coordinator.get_grid_export_price_schedule(), {})
+        await _price_beat(service, {"export": {"status": "not_configured"}})
+        self.assertIsNone(service.get_grid_export_price_current())
+        self.assertEqual(service.get_grid_export_price_schedule(), {})
 
         # The accessor hands out a copy: a consumer cannot edit the owned map.
-        coordinator.forecast._absorb_grid_export_price(
+        await _price_beat(service, 
             {"export": {"schedule": {"2026-09-10T02:00:00+02:00": 1.0}}}
         )
-        coordinator.get_grid_export_price_schedule().clear()
+        service.get_grid_export_price_schedule().clear()
         self.assertEqual(
-            coordinator.get_grid_export_price_schedule(),
+            service.get_grid_export_price_schedule(),
             {"2026-09-10T02:00:00+02:00": 1.0},
         )
 
     async def test_only_ingestion_reads_the_configured_sell_price_entity(self) -> None:
-        coordinator = make_coordinator()
-        coordinator._hass = SimpleNamespace()
-        coordinator.forecast._hass = coordinator._hass
-        coordinator._active_config = {}
-        coordinator.forecast._grid_export_price_channel = None
-
+        service = make_forecast_service()
         channel = {
             "status": "available",
             "unit": "CZK/kWh",
@@ -705,41 +727,40 @@ class ForecastSensorEntityTests(unittest.IsolatedAsyncioTestCase):
             "schedule": {"2026-09-09T10:00:00+02:00": 1.85},
         }
         source_reads = Mock(return_value=channel)
+        builder = SimpleNamespace(
+            build_export_price_snapshot=source_reads,
+            build=lambda **_kwargs: {"export": channel},
+        )
 
         with patch.object(
-            coordinator_module,
-            "GridPriceForecastBuilder",
-            return_value=SimpleNamespace(
-                build_export_price_snapshot=source_reads
-            ),
+            coordinator_module, "GridPriceForecastBuilder", return_value=builder
         ):
             # The cold read is an ingestion, and it is the last one: every
-            # consumer afterwards is served from the owned channel.
-            self.assertIs(coordinator.forecast._get_grid_export_price_channel(), channel)
-            self.assertIs(coordinator.forecast._get_grid_export_price_channel(), channel)
-            self.assertIs(coordinator.forecast._get_grid_export_price_channel(), channel)
+            # consumer afterwards -- a snapshot in each of three slots -- is
+            # served from the owned channel.
+            for minutes in (0, 15, 30):
+                service.grid_price_snapshot(REFERENCE_TIME + timedelta(minutes=minutes))
             self.assertEqual(source_reads.call_count, 1)
 
-            # Ingestion, and only ingestion, goes back to the source.
-            coordinator.forecast._ingest_grid_export_price()
+            # Ingestion, and only ingestion, goes back to the source: once per
+            # refresh beat.
+            with forecast_builders():
+                await service.async_refresh(
+                    reason="slot_refresh", reference_time=REFERENCE_TIME
+                )
             self.assertEqual(source_reads.call_count, 2)
 
-        self.assertEqual(coordinator.get_grid_export_price_current(), 1.85)
-        self.assertEqual(coordinator.get_grid_export_price_unit(), "CZK/kWh")
+        self.assertEqual(service.get_grid_export_price_current(), 1.85)
+        self.assertEqual(service.get_grid_export_price_unit(), "CZK/kWh")
         self.assertEqual(
-            coordinator.get_grid_export_price_schedule(),
+            service.get_grid_export_price_schedule(),
             {"2026-09-09T10:00:00+02:00": 1.85},
         )
 
     async def test_current_slot_solar_forecast_is_published_as_power(self) -> None:
-        coordinator = make_coordinator()
-        coordinator._hass = SimpleNamespace(
-            config=SimpleNamespace(time_zone="Europe/Prague")
-        )
-        coordinator.forecast._hass = coordinator._hass
         # REFERENCE_TIME is 21:16, so 21:15 is the slot in progress. The
         # neighbouring slots carry values that would be obvious if picked.
-        coordinator.forecast._cached_solar_forecast = {
+        snapshot = {
             "rawPoints": [
                 {"timestamp": "2026-03-20T21:00:00+01:00", "value": 999.0},
                 {"timestamp": "2026-03-20T21:15:00+01:00", "value": 250.0},
@@ -755,41 +776,41 @@ class ForecastSensorEntityTests(unittest.IsolatedAsyncioTestCase):
                 {"timestamp": "2026-03-20T21:15:00+01:00", "value": 300.0},
             ],
         }
+        service = _solar_service(snapshot)
         # The snapshot's points are already the slot's Wh, so the entity
         # publishes the figure the inspector draws rather than an encoding
         # of it. Each layer reads its own series.
-        self.assertEqual(coordinator.get_solar_forecast_current_wh("raw"), 250.0)
+        self.assertEqual(service.get_solar_forecast_current_wh("raw"), 250.0)
         self.assertEqual(
-            coordinator.get_solar_forecast_current_wh("profiled"), 275.0
+            service.get_solar_forecast_current_wh("profiled"), 275.0
         )
         self.assertEqual(
-            coordinator.get_solar_forecast_current_wh("snow_aware"), 200.0
+            service.get_solar_forecast_current_wh("snow_aware"), 200.0
         )
-        self.assertEqual(coordinator.get_solar_forecast_current_wh("final"), 300.0)
+        self.assertEqual(service.get_solar_forecast_current_wh("final"), 300.0)
 
         # A layer the snapshot does not carry changed nothing; its sensor
         # reports the raw number rather than going unavailable, because "not
         # corrected" is honestly the same value.
         for key in ("profilePoints", "snowAwarePoints", "correctedPoints"):
-            coordinator.forecast._cached_solar_forecast.pop(key)
+            snapshot.pop(key)
+        service = _solar_service(snapshot)
         for layer in ("profiled", "snow_aware", "final"):
             self.assertEqual(
-                coordinator.get_solar_forecast_current_wh(layer), 250.0
+                service.get_solar_forecast_current_wh(layer), 250.0
             )
 
         # A snapshot that does not cover the current slot reports nothing
         # rather than the nearest slot it does have.
-        coordinator.forecast._cached_solar_forecast = {
-            "rawPoints": [
-                {"timestamp": "2026-03-20T23:00:00+01:00", "value": 250.0}
-            ]
-        }
-        self.assertIsNone(
-            coordinator.get_solar_forecast_current_wh("raw")
+        service = _solar_service(
+            {"rawPoints": [{"timestamp": "2026-03-20T23:00:00+01:00", "value": 250.0}]}
         )
-        coordinator.forecast._cached_solar_forecast = None
         self.assertIsNone(
-            coordinator.get_solar_forecast_current_wh("raw")
+            service.get_solar_forecast_current_wh("raw")
+        )
+        service = _solar_service(None)
+        self.assertIsNone(
+            service.get_solar_forecast_current_wh("raw")
         )
 
     async def test_the_backfill_waits_for_a_unit_before_it_writes_metadata(self) -> None:
@@ -812,33 +833,35 @@ class ForecastSensorEntityTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(patcher.stop)
 
         started: list[object] = []
-        coordinator = make_coordinator()
-        job = next(
-            j
-            for j in coordinator.forecast._backfill_jobs
-            if j.name == "helman_grid_export_price_backfill"
-        )
-        coordinator.forecast._get_grid_sell_price_entity_id = lambda: "sensor.spot_sell_price"
-        coordinator._hass.async_create_background_task = (
+        hass = FakeHass()
+        hass.async_create_background_task = (
             lambda coro, name: (coro.close(), started.append(name))[1]
+        )
+        service = make_forecast_service(
+            hass=hass,
+            storage=FakeStorage(
+                config={
+                    "energy_nodes": {
+                        "grid": {"forecast": {"sell_price_entity_id": "sensor.spot_sell_price"}}
+                    }
+                }
+            ),
         )
 
         # A price with no unit: nothing starts.
-        coordinator.forecast._absorb_grid_export_price(
-            {"export": {"status": "partial", "currentPrice": 2.5}}
-        )
-        coordinator.forecast._maybe_start_backfill_jobs()
+        await _price_beat(service, {"export": {"status": "partial", "currentPrice": 2.5}})
         self.assertEqual(started, [])
-        self.assertFalse(job.started)
 
-        # The next beat carries both, and the walk begins.
-        coordinator.forecast._absorb_grid_export_price(
-            {"export": {"status": "partial", "unit": "CZK/kWh", "currentPrice": 2.5}}
+        # The next beat carries both, and the walk begins -- once.
+        await _price_beat(
+            service,
+            {"export": {"status": "partial", "unit": "CZK/kWh", "currentPrice": 2.5}},
         )
-        coordinator.forecast._maybe_start_backfill_jobs()
-        self.assertEqual(len(started), 1)
-        self.assertTrue(job.started)
-        self.assertEqual(started[0], "helman_grid_export_price_backfill")
+        await _price_beat(
+            service,
+            {"export": {"status": "partial", "unit": "CZK/kWh", "currentPrice": 2.5}},
+        )
+        self.assertEqual(started, ["helman_grid_export_price_backfill"])
 
 
 

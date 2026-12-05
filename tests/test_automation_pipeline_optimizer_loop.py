@@ -26,7 +26,7 @@ def _summary_signature(summary: OptimizerRunSummary) -> dict[str, object]:
     }
 
 
-def _run_pure_loop(build_snapshot) -> _PipelineExecutionResult:
+def _run_pure_loop(build_snapshot):
     optimizers = [
         _make_optimizer_instance(optimizer_id="a"),
         _make_optimizer_instance(optimizer_id="b"),
@@ -280,7 +280,6 @@ class RunOptimizerLoopPurityTests(unittest.TestCase):
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
             result = executor.submit(_run_pure_loop, build_snapshot).result()
 
-        self.assertIsInstance(result, _PipelineExecutionResult)
         self.assertEqual([summary.status for summary in result.optimizers], ["ok", "ok"])
         # The snapshot is rebuilt once per optimizer via the injected pure builder.
         self.assertEqual(len(rebuilt_documents), 2)

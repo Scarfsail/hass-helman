@@ -29,7 +29,7 @@ plausible numbers rather than an error:
 * **An hour Home Assistant has already compiled must not be written.** The
   compiler owns every hour from the mirror's first publication onward. The
   back-fill walks *backward* and stops strictly before
-  :func:`_first_hour_home_assistant_owns`, so the two never touch the same row.
+  :func:`first_hour_home_assistant_owns`, so the two never touch the same row.
 * **``async_import_statistics`` validates strictly.** ``statistic_id`` has to be
   a valid entity id and ``source`` has to be the *recorder's* domain -- not
   ``helman`` -- because an entity-id-shaped series belongs to the recorder's own
@@ -71,8 +71,7 @@ from .statistics_backfill import (
     _CHUNK_PAUSE_SECONDS,
     _MAX_SPAN,
     _RECORDER_DOMAIN,
-    _first_hour_home_assistant_owns,
-    _time_weighted_mean,
+    first_hour_home_assistant_owns,
     async_walk_backward,
     first_compiled_hour,
     mean_metadata,

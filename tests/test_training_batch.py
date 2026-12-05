@@ -86,12 +86,20 @@ class HouseConsumptionTrainingJobTests(unittest.IsolatedAsyncioTestCase):
         )
         self.trained_calls = 0
 
-        async def _query(entity_ids, window, *, reference_time):
+        async def _query(_hass, entity_ids, *, local_start, local_end):
             if error is not None:
                 raise error
-            return {entity_id: list(rows or []) for entity_id in entity_ids}
+            return {
+                entity_id: {
+                    datetime.fromtimestamp(row["start"], tz=timezone.utc): row["change"]
+                    for row in rows or []
+                }
+                for entity_id in entity_ids
+            }
 
-        job._async_query_hourly_history = _query
+        self.enterContext(
+            patch.object(house_module, "query_spliced_hourly_energy", _query)
+        )
         return job
 
     async def _record_trained(self) -> None:
@@ -168,7 +176,7 @@ class HouseConsumptionTrainingJobTests(unittest.IsolatedAsyncioTestCase):
         }
         job = self._make_job(store=store, error=RuntimeError("recorder is down"))
 
-        with self.assertLogs(house_module._LOGGER, level="ERROR"):
+        with self.assertLogs(house_module.__name__, level="ERROR"):
             outcome = await job.async_train()
 
         self.assertEqual(outcome, "training_failed")
@@ -200,7 +208,7 @@ class HouseConsumptionRequestFailureTests(unittest.IsolatedAsyncioTestCase):
             _make_hass(), store, read_request=_raise, on_trained=_on_trained
         )
 
-        with self.assertLogs(house_module._LOGGER, level="ERROR"):
+        with self.assertLogs(house_module.__name__, level="ERROR"):
             outcome = await job.async_train()
 
         self.assertEqual(outcome, "training_failed")
@@ -302,7 +310,7 @@ class TrainingBatchTests(unittest.IsolatedAsyncioTestCase):
             house_job=self._make_recording_house_job(order),
         )
 
-        with self.assertLogs(batch_module._LOGGER, level="ERROR"):
+        with self.assertLogs(batch_module.__name__, level="ERROR"):
             await batch.async_run(reason="test")
 
         self.assertEqual(order, ["house_start", "house_end"])
@@ -331,7 +339,7 @@ class TrainingBatchTests(unittest.IsolatedAsyncioTestCase):
             on_job_finished=_raise,
         )
 
-        with self.assertLogs(batch_module._LOGGER, level="ERROR"):
+        with self.assertLogs(batch_module.__name__, level="ERROR"):
             await batch.async_run(reason="test")
 
         self.assertEqual(order, ["house_start", "house_end"])
@@ -485,12 +493,12 @@ class TrainingBatchTests(unittest.IsolatedAsyncioTestCase):
             batch.async_run_appliance_energy,
         ):
             self.finished.clear()
-            with self.assertLogs(batch_module._LOGGER, level="DEBUG"):
+            with self.assertLogs(batch_module.__name__, level="DEBUG"):
                 await run(reason="manual")
             self.assertEqual(len(self.finished), 1, run.__name__)
 
         batch = make_batch()
-        with self.assertLogs(batch_module._LOGGER, level="ERROR"):
+        with self.assertLogs(batch_module.__name__, level="ERROR"):
             await batch.async_run(reason="scheduled")
         self.assertEqual(
             self.finished,

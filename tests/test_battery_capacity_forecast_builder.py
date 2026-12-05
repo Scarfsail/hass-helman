@@ -851,7 +851,7 @@ class ExtractedSimulatorParityTests(unittest.TestCase):
     ``battery_slot_simulation`` exists so a second caller — an optimizer asking
     what its own placement would do to the battery — can run the same physics.
     The whole point is that there is one implementation, so this pins the seam:
-    stepping the extracted function over the builder's own slot inputs must
+    stepping the extracted function over the slots the builder reports must
     reproduce the builder's adjusted series entry for entry, including the
     stitched baseline comparison and the ``scheduleAdjusted`` verdict.
     """
@@ -880,93 +880,82 @@ class ExtractedSimulatorParityTests(unittest.TestCase):
             max_discharge_power_w=4000.0,
         )
 
-    def _slot_inputs(self, module):
-        # Deliberately mixed: a charging slot, a discharging slot, and one of
-        # each again so a target-SoC action has somewhere to land.
-        from datetime import timedelta
-
-        base = datetime(2026, 3, 20, 21, 0, tzinfo=TZ)
-        profile = [
-            (1.2, 0.3),
-            (0.0, 0.9),
-            (2.0, 0.2),
-            (0.0, 1.4),
-            (0.1, 0.5),
-        ]
-        return [
-            module._BatteryForecastSlotInput(
-                slot_start=base + timedelta(minutes=15 * index),
-                slot_key=base + timedelta(minutes=15 * index),
-                duration_hours=0.25,
-                solar_kwh=solar_kwh,
-                baseline_house_kwh=house_kwh,
-            )
-            for index, (solar_kwh, house_kwh) in enumerate(profile)
-        ]
-
     def test_stepping_the_extracted_simulator_reproduces_the_adjusted_series(
         self,
     ) -> None:
+        from datetime import timedelta
+
         from custom_components.helman.battery_slot_simulation import (
             simulate_schedule_action_slot,
         )
 
         module = self._module()
-        builder = module.BatteryCapacityForecastBuilder({})
         live_state = self._live_state(module)
         settings = self._settings(module)
-        slot_inputs = self._slot_inputs(module)
+        # Deliberately mixed: a charging slot, a discharging slot, and one of
+        # each again so a target-SoC action has somewhere to land.
+        base = datetime(2026, 3, 20, 21, 0, tzinfo=TZ)
+        profile = [(1.2, 0.3), (0.0, 0.9), (2.0, 0.2), (0.0, 1.4), (0.1, 0.5)]
+        slot_starts = [base + timedelta(minutes=15 * index) for index in range(len(profile))]
+        house_forecast = _make_house_forecast(
+            current_slot_start=base,
+            current_slot_value=profile[0][1],
+            # One house slot past the solar: the series ends with the solar.
+            future_values=[house_kwh for _solar, house_kwh in profile[1:]] + [0.5],
+        )
+        solar_forecast = _make_solar_forecast(
+            {
+                slot_start: solar_kwh * 1000.0
+                for slot_start, (solar_kwh, _house) in zip(slot_starts, profile)
+            }
+        )
         overlay = _FakeScheduleOverlay(
             horizon_end=datetime(2026, 3, 22, 21, 0, tzinfo=TZ),
             actions_by_slot={
-                slot_inputs[1].slot_key: ScheduleAction(
-                    kind="charge_to_target_soc", target_soc=80
-                ),
-                slot_inputs[2].slot_key: ScheduleAction(
-                    kind="stop_charging", target_soc=None
-                ),
-                slot_inputs[3].slot_key: ScheduleAction(
+                slot_starts[1]: ScheduleAction(kind="charge_to_target_soc", target_soc=80),
+                slot_starts[2]: ScheduleAction(kind="stop_charging", target_soc=None),
+                slot_starts[3]: ScheduleAction(
                     kind="discharge_to_target_soc", target_soc=30
                 ),
-                slot_inputs[4].slot_key: ScheduleAction(
-                    kind="stop_discharging", target_soc=None
-                ),
+                slot_starts[4]: ScheduleAction(kind="stop_discharging", target_soc=None),
             },
         )
 
-        baseline_series = builder._simulate_series(
-            slot_inputs=slot_inputs, live_state=live_state, settings=settings
-        )
-        adjusted, schedule_adjusted, _coverage = (
-            builder._build_schedule_adjusted_series(
-                slot_inputs=slot_inputs,
-                baseline_series=baseline_series,
+        with (
+            _battery_configured(module),
+            patch.object(module, "read_battery_forecast_settings", return_value=settings),
+        ):
+            payload = module.BatteryCapacityForecastBuilder({}).build_with_history(
+                solar_forecast=solar_forecast,
+                house_forecast=house_forecast,
+                started_at=base,
                 schedule_overlay=overlay,
                 live_state=live_state,
-                settings=settings,
+                actual_history=[],
             )
-        )
+        adjusted = payload["series"]
 
         # The independent walk: exactly what an optimizer re-simulating the
-        # horizon does, carrying `remainingEnergyKwh` from slot to slot.
+        # horizon does, carrying ``remainingEnergyKwh`` from slot to slot.
         remaining_energy_kwh = live_state.current_remaining_energy_kwh
         replayed: list[dict] = []
-        for slot_input in slot_inputs:
+        for entry in adjusted:
+            slot_start = datetime.fromisoformat(entry["timestamp"])
             result = simulate_schedule_action_slot(
-                slot_start=slot_input.slot_start,
-                duration_hours=slot_input.duration_hours,
-                solar_kwh=slot_input.solar_kwh,
-                baseline_house_kwh=slot_input.baseline_house_kwh,
+                slot_start=slot_start,
+                duration_hours=entry["durationHours"],
+                solar_kwh=entry["solarKwh"],
+                baseline_house_kwh=entry["baselineHouseKwh"],
                 remaining_energy_kwh=remaining_energy_kwh,
                 live_state=live_state,
                 settings=settings,
-                action=overlay.lookup_action(slot_input.slot_key),
+                action=overlay.lookup_action(slot_start),
             )
             remaining_energy_kwh = result.remaining_energy_kwh
             replayed.append(result.slot)
 
-        self.assertTrue(schedule_adjusted)
-        self.assertEqual(len(replayed), len(adjusted))
+        self.assertTrue(payload["scheduleAdjusted"])
+        self.assertEqual(len(replayed), len(profile))
         for index, (replayed_slot, adjusted_slot) in enumerate(
             zip(replayed, adjusted, strict=True)
         ):

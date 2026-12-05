@@ -742,19 +742,19 @@ async def _load_curtailment_invalidations(
         for hour_start in forecast_slot_starts_by_date[day]
     ]
     if hour_starts_utc and tail.statistics is not None:
-        soc_samples_utc += _hourly_peak_samples(
+        soc_samples_utc += hourly_peak_samples(
             tail.statistics.rows_for(soc_entity_id),
             hour_starts_utc,
-            peak=_row_max,
+            peak=row_max,
         )
-        grid_power_samples_utc += _hourly_peak_samples(
+        grid_power_samples_utc += hourly_peak_samples(
             tail.statistics.rows_for(grid_power_entity_id),
             hour_starts_utc,
             # An inverted sensor calls an export negative, so the hour's biggest
             # export is the row's ``min`` negated -- reading ``max`` there turns
             # "never exported" into "exported all hour" and silently stops the
             # rule from ever firing again.
-            peak=_negated_row_min if grid_power_inverted else _row_max,
+            peak=_negated_row_min if grid_power_inverted else row_max,
         )
 
     return compute_invalidated_slots_for_window(
@@ -778,7 +778,7 @@ async def _load_curtailment_invalidations(
 _STATISTICS_ROW_SPAN = timedelta(hours=1)
 
 
-def _row_max(row: dict[str, Any]) -> Any:
+def row_max(row: dict[str, Any]) -> Any:
     return row.get("max")
 
 
@@ -787,7 +787,7 @@ def _negated_row_min(row: dict[str, Any]) -> Any:
     return None if value is None else -value
 
 
-def _hourly_peak_samples(
+def hourly_peak_samples(
     rows_by_utc_hour: dict[datetime, dict[str, Any]],
     hour_starts_utc: list[datetime],
     *,

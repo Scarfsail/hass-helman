@@ -28,7 +28,7 @@ The four traps ``grid_export_price_backfill`` records apply here unchanged, and
 this module follows it on each: the hourly mean is time weighted rather than an
 average of the samples; an hour Home Assistant has already compiled is never
 written, the walk stopping strictly before
-:func:`_first_hour_home_assistant_owns`; ``async_import_statistics`` validates
+:func:`first_hour_home_assistant_owns`; ``async_import_statistics`` validates
 strictly, so ``mean_type``, ``unit_class`` and a recorder-domain ``source`` are
 all passed explicitly; and the walk is a paced background task on the
 recorder's own executor rather than a thread.
@@ -69,8 +69,7 @@ from .statistics_backfill import (
     _CHUNK_PAUSE_SECONDS,
     _MAX_SPAN,
     _RECORDER_DOMAIN,
-    _first_hour_home_assistant_owns,
-    _time_weighted_mean,
+    first_hour_home_assistant_owns,
     async_walk_backward,
     first_compiled_hour,
     mean_metadata,

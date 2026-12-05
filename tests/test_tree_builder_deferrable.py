@@ -15,8 +15,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 
 
-from custom_components.helman.const import SIGNAL_LIVE_TICK
-from custom_components.helman.tree_builder import HelmanTreeBuilder, TreeIndex  # noqa: E402
+from custom_components.helman.tree_builder import HelmanTreeBuilder
 from _fakes import (
     DISHWASHER_ENERGY,
     DISHWASHER_KWH,
@@ -30,7 +29,8 @@ from _fakes import (
     FakeHass,
     FakeState,
     FakeStates,
-    capture_signal,
+    LiveTicks,
+    frozen_now,
     kitchen_config,
     make_live_tracker,
 )
@@ -52,12 +52,6 @@ def _controllable(controllable_id, energy_entity_id, *, schedulable=True):
     if controllable_id is not None:
         entry["id"] = controllable_id
     return entry
-
-
-def _house_children(devices):
-    builder = HelmanTreeBuilder(_Hass(), {"devices": {"consumers": devices}})
-    children = builder._build_house_children([])
-    return {node.id: node for node in children}
 
 
 def _built_house_children(devices):
@@ -144,33 +138,29 @@ class TestHouseChildDeferrability(unittest.TestCase):
                              [[f"ac-{i}"] for i in range(4) if not passive or i != 0])
 
     def test_only_the_children_that_are_deferrable_controllables_are_marked(self):
-        nodes = _house_children(
+        nodes = _built_house_children(
             [
                 _controllable("dishwasher", "sensor.dishwasher_energy"),
                 _controllable("fridge", "sensor.fridge_energy", schedulable=False),
             ]
         )
 
-        self.assertTrue(nodes["sensor.dishwasher_energy"].deferrable)
-        self.assertFalse(nodes["sensor.fridge_energy"].deferrable)
+        self.assertTrue(nodes["sensor.dishwasher_energy"]["deferrable"])
+        self.assertFalse(nodes["sensor.fridge_energy"]["deferrable"])
 
     def test_a_passive_device_is_not_marked(self):
-        nodes = _house_children(
+        nodes = _built_house_children(
             [_controllable("boiler", "sensor.boiler_energy", schedulable=False)]
         )
 
-        self.assertFalse(nodes["sensor.boiler_energy"].deferrable)
+        self.assertFalse(nodes["sensor.boiler_energy"]["deferrable"])
 
     def test_the_flag_reaches_the_wire_and_the_remainder_defaults_false(self):
         kitchen = _controllable("kitchen", "sensor.kitchen_energy", schedulable=False)
         kitchen["consumption"]["power_entity_id"] = "sensor.kitchen_power"
         kitchen["children"] = [_controllable("dishwasher", "sensor.dishwasher_energy")]
-        nodes = _house_children([kitchen])
-        kitchen = nodes["sensor.kitchen_energy"]
         # The remainder is synthesised without consulting the roster at all.
-        HelmanTreeBuilder(_Hass(), {})._add_unmeasured_items(kitchen)
-
-        payload = kitchen.to_dict()
+        payload = _built_house_children([kitchen])["sensor.kitchen_energy"]
         self.assertFalse(payload["deferrable"])
         self.assertEqual(payload["controllableIds"], [])
         self.assertEqual(
@@ -190,7 +180,7 @@ class TestHouseChildControllableId(unittest.TestCase):
     """The badge needs the key the schedule is stored under, not the meter."""
 
     def test_a_deferrable_child_carries_the_controllable_that_owns_its_meter(self):
-        nodes = _house_children(
+        nodes = _built_house_children(
             [
                 _controllable("dishwasher", "sensor.dishwasher_energy"),
                 _controllable("fridge", "sensor.fridge_energy", schedulable=False),
@@ -198,38 +188,40 @@ class TestHouseChildControllableId(unittest.TestCase):
         )
 
         self.assertEqual(
-            nodes["sensor.dishwasher_energy"].controllable_ids, ["dishwasher"]
+            nodes["sensor.dishwasher_energy"]["controllableIds"], ["dishwasher"]
         )
         # Nothing the roster does not name is given an id to look a schedule up by.
-        self.assertEqual(nodes["sensor.fridge_energy"].controllable_ids, [])
+        self.assertEqual(nodes["sensor.fridge_energy"]["controllableIds"], [])
 
     def test_a_shared_meter_s_children_carry_their_own_schedule_ids(self):
         # Four air conditioners on one breaker meter: a badge on each, keyed by
         # its own id; the passive breaker names none.
         meter = "sensor.jistic_klimatizace_energy"
-        breaker = _house_children([_breaker()])[meter].to_dict()
+        breaker = _built_house_children([_breaker()])[meter]
 
         self.assertFalse(breaker["deferrable"])
         self.assertEqual(breaker["controllableIds"], [])
         self.assertEqual(
             [(c["id"], c["controllableIds"], c["deferrable"]) for c in breaker["children"]],
-            [(f"sensor.helman_share_energy_ac_{index}", [f"ac-{index}"], True) for index in range(4)],
+            [(f"sensor.helman_share_energy_ac_{index}", [f"ac-{index}"], True) for index in range(4)]
+            # The breaker's own remainder, passive like the breaker.
+            + [("sensor_jistic_klimatizace_energy_unmeasured", [], False)],
         )
 
     def test_a_roster_entry_with_no_id_is_deferrable_with_no_controllable(self):
         # Such an entry can never be scheduled, so there is nothing to key off —
         # but it is still carved out of the base load, so it stays deferrable.
-        nodes = _house_children([_controllable(None, "sensor.dryer_energy")])
+        nodes = _built_house_children([_controllable(None, "sensor.dryer_energy")])
 
-        self.assertTrue(nodes["sensor.dryer_energy"].deferrable)
-        self.assertEqual(nodes["sensor.dryer_energy"].controllable_ids, [])
+        self.assertTrue(nodes["sensor.dryer_energy"]["deferrable"])
+        self.assertEqual(nodes["sensor.dryer_energy"]["controllableIds"], [])
 
     def test_a_passive_device_carries_no_controllable_ids(self):
-        nodes = _house_children(
+        nodes = _built_house_children(
             [_controllable("boiler", "sensor.boiler_energy", schedulable=False)]
         )
 
-        self.assertEqual(nodes["sensor.boiler_energy"].controllable_ids, [])
+        self.assertEqual(nodes["sensor.boiler_energy"]["controllableIds"], [])
 
 
 class TestCarveOutTintFollowsOwnEnergy(unittest.TestCase):
@@ -278,18 +270,16 @@ class TestKitchenSplit(unittest.TestCase):
         self.assertTrue(remainder["isUnmeasured"])
 
         # One hour of the live split: one tick an hour long.
-        tracker = make_live_tracker(hass, config, weights=DISHWASHER_WEIGHTS)
-        tracker._init_buffers(tree, TreeIndex.from_tree(tree))
-        tracker._source_sensor_ids = []
-        tracker._tick_seconds = 3600.0
+        config["data_and_learning"]["recent_power_history"]["sampling_interval_seconds"] = 3600
+        live = LiveTicks(hass, make_live_tracker(hass, config, weights=DISHWASHER_WEIGHTS))
         now = datetime(2026, 11, 1, 12, tzinfo=timezone.utc)
-        tracker._energy_since = now - timedelta(hours=1)
-        sent = capture_signal(hass, SIGNAL_LIVE_TICK)
-        tracker._tick(now)
+        with frozen_now(now - timedelta(hours=1)):
+            live.track(tree)
+        sent = live.tick(now)
 
-        self.assertAlmostEqual(sent[0][DISHWASHER_ENERGY], DISHWASHER_KWH)
+        self.assertAlmostEqual(sent[DISHWASHER_ENERGY], DISHWASHER_KWH)
         self.assertAlmostEqual(
-            sent[0][remainder["powerSensorId"]] / 1000, KITCHEN_REMAINDER_KWH
+            sent[remainder["powerSensorId"]] / 1000, KITCHEN_REMAINDER_KWH
         )
 
 

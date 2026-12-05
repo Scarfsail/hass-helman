@@ -12,14 +12,14 @@ from __future__ import annotations
 import asyncio
 import unittest
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import Mock, patch
 
 from custom_components.helman import select as select_module
 from custom_components.helman import sensor as sensor_module
 from custom_components.helman import switch as switch_module
-from custom_components.helman.tree_builder import TreeIndex
 from custom_components.helman.vendors import PROFILES, VendorDevice
-from _fakes import FakeConfigEntry, FakeHass, make_coordinator
+from custom_components.helman import coordinator as coordinator_module
+from _fakes import FakeConfigEntry, FakeHass, FakeTreeBuilder, make_coordinator
 
 ENTRY_ID = "entry-1"
 
@@ -119,11 +119,10 @@ class EntityIdentityTests(unittest.TestCase):
     def test_sensor_platform(self) -> None:
         hass = FakeHass()
         coordinator = make_coordinator(_hass=hass)
-        coordinator._tree_index = TreeIndex.from_tree(TREE)
-        coordinator.get_device_tree = AsyncMock(return_value=TREE)
         entry = FakeConfigEntry(ENTRY_ID, runtime_data=coordinator)
 
-        added = _setup(sensor_module, entry, hass)
+        with patch.object(coordinator_module, "HelmanTreeBuilder", FakeTreeBuilder(TREE)):
+            added = _setup(sensor_module, entry, hass)
 
         self.assertEqual(len(added), len(SENSOR_IDS))
         self.assertEqual(

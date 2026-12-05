@@ -250,7 +250,7 @@ class ApplianceEnergyTrainingJob:
     A meter with devices drawing from it (a parent's meterless children) is
     fitted once for all of them, minus any sub-meters behind it, to learn
     each member's power -- see
-    :func:`..shared_meter_fit._estimate_shared_meter_hourly_energy_kwh`. The
+    :func:`..shared_meter_fit.estimate_shared_meter_hourly_energy_kwh`. The
     live share sensors split by those weights, stored flat, by member id,
     under ``shared_meter_weights``. Every device's record, a meterless
     child's included, is read from its own energy entity: for a meterless
@@ -321,7 +321,7 @@ class ApplianceEnergyTrainingJob:
         window_end = dt_util.as_utc(reference_time)
 
         def window_start(lookback_days: int) -> datetime:
-            return recorder._lookback_window(reference_time, lookback_days)[0]
+            return recorder.lookback_window(reference_time, lookback_days)[0]
 
         # A shared meter's window is the longest lookback among its members
         # that learn, else the default. Sharers of one meter are expected to
@@ -356,7 +356,7 @@ class ApplianceEnergyTrainingJob:
         for meter, shared in request.shared_meters.items():
             start = meter_starts[meter]
             try:
-                fit = recorder._estimate_shared_meter_hourly_energy_kwh(
+                fit = recorder.estimate_shared_meter_hourly_energy_kwh(
                     {
                         member.controllable_id: (
                             histories.states(member.entity_id, start),
@@ -579,14 +579,14 @@ def _metered_record(
         entity_id, activity = subject.running_signal
         active_states = running_active_states(activity)
         signal_states = histories.states(entity_id, window_start)
-        on_kwh_per_hour = recorder._estimate_shared_meter_hourly_energy_kwh(
+        on_kwh_per_hour = recorder.estimate_shared_meter_hourly_energy_kwh(
             {subject.device_key: (signal_states, active_states)},
             meter_states,
             window_start,
             window_end,
             unit,
         ).estimates[subject.device_key]
-        running = recorder._build_active_state_intervals(
+        running = recorder.build_active_state_intervals(
             states=signal_states,
             window_start=window_start,
             window_end=window_end,
@@ -622,7 +622,7 @@ def _observed(
 ) -> list[tuple[datetime, datetime]]:
     """Where a running signal reported every state but ``unavailable``/``unknown``:
     the time it was observed at all, on or off."""
-    return recorder._build_active_state_intervals(
+    return recorder.build_active_state_intervals(
         states=signal_states,
         window_start=window_start,
         window_end=window_end,

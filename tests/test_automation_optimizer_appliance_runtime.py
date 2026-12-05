@@ -9,7 +9,7 @@ TZ = timezone(timedelta(hours=2))
 REFERENCE_TIME = datetime(2026, 7, 10, 5, 0, tzinfo=TZ)
 DAY = date(2026, 7, 10)
 
-from custom_components.helman.appliances._read import ProjectionConfig
+from custom_components.helman.appliances.read import ProjectionConfig
 from custom_components.helman.const import SCHEDULE_SLOT_MINUTES
 from custom_components.helman.appliances.climate_appliance import ClimateApplianceRuntime
 from custom_components.helman.appliances.generic_appliance import GenericApplianceRuntime
@@ -24,8 +24,6 @@ from custom_components.helman.automation.conditions.types import (
 from custom_components.helman.automation.day_context import DayContext
 from custom_components.helman.battery_state import BatteryLiveState
 from custom_components.helman.automation.optimizers.appliance_runtime import (
-    _DayPlan,
-    _SelfSustainabilityGate,
     build_appliance_runtime_optimizer,
 )
 from _fakes import make_optimization_context
@@ -1955,80 +1953,53 @@ class FloorEmptiedDayOverrideTests(unittest.TestCase):
 
         self.assertEqual(placed, {})
 
-    def test_a_pass_that_accepts_nothing_leaves_the_gate_untouched(self) -> None:
-        """What makes re-placing a day safe, asserted rather than trusted.
-
-        ``_accept`` records a candidate's demand only when it accepts it, so a
-        pass the floor emptied cannot have moved the gate's accumulated set —
-        and the forced retry that follows it starts from the same trajectory the
-        first pass did.
-        """
-        appliance = _generic()
-        snapshot = self._snapshot(
-            appliance, export_points=_export_points({_slot_id(8, 0)})
-        )
-        gate = _SelfSustainabilityGate(
-            snapshot=snapshot,
-            appliance_id=appliance.id,
-            demand_hourly_energy=SLOT_DRAW_KWH / ONE_SLOT_HOURS,
-        )
-        plan = _DayPlan(
-            params={},
-            window_slots=[_slot_id(8, 0), _slot_id(8, 30)],
-            placeable_slots=[_slot_id(8, 0), _slot_id(8, 30)],
-            group_label="tight",
-            forced_after_skips=None,
-            group_index=0,
-            self_sustainability=100.0,
-            margin_pct=5.0,
-        )
-
-        chosen, floor_rejected = gate.take(
-            [(1.0, _slot_id(8, 0)), (5.0, _slot_id(8, 30))],
-            slots_needed=2,
-            plan=plan,
-        )
-
-        self.assertEqual(chosen, [])
-        self.assertEqual(len(floor_rejected), 2)
-        self.assertEqual(gate._accepted_demand, {})
-
     def test_a_forced_pass_records_what_it_spent(self) -> None:
         """Bypassing the floor is not the same as vanishing from the trajectory.
 
-        A forced plan carries no budget, so nothing in ``take`` can refuse its
-        slots — but the energy they draw is real, and the gate's accepted set is
-        the only channel by which one day's placement reaches the next day's
-        floor check. A forced run that recorded nothing would let the day after
-        it accept a slot against a battery that is no longer there.
+        A forced plan carries no budget, so nothing can refuse its slots -- but
+        the energy they draw is real, and the accepted set is the only channel by
+        which one day's placement reaches the next day's floor check. Today is
+        overdue and runs its hour on the forced path; tomorrow's refusal has to
+        be measured against a trajectory that already carries that hour.
         """
         appliance = _generic()
+        tomorrow = DAY + timedelta(days=1)
+        cfg = self._config(appliance)
+        optimizer = build_appliance_runtime_optimizer(
+            cfg,
+            appliance_registry=AppliancesRuntimeRegistry.from_appliances((appliance,)),
+        )
         snapshot = self._snapshot(
-            appliance, export_points=_export_points({_slot_id(8, 0)})
-        )
-        gate = _SelfSustainabilityGate(
-            snapshot=snapshot,
-            appliance_id=appliance.id,
-            demand_hourly_energy=SLOT_DRAW_KWH / ONE_SLOT_HOURS,
-        )
-        forced = _DayPlan(
-            params={},
-            window_slots=[_slot_id(8, 0), _slot_id(8, 30)],
-            placeable_slots=[_slot_id(8, 0), _slot_id(8, 30)],
-            group_label=None,
-            forced_after_skips=3,
-            trigger="self_sustainability",
+            appliance,
+            export_points=_export_points({_slot_id(8, 0)}),
+            runtime_by_date={
+                appliance.id: {
+                    DAY - timedelta(days=1): 0.0,
+                    DAY - timedelta(days=2): 0.0,
+                }
+            },
+            day_contexts={
+                DAY: _day_context_on(DAY),
+                tomorrow: _day_context_on(tomorrow),
+            },
         )
 
-        chosen, floor_rejected = gate.take(
-            [(1.0, _slot_id(8, 0)), (5.0, _slot_id(8, 30))],
-            slots_needed=1,
-            plan=forced,
+        _result, trace = run_optimizer_with_trace(
+            optimizer, snapshot, cfg, reference_time=REFERENCE_TIME
         )
 
-        self.assertEqual([slot_id for _cost, slot_id in chosen], [_slot_id(8, 0)])
-        self.assertEqual(floor_rejected, [])
-        self.assertTrue(gate._accepted_demand)
+        assert_trace_contract(self, trace)
+        refused = _node(
+            _slots_by_id(trace)[
+                _slot_id(6, 0).replace(DAY.isoformat(), tomorrow.isoformat())
+            ],
+            "ensure_self_sustainability",
+        )
+        self.assertEqual(refused["actual"]["code"], "would_break_soc_floor")
+        # 15.5 % less today's forced hour (four slots, 2 pp each) and the
+        # candidate runs the battery down to its 10 % minimum -- not the 13.5 %
+        # of a trajectory that forgot the forced hour.
+        self.assertEqual(refused["actual"]["projectedMinSoc"], 10.0)
 
     def test_a_retry_with_nothing_to_place_leaves_the_first_attempt_traced(self) -> None:
         """A group may ask for more hours than the master minimum does.
@@ -2410,20 +2381,8 @@ class SelfSustainabilityConfigTests(unittest.TestCase):
         self.assertEqual(
             cfg.conditions[0].condition_values["ensure_self_sustainability"], 0.0
         )
-        gate = _SelfSustainabilityGate.for_run(
-            snapshot=_make_snapshot(
-                appliance=_generic(),
-                when_active={_generic().id: 0.4},
-                battery_state=BATTERY,
-                battery_params=BATTERY_PARAMS,
-                battery_series=_morning_dip_series(),
-            ),
-            config=cfg,
-            appliance_id="pool-pump",
-            demand_hourly_energy=0.4,
-        )
-
-        self.assertIsInstance(gate, _SelfSustainabilityGate)
+        # That the run then gates on it, refusing what the budget cannot pay
+        # for, is StrictSelfSustainabilityTests' job: they all ask for 0.
 
 
 class DailyRuntimeTraceContractTests(unittest.TestCase):

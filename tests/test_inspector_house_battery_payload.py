@@ -1,15 +1,18 @@
 from __future__ import annotations
 
 import unittest
+from contextlib import ExitStack
 from datetime import date, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from _fakes import DummyStore as _DummyStore
+from _fakes import DummyStore as _DummyStore, inspector_recorder, solar_inspector
 from _fakes import FakeInspectorLiveSources, _bias_service_config
+from homeassistant.components import recorder
 
-from custom_components.helman.recorder_slot_energy import SlotEnergyBatch
+from custom_components.helman import recorder_slot_energy, recorder_statistics_span
+from custom_components.helman.solar_bias_correction.trainer import compute_fingerprint
 from custom_components.helman.solar_bias_correction import models
 from custom_components.helman.solar_inspector import service as service_mod
 
@@ -94,7 +97,7 @@ async def _inspector_payload(
         house_device_consumers=device_consumers,
         battery_soc_bounds=soc_bounds,
     )
-    service = service_mod.SolarInspector(
+    service = solar_inspector(
         hass,
         _DummyStore(),
         _make_cfg(),
@@ -106,60 +109,62 @@ async def _inspector_payload(
             soc="sensor.battery_soc",
             soc_bounds=bounds,
         ),
-    )
-
-    service._profile = models.SolarBiasProfile(factors={}, omitted_slots=[])
-    service._async_probe_history_floor = AsyncMock(return_value=date(2026, 5, 1))
-    service._purge_horizon_days = lambda: 10
-    service._metadata = models.SolarBiasMetadata(
-        trained_at="2026-05-01T03:00:00+02:00",
-        training_config_fingerprint="fp",
-        usable_days=5,
-        dropped_days=[],
-        factor_min=None,
-        factor_max=None,
-        factor_median=None,
-        omitted_slot_count=0,
-        last_outcome="profile_trained",
+        profile=models.SolarBiasProfile(factors={}, omitted_slots=[]),
+        metadata=models.SolarBiasMetadata(
+            trained_at="2026-05-01T03:00:00+02:00",
+            training_config_fingerprint=compute_fingerprint(_make_cfg()),
+            usable_days=5,
+            dropped_days=[],
+            factor_min=None,
+            factor_max=None,
+            factor_median=None,
+            omitted_slot_count=0,
+            last_outcome="profile_trained",
+        ),
     )
 
     # The battery SoC sensor and the two SoC-bound sensors come out of one
     # batched numeric read, so a test seeds that one read by entity id.
     numeric_history = {"sensor.battery_soc": {"00:00": 88.0}, **(_history or {})}
+    meters = {
+        "sensor.house_energy": {"00:00": HOUSE_ACTUAL_POINTS[0]["wh"]},
+        **(_consumer_slot_by_entity or {}),
+    }
 
-    async def _numeric_batch(entity_ids, *args, **kwargs):
-        # What the reader itself returns when the recorder read raises: nothing
-        # for anybody, rather than an empty map per entity.
-        if _numeric_read_fails:
-            return {}
-        return {
-            entity_id: numeric_history.get(entity_id, {})
-            for entity_id in entity_ids
-            if entity_id
-        }
-
-    service._load_numeric_history_by_slot_for_entities = _numeric_batch
-
-    with patch.object(
+    with inspector_recorder(
+        meters=_slot_energy_kwh_by_entity(meters),
+        numeric={
+            entity_id: {
+                datetime.fromisoformat(f"{TARGET_DATE}T{slot}:00+02:00"): value
+                for slot, value in by_slot.items()
+            }
+            for entity_id, by_slot in numeric_history.items()
+        },
+    ), patch.object(
+        recorder,
+        "get_instance",
+        lambda hass: SimpleNamespace(keep_days=10, auto_purge=True),
+    ), patch.object(
+        recorder_statistics_span,
+        "query_oldest_statistics_date",
+        AsyncMock(return_value=date(2026, 5, 1)),
+    ), patch.object(
         service_mod,
         "load_house_forecast_points_for_day",
         AsyncMock(return_value=HOUSE_FC_POINTS),
-    ), patch.object(
-        service,
-        "_load_house_actual_for_date",
-        AsyncMock(return_value=HOUSE_ACTUAL_POINTS),
-    ), patch.object(
-        service,
-        "_load_slot_energy_kwh_for_entities",
-        AsyncMock(side_effect=RuntimeError("recorder is busy"))
-        if _meter_batch_fails
-        else AsyncMock(
-            return_value=SlotEnergyBatch(
-                by_entity=_slot_energy_kwh_by_entity(_consumer_slot_by_entity),
-                liveness_instants=[],
+    ), ExitStack() as failures:
+        # What a recorder that raises looks like to each read.
+        busy = AsyncMock(side_effect=RuntimeError("recorder is busy"))
+        if _numeric_read_fails:
+            failures.enter_context(patch.object(service_mod, "read_states", busy))
+        if _meter_batch_fails:
+            failures.enter_context(
+                patch.object(
+                    recorder_slot_energy,
+                    "query_cumulative_slot_energy_changes_for_entities",
+                    busy,
+                )
             )
-        ),
-    ):
         return await service.async_get_inspector_day(TARGET_DATE)
 
 
@@ -377,8 +382,9 @@ class TestInspectorHouseBatteryPayload(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(bounds[-1], {"slot": "23:45", "minPct": 10.0, "maxPct": 95.0})
 
     async def test_battery_soc_bounds_prefer_recorded_history_per_slot(self):
-        # The floor was raised to 30% for the second slot of the day; the rest of
-        # the day has no reading and falls back to the bounds set right now.
+        # The bound sensors were first recorded at 00:15, when the floor was
+        # raised to 30%: the slot before that has no reading and falls back to
+        # the bounds set right now, and the recorded value holds from it on.
         payload = await _inspector_payload(
             battery_soc_bounds_provider=lambda: (10.0, 100.0),
             battery_soc_bounds_entity_id_provider=lambda: (
@@ -386,15 +392,15 @@ class TestInspectorHouseBatteryPayload(unittest.IsolatedAsyncioTestCase):
                 "sensor.max_soc",
             ),
             _history={
-                "sensor.min_soc": {"00:00": 10.0, "00:15": 30.0},
-                "sensor.max_soc": {"00:00": 95.0, "00:15": 80.0},
+                "sensor.min_soc": {"00:15": 30.0},
+                "sensor.max_soc": {"00:15": 80.0},
             },
         )
 
         bounds = {b["slot"]: b for b in payload["batterySocBounds"]}
-        self.assertEqual(bounds["00:00"], {"slot": "00:00", "minPct": 10.0, "maxPct": 95.0})
+        self.assertEqual(bounds["00:00"], {"slot": "00:00", "minPct": 10.0, "maxPct": 100.0})
         self.assertEqual(bounds["00:15"], {"slot": "00:15", "minPct": 30.0, "maxPct": 80.0})
-        self.assertEqual(bounds["12:00"], {"slot": "12:00", "minPct": 10.0, "maxPct": 100.0})
+        self.assertEqual(bounds["12:00"], {"slot": "12:00", "minPct": 30.0, "maxPct": 80.0})
 
     async def test_inspector_payload_omits_unconfigured_battery_soc_bounds(self):
         payload = await _inspector_payload()

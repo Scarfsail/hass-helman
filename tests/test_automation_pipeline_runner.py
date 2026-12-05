@@ -824,7 +824,7 @@ class AutomationRunnerTraceTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertIsNotNone(result.trace)
         self.assertEqual(result.trace.slot_ids, tuple(iter_horizon_slot_ids(REFERENCE_TIME)))
-        step = result.trace._steps[0]
+        step = result.trace.steps[0]
         self.assertEqual(step.optimizer_id, "avoid-negative-export")
         self.assertEqual(step.status, "ok")
 
@@ -1024,8 +1024,8 @@ class AutomationRunnerTraceTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(result.reason, "optimizer_failed")
         self.assertIsNotNone(result.trace)
-        self.assertEqual(len(result.trace._steps), 1)
-        self.assertEqual(result.trace._steps[0].status, "failed")
+        self.assertEqual(len(result.trace.steps), 1)
+        self.assertEqual(result.trace.steps[0].status, "failed")
 
     async def test_surplus_failure_retains_skipped_step_status(
         self,

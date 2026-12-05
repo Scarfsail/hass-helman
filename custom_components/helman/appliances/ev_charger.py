@@ -5,7 +5,7 @@ from functools import partial
 from typing import Literal, NotRequired, TypedDict
 
 from ..controllables.kinds import CONTROLLABLE_KIND_EV_CHARGER
-from ._read import (
+from .read import (
     read_entity_id,
     read_kind,
     read_mapping,

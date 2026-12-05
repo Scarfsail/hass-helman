@@ -18,6 +18,7 @@ from custom_components.helman.automation.triggers import AutomationTriggerCoordi
 from _fakes import (
     EV_HOLD_SOLAR,
     EvHoldHarness,
+    FakeHass,
     FakeState,
     ev_charger_power_entity,
     ev_hold_config,
@@ -116,7 +117,7 @@ class FlipTests(unittest.IsolatedAsyncioTestCase):
     ) -> None:
         harness = await _harness(charging=("ev_a",))
         removed = T0 + timedelta(minutes=1)
-        harness.watcher._on_state_changed(
+        harness.on_state_changed(
             SimpleNamespace(
                 data={"entity_id": EV_A, "new_state": None}, time_fired=removed
             )
@@ -285,8 +286,9 @@ class CoordinatorTests(unittest.IsolatedAsyncioTestCase):
     async def test_every_run_ends_with_the_completion_check_and_only_success_records(
         self,
     ) -> None:
-        coordinator = make_coordinator()
-        coordinator._hass.async_add_executor_job = Mock()
+        hass = FakeHass()
+        hass.async_add_executor_job = Mock()
+        coordinator = make_coordinator(_hass=hass)
         coordinator.ev_hold.record_plan = Mock()
         coordinator.ev_hold.async_check_after_run = AsyncMock()
         failed = AutomationRunResult.failed(
@@ -305,8 +307,9 @@ class CoordinatorTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_a_raising_run_still_ends_with_the_completion_check(self) -> None:
-        coordinator = make_coordinator()
-        coordinator._hass.async_add_executor_job = Mock()
+        hass = FakeHass()
+        hass.async_add_executor_job = Mock()
+        coordinator = make_coordinator(_hass=hass)
         coordinator.ev_hold.async_check_after_run = AsyncMock()
         runner = Mock()
         runner.return_value.run = AsyncMock(side_effect=RuntimeError("boom"))
@@ -323,7 +326,8 @@ class CoordinatorTests(unittest.IsolatedAsyncioTestCase):
         coordinator = make_coordinator()
         coordinator.ev_hold.async_evaluate = AsyncMock()
 
-        await coordinator._async_reality_check_and_maybe_replan(T0)
+        # The executor's tick, which checks reality before it applies the slot.
+        await coordinator.schedule.executor.async_reconcile(reason="tick", reference_time=T0)
 
         coordinator.ev_hold.async_evaluate.assert_awaited_once_with(T0)
 

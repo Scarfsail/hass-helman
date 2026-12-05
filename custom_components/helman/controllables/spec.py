@@ -88,7 +88,7 @@ from .kinds import (
 )
 
 if TYPE_CHECKING:
-    from ..appliances._read import ProjectionConfig
+    from ..appliances.read import ProjectionConfig
     from ..appliances.drivers import ApplianceActionDriver
 
 

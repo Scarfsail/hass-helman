@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from typing import Literal, TypedDict
 
 from ..controllables.kinds import CONTROLLABLE_KIND_CLIMATE
-from ._read import (
+from .read import (
     ProjectionConfig,
     read_entity_id,
     read_kind,

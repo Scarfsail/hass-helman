@@ -1235,7 +1235,7 @@ class ForecastService:
 
         The snapshot's first series entry is stamped at build time. On the
         slot-aligned rebuild that is the slot boundary itself — the timer fires
-        up to half a second late and ``_start_forecast_refresh`` snaps the
+        up to half a second late and ``start_refresh_timer`` snaps the
         reference time back — so ``durationHours`` is a full slot carrying the
         whole slot's energy; an off-beat rebuild stamps it partway through, so
         ``durationHours`` is short and the four Wh figures are scaled down to
@@ -1517,7 +1517,7 @@ class ForecastService:
             ),
         )
 
-    async def _async_refresh_forecast(
+    async def async_refresh(
         self,
         *,
         reason: str,
@@ -1544,7 +1544,7 @@ class ForecastService:
         if in_flight is not None and not in_flight.done():
             await asyncio.wait({in_flight})
             if fresh:
-                await self._async_refresh_forecast(
+                await self.async_refresh(
                     reason=reason, reference_time=reference_time
                 )
             return
@@ -2433,7 +2433,7 @@ class ForecastService:
             <= _BATTERY_FORECAST_CACHE_ENERGY_TOLERANCE_KWH
         )
 
-    def _start_forecast_refresh(self) -> None:
+    def start_refresh_timer(self) -> None:
         """Start the slot-aligned house forecast refresh schedule."""
         if self._unsub_forecast_refresh is not None:
             return
@@ -2450,7 +2450,7 @@ class ForecastService:
             # sensors -- whose guard refuses a short first slot -- spend the
             # session unavailable. See #204.
             self._create_tracked_refresh_task(
-                self._async_refresh_forecast(
+                self.async_refresh(
                     reason=SLOT_ALIGNED_REFRESH_REASON,
                     reference_time=get_local_current_slot_start(
                         dt_util.as_local(fired_at),

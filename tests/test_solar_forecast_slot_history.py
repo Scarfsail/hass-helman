@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, patch
 from zoneinfo import ZoneInfo
 
 
-from custom_components.helman import solar_forecast_backfill as backfill_mod  # noqa: E402
+from custom_components.helman.statistics_backfill import time_weighted_hourly_rows  # noqa: E402
 from custom_components.helman.solar_bias_correction import (  # noqa: E402
     forecast_slot_history as mod,
 )
@@ -281,13 +281,15 @@ class HourlyStatisticsConversionTests(unittest.TestCase):
 
         hour = datetime(2026, 5, 1, 11, 0, tzinfo=TZ).astimezone(timezone.utc)
         slots = [1000.0, 1400.0, 1800.0, 1200.0]
-        rows = backfill_mod._hourly_rows(
+        # The backfill's row builder: time-weighted, with no state carried in.
+        rows = time_weighted_hourly_rows(
             [
                 (hour + timedelta(minutes=15 * index), value)
                 for index, value in enumerate(slots)
             ],
-            utc_start=hour,
-            utc_end=hour + timedelta(hours=1),
+            hour,
+            hour + timedelta(hours=1),
+            carry_in=False,
         )
 
         # The span read asks for the energy class in kWh and the sensor records

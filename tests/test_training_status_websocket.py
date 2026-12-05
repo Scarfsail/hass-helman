@@ -12,10 +12,18 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+from homeassistant.core import CoreState
 from homeassistant.exceptions import Unauthorized
 
 from _fakes import FakeConnection as SharedFakeConnection
-from _fakes import loaded_config_entries, make_coordinator
+from _fakes import (
+    FakeHass,
+    FakeStorage,
+    loaded_config_entries,
+    running_coordinator,
+    solar_bias_config,
+    stored_bias_document,
+)
 from custom_components.helman import const
 from custom_components.helman import coordinator as coordinator_module
 from custom_components.helman import storage as storage_module
@@ -23,9 +31,7 @@ from custom_components.helman import websockets as websockets_module
 from custom_components.helman.solar_bias_correction import models
 from custom_components.helman.solar_bias_correction import service as service_module
 from custom_components.helman.training import appliance_energy as appliance_module
-from custom_components.helman.training import batch as batch_module
 from custom_components.helman.training import house_consumption as house_module
-from custom_components.helman.training import solar_bias as solar_bias_module
 from custom_components.helman.training import websocket as training_ws
 
 TRAINED_AT = "2026-08-01T03:00:00+02:00"
@@ -40,24 +46,6 @@ class FakeConnection(SharedFakeConnection):
 
 
 
-class _MemoryBackend:
-    data = None
-
-    async def async_load(self):
-        return self.data
-
-    async def async_save(self, data) -> None:
-        self.data = data
-
-
-def _make_store(**sections) -> storage_module.TrainingArtifactsStore:
-    """The real store over an in-memory backend, seeded with ``sections``."""
-    store = object.__new__(storage_module.TrainingArtifactsStore)
-    store._store = _MemoryBackend()
-    store._document = {"version": 1, **sections}
-    return store
-
-
 def _section(last_outcome: str, **overrides) -> dict:
     return {
         "data": {"schema_version": 1},
@@ -70,24 +58,12 @@ def _section(last_outcome: str, **overrides) -> dict:
     }
 
 
-def _bias_cfg(*, enabled: bool = True) -> models.BiasConfig:
-    return models.BiasConfig(
-        enabled=enabled,
-        min_history_days=2,
-        training_time="03:00",
-        clamp_min=0.3,
-        clamp_max=2.0,
-        daily_energy_entity_ids=["sensor.pv_today"],
-        total_energy_entity_id="sensor.pv_total",
-    )
-
-
 def _bias_metadata(last_outcome: str, **overrides) -> models.SolarBiasMetadata:
     return models.SolarBiasMetadata(
         **{
             "trained_at": TRAINED_AT,
             "training_config_fingerprint": service_module.compute_fingerprint(
-                _bias_cfg()
+                models.read_bias_config(solar_bias_config())
             ),
             "usable_days": 12,
             "dropped_days": [],
@@ -100,31 +76,6 @@ def _bias_metadata(last_outcome: str, **overrides) -> models.SolarBiasMetadata:
             **overrides,
         }
     )
-
-
-class _BiasStore:
-    profile = None
-
-    async def async_save(self, payload) -> None:
-        self.profile = payload
-
-
-def _make_bias_service(*, enabled: bool = True, metadata=None, profile=None):
-    async def _executor_job(func, *args):
-        return func(*args)
-
-    service = service_module.SolarBiasCorrectionService(
-        SimpleNamespace(
-            bus=SimpleNamespace(async_fire=lambda *args, **kwargs: None),
-            async_add_executor_job=_executor_job,
-        ),
-        _BiasStore(),
-        _bias_cfg(enabled=enabled),
-    )
-    if metadata is not None:
-        service._metadata = metadata
-    service._profile = profile
-    return service
 
 
 def _bias_profile() -> models.SolarBiasProfile:
@@ -141,38 +92,58 @@ class _StubJob:
         return self.outcome
 
 
-def _make_coordinator(
+async def _make_coordinator(
+    test,
     *,
-    store=None,
-    bias_service=None,
+    training=None,
+    bias=None,
+    config=None,
+    documents=None,
+    hass=None,
     house_job=None,
     appliance_job=None,
     house_profile=None,
     appliance_estimates=None,
 ):
-    coordinator = make_coordinator()
-    coordinator._solar_bias_service = bias_service or _make_bias_service()
-    coordinator.training.store = store or _make_store()
+    """A set-up coordinator whose stores hold ``training`` sections and ``bias``.
+
+    The house and appliance jobs are stubs unless given; ``documents`` is the
+    in-memory storage, shared when two coordinators should see one disk.
+    """
+    documents = {} if documents is None else documents
+    documents.setdefault(
+        storage_module.TRAINING_ARTIFACTS_STORAGE_KEY, {"version": 1, **(training or {})}
+    )
+    if bias is not None:
+        documents[const.SOLAR_BIAS_STORAGE_KEY] = bias
+
+    def prepare(coordinator) -> None:
+        coordinator.training.house_consumption_job = house_job or _StubJob("profile_trained")
+        coordinator.training.appliance_energy_job = appliance_job or _StubJob(
+            "estimates_trained"
+        )
+
+    hass = FakeHass() if hass is None else hass
+    # Home Assistant still starting: the startup training runs wait for it,
+    # so only what a test asks for runs.
+    hass.state = CoreState.starting
+    coordinator = await test.enterAsyncContext(
+        running_coordinator(
+            _hass=hass,
+            _storage=FakeStorage(config=solar_bias_config() if config is None else config),
+            documents=documents,
+            prepare=prepare,
+        )
+    )
     coordinator.training.house_profile = house_profile
     coordinator.training.appliance_energy_estimates = appliance_estimates or {}
-    coordinator._active_config = {}
     coordinator.training.read_house_request = lambda: SimpleNamespace(
         config_fingerprint=HOUSE_FP
     )
     coordinator.training.read_appliance_request = lambda: SimpleNamespace(
         fingerprint=APPLIANCE_FP
     )
-    coordinator._training_batch = batch_module.TrainingBatch(
-        SimpleNamespace(async_create_task=asyncio.ensure_future),
-        solar_bias_job=solar_bias_module.SolarBiasTrainingJob(
-            coordinator._solar_bias_service
-        ),
-        house_consumption_job=house_job or _StubJob("profile_trained"),
-        appliance_energy_job=appliance_job or _StubJob("estimates_trained"),
-        on_job_finished=lambda: coordinator._fire_data_changed(
-            const.DATA_CHANGED_KIND_TRAINING
-        ),
-    )
+    hass.bus.fired.clear()
     return coordinator
 
 
@@ -215,14 +186,14 @@ async def _train_now_with_hass(hass, *, job=None):
     return connection
 
 
-class TrainingStatusTests(unittest.TestCase):
+class TrainingStatusTests(unittest.IsolatedAsyncioTestCase):
     def _payload(self, coordinator) -> dict:
         connection = _status(coordinator)
         self.assertEqual(connection.errors, [])
         return connection.results[0][1]
 
-    def test_every_job_is_reported_in_batch_order(self) -> None:
-        payload = self._payload(_make_coordinator())
+    async def test_every_job_is_reported_in_batch_order(self) -> None:
+        payload = self._payload(await _make_coordinator(self))
 
         self.assertEqual(
             [job["id"] for job in payload["jobs"]],
@@ -232,8 +203,8 @@ class TrainingStatusTests(unittest.TestCase):
         self.assertIsNone(payload["currentJob"])
         self.assertFalse(payload["anyFailed"])
 
-    def test_appliance_not_configured_is_idle_and_not_a_failure(self) -> None:
-        store = _make_store(
+    async def test_appliance_not_configured_is_idle_and_not_a_failure(self) -> None:
+        training = dict(
             appliance_energy=_section(
                 "not_configured",
                 data={},
@@ -241,7 +212,7 @@ class TrainingStatusTests(unittest.TestCase):
                 failed_appliances={},
             )
         )
-        payload = self._payload(_make_coordinator(store=store))
+        payload = self._payload(await _make_coordinator(self, training=training))
 
         appliance = _job(payload, "appliance_energy")
         self.assertEqual(appliance["health"], "idle")
@@ -249,18 +220,18 @@ class TrainingStatusTests(unittest.TestCase):
         self.assertFalse(appliance["isStale"])
         self.assertFalse(payload["anyFailed"])
 
-    def test_appliance_no_history_is_degraded(self) -> None:
-        store = _make_store(
+    async def test_appliance_no_history_is_degraded(self) -> None:
+        training = dict(
             appliance_energy=_section(
                 "no_history", data={}, fingerprint=APPLIANCE_FP, failed_appliances={}
             )
         )
-        payload = self._payload(_make_coordinator(store=store))
+        payload = self._payload(await _make_coordinator(self, training=training))
 
         self.assertEqual(_job(payload, "appliance_energy")["health"], "degraded")
 
-    def test_one_failed_appliance_degrades_the_run_and_is_its_issue(self) -> None:
-        store = _make_store(
+    async def test_one_failed_appliance_degrades_the_run_and_is_its_issue(self) -> None:
+        training = dict(
             appliance_energy=_section(
                 "estimates_trained",
                 data={"dishwasher": 0.8},
@@ -269,7 +240,7 @@ class TrainingStatusTests(unittest.TestCase):
             )
         )
         payload = self._payload(
-            _make_coordinator(store=store, appliance_estimates={"dishwasher": 0.8})
+            await _make_coordinator(self, training=training, appliance_estimates={"dishwasher": 0.8})
         )
 
         appliance = _job(payload, "appliance_energy")
@@ -281,11 +252,11 @@ class TrainingStatusTests(unittest.TestCase):
         self.assertTrue(appliance["artifactInUse"])
         self.assertFalse(appliance["usingOlderArtifact"])
 
-    def test_learned_weights_alone_are_an_artifact_in_use(self) -> None:
+    async def test_learned_weights_alone_are_an_artifact_in_use(self) -> None:
         # Every child of the shared meter is passive, so no estimate is
         # learned, yet the weights drive the live split.
-        coordinator = _make_coordinator(
-            store=_make_store(
+        coordinator = await _make_coordinator(
+            self, training=dict(
                 appliance_energy=_section(
                     "estimates_trained", data={}, fingerprint=APPLIANCE_FP
                 )
@@ -297,24 +268,24 @@ class TrainingStatusTests(unittest.TestCase):
 
         self.assertTrue(appliance["artifactInUse"])
 
-    def test_the_appliance_job_carries_the_stored_device_records(self) -> None:
+    async def test_the_appliance_job_carries_the_stored_device_records(self) -> None:
         records = {"sensor.boiler_energy": {"running_kw": 2.0}, "pump": {"running_kw": 0.1}}
-        store = _make_store(
+        training = dict(
             appliance_energy=_section(
                 "estimates_trained", data={}, fingerprint=APPLIANCE_FP, devices=records
             )
         )
 
-        payload = self._payload(_make_coordinator(store=store))
+        payload = self._payload(await _make_coordinator(self, training=training))
 
         self.assertEqual(_job(payload, "appliance_energy")["devices"], records)
         self.assertNotIn("devices", _job(payload, "house_consumption"))
 
-    def test_stored_device_records_alone_are_an_artifact_in_use(self) -> None:
+    async def test_stored_device_records_alone_are_an_artifact_in_use(self) -> None:
         # Only passive metered devices: no estimate and no weight, yet the
         # device detail serves their records.
-        coordinator = _make_coordinator(
-            store=_make_store(
+        coordinator = await _make_coordinator(
+            self, training=dict(
                 appliance_energy=_section(
                     "estimates_trained",
                     data={},
@@ -328,18 +299,18 @@ class TrainingStatusTests(unittest.TestCase):
 
         self.assertTrue(appliance["artifactInUse"])
 
-    def test_only_the_appliance_job_carries_the_adopted_estimates(self) -> None:
+    async def test_only_the_appliance_job_carries_the_adopted_estimates(self) -> None:
         estimates = {"dishwasher": 1.12, "living_ac": 0.6}
-        payload = self._payload(_make_coordinator(appliance_estimates=estimates))
+        payload = self._payload(await _make_coordinator(self, appliance_estimates=estimates))
 
         self.assertEqual(_job(payload, "appliance_energy")["estimates"], estimates)
         self.assertNotIn("estimates", _job(payload, "solar_bias"))
         self.assertNotIn("estimates", _job(payload, "house_consumption"))
 
-    def test_a_current_short_house_profile_is_degraded_not_older(self) -> None:
-        store = _make_store(house_consumption=_section("insufficient_history"))
+    async def test_a_current_short_house_profile_is_degraded_not_older(self) -> None:
+        training = dict(house_consumption=_section("insufficient_history"))
         payload = self._payload(
-            _make_coordinator(store=store, house_profile=object())
+            await _make_coordinator(self, training=training, house_profile=object())
         )
 
         house = _job(payload, "house_consumption")
@@ -348,8 +319,8 @@ class TrainingStatusTests(unittest.TestCase):
         self.assertFalse(house["usingOlderArtifact"])
         self.assertEqual(house["issues"], [])
 
-    def test_a_missing_meter_over_a_served_profile_uses_the_older_one(self) -> None:
-        store = _make_store(
+    async def test_a_missing_meter_over_a_served_profile_uses_the_older_one(self) -> None:
+        training = dict(
             house_consumption=_section(
                 "entity_missing",
                 error_reason="sensor.house_energy",
@@ -357,7 +328,7 @@ class TrainingStatusTests(unittest.TestCase):
             )
         )
         payload = self._payload(
-            _make_coordinator(store=store, house_profile=object())
+            await _make_coordinator(self, training=training, house_profile=object())
         )
 
         house = _job(payload, "house_consumption")
@@ -368,12 +339,12 @@ class TrainingStatusTests(unittest.TestCase):
         self.assertEqual(house["lastAttemptAt"], "2026-08-03T03:00:00+02:00")
         self.assertTrue(payload["anyFailed"])
 
-    def test_a_legacy_document_has_no_attempt_time(self) -> None:
+    async def test_a_legacy_document_has_no_attempt_time(self) -> None:
         legacy = _section("training_failed", error_reason="recorder exploded")
         del legacy["last_attempt_at"]
-        store = _make_store(house_consumption=legacy)
+        training = dict(house_consumption=legacy)
         payload = self._payload(
-            _make_coordinator(store=store, house_profile=object())
+            await _make_coordinator(self, training=training, house_profile=object())
         )
 
         house = _job(payload, "house_consumption")
@@ -381,18 +352,18 @@ class TrainingStatusTests(unittest.TestCase):
         self.assertEqual(house["trainedAt"], TRAINED_AT)
         self.assertTrue(house["usingOlderArtifact"])
 
-    def test_solar_dropped_days_are_issues_after_a_trained_or_short_run(self) -> None:
+    async def test_solar_dropped_days_are_issues_after_a_trained_or_short_run(self) -> None:
         dropped = [{"date": "2026-07-30", "reason": "day_forecast_too_low"}]
         for last_outcome, health in (
             ("profile_trained", "ok"),
             ("insufficient_history", "degraded"),
         ):
             with self.subTest(last_outcome=last_outcome):
-                service = _make_bias_service(
+                bias = stored_bias_document(
                     metadata=_bias_metadata(last_outcome, dropped_days=dropped),
                     profile=_bias_profile(),
                 )
-                payload = self._payload(_make_coordinator(bias_service=service))
+                payload = self._payload(await _make_coordinator(self, bias=bias))
 
                 solar = _job(payload, "solar_bias")
                 self.assertEqual(solar["health"], health)
@@ -401,10 +372,10 @@ class TrainingStatusTests(unittest.TestCase):
                     [{"subject": "2026-07-30", "reason": "day_forecast_too_low"}],
                 )
 
-    def test_the_solar_job_carries_its_diagnostics(self) -> None:
+    async def test_the_solar_job_carries_its_diagnostics(self) -> None:
         """The Training tab's diagnostics come from this one request: there is
         no second solar-bias status command to ask."""
-        service = _make_bias_service(
+        bias = stored_bias_document(
             metadata=_bias_metadata(
                 "profile_trained",
                 omitted_slot_count=3,
@@ -415,7 +386,7 @@ class TrainingStatusTests(unittest.TestCase):
             ),
             profile=_bias_profile(),
         )
-        payload = self._payload(_make_coordinator(bias_service=service))
+        payload = self._payload(await _make_coordinator(self, bias=bias))
 
         solar = _job(payload, "solar_bias")
         self.assertEqual(
@@ -433,13 +404,14 @@ class TrainingStatusTests(unittest.TestCase):
         self.assertNotIn("details", _job(payload, "house_consumption"))
         self.assertNotIn("details", _job(payload, "appliance_energy"))
 
-    def test_disabled_solar_is_idle(self) -> None:
-        service = _make_bias_service(
-            enabled=False,
-            metadata=_bias_metadata("training_failed"),
-            profile=_bias_profile(),
+    async def test_disabled_solar_is_idle(self) -> None:
+        payload = self._payload(
+            await _make_coordinator(
+                self,
+                config=solar_bias_config(enabled=False),
+                bias=stored_bias_document(_bias_metadata("training_failed"), _bias_profile()),
+            )
         )
-        payload = self._payload(_make_coordinator(bias_service=service))
 
         solar = _job(payload, "solar_bias")
         self.assertFalse(solar["enabled"])
@@ -456,7 +428,7 @@ class TrainingStatusAfterRealRunsTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_wholesale_solar_failure_reports_no_issues(self) -> None:
         """The failure copies the previous run's dropped days forward: they
         explain the preserved profile, not this attempt."""
-        service = _make_bias_service(
+        bias = stored_bias_document(
             metadata=_bias_metadata(
                 "profile_trained",
                 dropped_days=[{"date": "2026-07-30", "reason": "day_forecast_too_low"}],
@@ -467,10 +439,11 @@ class TrainingStatusAfterRealRunsTests(unittest.IsolatedAsyncioTestCase):
         async def _samples(*_args, **_kwargs):
             raise RuntimeError("recorder is down")
 
+        coordinator = await _make_coordinator(self, bias=bias)
         with patch.object(service_module, "load_trainer_samples", _samples):
-            await service.async_train()
+            await coordinator.solar_bias_service.async_train()
 
-        payload = self._payload(_make_coordinator(bias_service=service))
+        payload = self._payload(coordinator)
 
         solar = _job(payload, "solar_bias")
         self.assertEqual(solar["health"], "failed")
@@ -481,7 +454,10 @@ class TrainingStatusAfterRealRunsTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(solar["lastAttemptAt"], TRAINED_AT)
 
     async def test_a_wholesale_appliance_failure_reports_no_issues(self) -> None:
-        store = _make_store()
+        coordinator = await _make_coordinator(
+            self, appliance_estimates={"dishwasher": 0.8}
+        )
+        store = coordinator.training.store
         await store.async_record_appliance_energy(
             data={"dishwasher": 0.8},
             fingerprint=APPLIANCE_FP,
@@ -497,9 +473,7 @@ class TrainingStatusAfterRealRunsTests(unittest.IsolatedAsyncioTestCase):
             attempted_at="2026-08-02T03:00:00+02:00",
         )
 
-        payload = self._payload(
-            _make_coordinator(store=store, appliance_estimates={"dishwasher": 0.8})
-        )
+        payload = self._payload(coordinator)
 
         appliance = _job(payload, "appliance_energy")
         self.assertEqual(appliance["health"], "failed")
@@ -509,8 +483,8 @@ class TrainingStatusAfterRealRunsTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_house_request_that_raises_is_persisted_and_still_reported(
         self,
     ) -> None:
-        store = _make_store(house_consumption=_section("profile_trained"))
-        coordinator = _make_coordinator(store=store, house_profile=object())
+        training = dict(house_consumption=_section("profile_trained"))
+        coordinator = await _make_coordinator(self, training=training, house_profile=object())
 
         def _raise():
             raise RuntimeError("house config is broken")
@@ -518,14 +492,14 @@ class TrainingStatusAfterRealRunsTests(unittest.IsolatedAsyncioTestCase):
         coordinator.training.read_house_request = _raise
         job = house_module.HouseConsumptionTrainingJob(
             SimpleNamespace(),
-            store,
+            coordinator.training.store,
             read_request=_raise,
             on_trained=AsyncMock(),
         )
 
-        with self.assertLogs(house_module._LOGGER, level="ERROR"):
+        with self.assertLogs(house_module.__name__, level="ERROR"):
             self.assertEqual(await job.async_train(), "training_failed")
-        with self.assertLogs(coordinator_module._LOGGER, level="DEBUG"):
+        with self.assertLogs(coordinator_module.__name__, level="DEBUG"):
             payload = self._payload(coordinator)
 
         house = _job(payload, "house_consumption")
@@ -543,7 +517,7 @@ class TrainingStatusAfterRealRunsTests(unittest.IsolatedAsyncioTestCase):
     async def test_an_appliance_request_that_raises_is_persisted_and_still_reported(
         self,
     ) -> None:
-        store = _make_store(
+        training = dict(
             appliance_energy=_section(
                 "estimates_trained",
                 data={"dishwasher": 0.8},
@@ -551,8 +525,8 @@ class TrainingStatusAfterRealRunsTests(unittest.IsolatedAsyncioTestCase):
                 failed_appliances={},
             )
         )
-        coordinator = _make_coordinator(
-            store=store, appliance_estimates={"dishwasher": 0.8}
+        coordinator = await _make_coordinator(
+            self, training=training, appliance_estimates={"dishwasher": 0.8}
         )
 
         def _raise():
@@ -560,12 +534,12 @@ class TrainingStatusAfterRealRunsTests(unittest.IsolatedAsyncioTestCase):
 
         coordinator.training.read_appliance_request = _raise
         job = appliance_module.ApplianceEnergyTrainingJob(
-            SimpleNamespace(), store, read_request=_raise
+            SimpleNamespace(), coordinator.training.store, read_request=_raise
         )
 
-        with self.assertLogs(appliance_module._LOGGER, level="ERROR"):
+        with self.assertLogs(appliance_module.__name__, level="ERROR"):
             self.assertEqual(await job.async_train(), "training_failed")
-        with self.assertLogs(coordinator_module._LOGGER, level="DEBUG"):
+        with self.assertLogs(coordinator_module.__name__, level="DEBUG"):
             payload = self._payload(coordinator)
 
         appliance = _job(payload, "appliance_energy")
@@ -578,7 +552,7 @@ class TrainingStatusAfterRealRunsTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(_job(payload, "house_consumption")["isStale"])
 
 
-class DeviceStatsWebsocketTests(unittest.TestCase):
+class DeviceStatsWebsocketTests(unittest.IsolatedAsyncioTestCase):
     """``helman/get_device_stats``: the device detail's one fetch."""
 
     @staticmethod
@@ -591,12 +565,12 @@ class DeviceStatsWebsocketTests(unittest.TestCase):
         )
         return connection
 
-    def test_a_non_admin_gets_the_record_and_null_for_an_unknown_key(self) -> None:
+    async def test_a_non_admin_gets_the_record_and_null_for_an_unknown_key(self) -> None:
         record = {
             "daily_kwh": {"mean": 1.2, "median": 1.1, "min": 0.0, "max": 3.0, "days": 29},
             "running_kw": 2.0,
         }
-        store = _make_store(
+        training = dict(
             appliance_energy=_section(
                 "estimates_trained",
                 data={},
@@ -604,7 +578,7 @@ class DeviceStatsWebsocketTests(unittest.TestCase):
                 devices={"sensor.boiler_energy": record},
             )
         )
-        coordinator = _make_coordinator(store=store)
+        coordinator = await _make_coordinator(self, training=training)
 
         known = self._stats(coordinator, "sensor.boiler_energy")
         unknown = self._stats(coordinator, "sensor.nothing_energy")
@@ -615,13 +589,13 @@ class DeviceStatsWebsocketTests(unittest.TestCase):
         self.assertEqual(unknown.results, [(1, None)])
 
 
-    def test_a_metered_devices_controllable_id_resolves_to_its_meter(self) -> None:
+    async def test_a_metered_devices_controllable_id_resolves_to_its_meter(self) -> None:
         # The solar inspector keys a device by its controllable id: a metered
         # washer's record is its meter's, a meterless pump's its own, and
         # never its parent meter's.
         washer_record = {"running_kw": 2.0}
         pump_record = {"running_kw": 0.3}
-        store = _make_store(
+        training = dict(
             appliance_energy=_section(
                 "estimates_trained",
                 data={},
@@ -633,9 +607,10 @@ class DeviceStatsWebsocketTests(unittest.TestCase):
                 },
             )
         )
-        coordinator = _make_coordinator(store=store)
-        coordinator._active_config = {
-            "devices": {
+        coordinator = await _make_coordinator(
+            self,
+            training=training,
+            config=solar_bias_config(devices={
                 "consumers": [
                     {
                         "id": "washer",
@@ -647,28 +622,37 @@ class DeviceStatsWebsocketTests(unittest.TestCase):
                         "children": [{"id": "pump"}],
                     },
                 ]
-            }
-        }
+            }),
+        )
 
         self.assertEqual(self._stats(coordinator, "washer").results, [(1, washer_record)])
         self.assertEqual(self._stats(coordinator, "pump").results, [(1, pump_record)])
         self.assertEqual(self._stats(coordinator, "nothing").results, [(1, None)])
 
 
-class TrainingStatusAdminTests(unittest.TestCase):
-    def test_status_refuses_a_non_admin(self) -> None:
+class TrainingStatusAdminTests(unittest.IsolatedAsyncioTestCase):
+    async def test_status_refuses_a_non_admin(self) -> None:
         with self.assertRaises(Unauthorized):
-            _status(_make_coordinator(), is_admin=False)
+            _status(await _make_coordinator(self), is_admin=False)
 
 
 class TrainNowTests(unittest.IsolatedAsyncioTestCase):
+    async def _with_bias_train(self, coordinator, **mock_kwargs) -> AsyncMock:
+        """Stand in for the bias service's training run; returns the double."""
+        train = AsyncMock(**mock_kwargs)
+        self.enterContext(
+            patch.object(coordinator.solar_bias_service, "async_train", train)
+        )
+        return train
+
     async def test_no_job_runs_the_whole_batch(self) -> None:
-        service = _make_bias_service()
-        service.async_train = AsyncMock(return_value={"lastOutcome": "profile_trained"})
         house_job = _StubJob("profile_trained")
         appliance_job = _StubJob("estimates_trained")
-        coordinator = _make_coordinator(
-            bias_service=service, house_job=house_job, appliance_job=appliance_job
+        coordinator = await _make_coordinator(
+            self, house_job=house_job, appliance_job=appliance_job
+        )
+        train = await self._with_bias_train(
+            coordinator, return_value={"lastOutcome": "profile_trained"}
         )
 
         connection = await _train_now(coordinator)
@@ -685,16 +669,15 @@ class TrainNowTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(len(result["status"]["jobs"]), 3)
         self.assertEqual((house_job.calls, appliance_job.calls), (1, 1))
-        service.async_train.assert_awaited_once()
+        train.assert_awaited_once()
 
     async def test_a_job_runs_only_that_job(self) -> None:
-        service = _make_bias_service()
-        service.async_train = AsyncMock()
         house_job = _StubJob("profile_trained")
         appliance_job = _StubJob("no_history")
-        coordinator = _make_coordinator(
-            bias_service=service, house_job=house_job, appliance_job=appliance_job
+        coordinator = await _make_coordinator(
+            self, house_job=house_job, appliance_job=appliance_job
         )
+        train = await self._with_bias_train(coordinator)
 
         connection = await _train_now(coordinator, job="appliance_energy")
 
@@ -703,23 +686,25 @@ class TrainNowTests(unittest.IsolatedAsyncioTestCase):
             connection.results[0][1]["outcomes"], {"appliance_energy": "no_history"}
         )
         self.assertEqual((house_job.calls, appliance_job.calls), (0, 1))
-        service.async_train.assert_not_awaited()
+        train.assert_not_awaited()
 
     async def test_each_finished_job_fires_one_training_event(self) -> None:
         for job in ("solar_bias", "house_consumption", "appliance_energy"):
             with self.subTest(job=job):
-                service = _make_bias_service()
-                service.async_train = AsyncMock(
-                    return_value={"lastOutcome": "profile_trained"}
+                hass = FakeHass()
+                coordinator = await _make_coordinator(self, hass=hass)
+                await self._with_bias_train(
+                    coordinator, return_value={"lastOutcome": "profile_trained"}
                 )
-                coordinator = _make_coordinator(bias_service=service)
 
                 connection = await _train_now(coordinator, job=job)
 
                 self.assertEqual(connection.errors, [])
                 self.assertEqual(
-                    coordinator._hass.bus.fired,
-                    [(const.EVENT_DATA_CHANGED, {"kind": "training"})],
+                    hass.bus.fired.count(
+                        (const.EVENT_DATA_CHANGED, {"kind": "training"})
+                    ),
+                    1,
                 )
 
     async def test_a_started_job_fires_no_training_event(self) -> None:
@@ -732,24 +717,26 @@ class TrainNowTests(unittest.IsolatedAsyncioTestCase):
                 await release.wait()
                 return "profile_trained"
 
-        coordinator = _make_coordinator(house_job=_SlowHouseJob())
+        hass = FakeHass()
+        coordinator = await _make_coordinator(self, hass=hass, house_job=_SlowHouseJob())
 
         run = asyncio.ensure_future(_train_now(coordinator, job="house_consumption"))
         await started.wait()
-        self.assertEqual(coordinator._hass.bus.fired, [])
+        self.assertEqual(hass.bus.fired, [])
         release.set()
         await run
 
         self.assertEqual(
-            coordinator._hass.bus.fired,
+            hass.bus.fired,
             [(const.EVENT_DATA_CHANGED, {"kind": "training"})],
         )
 
     async def test_solar_bias_reports_a_failure_the_service_caught(self) -> None:
         """Never ``profile_trained`` beside a ``failed`` job."""
-        service = _make_bias_service()
-        service.async_train = AsyncMock(return_value={"lastOutcome": "training_failed"})
-        coordinator = _make_coordinator(bias_service=service)
+        coordinator = await _make_coordinator(self)
+        await self._with_bias_train(
+            coordinator, return_value={"lastOutcome": "training_failed"}
+        )
 
         connection = await _train_now(coordinator, job="solar_bias")
 
@@ -771,15 +758,14 @@ class TrainNowTests(unittest.IsolatedAsyncioTestCase):
                 await release.wait()
                 return "profile_trained"
 
-        service = _make_bias_service()
-        service.async_train = AsyncMock()
         house_job = _SlowHouseJob()
         appliance_job = _StubJob("estimates_trained")
-        coordinator = _make_coordinator(
-            bias_service=service, house_job=house_job, appliance_job=appliance_job
+        coordinator = await _make_coordinator(
+            self, house_job=house_job, appliance_job=appliance_job
         )
+        train = await self._with_bias_train(coordinator)
         running = asyncio.ensure_future(
-            coordinator._training_batch.async_run_house_consumption(reason="startup")
+            coordinator.training_batch.async_run_house_consumption(reason="startup")
         )
         await started.wait()
 
@@ -799,22 +785,22 @@ class TrainNowTests(unittest.IsolatedAsyncioTestCase):
             ],
         )
         self.assertEqual((house_job.calls, appliance_job.calls), (1, 0))
-        service.async_train.assert_not_awaited()
+        train.assert_not_awaited()
 
     async def test_reload_mid_run_refreshes_and_adopts_persisted_artifacts(self) -> None:
-        old_store = _make_store()
-        new_store = _make_store()
-        new_store._store = old_store._store
-        new_coordinator = _make_coordinator(store=new_store)
-        new_coordinator.forecast._async_refresh_forecast = AsyncMock()
+        documents: dict = {}
         hass = _hass(None)
+        new_coordinator = await _make_coordinator(self, documents=documents)
+        refresh = self.enterContext(
+            patch.object(new_coordinator.forecast, "async_refresh", AsyncMock())
+        )
 
         class _ReloadingApplianceJob:
             async def async_train(self_inner):
                 # The new coordinator has already loaded the old empty document
                 # when the superseded coordinator completes its write.
                 _reload(hass, new_coordinator)
-                await old_store.async_record_appliance_energy(
+                await old_coordinator.training.store.async_record_appliance_energy(
                     data={"dishwasher": 0.8},
                     fingerprint=APPLIANCE_FP,
                     trained_at=TRAINED_AT,
@@ -825,9 +811,8 @@ class TrainNowTests(unittest.IsolatedAsyncioTestCase):
                 )
                 return "estimates_trained"
 
-        old_coordinator = _make_coordinator(
-            store=old_store,
-            appliance_job=_ReloadingApplianceJob(),
+        old_coordinator = await _make_coordinator(
+            self, documents=documents, appliance_job=_ReloadingApplianceJob()
         )
         _reload(hass, old_coordinator)
 
@@ -841,79 +826,50 @@ class TrainNowTests(unittest.IsolatedAsyncioTestCase):
             _job(connection.results[0][1]["status"], "appliance_energy")["health"],
             "ok",
         )
-        new_coordinator.forecast._async_refresh_forecast.assert_awaited_once_with(
-            reason="training_artifacts_reloaded"
-        )
+        refresh.assert_awaited_once_with(reason="training_artifacts_reloaded")
 
     async def test_reload_mid_run_refreshes_and_adopts_persisted_solar_bias(self) -> None:
-        backend = _MemoryBackend()
-        old_store = object.__new__(storage_module.SolarBiasCorrectionStore)
-        old_store._store = backend
-        old_store._profile = None
-        old_store._supported_versions = {1, 2}
-
-        new_store = object.__new__(storage_module.SolarBiasCorrectionStore)
-        new_store._store = backend
-        new_store._profile = None
-        new_store._supported_versions = {1, 2}
-
-        new_service = _make_bias_service()
-        new_service._store = new_store
-        new_coordinator = _make_coordinator(bias_service=new_service)
-        new_coordinator._solar_bias_store = new_store
-        new_coordinator.forecast._async_refresh_forecast = AsyncMock()
+        documents: dict = {}
         hass = _hass(None)
-
-        old_service = _make_bias_service()
-        old_service._store = old_store
+        new_coordinator = await _make_coordinator(self, documents=documents)
+        refresh = self.enterContext(
+            patch.object(new_coordinator.forecast, "async_refresh", AsyncMock())
+        )
+        old_coordinator = await _make_coordinator(self, documents=documents)
 
         async def _reloading_train():
+            # The superseded coordinator's run writes the profile to disk after
+            # the reload swapped the entry over.
             _reload(hass, new_coordinator)
-            await old_store.async_save({
-                "version": 2,
-                "profile": {"factors": {"12:00": 1.3}, "omitted_slots": []},
-                "metadata": {
-                    "trained_at": TRAINED_AT,
-                    "training_config_fingerprint": service_module.compute_fingerprint(_bias_cfg()),
-                    "usable_days": 10,
-                    "dropped_days": [],
-                    "factor_min": 1.3,
-                    "factor_max": 1.3,
-                    "factor_median": 1.3,
-                    "omitted_slot_count": 0,
-                    "last_outcome": "profile_trained",
-                    "error_reason": None,
-                },
-            })
+            documents[const.SOLAR_BIAS_STORAGE_KEY] = stored_bias_document(
+                _bias_metadata("profile_trained", usable_days=10),
+                models.SolarBiasProfile(factors={"12:00": 1.3}, omitted_slots=[]),
+            )
             return {"lastOutcome": "profile_trained"}
 
-        old_service.async_train = AsyncMock(side_effect=_reloading_train)
-        old_coordinator = _make_coordinator(bias_service=old_service)
+        await self._with_bias_train(old_coordinator, side_effect=_reloading_train)
         _reload(hass, old_coordinator)
 
         connection = await _train_now_with_hass(hass, job="solar_bias")
 
         self.assertEqual(connection.errors, [])
-        self.assertIsNotNone(new_service._profile)
-        self.assertEqual(new_service._profile.factors, {"12:00": 1.3})
+        profile = new_coordinator.solar_bias_service.profile
+        self.assertIsNotNone(profile)
+        self.assertEqual(profile.factors, {"12:00": 1.3})
         self.assertEqual(
             _job(connection.results[0][1]["status"], "solar_bias")["health"],
             "ok",
         )
-        new_coordinator.forecast._async_refresh_forecast.assert_awaited_once_with(
-            reason="training_artifacts_reloaded"
-        )
+        refresh.assert_awaited_once_with(reason="training_artifacts_reloaded")
 
     async def test_an_unload_mid_run_is_reported_not_crashed(self) -> None:
-        coordinator = _make_coordinator()
-
         class _UnloadingHouseJob:
             async def async_train(self_inner):
                 # A config save reloads Helman while the run is in flight.
-                coordinator._training_batch = None
+                await coordinator.async_unload()
                 return "profile_trained"
 
-        coordinator._training_batch._house_consumption_job = _UnloadingHouseJob()
+        coordinator = await _make_coordinator(self, house_job=_UnloadingHouseJob())
 
         connection = await _train_now(coordinator, job="house_consumption")
 
@@ -921,19 +877,18 @@ class TrainNowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(connection.errors[0][1], "not_loaded")
 
     async def test_disabled_solar_bias_is_rejected_up_front(self) -> None:
-        service = _make_bias_service(enabled=False)
-        service.async_train = AsyncMock()
-        coordinator = _make_coordinator(bias_service=service)
+        coordinator = await _make_coordinator(self, config=solar_bias_config(enabled=False))
+        train = await self._with_bias_train(coordinator)
 
         connection = await _train_now(coordinator, job="solar_bias")
 
         self.assertEqual(connection.results, [])
         self.assertEqual(connection.errors[0][1], "job_disabled")
-        service.async_train.assert_not_awaited()
+        train.assert_not_awaited()
 
     async def test_a_non_admin_is_refused(self) -> None:
         house_job = _StubJob("profile_trained")
-        _make_coordinator(house_job=house_job)
+        await _make_coordinator(self, house_job=house_job)
 
         with self.assertRaises(Unauthorized):
             training_ws.ws_train_now(SimpleNamespace(), FakeConnection(is_admin=False), {"id": 1})

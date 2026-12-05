@@ -8,6 +8,8 @@ from functools import wraps
 
 import pytest
 
+from _fakes import make_forecast_service
+
 from custom_components.helman.forecast import service
 from custom_components.helman.solar_bias_correction import battery_forecast_history as battery_reader
 from custom_components.helman.solar_bias_correction import house_forecast_history as house_reader
@@ -24,14 +26,12 @@ def run_async(test):
 @run_async
 async def test_response_keeps_forecast_history_independent_and_completed(failed):
     now = datetime.fromisoformat("2026-10-25T03:07:00+01:00")
-    forecast = service.ForecastService.__new__(service.ForecastService)
-    forecast._hass = SimpleNamespace(config=SimpleNamespace(time_zone="Europe/Prague"))
-    forecast._async_get_canonical_solar_forecast = AsyncMock(return_value=None)
-    forecast.grid_price_snapshot = lambda _: {}
-    forecast._async_current_pipeline = AsyncMock(return_value=SimpleNamespace(
+    forecast = make_forecast_service()
+    rebuild = SimpleNamespace(
         adjusted_house_forecast={"status": "unavailable"},
-        original_house_forecast={}, battery_forecast={"status": "unavailable"},
-    ))
+        projection_plan=None,
+        battery_forecast={"status": "unavailable"},
+    )
     timestamps = ["2026-10-25T02:00:00+01:00", "2026-10-25T02:00:00+02:00",
                   "2026-10-25T02:00:00+01:00", "2026-10-25T03:00:00+01:00",
                   "2026-10-24T23:45:00+02:00"]
@@ -46,7 +46,9 @@ async def test_response_keeps_forecast_history_independent_and_completed(failed)
         battery.side_effect = RuntimeError("recorder failed")
     with patch.object(service.dt_util, "now", return_value=now), patch.object(
         service, "load_house_forecast_points_for_day", house
-    ), patch.object(service, "load_battery_soc_forecast_points_for_day", battery):
+    ), patch.object(service, "load_battery_soc_forecast_points_for_day", battery), patch.object(
+        service, "build_forecast_rebuild", return_value=rebuild
+    ):
         result = await forecast.get_forecast()
     for channel, name, value in [("house_consumption", "house", .25), ("battery_capacity", "battery", 42)]:
         assert result[channel]["series"] == []

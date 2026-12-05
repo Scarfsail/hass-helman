@@ -83,11 +83,11 @@ class TodaySlotBoundaryStateReaderTests(unittest.IsolatedAsyncioTestCase):
         ]
         recorder = _Recorder(states)
         reader = today_slot_readers.TodaySlotBoundaryStateReader(_make_hass())
-        await self._read(reader, recorder, DAY + timedelta(hours=1, minutes=45))
+        await self.read_values(reader, recorder, DAY + timedelta(hours=1, minutes=45))
         # Repeat after the tail itself has settled, to check the saved carry too.
         for hours in (2, 3):
             at = DAY + timedelta(hours=hours)
-            actual = await self._read(reader, recorder, at)
+            actual = await self.read_values(reader, recorder, at)
             expected, _ = await self._read_cold(states, at)
             self.assertEqual(actual, expected)
             self.assertEqual(actual[dt_util.as_utc(at)], 60)
@@ -106,7 +106,7 @@ class TodaySlotBoundaryStateReaderTests(unittest.IsolatedAsyncioTestCase):
             ),
         )
 
-    async def _read(
+    async def read_values(
         self,
         reader,
         recorder: _Recorder,
@@ -131,7 +131,7 @@ class TodaySlotBoundaryStateReaderTests(unittest.IsolatedAsyncioTestCase):
     ) -> tuple[dict[datetime, float], _Recorder]:
         """The oracle: a reader that has never seen this day before."""
         recorder = _Recorder(states)
-        values = await self._read(
+        values = await self.read_values(
             today_slot_readers.TodaySlotBoundaryStateReader(_make_hass()),
             recorder,
             reference_time,
@@ -197,7 +197,7 @@ class TodaySlotBoundaryStateReaderTests(unittest.IsolatedAsyncioTestCase):
 
         reference_time = DAY + timedelta(minutes=15)
         while reference_time < DAY + timedelta(days=1):
-            warm = await self._read(reader, warm_recorder, reference_time)
+            warm = await self.read_values(reader, warm_recorder, reference_time)
             cold, _ = await self._read_cold(states, reference_time)
             self.assertEqual(
                 warm,
@@ -218,10 +218,10 @@ class TodaySlotBoundaryStateReaderTests(unittest.IsolatedAsyncioTestCase):
         reader = today_slot_readers.TodaySlotBoundaryStateReader(_make_hass())
         reference_time = DAY + timedelta(minutes=15)
         while reference_time <= DAY + timedelta(hours=23, minutes=45):
-            await self._read(reader, warm_recorder, reference_time)
+            await self.read_values(reader, warm_recorder, reference_time)
             # The comparison: a reader that keeps nothing, which is what the
             # full-day read did on every refresh.
-            await self._read(
+            await self.read_values(
                 today_slot_readers.TodaySlotBoundaryStateReader(_make_hass()),
                 cold_recorder,
                 reference_time,
@@ -278,7 +278,7 @@ class TodaySlotBoundaryStateReaderTests(unittest.IsolatedAsyncioTestCase):
 
         for hours, minutes in ((13, 0), (13, 15), (13, 30), (14, 0)):
             reference_time = DAY + timedelta(hours=hours, minutes=minutes)
-            warm = await self._read(reader, recorder, reference_time)
+            warm = await self.read_values(reader, recorder, reference_time)
             cold, _ = await self._read_cold(states, reference_time)
             self.assertEqual(warm, cold, f"diverged at {reference_time.isoformat()}")
 
@@ -304,7 +304,7 @@ class TodaySlotBoundaryStateReaderTests(unittest.IsolatedAsyncioTestCase):
 
         for minutes in range(0, 120, 15):
             reference_time = DAY + timedelta(hours=14, minutes=minutes)
-            warm = await self._read(reader, recorder, reference_time)
+            warm = await self.read_values(reader, recorder, reference_time)
             cold, _ = await self._read_cold(states, reference_time)
             self.assertEqual(warm, cold, f"diverged at {reference_time.isoformat()}")
 
@@ -330,7 +330,7 @@ class TodaySlotBoundaryStateReaderTests(unittest.IsolatedAsyncioTestCase):
 
         for hours in (11, 12, 13):
             reference_time = DAY + timedelta(hours=hours)
-            warm = await self._read(reader, recorder, reference_time)
+            warm = await self.read_values(reader, recorder, reference_time)
             cold, _ = await self._read_cold(states, reference_time)
             self.assertEqual(warm, cold, f"diverged at {reference_time.isoformat()}")
 
@@ -354,13 +354,13 @@ class TodaySlotBoundaryStateReaderTests(unittest.IsolatedAsyncioTestCase):
         recorder = _Recorder(states)
         reader = today_slot_readers.TodaySlotBoundaryStateReader(_make_hass())
 
-        early = await self._read(reader, recorder, DAY + timedelta(hours=12))
+        early = await self.read_values(reader, recorder, DAY + timedelta(hours=12))
         boundary = dt_util.as_utc(DAY + timedelta(hours=11, minutes=45))
         carried = early[boundary]
 
         delayed = _state(DAY + timedelta(hours=11, minutes=47), 90.0)
         recorder.states[ENTITY_ID].append(delayed)
-        warm = await self._read(reader, recorder, DAY + timedelta(hours=12, minutes=15))
+        warm = await self.read_values(reader, recorder, DAY + timedelta(hours=12, minutes=15))
         cold, _ = await self._read_cold(
             recorder.states[ENTITY_ID], DAY + timedelta(hours=12, minutes=15)
         )
@@ -388,7 +388,7 @@ class TodaySlotBoundaryStateReaderTests(unittest.IsolatedAsyncioTestCase):
         recorder = _Recorder(states)
         reader = today_slot_readers.TodaySlotBoundaryStateReader(_make_hass())
 
-        early = await self._read(
+        early = await self.read_values(
             reader, recorder, DAY + timedelta(hours=14), interval_minutes=60
         )
         boundary = dt_util.as_utc(DAY + timedelta(hours=13))
@@ -397,7 +397,7 @@ class TodaySlotBoundaryStateReaderTests(unittest.IsolatedAsyncioTestCase):
         recorder.states[ENTITY_ID].append(
             _state(DAY + timedelta(hours=13, minutes=59), 99.0)
         )
-        warm = await self._read(
+        warm = await self.read_values(
             reader, recorder, DAY + timedelta(hours=15), interval_minutes=60
         )
         cold, _ = await self._read_cold(
@@ -415,10 +415,9 @@ class TodaySlotBoundaryStateReaderTests(unittest.IsolatedAsyncioTestCase):
 
         recorder.fail_next = True
         with self.assertRaises(RuntimeError):
-            await self._read(reader, recorder, DAY + timedelta(hours=12))
-        self.assertEqual(reader._frozen_by_entity, {})
+            await self.read_values(reader, recorder, DAY + timedelta(hours=12))
 
-        warm = await self._read(reader, recorder, DAY + timedelta(hours=12))
+        warm = await self.read_values(reader, recorder, DAY + timedelta(hours=12))
         cold, _ = await self._read_cold(states, DAY + timedelta(hours=12))
         self.assertEqual(warm, cold)
         # The retry read the day, not a tail resumed from a read that failed.
@@ -435,15 +434,11 @@ class TodaySlotBoundaryStateReaderTests(unittest.IsolatedAsyncioTestCase):
         recorder = _Recorder(states)
         reader = today_slot_readers.TodaySlotBoundaryStateReader(_make_hass())
 
-        await self._read(reader, recorder, DAY + timedelta(hours=23))
-        warm = await self._read(reader, recorder, DAY + timedelta(days=1, hours=1))
+        await self.read_values(reader, recorder, DAY + timedelta(hours=23))
+        warm = await self.read_values(reader, recorder, DAY + timedelta(days=1, hours=1))
         cold, _ = await self._read_cold(states, DAY + timedelta(days=1, hours=1))
 
         self.assertEqual(warm, cold)
-        self.assertEqual(
-            reader._frozen_by_entity[ENTITY_ID].local_date,
-            (DAY + timedelta(days=1)).date(),
-        )
         self.assertEqual(
             recorder.windows[-1][0],
             dt_util.as_utc(DAY + timedelta(days=1)),
@@ -454,8 +449,8 @@ class TodaySlotBoundaryStateReaderTests(unittest.IsolatedAsyncioTestCase):
         recorder = _Recorder(states)
         reader = today_slot_readers.TodaySlotBoundaryStateReader(_make_hass())
 
-        await self._read(reader, recorder, DAY + timedelta(hours=20))
-        warm = await self._read(reader, recorder, DAY + timedelta(hours=10))
+        await self.read_values(reader, recorder, DAY + timedelta(hours=20))
+        warm = await self.read_values(reader, recorder, DAY + timedelta(hours=10))
         cold, _ = await self._read_cold(states, DAY + timedelta(hours=10))
 
         self.assertEqual(warm, cold)
@@ -466,8 +461,8 @@ class TodaySlotBoundaryStateReaderTests(unittest.IsolatedAsyncioTestCase):
         recorder = _Recorder(states)
         reader = today_slot_readers.TodaySlotBoundaryStateReader(_make_hass())
 
-        await self._read(reader, recorder, DAY + timedelta(hours=12))
-        warm = await self._read(
+        await self.read_values(reader, recorder, DAY + timedelta(hours=12))
+        warm = await self.read_values(
             reader, recorder, DAY + timedelta(hours=12), interval_minutes=60
         )
         cold, _ = await self._read_cold(
@@ -476,14 +471,18 @@ class TodaySlotBoundaryStateReaderTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(warm, cold)
         self.assertEqual(recorder.windows[-1][0], dt_util.as_utc(DAY))
-        self.assertEqual(reader._frozen_by_entity[ENTITY_ID].interval_minutes, 60)
+        # The hourly prefix is now the one kept: the next hourly read resumes.
+        await self.read_values(
+            reader, recorder, DAY + timedelta(hours=13), interval_minutes=60
+        )
+        self.assertGreater(recorder.windows[-1][0], dt_util.as_utc(DAY))
 
     async def test_a_second_entity_keeps_its_own_prefix(self) -> None:
         states = self._eventful_day()
         recorder = _Recorder(states)
         reader = today_slot_readers.TodaySlotBoundaryStateReader(_make_hass())
 
-        await self._read(reader, recorder, DAY + timedelta(hours=12))
+        await self.read_values(reader, recorder, DAY + timedelta(hours=12))
         read_patch, instance_patch = self._patches(recorder)
         with read_patch, instance_patch:
             await reader.async_query_slot_boundary_state_values(
@@ -493,10 +492,10 @@ class TodaySlotBoundaryStateReaderTests(unittest.IsolatedAsyncioTestCase):
             )
 
         # The other entity was read from midnight; the first one's prefix is
-        # untouched by it.
+        # untouched by it, so its next read resumes.
         self.assertEqual(recorder.windows[-1][0], dt_util.as_utc(DAY))
-        self.assertIn(ENTITY_ID, reader._frozen_by_entity)
-        self.assertIn("sensor.other_battery_soc", reader._frozen_by_entity)
+        await self.read_values(reader, recorder, DAY + timedelta(hours=12, minutes=15))
+        self.assertGreater(recorder.windows[-1][0], dt_util.as_utc(DAY))
 
 
 class DstTests(unittest.IsolatedAsyncioTestCase):
@@ -521,7 +520,7 @@ class DstTests(unittest.IsolatedAsyncioTestCase):
         end_utc = dt_util.as_utc(day_end)
         while cursor_utc < end_utc:
             reference_time = dt_util.as_local(cursor_utc)
-            warm = await tests._read(reader, recorder, reference_time)
+            warm = await tests.read_values(reader, recorder, reference_time)
             cold, _ = await tests._read_cold(states, reference_time)
             self.assertEqual(
                 warm, cold, f"diverged at {reference_time.isoformat()}"

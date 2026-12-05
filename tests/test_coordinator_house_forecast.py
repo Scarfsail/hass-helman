@@ -1,244 +1,193 @@
 from __future__ import annotations
 
-import types
-from types import SimpleNamespace
+import asyncio
 import unittest
-import unittest.mock
-from datetime import datetime, timedelta
+from datetime import datetime
+from unittest.mock import patch
 
-from _fakes import hold_pipeline, make_coordinator
+from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
+from homeassistant.core import CoreState
+
+from _fakes import (
+    FakeHass,
+    FakeStorage,
+    make_forecast_service,
+    running_coordinator,
+    stored_house_snapshot,
+    warm_pipeline,
+)
 from automation_pipeline_support import clock_at_reference_time  # noqa: F401  (autouse)
-from custom_components.helman import const as const_module
-from custom_components.helman import coordinator as coordinator_module
-from custom_components.helman.forecast import service as forecast_module
+from custom_components.helman.forecast.service import ForecastService
 
 REFERENCE_TIME = datetime.fromisoformat("2026-03-20T21:16:00+01:00")
+HOUSE_CONFIG = {
+    "energy_nodes": {
+        "house": {"forecast": {"total_energy_entity_id": "sensor.house_total"}}
+    }
+}
+CURRENT_SLOT = "2026-03-20T21:15:00+01:00"
 
 
-FORECAST_CANONICAL_GRANULARITY_MINUTES = (
-    const_module.FORECAST_CANONICAL_GRANULARITY_MINUTES
-)
-HOUSE_FORECAST_MODEL_ID = const_module.HOUSE_FORECAST_MODEL_ID
-MAX_FORECAST_DAYS = const_module.MAX_FORECAST_DAYS
-HelmanCoordinator = coordinator_module.HelmanCoordinator
+def _service(snapshot: dict | None):
+    """A forecast service that loaded ``snapshot`` as its stored house forecast."""
+    return make_forecast_service(
+        storage=FakeStorage(config=HOUSE_CONFIG, forecast_snapshot=snapshot)
+    )
 
 
-class CoordinatorHouseForecastTests(unittest.TestCase):
-    def test_has_matching_forecast_snapshot_rejects_missing_canonical_slot(self) -> None:
-        coordinator = make_coordinator()
-        coordinator.forecast._cached_forecast = {
-            "status": "available",
-            "actualHistory": [],
-            "trainingWindowDays": 56,
-            "requiredHistoryDays": 14,
-            "configFingerprint": "abc123",
-            "model": HOUSE_FORECAST_MODEL_ID,
-        }
-
-        self.assertFalse(
-            coordinator.forecast._has_matching_forecast_snapshot(
-                total_energy_entity_id="sensor.house_total",
-                training_window_days=56,
-                min_history_days=14,
-                config_fingerprint="abc123",
-            )
+class CoordinatorHouseForecastTests(unittest.IsolatedAsyncioTestCase):
+    @staticmethod
+    def _base_load_snapshot() -> dict:
+        return stored_house_snapshot(
+            HOUSE_CONFIG,
+            currentSlot={"timestamp": CURRENT_SLOT, "nonDeferrable": {"value": 0.2}},
         )
 
-    def test_has_matching_forecast_snapshot_accepts_canonical_slot_shape(self) -> None:
-        coordinator = make_coordinator()
-        coordinator.forecast._cached_forecast = {
-            "status": "available",
-            "actualHistory": [],
-            "trainingWindowDays": 56,
-            "requiredHistoryDays": 14,
-            "configFingerprint": "abc123",
-            "model": HOUSE_FORECAST_MODEL_ID,
-            "sourceGranularityMinutes": FORECAST_CANONICAL_GRANULARITY_MINUTES,
-            "forecastDaysAvailable": MAX_FORECAST_DAYS,
-            "currentSlot": {
-                "timestamp": "2026-03-20T21:15:00+01:00",
-            },
-        }
+    def test_a_stored_snapshot_without_a_canonical_slot_is_not_served(self) -> None:
+        snapshot = self._base_load_snapshot()
+        del snapshot["sourceGranularityMinutes"]
 
-        self.assertTrue(
-            coordinator.forecast._has_matching_forecast_snapshot(
-                total_energy_entity_id="sensor.house_total",
-                training_window_days=56,
-                min_history_days=14,
-                config_fingerprint="abc123",
-            )
-        )
+        self.assertIsNone(_service(snapshot).get_house_consumption_forecast_current_w())
 
-    def test_current_w_uses_adjusted_nondeferrable_not_deferrable_band(self) -> None:
+    def test_a_stored_snapshot_of_the_canonical_slot_shape_is_served(self) -> None:
+        service = _service(self._base_load_snapshot())
+
+        self.assertEqual(service.get_house_consumption_forecast_current_w(), 800.0)
+
+    async def test_current_w_uses_adjusted_nondeferrable_not_deferrable_band(self) -> None:
         # The current slot covers 21:16 (the stubbed now); its adjusted
         # nonDeferrable already carries scheduled appliance demand (0.6 kWh).
-        # The deferrableConsumers band and the unadjusted cache must be ignored.
-        coordinator = make_coordinator()
-        coordinator.forecast._cached_forecast = {
-            "status": "available",
-            "currentSlot": {
-                "timestamp": "2026-03-20T21:15:00+01:00",
-                "nonDeferrable": {"value": 0.2},
-                "deferrableConsumers": [{"value": 0.3}],
+        # The deferrableConsumers band and the unadjusted snapshot must be ignored.
+        service = _service(
+            stored_house_snapshot(
+                HOUSE_CONFIG,
+                currentSlot={
+                    "timestamp": CURRENT_SLOT,
+                    "nonDeferrable": {"value": 0.2},
+                    "deferrableConsumers": [{"value": 0.3}],
+                },
+                series=[],
+            )
+        )
+        await warm_pipeline(
+            service,
+            adjusted_house_forecast={
+                "status": "available",
+                "currentSlot": {
+                    "timestamp": CURRENT_SLOT,
+                    "nonDeferrable": {"value": 0.6},
+                    "deferrableConsumers": [{"value": 0.9}],
+                },
+                "series": [],
             },
-            "series": [],
-        }
-        hold_pipeline(
-            coordinator,
-            types.SimpleNamespace(
-                adjusted_house_forecast={
-                    "status": "available",
-                    "currentSlot": {
-                        "timestamp": "2026-03-20T21:15:00+01:00",
-                        "nonDeferrable": {"value": 0.6},
-                        "deferrableConsumers": [{"value": 0.9}],
-                    },
-                    "series": [],
-                }
-            ),
         )
 
         # 0.6 kWh over a 15-min slot -> 0.6 * 1000 / 0.25 = 2400 W.
-        self.assertEqual(
-            coordinator.get_house_consumption_forecast_current_w(),
-            2400.0,
-        )
+        self.assertEqual(service.get_house_consumption_forecast_current_w(), 2400.0)
 
     def test_current_w_falls_back_to_base_load_when_pipeline_cold(self) -> None:
         # With no pipeline, the sensor reports the unadjusted base load only,
         # never base + deferrableConsumers.
-        coordinator = make_coordinator()
-        hold_pipeline(coordinator, None)
-        coordinator.forecast._cached_forecast = {
-            "status": "available",
-            "currentSlot": {
-                "timestamp": "2026-03-20T21:15:00+01:00",
-                "nonDeferrable": {"value": 0.2},
-                "deferrableConsumers": [{"value": 0.3}],
-            },
-            "series": [],
-        }
-
-        # 0.2 kWh base load only -> 0.2 * 1000 / 0.25 = 800 W (not 2000 W).
-        self.assertEqual(
-            coordinator.get_house_consumption_forecast_current_w(),
-            800.0,
+        service = _service(
+            stored_house_snapshot(
+                HOUSE_CONFIG,
+                currentSlot={
+                    "timestamp": CURRENT_SLOT,
+                    "nonDeferrable": {"value": 0.2},
+                    "deferrableConsumers": [{"value": 0.3}],
+                },
+                series=[],
+            )
         )
 
+        # 0.2 kWh base load only -> 0.2 * 1000 / 0.25 = 800 W (not 2000 W).
+        self.assertEqual(service.get_house_consumption_forecast_current_w(), 800.0)
 
-class StartupForecastRefreshDeferralTests(unittest.TestCase):
+
+class StartupForecastRefreshDeferralTests(unittest.IsolatedAsyncioTestCase):
     """The startup forecast refresh waits for Home Assistant to finish starting.
 
     Regression guard for #30. Run during ``async_setup``, the solar half reads
     its points off the forecast provider's daily energy entities before that
     integration has registered them, comes back ``unavailable`` with no points,
-    and — before the guard in ``_async_build_forecast_snapshots`` — overwrote
-    the persisted snapshot with an empty one.
+    and -- before the degraded-rebuild guard -- overwrote the persisted snapshot
+    with an empty one.
     """
 
-    def _make_coordinator(self) -> tuple[HelmanCoordinator, list[str]]:
-        reasons: list[str] = []
+    async def _running(self, state: CoreState):
+        """A set-up coordinator in a Home Assistant in ``state``; its refreshes recorded."""
+        self.refresh = self.enterContext(
+            patch.object(ForecastService, "async_refresh", autospec=True)
+        )
+        hass = FakeHass()
+        hass.state = state
+        coordinator = await self.enterAsyncContext(running_coordinator(_hass=hass))
+        return coordinator, hass
 
-        coordinator = make_coordinator()
-        coordinator._hass = types.SimpleNamespace()
-        coordinator._unsub_listeners = []
-        coordinator._async_refresh_forecast = lambda *, reason: reasons.append(reason)
-        coordinator._create_tracked_refresh_task = lambda awaitable: awaitable
-        return coordinator, reasons
+    def _refresh_reasons(self) -> list[str]:
+        return [call.kwargs["reason"] for call in self.refresh.await_args_list]
 
-    def test_the_refresh_does_not_run_before_home_assistant_has_started(self) -> None:
-        coordinator, reasons = self._make_coordinator()
-        started_callbacks: list = []
+    async def test_the_refresh_does_not_run_before_home_assistant_has_started(self) -> None:
+        _coordinator, hass = await self._running(CoreState.starting)
 
-        with unittest.mock.patch.object(
-            coordinator_module,
-            "async_at_started",
-            side_effect=lambda hass, cb: (
-                started_callbacks.append(cb) or (lambda: None)
-            ),
-        ):
-            coordinator._schedule_startup_forecast_refresh()
+        self.assertEqual(self._refresh_reasons(), [])
 
-        self.assertEqual(reasons, [])
-        self.assertEqual(len(started_callbacks), 1)
+        hass.bus.async_fire(EVENT_HOMEASSISTANT_STARTED)
+        await asyncio.sleep(0)
 
-        started_callbacks[0](coordinator._hass)
+        self.assertEqual(self._refresh_reasons(), ["startup"])
 
-        self.assertEqual(reasons, ["startup"])
+    async def test_an_already_running_home_assistant_refreshes_at_once(self) -> None:
+        """A config save reloads the entry while HA runs -- G3 is unaffected."""
+        await self._running(CoreState.running)
+        await asyncio.sleep(0)
 
-    def test_an_already_running_home_assistant_refreshes_at_once(self) -> None:
-        """A config save reloads the entry while HA runs — G3 is unaffected."""
-        coordinator, reasons = self._make_coordinator()
+        self.assertEqual(self._refresh_reasons(), ["startup"])
 
-        with unittest.mock.patch.object(
-            coordinator_module,
-            "async_at_started",
-            side_effect=lambda hass, cb: cb(hass) or (lambda: None),
-        ):
-            coordinator._schedule_startup_forecast_refresh()
+    async def test_the_registration_is_unsubscribed_on_teardown(self) -> None:
+        coordinator, hass = await self._running(CoreState.starting)
 
-        self.assertEqual(reasons, ["startup"])
+        await coordinator.async_unload()
+        hass.bus.async_fire(EVENT_HOMEASSISTANT_STARTED)
+        await asyncio.sleep(0)
 
-    def test_the_registration_is_unsubscribed_on_teardown(self) -> None:
-        coordinator, _reasons = self._make_coordinator()
-
-        with unittest.mock.patch.object(
-            coordinator_module,
-            "async_at_started",
-            return_value=lambda: None,
-        ):
-            coordinator._schedule_startup_forecast_refresh()
-
-        self.assertEqual(len(coordinator._unsub_listeners), 1)
+        self.assertEqual(self._refresh_reasons(), [])
 
 
-class ForecastStalenessTests(unittest.TestCase):
-    def test_a_healthy_outcome_leaves_the_age_rule_alone(self) -> None:
-        self.assertIsNone(
-            forecast_module._build_house_profile_health(
-                {"lastOutcome": "profile_trained"}
+class ForecastStalenessTests(unittest.IsolatedAsyncioTestCase):
+    async def _house_staleness(self, **snapshot_fields) -> dict:
+        """The house forecast's staleness as ``get_forecast`` reports it."""
+        service = _service(
+            stored_house_snapshot(
+                HOUSE_CONFIG, generatedAt=REFERENCE_TIME.isoformat(), **snapshot_fields
             )
         )
+        result = await service.get_forecast(forecast_days=1)
+        return result["house_consumption"]["staleness"]
 
-    def test_each_failing_outcome_has_its_own_localizable_reason(self) -> None:
+    async def test_a_healthy_outcome_leaves_the_age_rule_alone(self) -> None:
+        staleness = await self._house_staleness(lastOutcome="profile_trained")
+
+        self.assertFalse(staleness["isStale"])
+        self.assertIsNone(staleness["reason"])
+
+    async def test_each_failing_outcome_has_its_own_localizable_reason(self) -> None:
         for last_outcome, expected_reason in (
             ("insufficient_history", "house_profile_insufficient_history"),
             ("entity_missing", "house_profile_entity_missing"),
             ("training_failed", "house_profile_training_failed"),
         ):
             with self.subTest(last_outcome=last_outcome):
-                health = forecast_module._build_house_profile_health(
-                    {
-                        "lastOutcome": last_outcome,
-                        "historyDaysAvailable": 3,
-                        "requiredHistoryDays": 14,
-                    }
+                # A fresh snapshot: the failing outcome wins over its age.
+                staleness = await self._house_staleness(
+                    lastOutcome=last_outcome, historyDaysAvailable=3
                 )
-                self.assertIsNotNone(health)
-                self.assertEqual(health[0], expected_reason)
-                # The numeric detail lives in the hint, because `localize`
+
+                self.assertTrue(staleness["isStale"])
+                self.assertEqual(staleness["reason"], expected_reason)
+                # The numeric detail lives in the hint, because ``localize``
                 # takes no interpolation parameters.
-                self.assertTrue(health[1])
-
-    def test_the_override_wins_over_a_fresh_snapshot(self) -> None:
-        staleness = forecast_module._build_forecast_staleness(
-            REFERENCE_TIME.isoformat(),
-            reference_time=REFERENCE_TIME,
-            override=("house_profile_training_failed", "check the log"),
-        )
-
-        self.assertTrue(staleness["isStale"])
-        self.assertEqual(staleness["reason"], "house_profile_training_failed")
-        self.assertEqual(staleness["hint"], "check the log")
-
-    def test_without_an_override_age_still_decides(self) -> None:
-        staleness = forecast_module._build_forecast_staleness(
-            REFERENCE_TIME.isoformat(),
-            reference_time=REFERENCE_TIME,
-        )
-
-        self.assertFalse(staleness["isStale"])
-        self.assertIsNone(staleness["reason"])
+                self.assertTrue(staleness["hint"])
 
 
 if __name__ == "__main__":

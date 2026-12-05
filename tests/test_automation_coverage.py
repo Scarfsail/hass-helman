@@ -11,7 +11,13 @@ import importlib
 import unittest
 from types import SimpleNamespace
 
-from _fakes import FakeConnection, FakeHass, loaded_config_entries, make_coordinator
+from _fakes import (
+    FakeConnection,
+    FakeHass,
+    FakeStorage,
+    loaded_config_entries,
+    make_coordinator,
+)
 
 from custom_components.helman.automation.config import AutomationConfig
 from custom_components.helman.automation.coverage import build_automation_coverage
@@ -116,8 +122,7 @@ class AutomationCoverageTests(unittest.TestCase):
 
 class AutomationCoverageCoordinatorTests(unittest.TestCase):
     def _coverage(self, config: dict) -> dict:
-        coordinator = make_coordinator()
-        coordinator._active_config = config
+        coordinator = make_coordinator(_storage=FakeStorage(config=config))
         return coordinator.get_automation_coverage()
 
     def test_reads_the_active_config(self) -> None:
@@ -143,10 +148,11 @@ class AutomationCoverageCoordinatorTests(unittest.TestCase):
 
 class AutomationCoverageWebsocketTests(unittest.TestCase):
     def test_answers_a_non_admin_with_the_coordinator_coverage(self) -> None:
-        coordinator = make_coordinator()
-        coordinator._active_config = {
-            "automation": {"system_optimizers": [_export_price("export")]},
-        }
+        coordinator = make_coordinator(
+            _storage=FakeStorage(
+                config={"automation": {"system_optimizers": [_export_price("export")]}}
+            )
+        )
         hass = FakeHass()
         hass.config_entries = loaded_config_entries(coordinator)
         connection = FakeConnection()

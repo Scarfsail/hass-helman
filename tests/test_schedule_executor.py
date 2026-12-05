@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import unittest
-from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta
+from functools import partial
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -33,6 +34,7 @@ from custom_components.helman.const import (
 from custom_components.helman.scheduling import (
     schedule_executor as schedule_executor_module,
 )
+from custom_components.helman.scheduling.actuation import ScheduleActuator
 from custom_components.helman.scheduling.action_resolution import (
     resolve_executed_schedule_action,
 )
@@ -40,6 +42,7 @@ from custom_components.helman.scheduling.schedule import (
     ScheduleAction,
     ScheduleControlConfig,
     ScheduleDocument,
+    ScheduleError,
     ScheduleExecutionUnavailableError,
     ScheduleNotConfiguredError,
     build_controllable_actions,
@@ -49,11 +52,7 @@ from custom_components.helman.scheduling.schedule_executor import (
     ScheduleExecutor,
     ScheduleExecutorDependencies,
 )
-from custom_components.helman.scheduling.runtime_status import (
-    ActiveSlotRuntimeStatus,
-    ControllableRuntimeStatus,
-    ScheduleExecutionStatus,
-)
+from custom_components.helman.scheduling.runtime_status import ControllableRuntimeStatus
 
 
 REFERENCE_TIME = datetime.fromisoformat("2026-03-20T21:07:00+01:00")
@@ -69,7 +68,8 @@ def _select_state(state: str, *, options: list[str]) -> FakeState:
 class FakeHass(SharedFakeHass):
     def __init__(self, states: dict[str, FakeState]) -> None:
         super().__init__(states)
-        self.created_tasks = 0
+        # The reconcile workers the executor started, newest last.
+        self.background_tasks: list[asyncio.Task] = []
         # Helman's own entities by unique id, as the entity registry has them.
         self.registered_entity_ids: dict[str, str] = {}
         self.data[er.DATA_REGISTRY] = SimpleNamespace(
@@ -83,9 +83,14 @@ class FakeHass(SharedFakeHass):
             get_entity=self.select_entities.get
         )
 
+    @property
+    def created_tasks(self) -> int:
+        return len(self.background_tasks)
+
     def async_create_background_task(self, coro, name):
-        self.created_tasks += 1
-        return asyncio.create_task(coro, name=name)
+        task = asyncio.create_task(coro, name=name)
+        self.background_tasks.append(task)
+        return task
 
 
 class FakeScheduleStore:
@@ -196,6 +201,8 @@ def _build_executor(
     extra_states: dict[str, FakeState] | None = None,
     now=None,
     announce_schedule_changed=None,
+    read_battery_state=None,
+    read_control_config=None,
 ) -> tuple[ScheduleExecutor, FakeHass, FakeScheduleStore]:
     states = {} if state is None else {entity_id: state}
     states.update(extra_states or {})
@@ -206,9 +213,9 @@ def _build_executor(
         ScheduleExecutorDependencies(
             read_schedule_document=store.read,
             load_schedule_document=store.load,
-            read_schedule_control_config=lambda: control_config
-            or _build_control_config(entity_id),
-            read_battery_state=lambda: battery_state,
+            read_schedule_control_config=read_control_config
+            or (lambda: control_config or _build_control_config(entity_id)),
+            read_battery_state=read_battery_state or (lambda: battery_state),
             read_appliances_registry=lambda: registry or AppliancesRuntimeRegistry(),
             check_reality_and_maybe_replan=check_reality_and_maybe_replan,
             announce_schedule_changed=announce_schedule_changed,
@@ -277,9 +284,6 @@ class RuntimeAnnouncementTests(unittest.IsolatedAsyncioTestCase):
                 },
             ),
             announce_schedule_changed=lambda: announced.append("schedule"),
-        )
-        executor._dependencies = replace(
-            executor._dependencies,
             read_battery_state=lambda: _build_battery_state(
                 current_soc=current_soc[0]
             ),
@@ -307,62 +311,74 @@ class RuntimeAnnouncementTests(unittest.IsolatedAsyncioTestCase):
         await executor.async_reconcile(reason="test", reference_time=REFERENCE_TIME)
         self.assertEqual(announced, ["schedule", "schedule"])
 
+    async def _reconcile_failing(self, executor, minute: int) -> None:
+        """Reconcile the current slot at ``minute`` past it; the attempt fails."""
+        with contextlib.suppress(ScheduleError):
+            await executor.async_reconcile(
+                reason="test",
+                reference_time=REFERENCE_TIME + timedelta(minutes=minute),
+            )
+
     async def test_changed_error_code_announces_without_timestamp_noise(self) -> None:
         announced = []
+        control_config: list[ScheduleControlConfig | None] = [None]
         executor, _hass, _store = _build_executor(
             entity_id="select.mode",
             state=None,
-            document=ScheduleDocument(execution_enabled=True, slots={}),
+            document=ScheduleDocument(
+                execution_enabled=True,
+                slots={
+                    CURRENT_SLOT_ID: build_controllable_actions(
+                        inverter=ScheduleAction(kind=SCHEDULE_ACTION_STOP_CHARGING)
+                    )
+                },
+            ),
             announce_schedule_changed=lambda: announced.append("schedule"),
+            read_control_config=lambda: control_config[0],
         )
 
-        def status(error_code, reconciled_at):
-            return ScheduleExecutionStatus(
-                active_slot_id=CURRENT_SLOT_ID,
-                active_slot_runtime=ActiveSlotRuntimeStatus(
-                    inverter=ControllableRuntimeStatus(
-                        action_kind="apply", outcome="failed", error_code=error_code
-                    ),
-                    reconciled_at=reconciled_at,
-                ),
-            )
+        # Not configured, twice: only the reconcile time differs.
+        await self._reconcile_failing(executor, 0)
+        await self._reconcile_failing(executor, 1)
+        self.assertEqual(announced, ["schedule"])
 
-        executor._set_execution_status(status("unavailable", "first"))
-        executor._set_execution_status(status("unavailable", "second"))
-        executor._set_execution_status(status("invalid_option", "third"))
+        # Configured, but the mode entity is missing: a different failure.
+        control_config[0] = _build_control_config("select.mode")
+        await self._reconcile_failing(executor, 2)
 
+        self.assertEqual(
+            executor.get_execution_status().active_slot_runtime.inverter.error_code,
+            "execution_unavailable",
+        )
         self.assertEqual(announced, ["schedule", "schedule"])
 
     async def test_changed_appliance_diagnostic_announces_without_retry_noise(self) -> None:
         announced = []
-        executor, _hass, _store = _build_executor(
+        executor, hass, _store = _build_executor(
             entity_id="select.mode",
             state=None,
-            document=ScheduleDocument(execution_enabled=True, slots={}),
+            document=ScheduleDocument(
+                execution_enabled=True,
+                slots={
+                    CURRENT_SLOT_ID: build_controllable_actions(
+                        appliances={"garage-ev": {"charge": True, "vehicleId": "kona"}}
+                    )
+                },
+            ),
+            registry=_build_ev_registry(),
             announce_schedule_changed=lambda: announced.append("schedule"),
         )
 
-        def status(message: str, reconciled_at: str) -> ScheduleExecutionStatus:
-            return ScheduleExecutionStatus(
-                active_slot_id=CURRENT_SLOT_ID,
-                active_slot_runtime=ActiveSlotRuntimeStatus(
-                    appliances={
-                        "garage-ev": ControllableRuntimeStatus(
-                            action_kind="apply",
-                            outcome="failed",
-                            error_code="execution_unavailable",
-                            message=message,
-                        )
-                    },
-                    reconciled_at=reconciled_at,
-                ),
-            )
+        # The charge switch is absent, then unavailable: two diagnostics.
+        await self._reconcile_failing(executor, 0)
+        await self._reconcile_failing(executor, 1)
+        self.assertEqual(announced, ["schedule"])
 
-        executor._set_execution_status(status("Switch is absent", "first"))
-        executor._set_execution_status(status("Switch is unavailable", "second"))
+        hass.states.set("switch.ev_charge", FakeState("unavailable"))
+        await self._reconcile_failing(executor, 2)
         self.assertEqual(announced, ["schedule", "schedule"])
 
-        executor._set_execution_status(status("Switch is unavailable", "third"))
+        await self._reconcile_failing(executor, 3)
         self.assertEqual(announced, ["schedule", "schedule"])
 
     async def test_material_runtime_change_announces_once_per_change(self) -> None:
@@ -1332,7 +1348,7 @@ class ScheduleExecutorTests(unittest.IsolatedAsyncioTestCase):
             level="WARNING",
         ) as captured:
             executor.request_reconcile(reason="test")
-            await executor._worker_task
+            await hass.background_tasks[-1]
 
         self.assertEqual(hass.services.calls, [])
         self.assertIsNotNone(executor.runtime.last_error)
@@ -1386,7 +1402,7 @@ class ScheduleExecutorConcurrencyTests(unittest.IsolatedAsyncioTestCase):
     """Slow or stalled hardware must not block reads, saves or the queue."""
 
     async def asyncTearDown(self) -> None:
-        executor = getattr(self, "_executor", None)
+        executor = getattr(self, "executor", None)
         if executor is not None:
             await executor.async_unload()
 
@@ -1396,7 +1412,7 @@ class ScheduleExecutorConcurrencyTests(unittest.IsolatedAsyncioTestCase):
             "state", _select_state("Normal", options=_build_mode_options())
         )
         executor, hass, store = _build_executor(**kwargs)
-        self._executor = executor
+        self.executor = executor
         return executor, hass, store
 
     @staticmethod
@@ -1508,31 +1524,34 @@ class ScheduleExecutorConcurrencyTests(unittest.IsolatedAsyncioTestCase):
         # One running attempt, one merged follow-up; no task per request.
         self.assertEqual(hass.created_tasks, 1)
         self.assertEqual(len(hass.services.calls), 1)
-        self.assertIsNotNone(executor._pending_request)
-        self.assertEqual(len(executor._pending_request.waiters), 1)
+        self.assertFalse(enable.done())
 
         hass.services.release.set()
         await self._wait(enable)
-        await self._wait(executor._worker_task)
+        await self._wait(hass.background_tasks[-1])
 
+        # The running attempt and the one merged follow-up.
         self.assertEqual(check.await_count, 2)
-        self.assertIsNone(executor._pending_request)
 
     async def test_failure_is_logged_when_every_waiter_has_gone(self) -> None:
-        executor, hass, _store = self._build(
-            document=ScheduleDocument(
-                execution_enabled=True,
-                slots={
-                    CURRENT_SLOT_ID: build_controllable_actions(
-                        inverter=ScheduleAction(kind=SCHEDULE_ACTION_STOP_CHARGING)
-                    )
-                },
-            ),
-            now=lambda: REFERENCE_TIME,
-        )
         # The service stalls until the actuator's bound expires.
+        with patch.object(
+            schedule_executor_module,
+            "ScheduleActuator",
+            partial(ScheduleActuator, service_call_timeout_seconds=0.05),
+        ):
+            executor, hass, _store = self._build(
+                document=ScheduleDocument(
+                    execution_enabled=True,
+                    slots={
+                        CURRENT_SLOT_ID: build_controllable_actions(
+                            inverter=ScheduleAction(kind=SCHEDULE_ACTION_STOP_CHARGING)
+                        )
+                    },
+                ),
+                now=lambda: REFERENCE_TIME,
+            )
         hass.services.release = asyncio.Event()
-        executor._actuator._service_call_timeout_seconds = 0.05
         await _start_with_captured_ticks(executor)
         with self.assertLogs(
             "custom_components.helman.scheduling.schedule_executor", level="WARNING"
@@ -1544,27 +1563,13 @@ class ScheduleExecutorConcurrencyTests(unittest.IsolatedAsyncioTestCase):
             # The caller goes away (a websocket client disconnecting).
             waiter.cancel()
             await asyncio.gather(waiter, return_exceptions=True)
-            await self._wait(executor._worker_task)
+            await self._wait(hass.background_tasks[-1])
 
         self.assertIn("enable_request", captured.output[0])
 
     async def test_requests_coalesce_while_an_ev_never_turns_on_then_latch_clears(
         self,
     ) -> None:
-        executor, hass, _store = self._build(
-            document=ScheduleDocument(
-                execution_enabled=True,
-                slots={
-                    CURRENT_SLOT_ID: build_controllable_actions(
-                        appliances={"garage-ev": {"charge": True, "vehicleId": "kona"}}
-                    )
-                },
-            ),
-            registry=_build_ev_registry(),
-            extra_states={"switch.ev_charge": FakeState("off")},
-            now=lambda: REFERENCE_TIME,
-        )
-        hass.services.auto_turn_on = False
         polling = asyncio.Event()
         stop_polling = asyncio.Event()
 
@@ -1573,11 +1578,25 @@ class ScheduleExecutorConcurrencyTests(unittest.IsolatedAsyncioTestCase):
             await stop_polling.wait()
             await asyncio.sleep(0)
 
-        executor._appliances_executor = AppliancesExecutor(
-            executor._actuator,
-            charge_on_wait_seconds=0.01,
-            sleep=_gated_sleep,
-        )
+        with patch.object(
+            schedule_executor_module,
+            "AppliancesExecutor",
+            partial(AppliancesExecutor, charge_on_wait_seconds=0.01, sleep=_gated_sleep),
+        ):
+            executor, hass, _store = self._build(
+                document=ScheduleDocument(
+                    execution_enabled=True,
+                    slots={
+                        CURRENT_SLOT_ID: build_controllable_actions(
+                            appliances={"garage-ev": {"charge": True, "vehicleId": "kona"}}
+                        )
+                    },
+                ),
+                registry=_build_ev_registry(),
+                extra_states={"switch.ev_charge": FakeState("off")},
+                now=lambda: REFERENCE_TIME,
+            )
+        hass.services.auto_turn_on = False
         ticks = await _start_with_captured_ticks(executor)
 
         executor.request_reconcile(reason="startup")
@@ -1587,14 +1606,13 @@ class ScheduleExecutorConcurrencyTests(unittest.IsolatedAsyncioTestCase):
             executor.request_reconcile(reason="schedule_updated")
 
         self.assertEqual(hass.created_tasks, 1)
-        self.assertIsNotNone(executor._pending_request)
 
         with self.assertNoLogs(
             "custom_components.helman.scheduling.schedule_executor",
             level="WARNING",
         ):
             stop_polling.set()
-            await self._wait(executor._worker_task)
+            await self._wait(hass.background_tasks[-1])
 
         # The first attempt tried turn_on once; the merged follow-up found the
         # refusal latched and did not retry, nor warn.
@@ -1612,9 +1630,9 @@ class ScheduleExecutorConcurrencyTests(unittest.IsolatedAsyncioTestCase):
         )
 
         # The charger comes up; the latch clears and the apply is remembered.
-        hass.states._states["switch.ev_charge"].state = "on"
+        hass.states.set("switch.ev_charge", FakeState("on"))
         executor.request_reconcile(reason="interval")
-        await self._wait(executor._worker_task)
+        await self._wait(hass.background_tasks[-1])
 
         self.assertIsNone(
             executor.runtime.appliance_memories["garage-ev"].not_accepting
@@ -1668,7 +1686,7 @@ class ScheduleExecutorConcurrencyTests(unittest.IsolatedAsyncioTestCase):
         clock[0] = AFTER_NEXT_SLOT_BOUNDARY
 
         hass.services.release.set()
-        await self._wait(executor._worker_task)
+        await self._wait(hass.background_tasks[-1])
 
         self.assertEqual(
             [call[2]["option"] for call in hass.services.calls],
@@ -1728,12 +1746,7 @@ class ScheduleExecutorConcurrencyTests(unittest.IsolatedAsyncioTestCase):
                 },
             ),
             now=lambda: REFERENCE_TIME,
-        )
-        executor._dependencies = ScheduleExecutorDependencies(
-            **{
-                **executor._dependencies.__dict__,
-                "read_schedule_control_config": lambda: None,
-            }
+            read_control_config=lambda: None,
         )
         await _start_with_captured_ticks(executor)
 
@@ -1768,7 +1781,7 @@ class ScheduleExecutorConcurrencyTests(unittest.IsolatedAsyncioTestCase):
             await executor.async_start()
             executor.request_reconcile(reason="startup")
             await self._wait(hass.services.entered.wait())
-            worker = executor._worker_task
+            worker = hass.background_tasks[-1]
             waiter = asyncio.create_task(
                 executor.async_reconcile_and_wait(reason="enable_request")
             )
@@ -1777,8 +1790,6 @@ class ScheduleExecutorConcurrencyTests(unittest.IsolatedAsyncioTestCase):
             await executor.async_unload()
 
             self.assertTrue(worker.cancelled())
-            self.assertIsNone(executor._worker_task)
-            self.assertIsNone(executor._pending_request)
             self.assertEqual(unsubscribed, [True])
             # Not a cancellation of the caller: a reconcile that never ran.
             with self.assertRaisesRegex(ScheduleExecutionUnavailableError, "stopped"):

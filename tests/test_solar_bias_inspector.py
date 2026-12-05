@@ -1,13 +1,22 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 from datetime import date, datetime, time, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
+from zoneinfo import ZoneInfo
 
 import pytest
+from homeassistant.util import dt as dt_util
 from _fakes import DummyStore as _DummyStore
-from _fakes import FakeInspectorLiveSources, _bias_service_config, frozen_now
+from _fakes import (
+    FakeInspectorLiveSources,
+    _bias_service_config,
+    frozen_now,
+    solar_inspector,
+    stored_bias_payload,
+)
 
 from custom_components.helman import recorder_slot_energy as recorder_series_mod
 from custom_components.helman import recorder_statistics_span as span_mod
@@ -18,7 +27,6 @@ from custom_components.helman.solar_bias_correction import (
     statistics_day as statistics_day_mod,
 )
 from custom_components.helman.solar_bias_correction import trainer as trainer_mod
-from custom_components.helman.solar_inspector import day as day_mod
 from custom_components.helman.solar_inspector import service as service_mod
 
 
@@ -295,6 +303,34 @@ def _make_cfg():
 SOLAR_METER = "sensor.solar_total"
 
 
+#: The solar actuals the next inspector day draws; see ``_seed_solar_actuals``.
+_SEEDED_ACTUALS: list = []
+
+
+@pytest.fixture(autouse=True)
+def _seeded_slot_energy(monkeypatch):
+    """The batched meter read answers from ``_seed_solar_actuals`` once seeded."""
+    _SEEDED_ACTUALS.clear()
+    real_query = recorder_series_mod.query_cumulative_slot_energy_changes_for_entities
+
+    async def _query(hass, entity_ids, *, local_start, local_end, interval_minutes):
+        if not _SEEDED_ACTUALS:
+            return await real_query(
+                hass,
+                entity_ids,
+                local_start=local_start,
+                local_end=local_end,
+                interval_minutes=interval_minutes,
+            )
+        return await _SEEDED_ACTUALS[-1](
+            entity_ids, local_start.date(), local_start.tzinfo
+        )
+
+    monkeypatch.setattr(
+        recorder_series_mod, "query_cumulative_slot_energy_changes_for_entities", _query
+    )
+
+
 def _seed_solar_actuals(service, fake_actuals):
     """Make the inspector day draw ``fake_actuals``'s slots as solar actuals.
 
@@ -318,20 +354,23 @@ def _seed_solar_actuals(service, fake_actuals):
             liveness_instants=[],
         )
 
-    service._load_slot_energy_kwh_for_entities = _load
+    _SEEDED_ACTUALS.append(_load)
 
 
 def test_load_actuals_for_day_uses_existing_slot_actual_reader(monkeypatch):
     captured = {}
 
-    async def fake_read_day_slot_actuals(
-        hass, entity_id, target_date, *, local_now, liveness_instants=None
+    async def fake_query(
+        hass, entity_id, *, local_start, local_end, interval_minutes, liveness_instants
     ):
-        captured["args"] = (entity_id, target_date, local_now)
-        captured["liveness_instants"] = liveness_instants
-        return {"08:00": 120.0, "08:15": 80.0}
+        captured["args"] = (entity_id, local_start.date(), interval_minutes)
+        return {
+            local_start.replace(hour=8): 0.12,
+            local_start.replace(hour=8, minute=15): 0.08,
+        }
 
-    monkeypatch.setattr(actuals, "_read_day_slot_actuals", fake_read_day_slot_actuals)
+    monkeypatch.setattr(actuals, "query_cumulative_slot_energy_changes", fake_query)
+    monkeypatch.setattr(dt_util, "DEFAULT_TIME_ZONE", ZoneInfo("Europe/Prague"))
     result = asyncio.run(
         actuals.load_actuals_for_day(
             SimpleNamespace(),
@@ -341,8 +380,7 @@ def test_load_actuals_for_day_uses_existing_slot_actual_reader(monkeypatch):
         )
     )
 
-    assert captured["args"][0] == "sensor.solar_total"
-    assert captured["args"][1] == date.fromisoformat("2026-04-24")
+    assert captured["args"] == ("sensor.solar_total", date.fromisoformat("2026-04-24"), 15)
     assert result == {"08:00": 120.0, "08:15": 80.0}
 
 
@@ -381,7 +419,31 @@ def _recorded_forecast_layers(monkeypatch):
     monkeypatch.setattr(service_mod, "load_archived_forecast_layers", _load)
 
 
-def _make_service(canonical_provider=None, recorded=None):
+def _make_service(
+    canonical_provider=None,
+    recorded=None,
+    *,
+    cfg=None,
+    profile=None,
+    metadata=None,
+    explainability=None,
+    stale=False,
+    snow_spans=None,
+    config=None,
+):
+    """An inspector over a bias service whose store holds what a training run left.
+
+    ``stale`` stores it under another configuration's fingerprint.
+    """
+    cfg = _make_cfg() if cfg is None else cfg
+    store = _DummyStore()
+    if metadata is not None:
+        if stale:
+            metadata = dataclasses.replace(metadata, training_config_fingerprint="stale")
+        store.profile = stored_bias_payload(
+            profile=profile, metadata=metadata, explainability=explainability
+        )
+
     async def _executor_job(func, *args):
         return func(*args)
 
@@ -392,14 +454,15 @@ def _make_service(canonical_provider=None, recorded=None):
         async_add_executor_job=_executor_job,
         recorded_forecast_layers=_recorded_points_of(recorded or []),
     )
-    return service_mod.SolarInspector(
+    return solar_inspector(
         hass,
-        _DummyStore(),
-        _make_cfg(),
+        store,
+        cfg,
+        snow_spans=snow_spans,
         live_sources=FakeInspectorLiveSources(
             canonical_solar_forecast=canonical_provider,
         ),
-        config=_bias_service_config(_make_cfg()),
+        config=_bias_service_config(cfg) if config is None else config,
     )
 
 
@@ -437,23 +500,23 @@ def test_inspector_day_applies_current_profile_and_totals(freeze_now):
         {"timestamp": "2026-04-25T09:45:00+02:00", "value": 43.75},
     ]
     service = _make_service(
-        _canonical_provider(raw_15min, corrected_15min), raw_15min
-    )
-    service._profile = models.SolarBiasProfile(
-        factors={"08:00": 1.5, "09:00": 0.5},
-        omitted_slots=[],
-    )
-    service._metadata = models.SolarBiasMetadata(
-        trained_at="2026-04-25T03:00:00+02:00",
-        training_config_fingerprint=compute_fingerprint(_make_cfg()),
-        usable_days=12,
-        dropped_days=[],
-        factor_min=0.5,
-        factor_max=1.5,
-        factor_median=1.0,
-        omitted_slot_count=0,
-        last_outcome="profile_trained",
-        error_reason=None,
+        _canonical_provider(raw_15min, corrected_15min), raw_15min,
+        profile=models.SolarBiasProfile(
+            factors={"08:00": 1.5, "09:00": 0.5},
+            omitted_slots=[],
+        ),
+        metadata=models.SolarBiasMetadata(
+            trained_at="2026-04-25T03:00:00+02:00",
+            training_config_fingerprint=compute_fingerprint(_make_cfg()),
+            usable_days=12,
+            dropped_days=[],
+            factor_min=0.5,
+            factor_max=1.5,
+            factor_median=1.0,
+            omitted_slot_count=0,
+            last_outcome="profile_trained",
+            error_reason=None,
+        ),
     )
 
     async def fake_actuals(*args, **kwargs):
@@ -511,21 +574,23 @@ def test_inspector_day_applies_current_profile_and_totals(freeze_now):
 
 
 def _profiled_service(provider):
-    service = _make_service(provider)
-    service._profile = models.SolarBiasProfile(
-        factors={"08:00": 2.0, "08:15": 2.0}, omitted_slots=[]
-    )
-    service._metadata = models.SolarBiasMetadata(
-        trained_at="2026-04-25T03:00:00+02:00",
-        training_config_fingerprint=compute_fingerprint(_make_cfg()),
-        usable_days=12,
-        dropped_days=[],
-        factor_min=2.0,
-        factor_max=2.0,
-        factor_median=2.0,
-        omitted_slot_count=0,
-        last_outcome="profile_trained",
-        error_reason=None,
+    service = _make_service(
+        provider,
+        profile=models.SolarBiasProfile(
+            factors={"08:00": 2.0, "08:15": 2.0}, omitted_slots=[]
+        ),
+        metadata=models.SolarBiasMetadata(
+            trained_at="2026-04-25T03:00:00+02:00",
+            training_config_fingerprint=compute_fingerprint(_make_cfg()),
+            usable_days=12,
+            dropped_days=[],
+            factor_min=2.0,
+            factor_max=2.0,
+            factor_median=2.0,
+            omitted_slot_count=0,
+            last_outcome="profile_trained",
+            error_reason=None,
+        ),
     )
     return service
 
@@ -686,22 +751,24 @@ def test_inspector_day_today_preserves_15min_granularity(freeze_now):
         {"timestamp": "2026-04-25T16:30:00+02:00", "value": 600.0 * 0.9},
         {"timestamp": "2026-04-25T16:45:00+02:00", "value": 600.0 * 1.0},
     ]
-    service = _make_service(_canonical_provider(raw_15min, corrected_15min))
-    service._profile = models.SolarBiasProfile(
-        factors={"16:15": 0.8, "16:30": 0.9, "16:45": 1.0},
-        omitted_slots=["16:00"],
-    )
-    service._metadata = models.SolarBiasMetadata(
-        trained_at="2026-04-25T03:00:00+02:00",
-        training_config_fingerprint=compute_fingerprint(_make_cfg()),
-        usable_days=12,
-        dropped_days=[],
-        factor_min=0.8,
-        factor_max=1.0,
-        factor_median=0.9,
-        omitted_slot_count=1,
-        last_outcome="profile_trained",
-        error_reason=None,
+    service = _make_service(
+        _canonical_provider(raw_15min, corrected_15min),
+        profile=models.SolarBiasProfile(
+            factors={"16:15": 0.8, "16:30": 0.9, "16:45": 1.0},
+            omitted_slots=["16:00"],
+        ),
+        metadata=models.SolarBiasMetadata(
+            trained_at="2026-04-25T03:00:00+02:00",
+            training_config_fingerprint=compute_fingerprint(_make_cfg()),
+            usable_days=12,
+            dropped_days=[],
+            factor_min=0.8,
+            factor_max=1.0,
+            factor_median=0.9,
+            omitted_slot_count=1,
+            last_outcome="profile_trained",
+            error_reason=None,
+        ),
     )
 
     async def fake_actuals(*args, **kwargs):
@@ -740,19 +807,21 @@ def test_inspector_day_impact_factor_is_none_when_raw_is_zero(freeze_now):
         {"timestamp": "2026-04-25T22:45:00+02:00", "value": 0.0},
     ]
     corrected_15min = list(raw_15min)
-    service = _make_service(_canonical_provider(raw_15min, corrected_15min))
-    service._profile = models.SolarBiasProfile(factors={}, omitted_slots=[])
-    service._metadata = models.SolarBiasMetadata(
-        trained_at="2026-04-25T03:00:00+02:00",
-        training_config_fingerprint=compute_fingerprint(_make_cfg()),
-        usable_days=12,
-        dropped_days=[],
-        factor_min=None,
-        factor_max=None,
-        factor_median=None,
-        omitted_slot_count=0,
-        last_outcome="profile_trained",
-        error_reason=None,
+    service = _make_service(
+        _canonical_provider(raw_15min, corrected_15min),
+        profile=models.SolarBiasProfile(factors={}, omitted_slots=[]),
+        metadata=models.SolarBiasMetadata(
+            trained_at="2026-04-25T03:00:00+02:00",
+            training_config_fingerprint=compute_fingerprint(_make_cfg()),
+            usable_days=12,
+            dropped_days=[],
+            factor_min=None,
+            factor_max=None,
+            factor_median=None,
+            omitted_slot_count=0,
+            last_outcome="profile_trained",
+            error_reason=None,
+        ),
     )
 
     async def fake_actuals(*args, **kwargs):
@@ -770,19 +839,21 @@ def test_inspector_day_impact_factor_is_none_when_raw_is_zero(freeze_now):
 
 
 def test_inspector_day_uses_trained_usable_days_for_previous_range(freeze_now, monkeypatch):
-    service = _make_service()
-    service._cfg.max_training_window_days = 20
-    service._metadata = models.SolarBiasMetadata(
-        trained_at="2026-04-25T03:00:00+02:00",
-        training_config_fingerprint=compute_fingerprint(service._cfg),
-        usable_days=15,
-        dropped_days=[],
-        factor_min=None,
-        factor_max=None,
-        factor_median=None,
-        omitted_slot_count=0,
-        last_outcome="profile_trained",
-        error_reason=None,
+    cfg = dataclasses.replace(_make_cfg(), max_training_window_days=20)
+    service = _make_service(
+        cfg=cfg,
+        metadata=models.SolarBiasMetadata(
+            trained_at="2026-04-25T03:00:00+02:00",
+            training_config_fingerprint=compute_fingerprint(cfg),
+            usable_days=15,
+            dropped_days=[],
+            factor_min=None,
+            factor_max=None,
+            factor_median=None,
+            omitted_slot_count=0,
+            last_outcome="profile_trained",
+            error_reason=None,
+        ),
     )
 
     async def fake_forecast_points(*args, **kwargs):
@@ -911,25 +982,25 @@ def test_inspector_day_stale_profile_shows_factors_but_uses_raw_variant(freeze_n
     service = _make_service(
         _canonical_provider(
             [{"timestamp": "2026-04-25T08:00:00+02:00", "value": 100.0}]
-        )
+        ),
+        profile=models.SolarBiasProfile(
+            factors={"08:00": 2.0},
+            omitted_slots=[],
+        ),
+        metadata=models.SolarBiasMetadata(
+            trained_at="2026-04-25T03:00:00+02:00",
+            training_config_fingerprint=compute_fingerprint(_make_cfg()),
+            usable_days=12,
+            dropped_days=[],
+            factor_min=2.0,
+            factor_max=2.0,
+            factor_median=2.0,
+            omitted_slot_count=0,
+            last_outcome="profile_trained",
+            error_reason=None,
+        ),
+        stale=True,
     )
-    service._profile = models.SolarBiasProfile(
-        factors={"08:00": 2.0},
-        omitted_slots=[],
-    )
-    service._metadata = models.SolarBiasMetadata(
-        trained_at="2026-04-25T03:00:00+02:00",
-        training_config_fingerprint=compute_fingerprint(_make_cfg()),
-        usable_days=12,
-        dropped_days=[],
-        factor_min=2.0,
-        factor_max=2.0,
-        factor_median=2.0,
-        omitted_slot_count=0,
-        last_outcome="profile_trained",
-        error_reason=None,
-    )
-    service._is_stale = True
 
     async def fake_actuals(*args, **kwargs):
         return {}
@@ -953,22 +1024,22 @@ def test_inspector_day_training_failed_preserved_profile_remains_adjusted(freeze
             [{"timestamp": "2026-04-25T08:00:00+02:00", "value": 200.0}],
         ),
         points,
-    )
-    service._profile = models.SolarBiasProfile(
-        factors={"08:00": 2.0},
-        omitted_slots=[],
-    )
-    service._metadata = models.SolarBiasMetadata(
-        trained_at="2026-04-25T03:00:00+02:00",
-        training_config_fingerprint=compute_fingerprint(_make_cfg()),
-        usable_days=12,
-        dropped_days=[],
-        factor_min=2.0,
-        factor_max=2.0,
-        factor_median=2.0,
-        omitted_slot_count=0,
-        last_outcome="training_failed",
-        error_reason="boom",
+        profile=models.SolarBiasProfile(
+            factors={"08:00": 2.0},
+            omitted_slots=[],
+        ),
+        metadata=models.SolarBiasMetadata(
+            trained_at="2026-04-25T03:00:00+02:00",
+            training_config_fingerprint=compute_fingerprint(_make_cfg()),
+            usable_days=12,
+            dropped_days=[],
+            factor_min=2.0,
+            factor_max=2.0,
+            factor_median=2.0,
+            omitted_slot_count=0,
+            last_outcome="training_failed",
+            error_reason="boom",
+        ),
     )
 
     async def fake_actuals(*args, **kwargs):
@@ -988,24 +1059,25 @@ def test_inspector_day_training_failed_preserved_profile_remains_adjusted(freeze
 
 
 def test_inspector_day_routes_invalidated_actual_points_out_of_actual_series(freeze_now, monkeypatch):
-    service = _make_service()
-    service._profile = models.SolarBiasProfile(
-        factors={"08:15": 1.5, "09:15": 0.5},
-        omitted_slots=[],
-    )
-    service._metadata = models.SolarBiasMetadata(
-        trained_at="2026-04-25T03:00:00+02:00",
-        training_config_fingerprint=compute_fingerprint(_make_cfg()),
-        usable_days=12,
-        dropped_days=[],
-        factor_min=0.5,
-        factor_max=1.5,
-        factor_median=1.0,
-        omitted_slot_count=0,
-        last_outcome="profile_trained",
-        invalidated_slots_by_date={"2026-04-24": ["08:00", "08:15"]},
-        invalidated_slot_count=2,
-        error_reason=None,
+    service = _make_service(
+        profile=models.SolarBiasProfile(
+            factors={"08:15": 1.5, "09:15": 0.5},
+            omitted_slots=[],
+        ),
+        metadata=models.SolarBiasMetadata(
+            trained_at="2026-04-25T03:00:00+02:00",
+            training_config_fingerprint=compute_fingerprint(_make_cfg()),
+            usable_days=12,
+            dropped_days=[],
+            factor_min=0.5,
+            factor_max=1.5,
+            factor_median=1.0,
+            omitted_slot_count=0,
+            last_outcome="profile_trained",
+            invalidated_slots_by_date={"2026-04-24": ["08:00", "08:15"]},
+            invalidated_slot_count=2,
+            error_reason=None,
+        ),
     )
 
     async def fake_forecast_points(*args, **kwargs):
@@ -1042,28 +1114,29 @@ def test_inspector_day_routes_invalidated_actual_points_out_of_actual_series(fre
 
 
 def test_inspector_day_labels_invalidated_points_inside_a_snow_episode(freeze_now):
-    service = _make_service()
-    service._metadata = models.SolarBiasMetadata(
-        trained_at="2026-04-25T03:00:00+02:00",
-        training_config_fingerprint=compute_fingerprint(_make_cfg()),
-        usable_days=12,
-        dropped_days=[],
-        factor_min=None,
-        factor_max=None,
-        factor_median=None,
-        omitted_slot_count=0,
-        last_outcome="profile_trained",
-        invalidated_slots_by_date={"2026-04-24": ["08:00", "08:15"]},
-        invalidated_slot_count=2,
-        error_reason=None,
+    service = _make_service(
+        metadata=models.SolarBiasMetadata(
+            trained_at="2026-04-25T03:00:00+02:00",
+            training_config_fingerprint=compute_fingerprint(_make_cfg()),
+            usable_days=12,
+            dropped_days=[],
+            factor_min=None,
+            factor_max=None,
+            factor_median=None,
+            omitted_slot_count=0,
+            last_outcome="profile_trained",
+            invalidated_slots_by_date={"2026-04-24": ["08:00", "08:15"]},
+            invalidated_slot_count=2,
+            error_reason=None,
+        ),
+        snow_spans=lambda now: [
+            (
+                datetime.fromisoformat("2026-04-24T07:00:00+02:00"),
+                datetime.fromisoformat("2026-04-24T08:15:00+02:00"),
+            )
+        ],
     )
     # Snow lay from 07:00 to 08:15: only 08:00 is a snow slot (#798).
-    service._bias_service._snow_spans = lambda now: [
-        (
-            datetime.fromisoformat("2026-04-24T07:00:00+02:00"),
-            datetime.fromisoformat("2026-04-24T08:15:00+02:00"),
-        )
-    ]
 
     async def fake_actuals(*args, **kwargs):
         return {"08:00": 40.0, "08:15": 50.0, "09:00": 60.0}
@@ -1078,37 +1151,43 @@ def test_inspector_day_labels_invalidated_points_inside_a_snow_episode(freeze_no
     ]
 
 
-def test_inspector_day_labels_the_whole_snow_hour_on_an_hour_grain_day(freeze_now):
-    service = _make_service()
-    # Training widened the episode from 08:30 to the whole 08:00 hour.
-    service._metadata = models.SolarBiasMetadata(
-        trained_at="2026-04-25T03:00:00+02:00",
-        training_config_fingerprint=compute_fingerprint(_make_cfg()),
-        usable_days=12,
-        dropped_days=[],
-        factor_min=None,
-        factor_max=None,
-        factor_median=None,
-        omitted_slot_count=0,
-        last_outcome="profile_trained",
-        invalidated_slots_by_date={"2026-04-24": ["08:00", "08:15", "08:30", "08:45"]},
-        invalidated_slot_count=4,
-        error_reason=None,
+def test_inspector_day_labels_the_whole_snow_hour_on_an_hour_grain_day(freeze_now, monkeypatch):
+    service = _make_service(
+        metadata=models.SolarBiasMetadata(
+            trained_at="2026-04-25T03:00:00+02:00",
+            training_config_fingerprint=compute_fingerprint(_make_cfg()),
+            usable_days=12,
+            dropped_days=[],
+            factor_min=None,
+            factor_max=None,
+            factor_median=None,
+            omitted_slot_count=0,
+            last_outcome="profile_trained",
+            invalidated_slots_by_date={"2026-04-24": ["08:00", "08:15", "08:30", "08:45"]},
+            invalidated_slot_count=4,
+            error_reason=None,
+        ),
+        snow_spans=lambda now: [
+            (
+                datetime.fromisoformat("2026-04-24T08:30:00+02:00"),
+                datetime.fromisoformat("2026-04-24T09:00:00+02:00"),
+            )
+        ],
     )
-    service._bias_service._snow_spans = lambda now: [
-        (
-            datetime.fromisoformat("2026-04-24T08:30:00+02:00"),
-            datetime.fromisoformat("2026-04-24T09:00:00+02:00"),
-        )
-    ]
-    service._day_reads_statistics = lambda target_date, local_now: True
+    # Training widened the episode from 08:30 to the whole 08:00 hour.
+    # The recorder keeps a day of raw state, so the day before is read from
+    # statistics.
+    monkeypatch.setattr(
+        "homeassistant.components.recorder.get_instance",
+        lambda hass: SimpleNamespace(keep_days=1, auto_purge=True),
+    )
 
     async def fake_statistics_day(*args, **kwargs):
         return statistics_day_mod.StatisticsDay(
             solar_actuals_by_slot={"08:00": 40.0, "09:00": 60.0}
         )
 
-    service._load_statistics_day = fake_statistics_day
+    monkeypatch.setattr(service_mod, "load_statistics_day", fake_statistics_day)
     freeze_now(datetime.fromisoformat("2026-04-25T10:00:00+02:00"))
     payload = asyncio.run(service.async_get_inspector_day("2026-04-24"))
 
@@ -1118,24 +1197,25 @@ def test_inspector_day_labels_the_whole_snow_hour_on_an_hour_grain_day(freeze_no
 
 
 def test_inspector_day_keeps_before_first_forecast_slot_actual_in_actual_series(freeze_now, monkeypatch):
-    service = _make_service()
-    service._profile = models.SolarBiasProfile(
-        factors={"08:00": 1.5, "09:00": 0.5},
-        omitted_slots=[],
-    )
-    service._metadata = models.SolarBiasMetadata(
-        trained_at="2026-04-25T03:00:00+02:00",
-        training_config_fingerprint=compute_fingerprint(_make_cfg()),
-        usable_days=12,
-        dropped_days=[],
-        factor_min=0.5,
-        factor_max=1.5,
-        factor_median=1.0,
-        omitted_slot_count=0,
-        last_outcome="profile_trained",
-        invalidated_slots_by_date={"2026-04-24": ["08:00"]},
-        invalidated_slot_count=1,
-        error_reason=None,
+    service = _make_service(
+        profile=models.SolarBiasProfile(
+            factors={"08:00": 1.5, "09:00": 0.5},
+            omitted_slots=[],
+        ),
+        metadata=models.SolarBiasMetadata(
+            trained_at="2026-04-25T03:00:00+02:00",
+            training_config_fingerprint=compute_fingerprint(_make_cfg()),
+            usable_days=12,
+            dropped_days=[],
+            factor_min=0.5,
+            factor_max=1.5,
+            factor_median=1.0,
+            omitted_slot_count=0,
+            last_outcome="profile_trained",
+            invalidated_slots_by_date={"2026-04-24": ["08:00"]},
+            invalidated_slot_count=1,
+            error_reason=None,
+        ),
     )
 
     async def fake_forecast_points(*args, **kwargs):
@@ -1163,24 +1243,25 @@ def test_inspector_day_keeps_before_first_forecast_slot_actual_in_actual_series(
 
 
 def test_inspector_day_without_date_invalidations_keeps_invalidated_series_empty(freeze_now, monkeypatch):
-    service = _make_service()
-    service._profile = models.SolarBiasProfile(
-        factors={"08:00": 1.5, "09:00": 0.5},
-        omitted_slots=[],
-    )
-    service._metadata = models.SolarBiasMetadata(
-        trained_at="2026-04-25T03:00:00+02:00",
-        training_config_fingerprint=compute_fingerprint(_make_cfg()),
-        usable_days=12,
-        dropped_days=[],
-        factor_min=0.5,
-        factor_max=1.5,
-        factor_median=1.0,
-        omitted_slot_count=0,
-        last_outcome="profile_trained",
-        invalidated_slots_by_date={"2026-04-24": ["08:00"]},
-        invalidated_slot_count=1,
-        error_reason=None,
+    service = _make_service(
+        profile=models.SolarBiasProfile(
+            factors={"08:00": 1.5, "09:00": 0.5},
+            omitted_slots=[],
+        ),
+        metadata=models.SolarBiasMetadata(
+            trained_at="2026-04-25T03:00:00+02:00",
+            training_config_fingerprint=compute_fingerprint(_make_cfg()),
+            usable_days=12,
+            dropped_days=[],
+            factor_min=0.5,
+            factor_max=1.5,
+            factor_median=1.0,
+            omitted_slot_count=0,
+            last_outcome="profile_trained",
+            invalidated_slots_by_date={"2026-04-24": ["08:00"]},
+            invalidated_slot_count=1,
+            error_reason=None,
+        ),
     )
 
     async def fake_forecast_points(*args, **kwargs):
@@ -1208,27 +1289,28 @@ def test_inspector_day_without_date_invalidations_keeps_invalidated_series_empty
 
 
 def test_inspector_day_does_not_show_invalidated_series_for_today_or_future(freeze_now, monkeypatch):
-    service = _make_service()
-    service._profile = models.SolarBiasProfile(
-        factors={"08:00": 1.5, "09:00": 0.5},
-        omitted_slots=[],
-    )
-    service._metadata = models.SolarBiasMetadata(
-        trained_at="2026-04-25T03:00:00+02:00",
-        training_config_fingerprint=compute_fingerprint(_make_cfg()),
-        usable_days=12,
-        dropped_days=[],
-        factor_min=0.5,
-        factor_max=1.5,
-        factor_median=1.0,
-        omitted_slot_count=0,
-        last_outcome="profile_trained",
-        invalidated_slots_by_date={
-            "2026-04-25": ["08:00"],
-            "2026-04-26": ["08:00"],
-        },
-        invalidated_slot_count=2,
-        error_reason=None,
+    service = _make_service(
+        profile=models.SolarBiasProfile(
+            factors={"08:00": 1.5, "09:00": 0.5},
+            omitted_slots=[],
+        ),
+        metadata=models.SolarBiasMetadata(
+            trained_at="2026-04-25T03:00:00+02:00",
+            training_config_fingerprint=compute_fingerprint(_make_cfg()),
+            usable_days=12,
+            dropped_days=[],
+            factor_min=0.5,
+            factor_max=1.5,
+            factor_median=1.0,
+            omitted_slot_count=0,
+            last_outcome="profile_trained",
+            invalidated_slots_by_date={
+                "2026-04-25": ["08:00"],
+                "2026-04-26": ["08:00"],
+            },
+            invalidated_slot_count=2,
+            error_reason=None,
+        ),
     )
 
     async def fake_forecast_points(*args, **kwargs):
@@ -1274,36 +1356,36 @@ def test_inspector_day_returns_impact_and_leaves_explainability_to_its_own_read(
             ],
         ),
         points,
-    )
-    service._profile = models.SolarBiasProfile(
-        factors={"08:00": 1.5, "09:00": 0.5},
-        omitted_slots=[],
-    )
-    service._metadata = models.SolarBiasMetadata(
-        trained_at="2026-04-25T03:00:00+02:00",
-        training_config_fingerprint=compute_fingerprint(_make_cfg()),
-        usable_days=12,
-        dropped_days=[],
-        factor_min=0.5,
-        factor_max=1.5,
-        factor_median=1.0,
-        omitted_slot_count=0,
-        last_outcome="profile_trained",
-        error_reason=None,
-    )
-    service._explainability = models.SolarBiasTrainingExplainability(
-        trained_at="2026-04-25T03:00:00+02:00",
-        aggregation_method="ratio_of_sums",
-        slots={
-            "08:00": models.SolarBiasSlotExplainability(
-                factor=1.5,
-                raw_ratio=1.5,
-                clamped=False,
-                forecast_sum_wh=100.0,
-                actual_sum_wh=150.0,
-                rows=[],
-            )
-        },
+        profile=models.SolarBiasProfile(
+            factors={"08:00": 1.5, "09:00": 0.5},
+            omitted_slots=[],
+        ),
+        metadata=models.SolarBiasMetadata(
+            trained_at="2026-04-25T03:00:00+02:00",
+            training_config_fingerprint=compute_fingerprint(_make_cfg()),
+            usable_days=12,
+            dropped_days=[],
+            factor_min=0.5,
+            factor_max=1.5,
+            factor_median=1.0,
+            omitted_slot_count=0,
+            last_outcome="profile_trained",
+            error_reason=None,
+        ),
+        explainability=models.SolarBiasTrainingExplainability(
+            trained_at="2026-04-25T03:00:00+02:00",
+            aggregation_method="ratio_of_sums",
+            slots={
+                "08:00": models.SolarBiasSlotExplainability(
+                    factor=1.5,
+                    raw_ratio=1.5,
+                    clamped=False,
+                    forecast_sum_wh=100.0,
+                    actual_sum_wh=150.0,
+                    rows=[],
+                )
+            },
+        ),
     )
 
     async def fake_actuals(*args, **kwargs):
@@ -1348,7 +1430,7 @@ def test_service_saves_training_explainability_after_training(freeze_now, monkey
         async_add_executor_job=_executor_job,
     )
     bias_service = bias_service_mod.SolarBiasCorrectionService(hass, store, cfg)
-    service = service_mod.SolarInspector(
+    service = solar_inspector(
         hass,
         store,
         cfg,
@@ -1378,8 +1460,18 @@ def test_service_saves_training_explainability_after_training(freeze_now, monkey
     saved = store.saved
     assert saved["trainingExplainability"]["aggregationMethod"] == "ratio_of_sums"
     assert saved["trainingExplainability"]["slots"]["12:00"]["rows"][0]["status"] == "included"
-    assert service._explainability is not None
-    assert service._explainability.slots["12:00"].rows[0].status == "included"
+    explainability = service.training_explainability_payload()
+    assert explainability["slots"]["12:00"]["rows"][0]["status"] == "included"
+
+
+def _meter_steps(rows, local_start, local_end):
+    """``{utc_hour: kWh}``: each windowed hour's step from the reading before it."""
+    hours = sorted(hour for hour, row in rows.items() if row.get("state") is not None)
+    return {
+        hour: rows[hour]["state"] - rows[previous]["state"]
+        for previous, hour in zip(hours, hours[1:])
+        if local_start <= hour < local_end
+    }
 
 
 def _fake_statistics_reader(reads, by_entity):
@@ -1396,9 +1488,8 @@ def _fake_statistics_reader(reads, by_entity):
         ids = [entity_id for entity_id in statistic_ids if entity_id]
         reads.append((ids, local_start, local_end, tail_start))
         rows = {entity_id: by_entity.get(entity_id, {}) for entity_id in ids}
-        # The real derivation, not a second one: the rows above are meter
-        # readings, and turning them into per-hour energy is exactly the step
-        # that has to survive a compiler-invented reset.
+        # The rows above are meter readings; each hour's energy is the step
+        # from the reading before it.
         return span_mod.SpanStatistics(
             rows={
                 entity_id: {
@@ -1409,9 +1500,7 @@ def _fake_statistics_reader(reads, by_entity):
                 for entity_id, entity_rows in rows.items()
             },
             energy_kwh={
-                entity_id: span_mod._hourly_energy_kwh(
-                    entity_rows, local_start=local_start, local_end=local_end
-                )
+                entity_id: _meter_steps(entity_rows, local_start, local_end)
                 for entity_id, entity_rows in rows.items()
             },
         )
@@ -1428,14 +1517,16 @@ def _stat_rows(rows):
 
 
 def test_day_aggregates_fold_hourly_statistics_into_local_days_in_one_read(freeze_now, monkeypatch):
-    service = _make_service()
-    service._config["energy_nodes"]["grid"]["entities"]["today_import"] = (
-        "sensor.grid_import"
+    config = _bias_service_config(
+        _make_cfg(), grid_import="sensor.grid_import", grid_export="sensor.grid_export"
     )
-    service._config["energy_nodes"]["grid"]["entities"]["today_export"] = (
-        "sensor.grid_export"
+    config["energy_nodes"]["battery"]["entities"].update(
+        capacity="sensor.battery_soc",
+        remaining_energy="sensor.remaining",
+        min_soc="sensor.min_soc",
+        max_soc="sensor.max_soc",
     )
-    service._config["energy_nodes"]["battery"]["entities"].update(capacity="sensor.battery_soc", remaining_energy="sensor.remaining", min_soc="sensor.min_soc", max_soc="sensor.max_soc")
+    service = _make_service(config=config)
 
     reads: list[tuple] = []
     fake_reader = _fake_statistics_reader(
@@ -1546,27 +1637,34 @@ def test_day_aggregates_stop_at_today_and_cap_the_span(freeze_now, monkeypatch):
     )
 
     days = [day["date"] for day in payload["days"]]
-    assert len(days) == service_mod._MAX_AGGREGATE_BUCKETS["day"]
+    assert len(days) == 366
     assert days[-1] == "2026-04-25"
     assert future_only["days"] == []
 
 
-def test_inspector_points_from_raw_collapses_duplicate_dst_fallback_slots():
+def test_inspector_day_sums_the_repeated_dst_fallback_slots(freeze_now):
+    # 02:00 and 02:15 happen twice on the night the clocks go back.
     raw = [
-        {"timestamp": "2026-10-25T02:00:00+02:00", "wh": 100.0},
-        {"timestamp": "2026-10-25T02:15:00+02:00", "wh": 120.0},
-        {"timestamp": "2026-10-25T02:00:00+01:00", "wh": 150.0},
-        {"timestamp": "2026-10-25T02:15:00+01:00", "wh": 220.0},
-        {"slot": "01:45", "wh": 90.0},
+        {"timestamp": "2026-10-25T01:45:00+02:00", "value": 90.0},
+        {"timestamp": "2026-10-25T02:00:00+02:00", "value": 100.0},
+        {"timestamp": "2026-10-25T02:15:00+02:00", "value": 120.0},
+        {"timestamp": "2026-10-25T02:00:00+01:00", "value": 150.0},
+        {"timestamp": "2026-10-25T02:15:00+01:00", "value": 220.0},
     ]
+    service = _make_service(_canonical_provider(raw), raw)
 
-    expected = [
-        models.SolarBiasInspectorPoint(slot="01:45", value_wh=90.0),
-        models.SolarBiasInspectorPoint(slot="02:00", value_wh=250.0),
-        models.SolarBiasInspectorPoint(slot="02:15", value_wh=340.0),
+    async def fake_actuals(*args, **kwargs):
+        return {"01:45": 50.0}
+
+    _seed_solar_actuals(service, fake_actuals)
+    freeze_now(datetime.fromisoformat("2026-10-25T10:00:00+01:00"))
+    payload = asyncio.run(service.async_get_inspector_day("2026-10-25"))
+
+    assert payload["series"]["raw"] == [
+        {"slot": "01:45", "valueWh": 90.0},
+        {"slot": "02:00", "valueWh": 250.0},
+        {"slot": "02:15", "valueWh": 340.0},
     ]
-    assert day_mod._inspector_points_from_raw(raw) == expected
-    assert day_mod._inspector_points(raw) == expected
 
 
 def test_inspector_adjusted_curve_uses_bias_service_rule(freeze_now):
@@ -1574,32 +1672,34 @@ def test_inspector_adjusted_curve_uses_bias_service_rule(freeze_now):
 
     run after a good profile still shows the adjusted curve).
     """
-    assert not hasattr(service_mod.SolarInspector, "_should_preserve_profile")
-
     points = [{"timestamp": "2026-04-25T08:00:00+02:00", "value": 100.0}]
+    profile = models.SolarBiasProfile(
+        factors={"08:00": 2.0},
+        omitted_slots=[],
+    )
+
+    def failed_run(usable_days):
+        return models.SolarBiasMetadata(
+            trained_at="2026-04-25T03:00:00+02:00",
+            training_config_fingerprint=compute_fingerprint(_make_cfg()),
+            usable_days=usable_days,
+            dropped_days=[],
+            factor_min=2.0,
+            factor_max=2.0,
+            factor_median=2.0,
+            omitted_slot_count=0,
+            last_outcome="training_failed",
+            error_reason="boom",
+        )
+
     service = _make_service(
         _canonical_provider(
             points,
             [{"timestamp": "2026-04-25T08:00:00+02:00", "value": 200.0}],
         ),
         points,
-    )
-    profile = models.SolarBiasProfile(
-        factors={"08:00": 2.0},
-        omitted_slots=[],
-    )
-    service._profile = profile
-    service._metadata = models.SolarBiasMetadata(
-        trained_at="2026-04-25T03:00:00+02:00",
-        training_config_fingerprint=compute_fingerprint(_make_cfg()),
-        usable_days=12,
-        dropped_days=[],
-        factor_min=2.0,
-        factor_max=2.0,
-        factor_median=2.0,
-        omitted_slot_count=0,
-        last_outcome="training_failed",
-        error_reason="boom",
+        profile=profile,
+        metadata=failed_run(12),
     )
 
     async def fake_actuals(*args, **kwargs):
@@ -1615,21 +1715,15 @@ def test_inspector_adjusted_curve_uses_bias_service_rule(freeze_now):
     assert payload["series"]["raw"] == [{"slot": "08:00", "valueWh": 100.0}]
     assert payload["series"]["corrected"] == [{"slot": "08:00", "valueWh": 200.0}]
 
-    service._metadata = models.SolarBiasMetadata(
-        trained_at="2026-04-25T03:00:00+02:00",
-        training_config_fingerprint=compute_fingerprint(_make_cfg()),
-        usable_days=1,  # min_history_days is 2 in _make_cfg()
-        dropped_days=[],
-        factor_min=2.0,
-        factor_max=2.0,
-        factor_median=2.0,
-        omitted_slot_count=0,
-        last_outcome="training_failed",
-        error_reason="boom",
-    )
     # Without a usable profile (and no snow) the forecast service publishes
     # no correctedPoints.
-    service._live_sources._canonical_solar_forecast = _canonical_provider(points)
+    service = _make_service(
+        _canonical_provider(points),
+        points,
+        profile=profile,
+        metadata=failed_run(1),  # min_history_days is 2 in _make_cfg()
+    )
+    _seed_solar_actuals(service, fake_actuals)
     payload_after_bad_fit = asyncio.run(service.async_get_inspector_day("2026-04-25"))
     assert payload_after_bad_fit["status"] == "training_failed"
     assert payload_after_bad_fit["effectiveVariant"] == "raw"

@@ -100,6 +100,14 @@ class ApplianceRuntimeHistoryReader:
         self._hass = hass
         self._settled: dict[tuple[str, tuple[str, ...]], _SettledRuntimeDays] = {}
 
+    @property
+    def kept_day_count(self) -> int:
+        """How many completed days are kept for resuming, over every entity.
+
+        Bounded by the lookbacks asked for, not by how long the reader has run.
+        """
+        return sum(len(kept.hours_by_date) for kept in self._settled.values())
+
     async def async_query_active_hours_by_local_date(
         self,
         requests: Sequence[ApplianceRuntimeRequest],
@@ -278,7 +286,7 @@ class ApplianceRuntimeHistoryReader:
                 # event loop should not be the thread that walks them.
                 return {
                     (entity_id, states): _bucket_interval_hours_by_local_date(
-                        _build_active_state_intervals(
+                        build_active_state_intervals(
                             states=_states_for_entity(history, entity_id),
                             window_start=utc_start,
                             window_end=utc_end,
@@ -390,7 +398,7 @@ def _settled_runtime_day(local_now: datetime) -> date:
 def _normalize_active_states(active_states: Sequence[str]) -> tuple[str, ...]:
     """The active states as a reuse key: trimmed, lowered, deduplicated, ordered.
 
-    ``_build_active_state_intervals`` compares against exactly this set, so two
+    ``build_active_state_intervals`` compares against exactly this set, so two
     spellings of the same set have to land on one key or they would buy two
     reads of one question.
     """
@@ -431,7 +439,7 @@ def _bucket_interval_hours_by_local_date(
     return hours_by_date
 
 
-def _build_active_state_intervals(
+def build_active_state_intervals(
     *,
     states: list[Any],
     window_start: datetime,

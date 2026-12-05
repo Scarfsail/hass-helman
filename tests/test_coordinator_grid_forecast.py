@@ -3,9 +3,9 @@ from __future__ import annotations
 import unittest
 from datetime import datetime, timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import Mock, patch
 
-from _fakes import make_coordinator
+from _fakes import FakeStorage, make_forecast_service, price_beat, stored_house_snapshot
 from automation_pipeline_support import clock_at_reference_time  # noqa: F401  (autouse)
 from custom_components.helman.forecast import service as coordinator_module
 
@@ -14,13 +14,11 @@ REFERENCE_TIME = datetime.fromisoformat("2026-03-20T21:16:00+01:00")
 
 class CoordinatorGridForecastTests(unittest.IsolatedAsyncioTestCase):
     async def test_get_forecast_derives_top_level_grid_from_battery_forecast(self):
-        coordinator = make_coordinator()
-        coordinator._hass = SimpleNamespace()
-        coordinator._storage = SimpleNamespace(config={})
-        coordinator._active_config = {}
-        coordinator.forecast._cached_forecast = {"status": "available"}
-        coordinator._read_house_forecast_config = Mock(
-            return_value=("sensor.house_total", 56, 14, "fp")
+        service = make_forecast_service(
+            storage=FakeStorage(
+                forecast_snapshot=stored_house_snapshot({}, status="not_configured"),
+                solar_forecast_snapshot={"status": "available", "points": []},
+            )
         )
 
         adjusted_house_forecast = {"status": "available", "generatedAt": "2026-03-20T21:16:00+01:00"}
@@ -37,16 +35,11 @@ class CoordinatorGridForecastTests(unittest.IsolatedAsyncioTestCase):
                 }
             ],
         }
-        coordinator.forecast._async_current_pipeline = AsyncMock(
-            return_value=SimpleNamespace(
-                original_house_forecast=adjusted_house_forecast,
-                adjusted_house_forecast=adjusted_house_forecast,
-                battery_forecast=canonical_battery_forecast,
-            )
-        )
-        canonical_solar = {"canonical": "solar"}
-        coordinator.forecast._async_get_canonical_solar_forecast = AsyncMock(
-            return_value=canonical_solar
+        # The simulation the pipeline runs, standing in.
+        rebuild = SimpleNamespace(
+            adjusted_house_forecast=adjusted_house_forecast,
+            projection_plan=None,
+            battery_forecast=canonical_battery_forecast,
         )
 
         builder_instance = SimpleNamespace(
@@ -89,6 +82,7 @@ class CoordinatorGridForecastTests(unittest.IsolatedAsyncioTestCase):
         }
 
         with (
+            patch.object(coordinator_module, "build_forecast_rebuild", return_value=rebuild),
             patch.object(
                 coordinator_module,
                 "GridPriceForecastBuilder",
@@ -125,7 +119,7 @@ class CoordinatorGridForecastTests(unittest.IsolatedAsyncioTestCase):
                 return_value=grid_flow_response,
             ) as build_grid_response,
         ):
-            result = await coordinator.get_forecast(forecast_days=1)
+            result = await service.get_forecast(forecast_days=1)
 
         build_grid_price_response.assert_called_once_with(
             {
@@ -139,7 +133,6 @@ class CoordinatorGridForecastTests(unittest.IsolatedAsyncioTestCase):
             canonical_grid_response,
             forecast_days=1,
         )
-        coordinator.forecast._async_current_pipeline.assert_awaited_once_with(REFERENCE_TIME)
         self.assertEqual(result["solar"], solar_response)
         self.assertEqual(result["house_consumption"], house_response)
         self.assertEqual(result["battery_capacity"], battery_response)
@@ -160,18 +153,22 @@ class CoordinatorGridForecastTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("currentPrice", result["grid"])
 
 
-class CoordinatorOwnedExportPriceChannelTests(unittest.TestCase):
-    def _make_coordinator(self):
-        coordinator = make_coordinator()
-        coordinator._hass = SimpleNamespace()
-        coordinator._active_config = {}
-        coordinator.forecast._grid_price_snapshot_cache = None
-        coordinator.forecast._grid_export_price_channel = None
-        coordinator.forecast._grid_export_price_schedule = {}
-        return coordinator
+class CoordinatorOwnedExportPriceChannelTests(unittest.IsolatedAsyncioTestCase):
+    @staticmethod
+    def _builder(source_read: Mock) -> SimpleNamespace:
+        """A price builder whose export half is ``source_read``, passed through."""
+        return SimpleNamespace(
+            build_export_price_snapshot=source_read,
+            build=Mock(
+                side_effect=lambda **kwargs: {
+                    "export": kwargs["export_snapshot"],
+                    "import": {},
+                }
+            ),
+        )
 
-    def test_grid_price_snapshot_is_served_from_the_owned_export_channel(self) -> None:
-        coordinator = self._make_coordinator()
+    async def test_grid_price_snapshot_is_served_from_the_owned_export_channel(self) -> None:
+        service = make_forecast_service()
         owned_channel = {
             "status": "available",
             "unit": "CZK/kWh",
@@ -179,28 +176,20 @@ class CoordinatorOwnedExportPriceChannelTests(unittest.TestCase):
             "points": [],
             "schedule": {"2026-03-20T21:00:00+01:00": 2.5},
         }
-        coordinator.forecast._grid_export_price_channel = owned_channel
+        source_read = Mock(return_value=owned_channel)
+        builder = self._builder(source_read)
 
-        build = Mock(return_value={"export": owned_channel, "import": {}})
-        source_read = Mock()
-        with patch.object(
-                coordinator_module,
-                "GridPriceForecastBuilder",
-                return_value=SimpleNamespace(
-                    build=build,
-                    build_export_price_snapshot=source_read,
-                ),
-            ):
-                snapshot = coordinator.grid_price_snapshot()
+        await price_beat(service, builder, REFERENCE_TIME)
+        snapshot = service.grid_price_snapshot()
 
         # The inspector's price rail is a transform of the owned channel, not a
         # second read of the configured entity.
-        source_read.assert_not_called()
-        self.assertIs(build.call_args.kwargs["export_snapshot"], owned_channel)
+        source_read.assert_called_once_with()
+        self.assertIs(builder.build.call_args.kwargs["export_snapshot"], owned_channel)
         self.assertIs(snapshot["export"], owned_channel)
 
-    def test_the_refresh_beat_re_ingests_and_owns_what_it_reads(self) -> None:
-        coordinator = self._make_coordinator()
+    async def test_the_refresh_beat_re_ingests_and_owns_what_it_reads(self) -> None:
+        service = make_forecast_service()
         first = {
             "status": "available",
             "unit": "CZK/kWh",
@@ -218,27 +207,22 @@ class CoordinatorOwnedExportPriceChannelTests(unittest.TestCase):
             "points": [],
             "schedule": {"2026-03-21T00:00:00+01:00": -0.4},
         }
-        source_read = Mock(side_effect=[first, second])
+        builder = self._builder(Mock(side_effect=[first, second]))
 
-        with patch.object(
-            coordinator_module,
-            "GridPriceForecastBuilder",
-            return_value=SimpleNamespace(build_export_price_snapshot=source_read),
-        ):
-            coordinator.forecast._ingest_grid_export_price()
-            self.assertEqual(
-                coordinator.get_grid_export_price_schedule(),
-                {"2026-03-20T21:00:00+01:00": 2.5},
-            )
-
-            coordinator.forecast._ingest_grid_export_price()
-
-        self.assertEqual(coordinator.get_grid_export_price_current(), 2.5)
+        await price_beat(service, builder, REFERENCE_TIME)
         self.assertEqual(
-            coordinator.get_grid_export_price_schedule(),
+            service.get_grid_export_price_schedule(),
+            {"2026-03-20T21:00:00+01:00": 2.5},
+        )
+
+        await price_beat(service, builder, REFERENCE_TIME + timedelta(minutes=15))
+
+        self.assertEqual(service.get_grid_export_price_current(), 2.5)
+        self.assertEqual(
+            service.get_grid_export_price_schedule(),
             {"2026-03-21T00:00:00+01:00": -0.4},
         )
-        self.assertIs(coordinator.forecast._get_grid_export_price_channel(), second)
+        self.assertIs(builder.build.call_args.kwargs["export_snapshot"], second)
 
 
 class GridForecastMergeTests(unittest.TestCase):

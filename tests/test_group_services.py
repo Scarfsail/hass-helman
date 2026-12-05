@@ -14,7 +14,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import voluptuous as vol
-from _fakes import FakeConfigEntries, FakeHass, FakeServices, loaded_config_entries
+from _fakes import FakeHass, FakeServices, loaded_config_entries
 from homeassistant.core import SupportsResponse
 from homeassistant.exceptions import (
     HomeAssistantError,
@@ -90,6 +90,28 @@ CONFIG = {
 NIGHT = ["switch.boiler", "light.boiler", "climate.ac"]
 
 
+def _registered(hass: FakeHass, failing: set[str] = frozenset()) -> tuple[GroupServices, dict]:
+    """Helman's group services registered on ``hass``, and the schemas they were given."""
+    services = hass.services = GroupServices(hass, failing)
+    schemas: dict[str, dict] = {}
+
+    def set_schema(hass, domain, service, schema) -> None:
+        assert domain == DOMAIN
+        schemas[service] = schema
+
+    with patch.object(group_services, "async_set_service_schema", set_schema):
+        asyncio.run(group_services.async_register_group_services(hass))
+    return services, schemas
+
+
+def _group_entities(hass: FakeHass, grouping: str, group: str) -> dict:
+    """What ``helman.get_group_entities`` answers on ``hass``."""
+    services, _schemas = _registered(hass)
+    handler, schema, _ = services.registered["get_group_entities"]
+    call = SimpleNamespace(data=schema({"grouping": grouping, "group": group}), context=None)
+    return asyncio.run(handler(call))
+
+
 class GroupResolverTests(unittest.TestCase):
     def test_profile_charger_uses_resolved_charging_switch(self) -> None:
         config = {
@@ -100,27 +122,28 @@ class GroupResolverTests(unittest.TestCase):
                     "groups": {"power": "night"}}],
             }
         }
-        hass = SimpleNamespace(
-            data={DOMAIN: {"storage": SimpleNamespace(config=config)}},
-            config_entries=FakeConfigEntries(),
-        )
-        with patch("custom_components.helman.vendors._bound_device_entry", return_value=None), patch(
+        hass = FakeHass()
+        hass.data[DOMAIN] = {"storage": SimpleNamespace(config=config)}
+        # The bound charger is not in the device registry: the profile resolves nothing.
+        with patch(
+            "homeassistant.helpers.device_registry.async_get",
+            return_value=SimpleNamespace(async_get=lambda device_id: None),
+        ), patch(
             "homeassistant.helpers.entity_registry.async_get",
             return_value=SimpleNamespace(async_get_entity_id=lambda *args: None),
         ):
             self.assertEqual(
-                group_services._resolve_group(hass, {"grouping": "power", "group": "night"}),
-                (["switch.helman_ev_charging_wallbox"], []),
+                _group_entities(hass, "power", "night"),
+                {"entity_ids": ["switch.helman_ev_charging_wallbox"], "skipped": []},
             )
 
     def test_loaded_entry_uses_its_runtime_snapshot(self) -> None:
-        hass = SimpleNamespace(
-            data={DOMAIN: {"storage": SimpleNamespace(config={})}},
-            config_entries=loaded_config_entries(SimpleNamespace(config=CONFIG)),
-        )
+        hass = FakeHass()
+        hass.data[DOMAIN] = {"storage": SimpleNamespace(config={})}
+        hass.config_entries = loaded_config_entries(SimpleNamespace(config=CONFIG))
         self.assertEqual(
-            group_services._resolve_group(hass, {"grouping": "power", "group": "night"}),
-            (NIGHT, ["no_control"]),
+            _group_entities(hass, "power", "night"),
+            {"entity_ids": NIGHT, "skipped": ["no_control"]},
         )
 
     def test_direct_members_in_tree_order_deduplicated(self) -> None:
@@ -173,22 +196,14 @@ class GroupServices(FakeServices):
 
 class GroupServicesTests(unittest.TestCase):
     def setUp(self) -> None:
-        self._register()
+        self.register_services()
 
-    def _register(self, failing: set[str] = frozenset()) -> None:
+    def register_services(self, failing: set[str] = frozenset()) -> None:
         # Schedule execution disabled: the services must not care.
         self.storage = SimpleNamespace(config=CONFIG, execution_enabled=False)
         self.hass = FakeHass()
         self.hass.data[DOMAIN] = {"storage": self.storage}
-        self.services = self.hass.services = GroupServices(self.hass, failing)
-        self.schemas: dict[str, dict] = {}
-
-        def set_schema(hass, domain, service, schema) -> None:
-            assert domain == DOMAIN
-            self.schemas[service] = schema
-
-        with patch.object(group_services, "async_set_service_schema", set_schema):
-            asyncio.run(group_services.async_register_group_services(self.hass))
+        self.services, self.schemas = _registered(self.hass, failing)
 
     def _call(self, service: str, **data):
         handler, schema, _ = self.services.registered[service]
@@ -336,7 +351,7 @@ class GroupServicesTests(unittest.TestCase):
         )
 
     def test_failing_entity_is_logged_and_the_action_succeeds_by_default(self) -> None:
-        self._register(failing={"light.boiler"})
+        self.register_services(failing={"light.boiler"})
         with patch.object(group_services.asyncio, "sleep", AsyncMock()):
             self._call("group_action", grouping="power", group="night", action="turn_on")
         self.assertEqual(
@@ -344,7 +359,7 @@ class GroupServicesTests(unittest.TestCase):
         )
 
     def test_failing_entity_does_not_stop_the_rest(self) -> None:
-        self._register(failing={"light.boiler"})
+        self.register_services(failing={"light.boiler"})
         with (
             patch.object(group_services.asyncio, "sleep", AsyncMock()),
             self.assertRaises(HomeAssistantError) as raised,

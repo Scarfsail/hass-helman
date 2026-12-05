@@ -2,16 +2,20 @@ from __future__ import annotations
 
 import unittest
 from datetime import datetime
-from types import SimpleNamespace
-from unittest.mock import ANY, AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, patch
 
-from _fakes import make_coordinator
+from _fakes import FakeStorage, make_forecast_service, stored_house_snapshot
 
 from custom_components.helman.forecast import service as coordinator_module
 from custom_components.helman.solar_bias_correction import models
 from custom_components.helman.solar_bias_correction import response as response_module
 
 REFERENCE_TIME = datetime.fromisoformat("2026-03-20T21:16:00+01:00")
+HOUSE_CONFIG = {
+    "energy_nodes": {
+        "house": {"forecast": {"total_energy_entity_id": "sensor.house_total"}}
+    }
+}
 
 
 class SolarBiasResponseTests(unittest.TestCase):
@@ -139,265 +143,61 @@ class CoordinatorSolarBiasResponseTests(unittest.IsolatedAsyncioTestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    async def test_get_forecast_uses_cached_adjusted_solar_points_when_bias_snapshot_exists(self) -> None:
-        coordinator = make_coordinator()
-        coordinator._hass = SimpleNamespace()
-        coordinator._storage = SimpleNamespace(config={})
-        coordinator._active_config = {}
-        coordinator.forecast._cached_forecast = {"status": "available"}
-        coordinator.forecast._cached_solar_forecast = {
+    async def _forecast_from_stored(self, points: list[dict]):
+        """``get_forecast`` over stored snapshots whose solar points are ``points``.
+
+        Returns the snapshot the solar response was built from.
+        """
+        solar_snapshot = {
             "status": "available",
             "generatedAt": REFERENCE_TIME.isoformat(),
-            "points": [
-                {"timestamp": "2026-03-20T21:00:00+01:00", "value": 20.0},
-            ],
+            "points": points,
             "rawPoints": [
                 {"timestamp": "2026-03-20T21:00:00+01:00", "value": 10.0},
             ],
         }
-        coordinator._read_house_forecast_config = Mock(
-            return_value=("sensor.house_total", 56, 14, "fp")
-        )
-        coordinator.forecast._async_refresh_forecast = AsyncMock()
-
-        adjusted_house_forecast = {
-            "status": "available",
-            "generatedAt": "2026-03-20T21:16:00+01:00",
-        }
-        canonical_battery_forecast = {
-            "status": "available",
-            "startedAt": "2026-03-20T21:16:00+01:00",
-            "sourceGranularityMinutes": 15,
-            "series": [],
-        }
-        # The real read path down to the build, so what the pipeline is handed
-        # from the cached snapshots is what gets asserted.
-        coordinator.forecast._async_prepare_forecast_pipeline_inputs = AsyncMock(
-            return_value=SimpleNamespace(
-                schedule_signature=(),
-                appliance_schedule_signature=(),
-                schedule_effective_signature=None,
+        service = make_forecast_service(
+            storage=FakeStorage(
+                config=HOUSE_CONFIG,
+                forecast_snapshot=stored_house_snapshot(
+                    HOUSE_CONFIG, generatedAt=REFERENCE_TIME.isoformat()
+                ),
+                solar_forecast_snapshot=solar_snapshot,
             )
         )
-        coordinator.forecast._async_build_appliance_forecast_pipeline = AsyncMock(
-            return_value=SimpleNamespace(
-                original_house_forecast=coordinator.forecast._cached_forecast,
-                adjusted_house_forecast=adjusted_house_forecast,
-                battery_forecast=canonical_battery_forecast,
-            )
-        )
-
-        builder_instance = SimpleNamespace(
-            build=Mock(
-                return_value={
-                    "export": {"status": "available", "currentPrice": 2.5},
-                    "import": {"status": "available", "currentPrice": 7.0},
-                }
-            ),
-            build_export_price_snapshot=Mock(
-                return_value={"status": "available", "currentPrice": 2.5}
-            ),
-        )
-        solar_response = {"kind": "solar-with-bias"}
-        house_response = {"kind": "house"}
-        battery_response = {"kind": "battery"}
-        grid_flow_response = {"kind": "grid-flow"}
-        grid_price_response = {
-            "exportPriceUnit": "CZK/kWh",
-            "currentExportPrice": 2.5,
-            "exportPricePoints": [],
-            "importPriceUnit": "CZK/kWh",
-            "currentImportPrice": 7.0,
-            "importPricePoints": [],
-        }
+        solar_response = {"kind": "solar"}
         with (
-            patch.object(
-                coordinator_module,
-                "GridPriceForecastBuilder",
-                return_value=builder_instance,
-                create=True,
-            ),
+            patch.object(service, "async_refresh", AsyncMock()) as refresh,
             patch.object(
                 coordinator_module,
                 "build_solar_forecast_response",
                 return_value=solar_response,
-                create=True,
-            ),
-            patch.object(
-                coordinator_module,
-                "build_house_forecast_response",
-                return_value=house_response,
-                create=True,
-            ),
-            patch.object(
-                coordinator_module,
-                "build_battery_forecast_response",
-                return_value=battery_response,
-                create=True,
-            ),
-            patch.object(
-                coordinator_module,
-                "build_grid_flow_forecast_snapshot",
-                return_value={"canonical": "grid"},
-                create=True,
-            ),
-            patch.object(
-                coordinator_module,
-                "build_grid_flow_forecast_response",
-                return_value=grid_flow_response,
-                create=True,
-            ),
-            patch.object(
-                coordinator_module,
-                "build_grid_price_forecast_response",
-                return_value=grid_price_response,
-                create=True,
-            ),
+            ) as build_solar,
         ):
-            result = await coordinator.get_forecast(forecast_days=1)
+            result = await service.get_forecast(forecast_days=1)
 
-        coordinator.forecast._async_refresh_forecast.assert_not_awaited()
-        coordinator.forecast._async_build_appliance_forecast_pipeline.assert_awaited_once_with(
-            solar_forecast={
-                "status": "available",
-                "generatedAt": REFERENCE_TIME.isoformat(),
-                "points": [
-                    {"timestamp": "2026-03-20T21:00:00+01:00", "value": 20.0},
-                ],
-                "rawPoints": [
-                    {"timestamp": "2026-03-20T21:00:00+01:00", "value": 10.0},
-                ],
-            },
-            house_forecast=coordinator.forecast._cached_forecast,
-            started_at=REFERENCE_TIME,
-            prepared=ANY,
-            key=ANY,
-        )
+        # Served from what is stored: a read never refreshes.
+        refresh.assert_not_awaited()
         self.assertEqual(result["solar"], solar_response)
-        self.assertEqual(result["house_consumption"], house_response)
-        self.assertEqual(result["battery_capacity"], battery_response)
+        return build_solar.call_args.args[0]
+
+    async def test_get_forecast_uses_cached_adjusted_solar_points_when_bias_snapshot_exists(self) -> None:
+        adjusted = [{"timestamp": "2026-03-20T21:00:00+01:00", "value": 20.0}]
+
+        built_from = await self._forecast_from_stored(adjusted)
+
+        self.assertEqual(built_from["points"], adjusted)
+        self.assertEqual(
+            built_from["rawPoints"],
+            [{"timestamp": "2026-03-20T21:00:00+01:00", "value": 10.0}],
+        )
 
     async def test_get_forecast_falls_back_to_cached_raw_points_without_bias_snapshot(self) -> None:
-        coordinator = make_coordinator()
-        coordinator._hass = SimpleNamespace()
-        coordinator._storage = SimpleNamespace(config={})
-        coordinator._active_config = {}
-        coordinator.forecast._cached_forecast = {"status": "available"}
-        coordinator.forecast._cached_solar_forecast = {
-            "status": "available",
-            "generatedAt": REFERENCE_TIME.isoformat(),
-            "points": [
-                {"timestamp": "2026-03-20T21:00:00+01:00", "value": 10.0},
-            ],
-            "rawPoints": [
-                {"timestamp": "2026-03-20T21:00:00+01:00", "value": 10.0},
-            ],
-        }
-        coordinator._read_house_forecast_config = Mock(
-            return_value=("sensor.house_total", 56, 14, "fp")
-        )
-        coordinator.forecast._async_refresh_forecast = AsyncMock()
-        # The real read path down to the build, so what the pipeline is handed
-        # from the cached snapshots is what gets asserted.
-        coordinator.forecast._async_prepare_forecast_pipeline_inputs = AsyncMock(
-            return_value=SimpleNamespace(
-                schedule_signature=(),
-                appliance_schedule_signature=(),
-                schedule_effective_signature=None,
-            )
-        )
-        coordinator.forecast._async_build_appliance_forecast_pipeline = AsyncMock(
-            return_value=SimpleNamespace(
-                original_house_forecast=coordinator.forecast._cached_forecast,
-                adjusted_house_forecast={"status": "available"},
-                battery_forecast={"status": "available", "series": []},
-            )
-        )
+        raw = [{"timestamp": "2026-03-20T21:00:00+01:00", "value": 10.0}]
 
-        builder_instance = SimpleNamespace(
-            build=Mock(
-                return_value={
-                    "export": {"status": "available", "currentPrice": 2.5},
-                    "import": {"status": "available", "currentPrice": 7.0},
-                }
-            ),
-            build_export_price_snapshot=Mock(
-                return_value={"status": "available", "currentPrice": 2.5}
-            ),
-        )
-        solar_response = {"kind": "raw-solar"}
+        built_from = await self._forecast_from_stored(raw)
 
-        with (
-            patch.object(
-                coordinator_module,
-                "GridPriceForecastBuilder",
-                return_value=builder_instance,
-                create=True,
-            ),
-            patch.object(
-                coordinator_module,
-                "build_solar_forecast_response",
-                return_value=solar_response,
-                create=True,
-            ),
-            patch.object(
-                coordinator_module,
-                "build_house_forecast_response",
-                return_value={"kind": "house"},
-                create=True,
-            ),
-            patch.object(
-                coordinator_module,
-                "build_battery_forecast_response",
-                return_value={"kind": "battery"},
-                create=True,
-            ),
-            patch.object(
-                coordinator_module,
-                "build_grid_flow_forecast_snapshot",
-                return_value={"canonical": "grid"},
-                create=True,
-            ),
-            patch.object(
-                coordinator_module,
-                "build_grid_flow_forecast_response",
-                return_value={"kind": "grid-flow"},
-                create=True,
-            ),
-            patch.object(
-                coordinator_module,
-                "build_grid_price_forecast_response",
-                return_value={
-                    "exportPriceUnit": "CZK/kWh",
-                    "currentExportPrice": 2.5,
-                    "exportPricePoints": [],
-                    "importPriceUnit": "CZK/kWh",
-                    "currentImportPrice": 7.0,
-                    "importPricePoints": [],
-                },
-                create=True,
-            ),
-        ):
-            result = await coordinator.get_forecast(forecast_days=1)
-
-        coordinator.forecast._async_refresh_forecast.assert_not_awaited()
-        coordinator.forecast._async_build_appliance_forecast_pipeline.assert_awaited_once_with(
-            solar_forecast={
-                "status": "available",
-                "generatedAt": REFERENCE_TIME.isoformat(),
-                "points": [
-                    {"timestamp": "2026-03-20T21:00:00+01:00", "value": 10.0},
-                ],
-                "rawPoints": [
-                    {"timestamp": "2026-03-20T21:00:00+01:00", "value": 10.0},
-                ],
-            },
-            house_forecast=coordinator.forecast._cached_forecast,
-            started_at=REFERENCE_TIME,
-            prepared=ANY,
-            key=ANY,
-        )
-        self.assertEqual(result["solar"], solar_response)
+        self.assertEqual(built_from["points"], raw)
 
 
 if __name__ == "__main__":

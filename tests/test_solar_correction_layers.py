@@ -5,12 +5,11 @@ from __future__ import annotations
 import importlib
 import unittest
 from datetime import datetime
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from homeassistant.util import dt as dt_util
 
-from _fakes import make_coordinator
+from _fakes import FakeStorage, forecast_response_builders, make_forecast_service, stored_house_snapshot
 
 from custom_components.helman.solar_bias_correction.correction_layers import (
     TodayCorrectionLayers,
@@ -18,6 +17,7 @@ from custom_components.helman.solar_bias_correction.correction_layers import (
 )
 
 forecast_service_mod = importlib.import_module("custom_components.helman.forecast.service")
+HOUSE_CONFIG = {"energy_nodes": {"house": {"forecast": {"total_energy_entity_id": "sensor.house_total"}}}}
 
 
 def _at(iso: str) -> datetime:
@@ -158,30 +158,46 @@ class TodayCorrectionLayersTests(unittest.TestCase):
 
 
 class ForecastServiceCorrectionLayersTests(unittest.IsolatedAsyncioTestCase):
+    """The layers as ``get_forecast`` reports them, beside the bias correction."""
+
     def _service(self):
-        coordinator = make_coordinator()
-        hass = SimpleNamespace(config=SimpleNamespace(time_zone="Europe/Prague"))
-        coordinator.forecast._hass = hass
-        coordinator.forecast._cached_solar_forecast = {
+        snapshot = {
+            "status": "available",
+            "generatedAt": NOW.isoformat(),
+            "biasCorrection": {"status": "applied", "effectiveVariant": "adjusted"},
             "rawPoints": _points({"2026-04-25T10:30:00+02:00": 10.0}),
             "profilePoints": _points({"2026-04-25T10:30:00+02:00": 20.0}),
             "snowAwarePoints": _points({"2026-04-25T10:30:00+02:00": 15.0}),
             "correctedPoints": _points({"2026-04-25T10:30:00+02:00": 12.0}),
         }
-        return coordinator.forecast
+        return make_forecast_service(
+            storage=FakeStorage(
+                config=HOUSE_CONFIG,
+                forecast_snapshot=stored_house_snapshot(HOUSE_CONFIG),
+                solar_forecast_snapshot=snapshot,
+            )
+        )
+
+    @staticmethod
+    async def _layers_today(service) -> dict:
+        """Today's layer totals in the forecast payload, read at NOW."""
+        with patch.object(dt_util, "now", return_value=NOW), forecast_response_builders():
+            result = await service.get_forecast()
+        return result["solar"]["biasCorrection"]["correctionLayers"]
 
     async def test_publishing_records_the_current_slot_once(self):
         service = self._service()
-        service._publish = lambda reason: None
-        service._maybe_start_backfill_jobs = lambda: None
+        nothing_archived = AsyncMock(return_value={})
 
-        with patch.object(dt_util, "now", return_value=NOW):
+        with patch.object(dt_util, "now", return_value=NOW), patch.object(
+            forecast_service_mod, "load_archived_forecast_layers", nothing_archived
+        ):
             service.publish_forecast_entities(reason="slot_aligned")
-            service._cached_solar_forecast["rawPoints"][0]["value"] = 99.0
             service.publish_forecast_entities(reason="solar_bias_changed")
-            totals = service._today_correction_layers.totals({}, NOW)
+            totals = await self._layers_today(service)
 
-        self.assertEqual(totals, _layers(10.0, 20.0, 15.0, 12.0))
+        # The slot in progress counts once, from its sensors' publication.
+        self.assertEqual(totals, correction_layers_payload(_layers(10.0, 20.0, 15.0, 12.0)))
 
     async def test_the_recorder_seeds_today_once_after_a_restart(self):
         service = self._service()
@@ -192,8 +208,8 @@ class ForecastServiceCorrectionLayersTests(unittest.IsolatedAsyncioTestCase):
         load = AsyncMock(return_value=archived)
 
         with patch.object(forecast_service_mod, "load_archived_forecast_layers", load):
-            await service._async_seed_today_correction_layers(NOW)
-            await service._async_seed_today_correction_layers(NOW)
+            await self._layers_today(service)
+            totals = await self._layers_today(service)
 
         load.assert_awaited_once()
         # The slot in progress only from a row of its own, never held forward.
@@ -201,11 +217,7 @@ class ForecastServiceCorrectionLayersTests(unittest.IsolatedAsyncioTestCase):
             load.await_args.kwargs,
             {"hold_until": _at("2026-04-25T10:30:00+02:00"), "strict": True},
         )
-        self.assertEqual(
-            service._today_correction_layers.totals({}, NOW),
-            _layers(10.0, 20.0, 15.0, 12.0),
-        )
-
+        self.assertEqual(totals, correction_layers_payload(_layers(10.0, 20.0, 15.0, 12.0)))
 
     async def test_a_failed_seed_is_logged_and_tried_again(self):
         service = self._service()
@@ -213,9 +225,9 @@ class ForecastServiceCorrectionLayersTests(unittest.IsolatedAsyncioTestCase):
         load = AsyncMock(side_effect=[RuntimeError("recorder down"), archived])
 
         with patch.object(forecast_service_mod, "load_archived_forecast_layers", load):
-            with self.assertLogs(forecast_service_mod._LOGGER, "WARNING") as logs:
-                await service._async_seed_today_correction_layers(NOW)
-            await service._async_seed_today_correction_layers(NOW)
+            with self.assertLogs(forecast_service_mod.__name__, "WARNING") as logs:
+                await self._layers_today(service)
+            totals = await self._layers_today(service)
 
         self.assertEqual(load.await_count, 2)
         # One line per retry, no traceback: the dashboard polls while it lasts.
@@ -223,10 +235,7 @@ class ForecastServiceCorrectionLayersTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(record.levelname, "WARNING")
         self.assertIsNone(record.exc_info)
         self.assertIn("recorder down", record.getMessage())
-        self.assertEqual(
-            service._today_correction_layers.totals({}, NOW),
-            _layers(10.0, 10.0, 10.0, 10.0),
-        )
+        self.assertEqual(totals, correction_layers_payload(_layers(10.0, 10.0, 10.0, 10.0)))
 
 
 if __name__ == "__main__":

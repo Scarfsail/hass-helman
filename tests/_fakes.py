@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from collections.abc import Iterator
-from contextlib import ExitStack, contextmanager
+from copy import deepcopy
+from contextlib import ExitStack, asynccontextmanager, contextmanager
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -83,6 +85,10 @@ class FakeStates:
     def get(self, entity_id: str) -> FakeState | None:
         return self._states.get(entity_id)
 
+    def set(self, entity_id: str, state: FakeState) -> None:
+        """Replace an entity's state, as a state change would."""
+        self._states[entity_id] = state
+
 
 class FakeRecorder:
     """The recorder instance and its reads, over in-memory rows.
@@ -151,11 +157,29 @@ class FakeRecorder:
 
 
 class FakeBus:
+    """The event bus: ``fired`` records every event; listeners hear the ones fired after them."""
+
     def __init__(self) -> None:
         self.fired: list[tuple[str, dict]] = []
+        self.listeners: dict[str, list[Any]] = {}
 
     def async_fire(self, event_type: str, event_data: dict | None = None) -> None:
         self.fired.append((event_type, dict(event_data or {})))
+        event = SimpleNamespace(event_type=event_type, data=dict(event_data or {}))
+        for listener in list(self.listeners.get(event_type, ())):
+            listener(event)
+
+    def async_listen(self, event_type: str, listener: Any) -> Any:
+        self.listeners.setdefault(event_type, []).append(listener)
+        return lambda: self.listeners[event_type].remove(listener)
+
+    def async_listen_once(self, event_type: str, listener: Any) -> Any:
+        def once(event: Any) -> None:
+            unsub()
+            listener(event)
+
+        unsub = self.async_listen(event_type, once)
+        return unsub
 
 
 class FakeServices:
@@ -222,17 +246,35 @@ class FakeConfigEntries:
 
 
 class FakeHass:
-    def __init__(self, states: dict[str, FakeState] | None = None) -> None:
+    """Home Assistant's core object; ``config_dir`` is where a real ``Store`` reads and writes."""
+
+    def __init__(
+        self, states: dict[str, FakeState] | None = None, *, config_dir: str = "/tmp"
+    ) -> None:
         self.data: dict = {}
         self.config = SimpleNamespace(
-            config_dir="/tmp",
+            config_dir=config_dir,
             time_zone="Europe/Prague",
-            path=lambda *parts: "/".join(("/tmp", *parts)),
+            path=lambda *parts: os.path.join(config_dir, *parts),
         )
         self.states = FakeStates(states)
         self.bus = FakeBus()
         self.services = FakeServices(self)
         self.config_entries = FakeConfigEntries()
+        from homeassistant.core import CoreState
+
+        #: Started, unless a test is starting it.
+        self.state = CoreState.running
+
+    def async_run_hass_job(self, job: Any, *args: Any) -> Any:
+        result = job.target(*args)
+        if asyncio.iscoroutine(result):
+            return asyncio.create_task(result)
+        return result
+
+    @property
+    def loop(self) -> asyncio.AbstractEventLoop:
+        return asyncio.get_running_loop()
 
     def async_create_task(self, coro):
         return asyncio.create_task(coro)
@@ -245,6 +287,18 @@ class FakeHass:
 
     def verify_event_loop_thread(self, what: str) -> None:
         """Lets the real dispatcher send; the tests run on the loop."""
+
+
+def write_stored_document(hass: FakeHass, key: str, data: Any, *, version: int) -> None:
+    """Leave ``data`` under ``key`` as Home Assistant's ``Store`` writes it at ``version``."""
+    import json
+
+    path = hass.config.path(".storage", key)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(
+            {"version": version, "minor_version": 1, "key": key, "data": data}, handle
+        )
 
 
 def loaded_config_entries(coordinator: Any) -> FakeConfigEntries:
@@ -275,34 +329,45 @@ def capture_signal(hass: Any, signal: str, entry_id: str = "helman-entry") -> li
     return sent
 
 
-def hold_pipeline(coordinator: Any, pipeline: Any) -> None:
-    """Cache ``pipeline`` for the readers that serve it without a key check."""
-    from datetime import datetime, timezone
+async def price_beat(service: Any, builder: Any, reference_time: datetime) -> None:
+    """A refresh beat at ``reference_time`` on which ``builder`` is the price builder.
 
-    from custom_components.helman.forecast.service import (
-        _PipelineCacheEntry,
-        _PipelineCacheKey,
-    )
+    ``builder`` stands in for a ``GridPriceForecastBuilder``: its
+    ``build_export_price_snapshot`` is the source read the beat ingests, its
+    ``build`` the grid price snapshot.
+    """
+    from custom_components.helman.forecast import service as forecast_service_module
 
-    # A key no live lookup can equal (no real slot starts in year 1), so the
-    # entry is well-formed for every reader but never a cache hit.
-    never_a_hit = _PipelineCacheKey(
-        slot_start=None,
-        house_generated_at=None,
-        solar_signature=None,
-        schedule_sig=(),
-        appliance_sig=(),
-        effective_sig=None,
+    with (
+        forecast_builders(),
+        patch.object(
+            forecast_service_module, "GridPriceForecastBuilder", return_value=builder
+        ),
+    ):
+        await service.async_refresh(reason="slot_refresh", reference_time=reference_time)
+
+
+async def warm_pipeline(
+    service: Any, *, adjusted_house_forecast: dict, battery_forecast: dict | None = None
+) -> None:
+    """Build ``service``'s appliance pipeline once, its simulation standing in.
+
+    The rebuild returns ``adjusted_house_forecast`` (and ``battery_forecast``), so
+    the readers served from the warm pipeline see exactly these.
+    """
+    from custom_components.helman.forecast import service as forecast_service_module
+
+    rebuild = SimpleNamespace(
+        adjusted_house_forecast=adjusted_house_forecast,
+        projection_plan=None,
+        battery_forecast={"status": "not_configured"}
+        if battery_forecast is None
+        else battery_forecast,
     )
-    coordinator.forecast._pipeline_cache = (
-        None
-        if pipeline is None
-        else _PipelineCacheEntry(
-            key=never_a_hit,
-            expires_at=datetime(1, 1, 1, tzinfo=timezone.utc),
-            snapshot=pipeline,
-        )
-    )
+    with patch.object(
+        forecast_service_module, "build_forecast_rebuild", return_value=rebuild
+    ):
+        await service.battery_forecast()
 
 
 def make_coordinator(**overrides):
@@ -321,10 +386,6 @@ def make_coordinator(**overrides):
     if entry is None:
         entry = FakeConfigEntry()
     coordinator = HelmanCoordinator(hass, storage, entry)
-    # The schedule lock under its pre-ScheduleService name, for
-    # test_coordinator_schedule_execution.py, which is held unchanged and holds
-    # the lock around the persist call it reaches on the coordinator.
-    coordinator._schedule_lock = coordinator.schedule._lock
     forecast_fields = {
         "_cached_forecast", "_cached_solar_forecast", "_pipeline_cache",
         "_automation_input_bundle", "_grid_price_snapshot_cache",
@@ -332,6 +393,121 @@ def make_coordinator(**overrides):
     for name, value in overrides.items():
         setattr(coordinator.forecast if name in forecast_fields else coordinator, name, value)
     return coordinator
+
+
+@contextmanager
+def in_memory_stores(documents: dict[str, Any] | None = None) -> Iterator[dict[str, Any]]:
+    """Home Assistant's ``Store`` over ``documents``, keyed by storage key.
+
+    A load returns a copy of the key's document (None when absent); a save
+    replaces it. Yields the mapping.
+    """
+    from homeassistant.helpers.storage import Store
+
+    documents = {} if documents is None else documents
+
+    async def async_load(store):
+        return deepcopy(documents.get(store.key))
+
+    async def async_save(store, data):
+        documents[store.key] = deepcopy(data)
+
+    def async_delay_save(store, data_func, delay=0):
+        documents[store.key] = deepcopy(data_func())
+
+    with (
+        patch.object(Store, "async_load", async_load),
+        patch.object(Store, "async_save", async_save),
+        patch.object(Store, "async_delay_save", async_delay_save),
+    ):
+        yield documents
+
+
+@asynccontextmanager
+async def running_coordinator(
+    *,
+    executor: Any = None,
+    documents: dict[str, Any] | None = None,
+    prepare: Any = None,
+    **overrides: Any,
+):
+    """A coordinator set up as Home Assistant sets it up, unloaded on exit.
+
+    Takes ``make_coordinator``'s arguments; the stores are in memory, holding
+    ``documents`` (see ``in_memory_stores``). A given ``executor`` stands in for the
+    schedule's own from before setup, so setup starts it; ``prepare`` is called
+    with the coordinator just before setup.
+    """
+    with in_memory_stores(documents):
+        coordinator = make_coordinator(**overrides)
+        if executor is not None:
+            coordinator.schedule.executor = executor
+        if prepare is not None:
+            prepare(coordinator)
+        await coordinator.async_setup()
+        try:
+            yield coordinator
+        finally:
+            await coordinator.async_unload()
+
+
+class FakeTreeBuilder:
+    """Stands in for ``HelmanTreeBuilder`` (patch it in): every build returns ``tree``.
+
+    A set ``release`` parks each build until it fires; ``entered`` fires once a
+    build has started.
+    """
+
+    def __init__(self, tree: dict) -> None:
+        self.tree = tree
+        self.release: asyncio.Event | None = None
+        self.entered = asyncio.Event()
+
+    def __call__(self, _hass, _config) -> FakeTreeBuilder:
+        return self
+
+    async def build(self) -> SimpleNamespace:
+        self.entered.set()
+        if self.release is not None:
+            await self.release.wait()
+        from custom_components.helman.tree_builder import TreeIndex
+
+        return SimpleNamespace(tree=self.tree, index=TreeIndex.from_tree(self.tree))
+
+
+class LiveTicks:
+    """Runs a live tracker's tick by hand and reads what each tick sent.
+
+    Tracking arms no real timer: ``track`` captures the tick the tracker arms,
+    ``tick`` runs it and returns the values it sent on the live-tick signal.
+    """
+
+    def __init__(self, hass: Any, tracker: Any, entry_id: str = "helman-entry") -> None:
+        from custom_components.helman.const import SIGNAL_LIVE_TICK
+
+        self.tracker = tracker
+        self.sent = capture_signal(hass, SIGNAL_LIVE_TICK, entry_id)
+        self.armed: list[Any] = []
+
+    def track(self, tree: dict) -> None:
+        from custom_components.helman import live_power
+        from custom_components.helman.tree_builder import TreeIndex
+
+        def _arm(_hass: Any, action: Any, _interval: Any) -> Any:
+            self.armed.append(action)
+            return lambda: None
+
+        with patch.object(live_power, "async_track_time_interval", side_effect=_arm):
+            self.tracker.track(tree, TreeIndex.from_tree(tree))
+
+    def tick(self, now: datetime | None = None) -> dict:
+        from homeassistant.util import dt as dt_util
+
+        self.armed[-1](dt_util.utcnow() if now is None else now)
+        return self.sent[-1]
+
+    def history(self, entity_id: str) -> list[float]:
+        return self.tracker.get_history()["entity_history"][entity_id]
 
 
 def make_live_tracker(hass: Any, config: dict, *, weights: dict | None = None):
@@ -778,21 +954,392 @@ def _domains_payload(kind: str, target_soc: int | None = None) -> dict:
 
 
 class FakeStorage:
+    """The integration store: config, schedule and the persisted forecast snapshots.
+
+    ``saved_snapshots`` records every ``(house, solar)`` pair a refresh persists.
+    """
+
     def __init__(
         self,
         *,
-        schedule_document: dict,
+        schedule_document: dict | None = None,
         config: dict | None = None,
         forecast_snapshot: dict | None = None,
+        solar_forecast_snapshot: dict | None = None,
     ) -> None:
         self.config = config or {}
-        self.schedule_document = schedule_document
+        self.schedule_document = (
+            {"executionEnabled": False, "slotMinutes": 15, "slots": {}}
+            if schedule_document is None
+            else schedule_document
+        )
         self.forecast_snapshot = forecast_snapshot
+        self.solar_forecast_snapshot = solar_forecast_snapshot
         self.saved_schedule_documents: list[dict] = []
+        self.saved_snapshots: list[tuple[dict, dict]] = []
 
     async def async_save_schedule_document(self, schedule_document: dict) -> None:
         self.schedule_document = schedule_document
         self.saved_schedule_documents.append(schedule_document)
+
+    async def async_save_snapshots(self, *, house_snapshot: dict, solar_snapshot: dict) -> None:
+        self.forecast_snapshot = house_snapshot
+        self.solar_forecast_snapshot = solar_snapshot
+        self.saved_snapshots.append((house_snapshot, solar_snapshot))
+
+
+@contextmanager
+def forecast_builders(*, house=None, raw_solar=None, canonical=None, house_build=None):
+    """Stand in for the house and solar builders a refresh runs.
+
+    Yields the patched builder classes. ``canonical`` is what the solar
+    response builder makes of the raw build; ``house_build`` replaces the house
+    builder's ``build``.
+    """
+    from custom_components.helman.forecast import service as forecast_service_module
+
+    house_snapshot = {"status": "unavailable"} if house is None else house
+    with ExitStack() as stack:
+        house_cls = stack.enter_context(
+            patch.object(
+                forecast_service_module,
+                "ConsumptionForecastBuilder",
+                return_value=SimpleNamespace(
+                    build=house_build or AsyncMock(return_value=house_snapshot)
+                ),
+            )
+        )
+        solar_cls = stack.enter_context(
+            patch.object(
+                forecast_service_module,
+                "SolarForecastBuilder",
+                return_value=SimpleNamespace(
+                    build=AsyncMock(return_value={} if raw_solar is None else raw_solar)
+                ),
+            )
+        )
+        if canonical is not None:
+            stack.enter_context(
+                patch.object(
+                    forecast_service_module,
+                    "build_solar_forecast_response",
+                    side_effect=lambda *_args, **_kwargs: deepcopy(canonical),
+                )
+            )
+        yield house_cls, solar_cls
+
+
+def make_forecast_service(
+    *,
+    hass: Any = None,
+    storage: FakeStorage | None = None,
+    bias: Any = None,
+    snow_cover: Any = None,
+    publish: Any = None,
+    request_replan: Any = None,
+    registry: Any = None,
+    runtime_history: Any = None,
+):
+    """A ``ForecastService`` through its constructor, with the stored snapshots loaded.
+
+    The schedule, training and conditions are a coordinator's over the same
+    hass and storage; ``bias`` and ``snow_cover`` are what the providers hand
+    out, ``publish`` and ``request_replan`` the callbacks (no-ops by default),
+    ``registry`` the appliances registry holder (by default one holding the
+    appliances of the stored config), ``runtime_history`` the appliance runtime
+    reader (a real one by default).
+    """
+    from custom_components.helman.appliance_runtime_history import (
+        ApplianceRuntimeHistoryReader,
+    )
+    from custom_components.helman.appliances.config import (
+        build_appliances_runtime_registry,
+    )
+    from custom_components.helman.appliances.registry_holder import (
+        AppliancesRegistryHolder,
+    )
+    from custom_components.helman.battery_state import (
+        read_battery_soc_bounds,
+        read_battery_soc_bounds_config,
+    )
+    from custom_components.helman.forecast.service import ForecastService
+    from custom_components.helman.scheduling.schedule import read_schedule_control_config
+    from custom_components.helman.scheduling.schedule_service import ScheduleService
+    from custom_components.helman.today_slot_readers import (
+        TodaySlotBoundaryStateReader,
+        TodaySlotEnergyReader,
+    )
+
+    hass = FakeHass() if hass is None else hass
+    storage = FakeStorage() if storage is None else storage
+    coordinator = make_coordinator(_hass=hass, _storage=storage)
+    config = coordinator.config
+    if registry is None:
+        registry = AppliancesRegistryHolder(
+            hass, lambda: config, build_appliances_runtime_registry(config)
+        )
+
+    async def no_replan(**_kwargs: Any) -> None:
+        return None
+
+    async def no_reality_check(_now: datetime) -> bool:
+        return False
+
+    # The schedule normalizes against the same registry the service reads.
+    schedule = ScheduleService(
+        hass,
+        storage,
+        registry,
+        read_battery_soc_bounds=lambda: (
+            None
+            if (bounds := read_battery_soc_bounds_config(config)) is None
+            else read_battery_soc_bounds(hass, bounds)
+        ),
+        announce_changed=lambda: None,
+        read_control_config=lambda: read_schedule_control_config(config),
+        read_battery_state=lambda: None,
+        check_reality_and_maybe_replan=no_reality_check,
+    )
+    service = ForecastService(
+        hass,
+        storage,
+        FakeConfigEntry(),
+        config_provider=lambda: config,
+        schedule=schedule,
+        registry=registry,
+        training=coordinator.training,
+        conditions=coordinator.conditions,
+        slot_history=TodaySlotEnergyReader(hass),
+        battery_boundary_history=TodaySlotBoundaryStateReader(hass),
+        appliance_runtime_history=runtime_history or ApplianceRuntimeHistoryReader(hass),
+        bias_provider=lambda: bias,
+        snow_cover_provider=lambda: snow_cover,
+        publish=publish or (lambda _reason: None),
+        request_replan=request_replan or no_replan,
+        ev_hold=coordinator.ev_hold,
+    )
+    service.load_stored_snapshots()
+    return service
+
+
+def _solar_response(snapshot, **kwargs):
+    response = deepcopy(snapshot)
+    corrected_points = kwargs.get("corrected_points")
+    if corrected_points:
+        response["adjustedPoints"] = deepcopy(corrected_points)
+    response.pop("rawPoints", None)
+    response.pop("correctedPoints", None)
+    return response
+
+
+@contextmanager
+def forecast_response_builders():
+    """Stand in for every response builder get_forecast calls.
+
+    The payload shaping is covered by the response-builder tests; here only
+    what get_forecast itself decides is under test.
+    """
+    from unittest.mock import Mock
+
+    from custom_components.helman.forecast import service as forecast_module
+
+    with ExitStack() as stack:
+        for name, kwargs in (
+            (
+                "GridPriceForecastBuilder",
+                {
+                    "return_value": SimpleNamespace(
+                        build=Mock(
+                            return_value={
+                                "export": {"status": "available", "currentPrice": 2.5},
+                                "import": {"status": "available", "currentPrice": 7.0},
+                            }
+                        ),
+                        build_export_price_snapshot=Mock(
+                            return_value={"status": "available", "currentPrice": 2.5}
+                        ),
+                    )
+                },
+            ),
+            ("build_solar_forecast_response", {"side_effect": _solar_response}),
+            ("build_house_forecast_response", {"return_value": {"kind": "house"}}),
+            ("build_battery_forecast_response", {"return_value": {"kind": "battery"}}),
+            ("build_grid_flow_forecast_snapshot", {"return_value": {"kind": "grid"}}),
+            (
+                "build_grid_flow_forecast_response",
+                {"return_value": {"kind": "grid-flow"}},
+            ),
+            (
+                "build_grid_price_forecast_response",
+                {
+                    "return_value": {
+                        "exportPriceUnit": "CZK/kWh",
+                        "currentExportPrice": 2.5,
+                        "exportPricePoints": [],
+                        "importPriceUnit": "CZK/kWh",
+                        "currentImportPrice": 7.0,
+                        "importPricePoints": [],
+                    }
+                },
+            ),
+        ):
+            stack.enter_context(patch.object(forecast_module, name, **kwargs))
+        yield
+
+
+def stored_house_snapshot(config: dict, **fields: Any) -> dict:
+    """A persisted house snapshot that answers ``config``, so loading keeps it."""
+    from custom_components.helman.const import (
+        FORECAST_CANONICAL_GRANULARITY_MINUTES,
+        HOUSE_FORECAST_MODEL_ID,
+        MAX_FORECAST_DAYS,
+    )
+    from custom_components.helman.consumption_forecast_builder import (
+        read_house_forecast_request,
+    )
+
+    request = read_house_forecast_request(config)
+    return {
+        "status": "available",
+        "model": HOUSE_FORECAST_MODEL_ID,
+        "actualHistory": [],
+        "trainingWindowDays": request.training_window_days,
+        "requiredHistoryDays": request.min_history_days,
+        "configFingerprint": request.config_fingerprint,
+        "sourceGranularityMinutes": FORECAST_CANONICAL_GRANULARITY_MINUTES,
+        "forecastDaysAvailable": MAX_FORECAST_DAYS,
+        **fields,
+    }
+
+
+def stored_bias_payload(*, profile: Any = None, metadata: Any, explainability: Any = None) -> dict:
+    """What the bias store holds after a training run that produced these models."""
+    from dataclasses import asdict
+
+    from custom_components.helman.solar_bias_correction.models import (
+        training_explainability_to_payload,
+    )
+
+    return {
+        "profile": None if profile is None else asdict(profile),
+        "metadata": asdict(metadata),
+        "trainingExplainability": training_explainability_to_payload(explainability),
+    }
+
+
+def stored_bias_document(metadata: Any, profile: Any = None) -> dict:
+    """The bias store's document after a run that left these models."""
+    from custom_components.helman.const import SOLAR_BIAS_SUPPORTED_STORE_VERSION
+
+    return {
+        "version": SOLAR_BIAS_SUPPORTED_STORE_VERSION,
+        **stored_bias_payload(profile=profile, metadata=metadata),
+    }
+
+
+def solar_bias_config(*, enabled: bool = True, **extra: Any) -> dict:
+    """A config whose solar bias is ``enabled`` and trains on the PV meters."""
+    return {
+        "energy_nodes": {
+            "solar": {
+                "forecast": {
+                    "daily_energy_entity_ids": ["sensor.pv_today"],
+                    "total_energy_entity_id": "sensor.pv_total",
+                }
+            }
+        },
+        "data_and_learning": {
+            "training_time": "03:00",
+            "solar_bias": {
+                "enabled": enabled,
+                "min_history_days": 2,
+                "clamp_min": 0.3,
+                "clamp_max": 2.0,
+            },
+        },
+        **extra,
+    }
+
+
+def solar_inspector(
+    hass: Any,
+    store: Any,
+    cfg: Any,
+    *,
+    bias_service: Any = None,
+    snow_spans: Any = None,
+    profile: Any = None,
+    metadata: Any = None,
+    explainability: Any = None,
+    **kwargs: Any,
+):
+    """A ``SolarInspector`` over a bias service that loaded ``store`` under ``cfg``.
+
+    With ``metadata``, the store first holds what a training run that produced
+    these models left. ``bias_service`` replaces that service; the rest goes to
+    the inspector.
+    """
+    from custom_components.helman.solar_bias_correction.service import (
+        SolarBiasCorrectionService,
+    )
+    from custom_components.helman.solar_inspector.service import SolarInspector
+
+    if metadata is not None:
+        store.profile = stored_bias_payload(
+            profile=profile, metadata=metadata, explainability=explainability
+        )
+    if bias_service is None:
+        bias_service = SolarBiasCorrectionService(hass, store, cfg, snow_spans=snow_spans)
+        bias_service.load_stored_profile()
+    return SolarInspector(hass, bias_service=bias_service, **kwargs)
+
+
+def trained_bias_service(
+    cfg: Any,
+    *,
+    hass: Any = None,
+    factors: dict[str, float] | None = None,
+    last_outcome: str = "profile_trained",
+    error_reason: str | None = None,
+    **kwargs: Any,
+):
+    """A ``SolarBiasCorrectionService`` that loaded a stored profile of ``factors``.
+
+    The profile is trained against ``cfg``, so it is current, not stale.
+    """
+    from dataclasses import asdict
+
+    from custom_components.helman.solar_bias_correction.models import SolarBiasMetadata
+    from custom_components.helman.solar_bias_correction.service import (
+        SolarBiasCorrectionService,
+    )
+    from custom_components.helman.solar_bias_correction.trainer import compute_fingerprint
+
+    factors = {} if factors is None else factors
+    values = sorted(factors.values()) or [1.0]
+    store = DummyStore()
+    store.profile = {
+        "profile": {"factors": factors, "omitted_slots": []},
+        "metadata": asdict(
+            SolarBiasMetadata(
+                trained_at="2026-04-24T03:00:00+02:00",
+                training_config_fingerprint=compute_fingerprint(cfg),
+                usable_days=12,
+                dropped_days=[],
+                factor_min=values[0],
+                factor_max=values[-1],
+                factor_median=values[len(values) // 2],
+                omitted_slot_count=0,
+                last_outcome=last_outcome,
+                error_reason=error_reason,
+            )
+        ),
+    }
+    service = SolarBiasCorrectionService(
+        FakeHass() if hass is None else hass, store, cfg, **kwargs
+    )
+    service.load_stored_profile()
+    return service
 
 
 class FakeExecutor:
@@ -853,6 +1400,9 @@ class FakeExecutor:
 
     def clear_appliance_memories(self) -> None:
         self.events.append("clear_appliance_memories")
+
+    def manual_run_appliance_ids(self) -> frozenset[str]:
+        return frozenset()
 
 
 def _bias_service_config(
@@ -1032,6 +1582,57 @@ class FakeInspectorLiveSources:
         return target or {}
 
 
+@contextmanager
+def inspector_recorder(
+    *,
+    meters: dict[str, dict[datetime, float]] | None = None,
+    numeric: dict[str, dict[datetime, float]] | None = None,
+    prices: dict[str, dict[datetime, float]] | None = None,
+) -> Iterator[SimpleNamespace]:
+    """The recorder reads the solar inspector makes for a day, served from memory.
+
+    ``meters`` maps a cumulative meter to its kWh per slot start (the one
+    batched meter read), ``numeric`` a numeric entity (SoC and its bounds) to
+    its readings by instant, and ``prices`` a price entity to its rate per slot
+    start. The yielded namespace records each read's entity ids in
+    ``meter_reads``, ``numeric_reads`` and ``price_reads``.
+    """
+    from custom_components.helman import recorder_slot_energy, recorder_statistics_span
+    from custom_components.helman.solar_inspector import service as inspector_service
+
+    reads = SimpleNamespace(meter_reads=[], numeric_reads=[], price_reads=[])
+
+    async def _meters(_hass, entity_ids, **_kwargs):
+        reads.meter_reads.append(list(entity_ids))
+        return recorder_slot_energy.SlotEnergyBatch(
+            by_entity=dict(meters or {}), liveness_instants=[]
+        )
+
+    async def _numeric(_hass, entity_ids, *_args, **_kwargs):
+        reads.numeric_reads.append(list(entity_ids))
+        return {
+            entity_id: [
+                SimpleNamespace(state=str(value), last_updated=instant)
+                for instant, value in sorted((numeric or {}).get(entity_id, {}).items())
+            ]
+            for entity_id in entity_ids
+        }
+
+    async def _prices(_hass, entity_ids, **_kwargs):
+        reads.price_reads.append(list(entity_ids))
+        return {
+            entity_id: recorder_statistics_span.PriceHistory(by_slot=by_slot)
+            for entity_id, by_slot in (prices or {}).items()
+            if entity_id in entity_ids
+        }
+
+    with patch.object(
+        recorder_slot_energy, "query_cumulative_slot_energy_changes_for_entities", _meters
+    ), patch.object(inspector_service, "read_states", _numeric), patch.object(
+        recorder_statistics_span, "query_price_history", _prices
+    ):
+        yield reads
+
 
 #: The entities ``ev_hold_config`` names.
 EV_HOLD_SOLAR = "sensor.solar_power"
@@ -1115,8 +1716,10 @@ class EvHoldHarness:
     async def _request(self, *, reason: str) -> None:
         self.requests.append(reason)
 
-    def _track(self, _hass: Any, entity_ids: list[str], _action: Any):
+    def _track(self, _hass: Any, entity_ids: list[str], action: Any):
         self.tracked.append(list(entity_ids))
+        #: What Home Assistant calls on a state change of a tracked entity.
+        self.on_state_changed = action
         return lambda: self.removed.append(list(entity_ids))
 
     async def setup(self) -> None:
@@ -1131,7 +1734,7 @@ class EvHoldHarness:
 
     async def event(self, entity_id: str, value: Any, when: datetime, unit: str = "W") -> None:
         """A state change, and a turn of the loop for the request it may start."""
-        self.watcher._on_state_changed(
+        self.on_state_changed(
             SimpleNamespace(
                 data={"entity_id": entity_id, "new_state": power_state(value, when, unit)}
             )

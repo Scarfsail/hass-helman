@@ -9,6 +9,8 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
 
+from _fakes import FakeHass
+
 from homeassistant.components.recorder.models import (
     StatisticData,
     StatisticMeanType,
@@ -201,8 +203,8 @@ class TestFirstCompiledHour(unittest.IsolatedAsyncioTestCase):
                 first_hour, datetime(2026, 3, 10, 8, 0, tzinfo=timezone.utc)
             )
 
-            # _first_hour_home_assistant_owns delegates to first_compiled_hour
-            first_owns = await mod._first_hour_home_assistant_owns(SimpleNamespace(), target)
+            # first_hour_home_assistant_owns delegates to first_compiled_hour
+            first_owns = await mod.first_hour_home_assistant_owns(SimpleNamespace(), target)
             self.assertEqual(first_owns, first_hour)
 
     async def test_probe_returns_current_hour_when_no_month_rows(self):
@@ -312,33 +314,35 @@ class TestFirstCompiledHour(unittest.IsolatedAsyncioTestCase):
 
 
 class TestTimeWeightedMean(unittest.TestCase):
-    """Duration-weighted arithmetic mean calculation."""
+    """Duration-weighted arithmetic mean of one hour's row."""
+
+    @staticmethod
+    def _hour_mean(samples, start):
+        (row,) = mod.time_weighted_hourly_rows(samples, start, start + timedelta(hours=1))
+        return row["mean"]
 
     def test_single_value_across_full_window(self):
         start = datetime(2026, 5, 20, 10, 0, tzinfo=timezone.utc)
-        end = start + timedelta(hours=1)
-        mean = mod._time_weighted_mean([(start, 50.0)], start=start, end=end)
+        mean = self._hour_mean([(start, 50.0)], start)
         self.assertAlmostEqual(mean, 50.0)
 
     def test_weighted_across_multiple_steps(self):
         start = datetime(2026, 5, 20, 10, 0, tzinfo=timezone.utc)
-        end = start + timedelta(hours=1)
         # 15 minutes at 10.0, 45 minutes at 20.0
         # mean = (10.0 * 15 + 20.0 * 45) / 60 = (150 + 900) / 60 = 1050 / 60 = 17.5
         samples = [
             (start, 10.0),
             (start + timedelta(minutes=15), 20.0),
         ]
-        mean = mod._time_weighted_mean(samples, start=start, end=end)
+        mean = self._hour_mean(samples, start)
         self.assertAlmostEqual(mean, 17.5)
 
     def test_first_reading_arrives_late_shortens_period(self):
         start = datetime(2026, 5, 20, 10, 0, tzinfo=timezone.utc)
-        end = start + timedelta(hours=1)
         # Reading arrives at 10:45 with 100.0. The period is shortened to [10:45, 11:00).
         # Mean should be 100.0, not 25.0.
         samples = [(start + timedelta(minutes=45), 100.0)]
-        mean = mod._time_weighted_mean(samples, start=start, end=end)
+        mean = self._hour_mean(samples, start)
         self.assertAlmostEqual(mean, 100.0)
 
 
@@ -771,7 +775,7 @@ class TestShareEnergyBackfill(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(row["start"] < self.BOUNDARY for row in rows))
 
     async def test_reader_retains_the_first_backfilled_hour(self) -> None:
-        from custom_components.helman.recorder_statistics_span import _hourly_energy_kwh
+        from custom_components.helman import recorder_statistics_span
 
         self.source_rows = [
             {"start": self._at(-2).timestamp(), "mean": 1000.0},
@@ -782,10 +786,31 @@ class TestShareEnergyBackfill(unittest.IsolatedAsyncioTestCase):
         total = await self._run(import_fn)
 
         rows = import_fn.call_args.args[2]
-        by_hour = {row["start"]: {"state": row["state"]} for row in rows}
-        energy = _hourly_energy_kwh(
-            by_hour, local_start=self._at(-2), local_end=self.BOUNDARY
-        )
+        meta = import_fn.call_args.args[1]
+        # The span reader over exactly what was imported.
+        recorded = {
+            meta["statistic_id"]: [
+                {"start": row["start"].timestamp(), "state": row["state"]} for row in rows
+            ]
+        }
+
+        async def _executor(func, *args):
+            return func(*args)
+
+        with patch.object(
+            recorder_statistics_span, "statistics_during_period", lambda *args: recorded
+        ), patch.object(
+            recorder_statistics_span,
+            "get_instance",
+            lambda hass: SimpleNamespace(async_add_executor_job=_executor),
+        ):
+            span = await recorder_statistics_span.query_hourly_statistics(
+                FakeHass(),
+                [meta["statistic_id"]],
+                local_start=self._at(-2),
+                local_end=self.BOUNDARY,
+            )
+        energy = span.energy_for(meta["statistic_id"])
         self.assertEqual(energy, {self._at(-2): 1.0, self._at(-1): 2.0})
         self.assertEqual(sum(energy.values()), total)
         self.assertEqual(total, 3.0)

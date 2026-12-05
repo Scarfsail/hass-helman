@@ -53,9 +53,9 @@ def run_optimizer_with_trace(
     trace = OptimizerTrace(slot_ids=iter_horizon_slot_ids(reference_time))
     trace.begin_step(optimizer.id, optimizer.kind, controllable_id=config.controllable_ids[0])
     result = optimizer.optimize(snapshot, config, trace)
-    from custom_components.helman.automation.pipeline import _collect_changed_writable_action_records
+    from custom_components.helman.automation.pipeline import collect_changed_writable_action_records
 
-    trace.record_writes(_collect_changed_writable_action_records(
+    trace.record_writes(collect_changed_writable_action_records(
         before_document=snapshot.schedule, after_document=result))
     trace.end_step(status=status)
     return result, trace
@@ -64,7 +64,7 @@ def run_optimizer_with_trace(
 def trace_rows_payload(trace: OptimizerTrace) -> dict[str, Any]:
     """Observe retained step facts and plain explanation rows in tests only."""
     steps = []
-    for step, explanation in zip(trace._steps, trace.optimizer_explanations()):
+    for step, explanation in zip(trace.steps, trace.optimizer_explanations()):
         observed = {
             "optimizerId": step.optimizer_id,
             "kind": step.kind,
@@ -75,7 +75,7 @@ def trace_rows_payload(trace: OptimizerTrace) -> dict[str, Any]:
                 for write in step.writes
             ],
         }
-        if step.has_explanation():
+        if step.has_explanation:
             observed[EXPLANATION_KEY] = explanation.to_rows()
         steps.append(observed)
     return {"slotIds": list(trace.slot_ids), "steps": steps}
