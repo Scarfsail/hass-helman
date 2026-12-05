@@ -1,6 +1,6 @@
 import { configDoc } from "./support/payload-builders";
 import { test, expect, type Page } from "@playwright/test";
-import { EDITOR_BUNDLE, loadBundle } from "./support/card-page";
+import { expandSections, mountConfigEditor, openEditorTab } from "./support/config-editor";
 
 /**
  * No entity is picked outside a group, and none of them shows nothing.
@@ -169,27 +169,27 @@ const CIRCLED_KEYS = [
 const READING = "42 W";
 
 async function mountEditor(page: Page): Promise<void> {
-    await loadBundle(page, "helman-config-editor-panel", EDITOR_BUNDLE);
-
-    await page.evaluate(({ config, schema }) => {
-        const element = document.createElement(
-            "helman-config-editor-panel",
-        ) as HTMLElement & Record<string, unknown>;
-        (window as any).__inspectRequests = [];
-        element.hass = {
-            language: "en",
-            locale: { language: "en" },
-            user: { is_admin: true },
-            connection: window.__mockHass().connection,
-            callWS: window.__mockHass({
-                "helman/get_config": async (request: any) => {
-                    return JSON.parse(JSON.stringify(config));
-                },
-                "helman/get_optimizer_schema": async (request: any) => {
-                    return JSON.parse(JSON.stringify(schema));
-                },
+    await mountConfigEditor(page, {
+        config: CONFIG,
+        arg: SCHEMA,
+        replies: (schema) => {
+            (window as any).__inspectRequests = [];
+            // Both helpers below have to cross shadow boundaries:
+            // `querySelectorAll` stops at the first one, and the Automation tab
+            // renders inside `helman-optimizer-editor`'s. Installed once, here,
+            // because it is needed from several evaluates.
+            (window as any).deepQuery = function deepQuery(root: any, selector: string): Element[] {
+                if (!root) return [];
+                const found: Element[] = [...root.querySelectorAll(selector)];
+                for (const child of root.querySelectorAll("*")) {
+                    if (child.shadowRoot) found.push(...deepQuery(child.shadowRoot, selector));
+                }
+                return found;
+            };
+            return {
+                "helman/get_optimizer_schema": () => structuredClone(schema),
                 "helman/inspect_entities": async (request: any) => {
-                    (window as any).__inspectRequests.push(JSON.parse(JSON.stringify(request)));
+                    (window as any).__inspectRequests.push(structuredClone(request));
                     return {
                         results: (request.targets ?? []).map((target: any) => ({
                             key: target.key,
@@ -208,75 +208,10 @@ async function mountEditor(page: Page): Promise<void> {
                             saved: null,
                         })),
                     };
-                }
-            }).callWS,
-        };
-        document.body.appendChild(element);
-
-        // Both helpers below have to cross shadow boundaries:
-        // `querySelectorAll` stops at the first one, and the Automation tab
-        // renders inside `helman-optimizer-editor`'s. Installed once, here,
-        // because it is needed from several evaluates.
-        (window as any).deepQuery = function deepQuery(root: any, selector: string): Element[] {
-            if (!root) return [];
-            const found: Element[] = [...root.querySelectorAll(selector)];
-            for (const child of root.querySelectorAll("*")) {
-                if (child.shadowRoot) found.push(...deepQuery(child.shadowRoot, selector));
-            }
-            return found;
-        };
-    }, { config: JSON.parse(JSON.stringify(CONFIG)), schema: SCHEMA });
-
-    await expect
-        .poll(() =>
-            page.evaluate(
-                () => !!document.querySelector("helman-config-editor-panel")?.shadowRoot,
-            ),
-        )
-        .toBe(true);
-}
-
-/** Click one of the editor's top-level tabs by its English label. */
-async function openTab(page: Page, label: string): Promise<void> {
-    await expect
-        .poll(() =>
-            page.evaluate((tabLabel) => {
-                const root = document.querySelector("helman-config-editor-panel")?.shadowRoot;
-                const tab = Array.from(root?.querySelectorAll("button") ?? []).find(
-                    (button) => button.textContent?.trim() === tabLabel,
-                );
-                if (!tab) return false;
-                tab.click();
-                return true;
-            }, label),
-        )
-        .toBe(true);
-}
-
-/**
- * Open every section on the current tab, including the ones a section reveals.
- *
- * A collapsed `details` renders nothing at all, so a picker inside one is
- * neither converted nor unconverted until it is opened. Sections nest up to
- * four deep and each pass can reveal another, so this repeats until a pass
- * opens nothing new.
- */
-async function expandEverything(page: Page): Promise<void> {
-    for (let pass = 0; pass < 8; pass += 1) {
-        const opened = await page.evaluate(() => {
-            const root = document.querySelector("helman-config-editor-panel")?.shadowRoot;
-            let count = 0;
-            for (const section of root?.querySelectorAll("details") ?? []) {
-                if (!section.hasAttribute("open")) {
-                    section.setAttribute("open", "");
-                    count += 1;
-                }
-            }
-            return count;
-        });
-        if (opened === 0) return;
-        await page.waitForTimeout(50);
-    }
+                },
+            };
+        },
+    });
 }
 
 /**
@@ -326,8 +261,8 @@ function groupReadings(page: Page): Promise<Record<string, string[]>> {
 test("no tab renders an entity picker outside a group", async ({ page }) => {
     await mountEditor(page);
     for (const label of TABS) {
-        await openTab(page, label);
-        await expandEverything(page);
+        await openEditorTab(page, label);
+        await expandSections(page);
         expect(await barePickerLabels(page), `bare pickers on ${label}`).toEqual([]);
     }
 });
@@ -337,8 +272,8 @@ test("the Automation tab really renders its pipeline", async ({ page }) => {
     // makes it render something. An empty pipeline would let both assertions
     // pass over it having looked at nothing at all.
     await mountEditor(page);
-    await openTab(page, "Automation");
-    await expandEverything(page);
+    await openEditorTab(page, "Automation");
+    await expandSections(page);
 
     const rendered = await page.evaluate(() => {
         const root = document.querySelector("helman-config-editor-panel")?.shadowRoot;
@@ -366,7 +301,7 @@ test("a group in a nested shadow root is seen by the collector and the guard", a
     // future bare picker would pass the check above in silence -- and #165 is
     // about to claim its view shows every entity.
     await mountEditor(page);
-    await openTab(page, "Automation");
+    await openEditorTab(page, "Automation");
 
     await page.evaluate((path) => {
         const panel = document.querySelector("helman-config-editor-panel") as any;
@@ -406,8 +341,8 @@ test("every picked entity shows the reading the backend sent for it", async ({ p
     await mountEditor(page);
     const seen: Record<string, string[]> = {};
     for (const label of ["Energy nodes", "Devices"]) {
-        await openTab(page, label);
-        await expandEverything(page);
+        await openEditorTab(page, label);
+        await expandSections(page);
         // The poll is on a two-second timer, so the readings arrive a tick
         // after the groups do.
         await expect

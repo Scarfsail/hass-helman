@@ -1,5 +1,5 @@
 import { prepareNodeDetailPage, mountSimpleCard, treeNode, liveFigures, onDashboard, expectShowMore } from "./support/node-detail-harness";
-import { energyFields, forecastPayload, scheduleSlots, treePayload } from "./support/payload-builders";
+import { energyFields, forecastPayload, scheduleSlots, treePayload, uiConfig } from "./support/payload-builders";
 import type { DevicePhase, ForecastPayload, ScheduleControllableActionsDTO, SchedulePayload, ScheduleSlotDTO, TreeItemDTO } from "../cards/helman-api";
 import { test, expect, type Page } from "@playwright/test";
 
@@ -90,9 +90,7 @@ async function mount(page: Page, variant: Variant = {}): Promise<void> {
         const tree = treePayload({
             sources: [source("solar", "sensor.solar", "solar"), source("grid", "sensor.grid", "grid"), source("battery", "sensor.battery", "battery")],
             consumers: [{ ...item("house", "House", "sensor.house"), children: houseChildren }],
-            consumptionTotalSensorId: null,
-            productionTotalSensorId: null,
-            uiConfig: { device_groupings: [], history_buckets: 3, history_bucket_duration: 60 },
+            uiConfig: uiConfig({ history_bucket_duration: 60 }),
         });
     await page.evaluate(({ v, tree, forecastDefaults, scheduleDefaults }) => {
         const profile = v.profile !== false;

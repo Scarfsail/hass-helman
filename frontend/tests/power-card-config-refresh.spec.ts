@@ -1,5 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { CARD_BUNDLE } from "./support/card-page";
+import { installFixedClock } from "./support/fixed-clock";
 import { installMockHass } from "./support/mock-hass";
 import { cardTree, treeNode } from "./support/payload-builders";
 
@@ -408,6 +409,8 @@ for (const tag of ["helman-card", "helman-simple-card"] as const) {
     });
 
     test(`${tag} fetches and renders a changed device tree after a config announcement`, async ({ page }) => {
+        // The page's timers run on the test's clock, so the update feed's collect window is a `runFor`.
+        await installFixedClock(page, { timers: true });
         await page.setContent("<!doctype html><html><body></body></html>");
         await installMockHass(page);
         await page.evaluate((initial) => {
@@ -462,7 +465,8 @@ for (const tag of ["helman-card", "helman-simple-card"] as const) {
             (window as any).__detachedCard.remove();
             window.__fireDataChanged("config");
         }, tag);
-        await page.waitForTimeout(600);
+        // Past the feed's 400 ms collect window: the detached card has heard it, or never will.
+        await page.clock.runFor(600);
         expect(await page.evaluate(() => window.__mockRequests.filter((r) => r.type === "helman/get_device_tree").length)).toBe(2);
         await page.evaluate(() => document.body.appendChild((window as any).__detachedCard));
         await expect.poll(() => page.evaluate(() => window.__mockRequests.filter((r) => r.type === "helman/get_device_tree").length)).toBe(3);

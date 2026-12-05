@@ -1,6 +1,6 @@
 import { configDoc } from "./support/payload-builders";
 import { test, expect, type Page } from "@playwright/test";
-import { EDITOR_BUNDLE, loadBundle } from "./support/card-page";
+import { mountConfigEditor } from "./support/config-editor";
 
 /**
  * The `required_appliance_planned_later` badge against an optimizer card
@@ -106,42 +106,10 @@ const VALIDATION_REPORT = {
 };
 
 async function mountEditor(page: Page): Promise<void> {
-    await loadBundle(page, "helman-config-editor-panel", EDITOR_BUNDLE);
-
-    await page.evaluate(
-        ({ schema, config, validation }) => {
-            const element = document.createElement(
-                "helman-config-editor-panel",
-            ) as HTMLElement & Record<string, unknown>;
-            element.hass = {
-                language: "en",
-                locale: { language: "en" },
-                user: { is_admin: true },
-                connection: {
-                    subscribeMessage: window.__mockHass().connection.subscribeMessage,
-                },
-                callWS: window.__mockHass({
-                    "helman/get_config": async (request: {
-                        type: string;
-                    }) => {
-                        return JSON.parse(JSON.stringify(config));
-                    },
-                    "helman/get_optimizer_schema": async (request: {
-                        type: string;
-                    }) => {
-                        return schema;
-                    },
-                    "helman/validate_config": async (request: {
-                        type: string;
-                    }) => {
-                        return validation;
-                    }
-                }).callWS,
-            };
-            document.body.appendChild(element);
-        },
-        { schema: SCHEMA, config: JSON.parse(JSON.stringify(CONFIG)), validation: VALIDATION_REPORT },
-    );
+    await mountConfigEditor(page, {
+        config: CONFIG,
+        replies: { "helman/get_optimizer_schema": SCHEMA, "helman/validate_config": VALIDATION_REPORT },
+    });
 }
 
 async function openAutomationTab(page: Page): Promise<void> {

@@ -2,7 +2,7 @@ import { test, expect, type Page } from "@playwright/test";
 
 import { HA_DIALOG_STUB } from "./support/ha-dialog-stub";
 import { loadBundle } from "./support/card-page";
-import { energyFields, treeNode, treePayload } from "./support/payload-builders";
+import { energyFields, treeNode, treePayload, uiConfig } from "./support/payload-builders";
 
 /**
  * `helman-device-card` is one helman device or energy node as a tile: the
@@ -42,7 +42,7 @@ const TREE = treePayload({
             ],
         }),
     ],
-    uiConfig: { device_groupings: [], history_buckets: 3, history_bucket_duration: 5 },
+    uiConfig: uiConfig(),
 });
 
 declare global {

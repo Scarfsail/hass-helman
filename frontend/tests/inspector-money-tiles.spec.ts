@@ -1,6 +1,7 @@
-import type { InspectorPayload } from "../cards/helman-api";
 import { test, expect, type Page } from "@playwright/test";
 import { loadBundle } from "./support/card-page";
+import { mountInspector } from "./support/inspector";
+import { daySeries } from "./support/payload-builders";
 
 /**
  * Which money the three tiles report, and where each figure comes from.
@@ -35,7 +36,7 @@ const MONEY_ACTUAL: MoneyPoint[] = [
 const RUNNING_SLOT_COST = 10;
 const TOTALS_ACTUAL = { cost: 2 + 3 + RUNNING_SLOT_COST, gain: 1, net: 2 + 3 + RUNNING_SLOT_COST - 1 };
 
-async function mountInspector(
+async function mount(
     page: Page,
     overrides: {
         moneyActual?: MoneyPoint[];
@@ -43,69 +44,24 @@ async function mountInspector(
     } = {},
 ): Promise<void> {
     await loadBundle(page, "helman-solar-inspector");
-
-    await page.evaluate(({ date, money, totals }) => {
-        const impact: InspectorPayload["series"]["impact"] = [];
-        const corrected: Array<{ slot: string; valueWh: number }> = [];
-        for (let m = 0; m < 1440; m += 15) {
-            const hh = String(Math.floor(m / 60)).padStart(2, "0");
-            const mm = String(m % 60).padStart(2, "0");
-            // A slot only becomes selectable once the impact series names it.
-            impact.push({ slot: `${hh}:${mm}`, rawWh: 0, correctedWh: 0, impactWh: 0, factor: 1 });
-            corrected.push({ slot: `${hh}:${mm}`, valueWh: 100 });
-        }
-        const payload = window.__inspectorDay({ date,
-            timezone: "UTC",
-            status: "ok",
-            effectiveVariant: null,
-            trainedAt: null,
-            range: { minDate: date, maxDate: date, canGoPrevious: false, canGoNext: false,
-                isToday: true, isFuture: false,
+    await mountInspector(page, {
+        day: {
+            date: DAY, status: "ok",
+            range: { minDate: DAY, maxDate: DAY, isToday: true },
+            series: {
+                ...daySeries({
+                    // A slot only becomes selectable once the impact series names it.
+                    impact: () => ({ rawWh: 0, correctedWh: 0, impactWh: 0, factor: 1 }),
+                    corrected: () => ({ valueWh: 100 }),
+                }),
+                moneyActual: overrides.moneyActual ?? MONEY_ACTUAL,
             },
-            series: { raw: [], profiled: [], snowAware: [], corrected, actual: [], invalidated: [], factors: [], impact,
-                houseForecast: [], houseActual: [],
-                batterySocForecast: [], batterySocActual: [],
-                gridForecast: [], gridActual: [], batteryForecast: [], batteryActual: [],
-                importPrice: [], exportPrice: [],
-                moneyActual: money,
-                moneyForecast: [],
-            },
-            totals: { rawWh: null, correctedWh: null, actualWh: null,
-                houseForecastWh: null, houseActualWh: null,
-                gridForecastWh: null, gridActualWh: null,
-                batteryForecastWh: null, batteryActualWh: null,
-                moneyActual: totals,
-                moneyForecast: null,
-            },
-            availability: {
-                hasProfile: true,
-            },
+            totals: { moneyActual: overrides.totalsActual === undefined ? TOTALS_ACTUAL : overrides.totalsActual },
+            availability: { hasProfile: true },
             priceUnit: "CZK/kWh",
-            batterySocBounds: [],
-        });
-
-        document.body.innerHTML = "";
-        const el = document.createElement("helman-solar-inspector") as any;
-        el.daylightOnlyDefault = false;
-        el.slotMinutesDefault = 15;
-        el.hass = {
-            language: "en",
-            config: { time_zone: "UTC" },
-            connection: {},
-            callWS: window.__mockHass({
-                "helman/solar_bias/inspector": async (msg: {
-                    date: string;
-                }) => {
-                    return ({ ...payload, date: msg.date });
-                }
-            }).callWS,
-        };
-        document.body.appendChild(el);
-    }, { date: DAY, money: overrides.moneyActual ?? MONEY_ACTUAL, totals: overrides.totalsActual === undefined ? TOTALS_ACTUAL : overrides.totalsActual });
-
-    await page.waitForFunction(() => {
-        const el = document.querySelector("helman-solar-inspector") as any;
-        return !!el?.shadowRoot?.querySelector(".metrics-section");
+        },
+        props: { daylightOnlyDefault: false, slotMinutesDefault: 15 },
+        ready: ".metrics-section",
     });
 }
 
@@ -151,7 +107,7 @@ test.describe("solar inspector money tiles", () => {
     });
 
     test("the day's tiles report the payload's totals, running slot included", async ({ page }) => {
-        await mountInspector(page);
+        await mount(page);
         // 15 CZK, not the 5 the drawn series adds up to: the slot in progress
         // counts here exactly as it counts in gridActualWh beside it.
         expect(await moneyTile(page, "Import cost")).toBe("15.00 CZK");
@@ -160,7 +116,7 @@ test.describe("solar inspector money tiles", () => {
     });
 
     test("a selection sums the drawn series, stopping where its energy does", async ({ page }) => {
-        await mountInspector(page);
+        await mount(page);
         expect(await moneyTile(page, "Import cost", ["08:00", "08:15"])).toBe("5.00 CZK");
         expect(await moneyTile(page, "Import cost", ["08:00"])).toBe("2.00 CZK");
     });
@@ -168,14 +124,14 @@ test.describe("solar inspector money tiles", () => {
     test("a selection over slots the day never priced reads nothing", async ({ page }) => {
         // Presence is asked of the selection, not the day: an unpriced hour must
         // not inherit the day's total, nor be claimed to have cost nothing.
-        await mountInspector(page);
+        await mount(page);
         expect(await moneyTile(page, "Import cost", ["14:00"])).toBe("");
     });
 
     test("a day that priced nothing shows no figure rather than 0.00", async ({ page }) => {
         // A day past the recorder's reach has real kWh at an unknown rate;
         // "cost 0" would be a claim the data cannot support.
-        await mountInspector(page, { moneyActual: [], totalsActual: null });
+        await mount(page, { moneyActual: [], totalsActual: null });
         expect(await moneyTile(page, "Import cost")).toBe("");
     });
 
@@ -186,7 +142,7 @@ test.describe("solar inspector money tiles", () => {
         // their rate is unknown, so the gain shows nothing rather than 0.00 —
         // and the net follows it, since a balance missing one direction is the
         // import bill under another name.
-        await mountInspector(page, {
+        await mount(page, {
             moneyActual: [
                 { slot: "08:00", cost: 2, gain: null },
                 { slot: "08:15", cost: 3, gain: null },
@@ -201,7 +157,7 @@ test.describe("solar inspector money tiles", () => {
     test("a selection over one unpriced direction leaves it out too", async ({ page }) => {
         // The selection path asks the same question of its own sum, so the two
         // panels cannot disagree about what is known.
-        await mountInspector(page, {
+        await mount(page, {
             moneyActual: [
                 { slot: "08:00", cost: 2, gain: null },
                 { slot: "08:15", cost: 3, gain: null },

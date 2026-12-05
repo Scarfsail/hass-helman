@@ -1,6 +1,7 @@
 import { configDoc } from "./support/payload-builders";
 import { test, expect, type Page } from "@playwright/test";
-import { EDITOR_BUNDLE, loadBundle } from "./support/card-page";
+import { mountConfigEditor } from "./support/config-editor";
+import { mockRequests } from "./support/mock-hass";
 
 /**
  * The backend's defaults, shown as placeholders on the fields that are unset.
@@ -57,99 +58,38 @@ const LIVE_MAX_LABEL = "Highest live ratio";
 const LIVE_ENABLED_LABEL = "Adjust the rest of today live";
 
 async function mountEditor(page: Page, config: unknown = STORED_CONFIG, holdValidation = false): Promise<void> {
-    await loadBundle(page, "helman-config-editor-panel", EDITOR_BUNDLE);
-
-    await page.evaluate(({ config, defaults, holdValidation }) => {
-        const calls: { type: string; config?: unknown }[] = [];
-        (window as unknown as Record<string, unknown>).__calls = calls;
-        let releaseValidation: (() => void) | undefined;
-        (window as unknown as Record<string, unknown>).__releaseValidation = () => releaseValidation?.();
-        (window as unknown as Record<string, unknown>).__validationResolved = false;
-        const warningsFor = (submitted: unknown) => {
-            const bias = (submitted as { data_and_learning?: { solar_bias?: Record<string, unknown> } })
-                ?.data_and_learning?.solar_bias;
-            return bias && "clamp_mx" in bias
-                ? [{ section: "data_and_learning", path: "data_and_learning.solar_bias.clamp_mx",
-                     code: "unknown_key", message: "unrecognized key" }]
-                : [];
-        };
-        const element = document.createElement(
-            "helman-config-editor-panel",
-        ) as HTMLElement & Record<string, unknown>;
-        element.hass = {
-            language: "en",
-            locale: { language: "en" },
-            user: { is_admin: true },
-            connection: window.__mockHass().connection,
-            callWS: window.__mockHass({
-                "helman/get_config": async (request: {
-                    type: string;
-                    config?: unknown;
-                }) => {
-                    return JSON.parse(JSON.stringify(config));
-                },
-                "helman/get_config_defaults": async (request: {
-                    type: string;
-                    config?: unknown;
-                }) => {
-                    return JSON.parse(JSON.stringify(defaults));
-                },
-                "helman/get_optimizer_schema": async (request: {
-                    type: string;
-                    config?: unknown;
-                }) => {
-                    return { version: 19, kinds: [] };
-                },
-                "helman/validate_config": async (request: {
-                    type: string;
-                    config?: unknown;
-                }) => {
+    await mountConfigEditor(page, {
+        config,
+        arg: { defaults: CONFIG_DEFAULTS, holdValidation },
+        replies: ({ defaults, holdValidation }) => {
+            let releaseValidation: (() => void) | undefined;
+            (window as unknown as Record<string, unknown>).__releaseValidation = () => releaseValidation?.();
+            (window as unknown as Record<string, unknown>).__validationResolved = false;
+            const warningsFor = (submitted: unknown) => {
+                const bias = (submitted as { data_and_learning?: { solar_bias?: Record<string, unknown> } })
+                    ?.data_and_learning?.solar_bias;
+                return bias && "clamp_mx" in bias
+                    ? [{ section: "data_and_learning", path: "data_and_learning.solar_bias.clamp_mx",
+                         code: "unknown_key", message: "unrecognized key" }]
+                    : [];
+            };
+            return {
+                "helman/get_config_defaults": () => structuredClone(defaults),
+                "helman/get_optimizer_schema": { version: 19, kinds: [] },
+                "helman/validate_config": async (request: { config?: unknown }) => {
                     if (holdValidation) await new Promise<void>((resolve) => { releaseValidation = resolve; });
                     (window as unknown as Record<string, unknown>).__validationResolved = true;
                     return { valid: true, errors: [], warnings: warningsFor(request.config) };
                 },
-                "helman/save_config": async (request: {
-                    type: string;
-                    config?: unknown;
-                }) => {
-                    return { success: true, validation: { valid: true, errors: [], warnings: warningsFor(request.config) }, reloadStarted: false };
-                }
-            }, (request: {
-                type: string;
-                config?: unknown;
-            }) => {
-                calls.push({ type: request.type, config: request.config });
-            }).callWS,
-        };
-        document.body.appendChild(element);
-    }, { config: JSON.parse(JSON.stringify(config)), defaults: CONFIG_DEFAULTS, holdValidation });
-
-    // The Data and learning tab's panels ship collapsed, and a collapsed <details>
-    // renders nothing to query.
-    await expect
-        .poll(async () =>
-            page.evaluate(() => {
-                const root = document.querySelector("helman-config-editor-panel")?.shadowRoot;
-                const tab = Array.from(root?.querySelectorAll("button") ?? []).find(
-                    (button) => button.textContent?.trim().startsWith("Data and learning"),
-                );
-                if (!tab) return false;
-                tab.click();
-                return true;
-            }),
-        )
-        .toBe(true);
-
-    await expect
-        .poll(async () =>
-            page.evaluate(() => {
-                const root = document.querySelector("helman-config-editor-panel")?.shadowRoot;
-                const sections = Array.from(root?.querySelectorAll("details") ?? []);
-                sections.forEach((section) => section.setAttribute("open", ""));
-                return root?.querySelectorAll("input").length ?? 0;
-            }),
-        )
-        .toBeGreaterThan(0);
+                "helman/save_config": async (request: { config?: unknown }) => (
+                    { success: true, validation: { valid: true, errors: [], warnings: warningsFor(request.config) }, reloadStarted: false }
+                ),
+            };
+        },
+        // The Data and learning tab's panels ship collapsed, and a collapsed
+        // <details> renders nothing to query.
+        tab: "Data and learning",
+    });
 }
 
 /** The value and placeholder of the input under a given field label. */
@@ -169,15 +109,10 @@ function readField(
     }, label);
 }
 
-function savedConfigs(page: Page): Promise<unknown[]> {
-    return page.evaluate(() =>
-        ((window as unknown as Record<string, unknown>).__calls as {
-            type: string;
-            config?: unknown;
-        }[])
-            .filter((call) => call.type === "helman/save_config")
-            .map((call) => call.config),
-    );
+async function savedConfigs(page: Page): Promise<unknown[]> {
+    return (await mockRequests(page))
+        .filter((call) => call.type === "helman/save_config")
+        .map((call) => call.config);
 }
 
 test("an unset field shows the backend default as a placeholder, not a value", async ({ page }) => {

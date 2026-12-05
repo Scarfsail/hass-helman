@@ -1,6 +1,7 @@
-import type { InspectorPayload } from "../cards/helman-api";
 import { test, expect, type Page } from "@playwright/test";
 import { loadBundle } from "./support/card-page";
+import { mountInspector } from "./support/inspector";
+import { daySeries } from "./support/payload-builders";
 
 /**
  * The dashed SoC forecast line across a stretch the forecast never covered.
@@ -20,79 +21,29 @@ const DAY = "2026-07-18";
 const GAP_FROM = 600;
 const GAP_UNTIL = 720;
 
-async function mountInspector(page: Page, gap: boolean): Promise<void> {
+async function mount(page: Page, gap: boolean): Promise<void> {
     await loadBundle(page, "helman-solar-inspector");
-
-    await page.evaluate(({ date, withGap, gapFrom, gapUntil }) => {
-        const socForecast: Array<{ slot: string; pct: number }> = [];
-        const socActual: Array<{ slot: string; pct: number }> = [];
-        const corrected: Array<{ slot: string; valueWh: number }> = [];
-        const actual: Array<{ slot: string; valueWh: number }> = [];
-        const impact: InspectorPayload["series"]["impact"] = [];
-        for (let m = 0; m < 1440; m += 15) {
-            const hh = String(Math.floor(m / 60)).padStart(2, "0");
-            const mm = String(m % 60).padStart(2, "0");
-            const slot = `${hh}:${mm}`;
-            impact.push({ slot, rawWh: 0, correctedWh: 0, impactWh: 0, factor: 1 });
-            // A forecast and an actual across the whole day: the card needs a
-            // chart to draw a body at all, and the strip's measured/forecast
-            // seam -- which is what the dashed line is traced over -- follows
-            corrected.push({ slot, valueWh: 100 });
-            actual.push({ slot, valueWh: 90 });
-            // Measured across the whole day, so the dashed forecast line is
-            // drawn over every slot -- it only traces the measured part.
-            socActual.push({ slot, pct: 50 });
-            // The forecast climbs either side of the outage, so a ramp across
-            // it would be visibly smooth rather than a step.
-            if (withGap && m >= gapFrom && m < gapUntil) continue;
-            socForecast.push({ slot, pct: m < gapFrom ? 40 : 80 });
-        }
-        const payload = window.__inspectorDay({ date,
-            timezone: "UTC",
-            status: "ok",
-            effectiveVariant: null,
-            trainedAt: null,
-            range: { minDate: date, maxDate: date, canGoPrevious: false, canGoNext: false,
-                isToday: false, isFuture: false,
-            },
-            series: { raw: [], profiled: [], snowAware: [], corrected, actual, invalidated: [], factors: [], impact,
-                houseForecast: [], houseActual: [],
-                batterySocForecast: socForecast, batterySocActual: socActual,
-                gridForecast: [], gridActual: [], batteryForecast: [], batteryActual: [],
-            },
-            totals: { rawWh: null, correctedWh: null, actualWh: null,
-                houseForecastWh: null, houseActualWh: null,
-                gridForecastWh: null, gridActualWh: null,
-                batteryForecastWh: null, batteryActualWh: null,
-            },
-            availability: {
-                hasProfile: true,
-            },
-            batterySocBounds: [],
-        });
-
-        document.body.innerHTML = "";
-        const el = document.createElement("helman-solar-inspector") as any;
-        el.daylightOnlyDefault = false;
-        el.slotMinutesDefault = 15;
-        el.hass = {
-            language: "en",
-            config: { time_zone: "UTC" },
-            connection: {},
-            callWS: window.__mockHass({
-                "helman/solar_bias/inspector": async (msg: {
-                    date: string;
-                }) => {
-                    return ({ ...payload, date: msg.date });
-                }
-            }).callWS,
-        };
-        document.body.appendChild(el);
-    }, { date: DAY, withGap: gap, gapFrom: GAP_FROM, gapUntil: GAP_UNTIL });
-
-    await page.waitForFunction(() => {
-        const el = document.querySelector("helman-solar-inspector") as any;
-        return !!el?.shadowRoot?.querySelector("helman-solar-day-chart")?.shadowRoot?.querySelector(".soc-strip-wrap svg");
+    await mountInspector(page, {
+        day: {
+            date: DAY, status: "ok",
+            range: { minDate: DAY, maxDate: DAY },
+            series: daySeries({
+                impact: () => ({ rawWh: 0, correctedWh: 0, impactWh: 0, factor: 1 }),
+                // A forecast and an actual across the whole day: the card needs a
+                // chart to draw a body at all.
+                corrected: () => ({ valueWh: 100 }),
+                actual: () => ({ valueWh: 90 }),
+                // Measured across the whole day, so the dashed forecast line is
+                // drawn over every slot -- it only traces the measured part.
+                batterySocActual: () => ({ pct: 50 }),
+                // The forecast climbs either side of the outage, so a ramp across
+                // it would be visibly smooth rather than a step.
+                batterySocForecast: (m) => gap && m >= GAP_FROM && m < GAP_UNTIL ? null : { pct: m < GAP_FROM ? 40 : 80 },
+            }),
+            availability: { hasProfile: true },
+        },
+        props: { daylightOnlyDefault: false, slotMinutesDefault: 15 },
+        ready: "helman-solar-day-chart .soc-strip-wrap svg",
     });
 }
 
@@ -114,14 +65,14 @@ test.describe("solar inspector SoC forecast line", () => {
     });
 
     test("an unbroken forecast is one continuous trace", async ({ page }) => {
-        await mountInspector(page, false);
+        await mount(page, false);
         const path = await forecastLinePath(page);
         expect(path).not.toBe("");
         expect(path.match(/M/g) ?? []).toHaveLength(1);
     });
 
     test("a missing stretch breaks the trace rather than ramping across it", async ({ page }) => {
-        await mountInspector(page, true);
+        await mount(page, true);
         const path = await forecastLinePath(page);
         // One subpath either side of the outage: the pen lifts at 10:00 and
         // comes back down at 12:00 instead of drawing a line between them.

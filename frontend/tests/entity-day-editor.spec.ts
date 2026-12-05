@@ -450,7 +450,7 @@ test.describe("entity day editor", () => {
                 editor.appliance = appliance;
                 document.body.append(editor);
                 await editor.updateComplete;
-                const child = editor.shadowRoot.querySelector("scheduling-generic-appliance-editor, scheduling-climate-appliance-editor, scheduling-ev-charger-editor, scheduling-appliance-action-editor") as any;
+                const child = editor.shadowRoot.querySelector("scheduling-appliance-action-editor") as any;
                 await child.updateComplete;
                 result.push({
                     kind: appliance.kind,

@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import { nextFrame } from "./support/card-page";
 
 import { FIXED_NOW_ISO } from "./support/fixed-clock";
 import {
@@ -9,7 +10,7 @@ import {
     columns,
     clickSpanPill,
     loadCardBundle,
-    mountInspector as mountAggregateInspector,
+    mountAggregateInspector as mountAggregateInspector,
     pageBackAndWait,
     waitForAggregateChart,
 } from "./support/inspector-aggregate-harness";
@@ -18,7 +19,7 @@ import {
     TODAY,
     TOMORROW,
     YESTERDAY,
-    mountInspector,
+    mountThreeDays,
     mouseDrag,
     plotBox,
     pressPill,
@@ -49,7 +50,7 @@ function viewMode(page: Page): Promise<string> {
 
 test.describe("dragging the inspector's day view", () => {
     test("a left drag moves the window later and draws the next day in the overhang, aligned", async ({ page }) => {
-        await mountInspector(page, { daylightOnly: false });
+        await mountThreeDays(page, { daylightOnly: false });
         expect(await readView(page)).toMatchObject({ selected: TODAY, start: 0, end: 1440, overlayDate: null });
         await page.evaluate(() => {
             const chart = document.querySelector("helman-solar-inspector")!.shadowRoot!
@@ -163,7 +164,7 @@ test.describe("dragging the inspector's day view", () => {
         expect(seamCrossings.crossing).toEqual([]);
 
         // Dropped is where it stays.
-        await page.waitForTimeout(300);
+        await nextFrame(page);
         expect(await readView(page)).toMatchObject({ selected: TODAY, start: 480, end: 1920 });
 
         // A pill press restores the whole day.
@@ -172,7 +173,7 @@ test.describe("dragging the inspector's day view", () => {
     });
 
     test("dragging past halfway hands the selection to the next day without a load", async ({ page }) => {
-        await mountInspector(page, { daylightOnly: false });
+        await mountThreeDays(page, { daylightOnly: false });
         // A slot picked by a plain press, so the slot detail has something to say.
         const plot = await plotBox(page);
         await page.mouse.click(plot.left + plot.width * (14.25 / 24), plot.top + 40);
@@ -211,7 +212,7 @@ test.describe("dragging the inspector's day view", () => {
 
     test("with today in yesterday's overhang, the clock keeps moving today's now marker", async ({ page }) => {
         // Early enough that a window held mostly in yesterday still shows now.
-        await mountInspector(page, { daylightOnly: false, nowIso: `${TODAY}T06:00:00.000Z` });
+        await mountThreeDays(page, { daylightOnly: false, nowIso: `${TODAY}T06:00:00.000Z` });
         // 0.6 of a day earlier: yesterday 09:36 to today 09:36.
         await mouseDrag(page, 0.6);
         await expect.poll(() => readView(page)).toMatchObject({ selected: YESTERDAY, overlayDate: TODAY });
@@ -232,7 +233,7 @@ test.describe("dragging the inspector's day view", () => {
     });
 
     test("with yesterday selected, the band still draws today's runs in the overhang", async ({ page }) => {
-        await mountInspector(page, { daylightOnly: false, nowIso: `${TODAY}T06:00:00.000Z` });
+        await mountThreeDays(page, { daylightOnly: false, nowIso: `${TODAY}T06:00:00.000Z` });
         await mouseDrag(page, 0.6);
         await expect.poll(() => readView(page)).toMatchObject({ selected: YESTERDAY, overlayDate: TODAY });
 
@@ -264,7 +265,7 @@ test.describe("dragging the inspector's day view", () => {
     });
 
     test("an hourly neighbour beside a 15-minute day keeps its own buckets and its true power", async ({ page }) => {
-        await mountInspector(page, { daylightOnly: false, slotMinutes: 15, hourlyDates: [YESTERDAY] });
+        await mountThreeDays(page, { daylightOnly: false, slotMinutes: 15, hourlyDates: [YESTERDAY] });
         const readAxes = () => page.evaluate(() => {
             const root = document.querySelector("helman-solar-inspector")!.shadowRoot!;
             const chart = root.querySelector("helman-solar-day-chart:not([overlay])") as any;
@@ -301,7 +302,7 @@ test.describe("dragging the inspector's day view", () => {
 
     test("daylight-only: the window takes each day's solar width around the same centre", async ({ page }) => {
         // Before sunrise, so today opens at its own solar hours rather than following now.
-        await mountInspector(page, { daylightOnly: true, nowIso: `${TODAY}T06:00:00.000Z` });
+        await mountThreeDays(page, { daylightOnly: true, nowIso: `${TODAY}T06:00:00.000Z` });
         const today = solarHours(0);
         const tomorrow = solarHours(1);
         expect(await readView(page)).toMatchObject({ selected: TODAY, start: today.start * 60, end: today.end * 60 });
@@ -328,7 +329,7 @@ test.describe("dragging the inspector's day view", () => {
             before = after;
             x -= step;
             await page.mouse.move(x, y);
-            await page.waitForTimeout(50);
+            await nextFrame(page);
             after = await readView(page);
         }
         expect(after.selected).toBe(TOMORROW);
@@ -340,7 +341,7 @@ test.describe("dragging the inspector's day view", () => {
         // The rest of the drag moves the content with the pointer at the new width's scale.
         x -= 100;
         await page.mouse.move(x, y);
-        await page.waitForTimeout(50);
+        await nextFrame(page);
         const moved = await readView(page);
         const newMinutesPerPx = (tomorrow.end - tomorrow.start) * 60 / plot.width;
         expect(Math.abs(centreOf(moved) - centreOf(after) - 100 * newMinutesPerPx)).toBeLessThan(1);
@@ -354,7 +355,7 @@ test.describe("dragging the inspector's day view", () => {
     });
 
     test("daylight off: the window stays 24 h through a drag and a pill restores 00:00-24:00", async ({ page }) => {
-        await mountInspector(page, { daylightOnly: false });
+        await mountThreeDays(page, { daylightOnly: false });
         await mouseDrag(page, 0.25);
         await expect.poll(() => readView(page)).toMatchObject({ selected: TODAY, start: -360, end: 1080, overlayDate: YESTERDAY });
         await pressPill(page, TODAY);
@@ -362,7 +363,7 @@ test.describe("dragging the inspector's day view", () => {
     });
 
     test("a press without movement selects a slot, a drag does not", async ({ page }) => {
-        await mountInspector(page, { daylightOnly: false });
+        await mountThreeDays(page, { daylightOnly: false });
         const plot = await plotBox(page);
         await page.mouse.click(plot.left + plot.width * (10.25 / 24), plot.top + 40);
         await expect.poll(() => readView(page).then((view) => view.selection)).toEqual(["10:00"]);
@@ -376,7 +377,7 @@ test.describe("dragging the inspector's day view", () => {
     });
 
     test("a press over the neighbour's overhang leaves the selection alone", async ({ page }) => {
-        await mountInspector(page, { daylightOnly: false });
+        await mountThreeDays(page, { daylightOnly: false });
         const plot = await plotBox(page);
         await page.mouse.click(plot.left + plot.width * (10.25 / 24), plot.top + 40);
         await expect.poll(() => readView(page).then((view) => view.selection)).toEqual(["10:00"]);
@@ -392,18 +393,18 @@ test.describe("dragging the inspector's day view", () => {
             return rect.top + rect.height / 2;
         });
         await page.mouse.click(plot.left + plot.width * 0.9, priceY);
-        await page.waitForTimeout(100);
+        await nextFrame(page);
         expect((await readView(page)).selection).toEqual(["10:00"]);
     });
 
     test("a drag swallows only the click its own release makes", async ({ page }) => {
-        await mountInspector(page, { daylightOnly: false });
+        await mountThreeDays(page, { daylightOnly: false });
         const plot = await plotBox(page);
         // A touch drag sends no click, so the next click -- here one with no
         // press before it, as a keyboard activation makes -- is a click.
         await touchDrag(page, -plot.width / 4, 4);
         await expect.poll(() => readView(page)).toMatchObject({ start: 360, end: 1800 });
-        await page.waitForTimeout(50);
+        await nextFrame(page);
         await page.evaluate(({ x, y }) => {
             const chart = document.querySelector("helman-solar-inspector")!.shadowRoot!
                 .querySelector("helman-solar-day-chart:not([overlay])") as any;
@@ -415,7 +416,7 @@ test.describe("dragging the inspector's day view", () => {
     });
 
     test("a mouse moving with no button held ends a press its release never reached", async ({ page }) => {
-        await mountInspector(page, { daylightOnly: false });
+        await mountThreeDays(page, { daylightOnly: false });
         await page.evaluate(() => {
             const chart = document.querySelector("helman-solar-inspector")!.shadowRoot!
                 .querySelector("helman-solar-day-chart:not([overlay])") as any;
@@ -431,12 +432,12 @@ test.describe("dragging the inspector's day view", () => {
             // The release is lost; the mouse then hovers on, no button down.
             for (let step = 1; step <= 10; step += 1) send("pointermove", x0 - 20 * step, 0);
         });
-        await page.waitForTimeout(100);
+        await nextFrame(page);
         expect(await readView(page)).toMatchObject({ start: 0, end: 1440, overlayDate: null });
     });
 
     test("with the impact row on and empty, the neighbour's SoC row stays level", async ({ page }) => {
-        await mountInspector(page, { daylightOnly: false });
+        await mountThreeDays(page, { daylightOnly: false });
         await page.evaluate(() => {
             (document.querySelector("helman-solar-inspector") as any)._correctionsShown = true;
         });
@@ -452,7 +453,7 @@ test.describe("dragging the inspector's day view", () => {
     });
 
     test("a sideways touch drag pans and an upright one does not", async ({ page }) => {
-        await mountInspector(page, { daylightOnly: false });
+        await mountThreeDays(page, { daylightOnly: false });
         const plot = await plotBox(page);
 
         // Synthetic pointer events skip touch-action, so check it directly: a
@@ -474,7 +475,7 @@ test.describe("dragging the inspector's day view", () => {
         })).toEqual([]);
 
         await touchDrag(page, 8, 200);
-        await page.waitForTimeout(100);
+        await nextFrame(page);
         expect(await readView(page)).toMatchObject({ start: 0, end: 1440 });
 
         await touchDrag(page, -plot.width / 4, 4);
@@ -482,21 +483,21 @@ test.describe("dragging the inspector's day view", () => {
     });
 
     test("the window cannot be dragged before the first day or past the last", async ({ page }) => {
-        await mountInspector(page, { daylightOnly: false });
+        await mountThreeDays(page, { daylightOnly: false });
         for (let drag = 0; drag < 3; drag += 1) {
             await mouseDrag(page, -0.9);
-            await page.waitForTimeout(100);
+            await nextFrame(page);
         }
         await expect.poll(() => readView(page)).toMatchObject({ selected: TOMORROW, start: 0, end: 1440 });
 
         for (let drag = 0; drag < 5; drag += 1) {
             await mouseDrag(page, 0.9);
-            await page.waitForTimeout(100);
+            await nextFrame(page);
         }
         await expect.poll(() => readView(page)).toMatchObject({ selected: YESTERDAY, start: 0, end: 1440 });
     });
     test("a dragged window keeps its place, snapped, across a change of slot width", async ({ page }) => {
-        await mountInspector(page, { daylightOnly: false, slotMinutes: 30 });
+        await mountThreeDays(page, { daylightOnly: false, slotMinutes: 30 });
         // A tenth of the day earlier, which a 30-minute grid leaves off the hour.
         await mouseDrag(page, 0.1);
         await expect.poll(() => readView(page).then((view) => view.start)).toBeLessThan(0);
@@ -511,7 +512,7 @@ test.describe("dragging the inspector's day view", () => {
     });
 
     test("a dragged window survives a trip through D and back to the same day", async ({ page }) => {
-        await mountInspector(page, { daylightOnly: false, slotMinutes: 60 });
+        await mountThreeDays(page, { daylightOnly: false, slotMinutes: 60 });
         await mouseDrag(page, -0.25);
         await expect.poll(() => readView(page)).toMatchObject({ selected: TODAY, start: 360, end: 1800 });
 

@@ -1,6 +1,6 @@
 import { configDoc } from "./support/payload-builders";
 import { test, expect, type Page } from "@playwright/test";
-import { EDITOR_BUNDLE, loadBundle } from "./support/card-page";
+import { mountConfigEditor } from "./support/config-editor";
 import { FIXED_NOW_ISO, installFixedClock } from "./support/fixed-clock";
 
 /**
@@ -107,45 +107,26 @@ async function mountEditor(
         // Pause before mounting so setup time cannot consume the poll interval.
         await page.clock.pauseAt(new Date(Date.parse(FIXED_NOW_ISO) + 1_000));
     }
-    await loadBundle(page, "helman-config-editor-panel", EDITOR_BUNDLE);
-
-    await page.evaluate(
-        ({ config, trainingStatus }) => {
+    await mountConfigEditor(page, {
+        config: CONFIG,
+        arg: trainingStatus,
+        replies: (trainingStatus) => {
             const w = window as any;
             w.__trainingStatus = trainingStatus;
             w.__trainRequests = [];
             w.__trainNow = { result: { outcomes: {}, status: trainingStatus } };
-            const element = document.createElement(
-                "helman-config-editor-panel",
-            ) as HTMLElement & Record<string, unknown>;
-            element.hass = {
-                language: "en",
-                locale: { language: "en" },
-                user: { is_admin: true },
-                connection: window.__mockHass().connection,
-                callWS: window.__mockHass({
-                    "helman/get_config": async (request: any) => {
-                        return JSON.parse(JSON.stringify(config));
-                    },
-                    "helman/training/status": async (request: any) => {
-                        return JSON.parse(JSON.stringify(w.__trainingStatus));
-                    },
-                    "helman/training/train_now": async (request: any) => {
-                        w.__trainRequests.push(JSON.parse(JSON.stringify(request)));
-                        if (w.__trainNow.pending) await w.__trainNow.pending;
-                        if (w.__trainNow.error)
-                            throw w.__trainNow.error;
-                        return JSON.parse(JSON.stringify(w.__trainNow.result));
-                    },
-                }).callWS,
+            return {
+                "helman/training/status": () => structuredClone(w.__trainingStatus),
+                "helman/training/train_now": async (request: any) => {
+                    w.__trainRequests.push(structuredClone(request));
+                    if (w.__trainNow.pending) await w.__trainNow.pending;
+                    if (w.__trainNow.error)
+                        throw w.__trainNow.error;
+                    return structuredClone(w.__trainNow.result);
+                },
             };
-            document.body.appendChild(element);
         },
-        { config: JSON.parse(JSON.stringify(CONFIG)), trainingStatus },
-    );
-
-    // The editor renders its tab bar once the config has loaded.
-    await expect(page.locator(".tabs button").first()).toBeVisible();
+    });
 }
 
 async function openTrainingTab(page: Page): Promise<void> {

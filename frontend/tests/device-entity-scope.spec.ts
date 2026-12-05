@@ -1,6 +1,6 @@
 import { configDoc } from "./support/payload-builders";
 import { test, expect, type Page } from "@playwright/test";
-import { EDITOR_BUNDLE, loadBundle } from "./support/card-page";
+import { mountConfigEditor, openEditorTab } from "./support/config-editor";
 
 /**
  * A device's pickers default to the HA device its entities belong to (#353).
@@ -130,43 +130,21 @@ declare global {
 }
 
 async function mountEditor(page: Page): Promise<void> {
-    await loadBundle(page, "helman-config-editor-panel", EDITOR_BUNDLE);
-    await page.evaluate(
-        ({ config, fixtures, entities, devices }) => {
+    await mountConfigEditor(page, {
+        config: CONFIG,
+        hass: { states: {}, entities: ENTITIES, devices: DEVICES },
+        arg: FIXTURES,
+        replies: (fixtures) => {
             window.__admits = (picker) => {
                 const { entityFilter } = picker as Element & { entityFilter?: (state: unknown) => boolean };
                 return fixtures
                     .filter((state) => !entityFilter || entityFilter(state))
                     .map((state) => state.entity_id);
             };
-            const element = document.createElement("helman-config-editor-panel") as HTMLElement &
-                Record<string, unknown>;
-            element.hass = {
-                language: "en",
-                locale: { language: "en" },
-                user: { is_admin: true },
-                states: {},
-                entities,
-                devices,
-                connection: window.__mockHass().connection,
-                callWS: window.__mockHass({
-                    "helman/get_config": async (request: any) => {
-                        return JSON.parse(JSON.stringify(config));
-                    },
-                    "helman/validate_config": async (request: any) => {
-                        return { valid: true, errors: [], warnings: [] };
-                    }
-                }).callWS,
-            };
-            document.body.appendChild(element);
+            return {};
         },
-        { config: JSON.parse(JSON.stringify(CONFIG)), fixtures: FIXTURES, entities: ENTITIES, devices: DEVICES },
-    );
-    await page
-        .locator("helman-config-editor-panel")
-        .locator(".tabs")
-        .getByRole("button", { name: "Devices", exact: true })
-        .click();
+    });
+    await openEditorTab(page, "Devices");
     await expect(page.locator("helman-config-editor-panel helman-device-editor").first()).toBeAttached();
 }
 

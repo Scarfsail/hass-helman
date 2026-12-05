@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { loadBundle } from "./support/card-page";
+import { installFixedClock } from "./support/fixed-clock";
 import { explanationRows } from "./support/payload-builders";
 
 /**
@@ -157,6 +158,8 @@ async function mountPanel(page: Page, options: MountOptions = {}): Promise<void>
         holdSave = false,
     } = options;
 
+    // The page's timers run on the test's clock: see `fireDataChanged`.
+    await installFixedClock(page, { timers: true });
     await loadBundle(page, "scheduling-explanation-panel");
 
     await page.evaluate(
@@ -237,7 +240,7 @@ async function mountPanel(page: Page, options: MountOptions = {}): Promise<void>
                         if (request.expected_revision !== window.__configRevision(currentConfig)) {
                             return { success: false, conflict: true, config: currentConfig, revision: window.__configRevision(currentConfig) };
                         }
-                        eventConfig = { ...(request.config as object), config_version: 29 };
+                        eventConfig = { ...(request.config as object), config_version: 32 };
                         currentConfig = eventConfig;
                         return save;
                     }
@@ -289,8 +292,8 @@ async function fireDataChanged(page: Page, kind = "config"): Promise<void> {
     await page.evaluate((k) => {
         (window as unknown as Record<string, (kind: string) => void>).__fireDataChanged(k);
     }, kind);
-    // The shared feed collapses a burst before telling listeners.
-    await page.waitForTimeout(600);
+    // The shared feed collects a burst for 400 ms before telling listeners.
+    await page.clock.runFor(600);
 }
 
 /**
@@ -1298,7 +1301,7 @@ for (const external of [false, true]) {
             const callWS = host.hass.callWS;
             host.hass = { ...host.hass, callWS: async (request: any) => {
                 if (request.type !== "helman/save_config") return callWS(request);
-                const config = { ...request.config, config_version: 29 };
+                const config = { ...request.config, config_version: 32 };
                 (window as any).__savedRevision = window.__configRevision(config);
                 await new Promise<void>((resolve) => { (window as any).__releaseSave = resolve; });
                 return { success: false, config, revision: window.__configRevision(config), validation: { valid: true, errors: [], warnings: [] } };
@@ -1307,7 +1310,8 @@ for (const external of [false, true]) {
         await dialog(page).getByText("Save and reload").click();
         await expect.poll(() => page.evaluate(() => !!(window as any).__savedRevision)).toBe(true);
         await page.evaluate((external) => window.__fireDataChanged("config", external ? "newer-revision" : (window as any).__savedRevision), external);
-        await page.waitForTimeout(600);
+        // Past the feed's 400 ms collect window, so the announcement is delivered.
+        await page.clock.runFor(600);
         await expect(dialog(page).locator(".message.stale")).toHaveCount(0);
         await page.evaluate(() => (window as any).__releaseSave());
         await expect(dialog(page).locator(".message.error:not(.stale)")).toHaveCount(1);

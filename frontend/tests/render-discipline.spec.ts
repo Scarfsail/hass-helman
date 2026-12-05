@@ -1,7 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 import { resolve } from "node:path";
 import { installFakeHass } from "./support/mock-hass";
-import { loadBundle } from "./support/card-page";
+import { loadBundle, nextFrame } from "./support/card-page";
 
 /**
  * The regression guard for `frontend/cards/README.md`, "Card rendering
@@ -111,16 +111,17 @@ function hasChart(page: Page): Promise<boolean> {
 /**
  * Let every load the mount kicked off land and every scheduled update flush.
  *
- * The band strip's entity roster, the day aggregates and the forecast all
- * arrive after the first chart, and each is a legitimate render. The guard is
+ * The band strip's entity roster and the day aggregates arrive after the
+ * first chart, and each is a legitimate render. The guard is
  * about what happens *afterwards*, so it must not start counting in the middle
  * of the opening sequence.
  */
 async function settle(page: Page): Promise<void> {
-    await page.waitForTimeout(500);
-    await page.evaluate(
-        () => new Promise<void>((done) => requestAnimationFrame(() => done())),
-    );
+    await expect.poll(() => page.evaluate(() => ({
+        roster: window.__mockRequests.some((request) => request.type === "helman/get_appliances"),
+        aggregates: window.__aggregateRequests.length > 0,
+    }))).toEqual({ roster: true, aggregates: true });
+    await nextFrame(page);
 }
 
 function updateCounts(page: Page): Promise<Record<string, number>> {

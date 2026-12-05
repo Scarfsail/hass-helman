@@ -73,19 +73,14 @@ test.describe("house breakdown top-N cut", () => {
         await loadBundle(page, "helman-tree-item-list");
     });
 
-    test("a hidden unmeasured row gives its slot to the next real device", async ({ page }) => {
+    for (const c of [
         // The remainder is at 0 W, so it must not consume one of the three slots.
-        const names = await renderedRowNames(page, NODES(0), 3);
-        expect(names).toEqual(["Oven", "Boiler", "Fridge"]);
-    });
-
-    test("an unmeasured row that has power keeps its place at the top", async ({ page }) => {
-        const names = await renderedRowNames(page, NODES(120), 3);
-        expect(names).toEqual(["Ghost", "Oven", "Boiler"]);
-    });
-
-    test("without a top-N limit the hidden row still leaves no empty box", async ({ page }) => {
-        const names = await renderedRowNames(page, NODES(0), 0);
-        expect(names).toEqual(["Oven", "Boiler", "Fridge"]);
-    });
+        { title: "a hidden unmeasured row gives its slot to the next real device", unmeasuredNow: 0, limit: 3, names: ["Oven", "Boiler", "Fridge"] },
+        { title: "an unmeasured row that has power keeps its place at the top", unmeasuredNow: 120, limit: 3, names: ["Ghost", "Oven", "Boiler"] },
+        { title: "without a top-N limit the hidden row still leaves no empty box", unmeasuredNow: 0, limit: 0, names: ["Oven", "Boiler", "Fridge"] },
+    ]) {
+        test(c.title, async ({ page }) => {
+            expect(await renderedRowNames(page, NODES(c.unmeasuredNow), c.limit)).toEqual(c.names);
+        });
+    }
 });

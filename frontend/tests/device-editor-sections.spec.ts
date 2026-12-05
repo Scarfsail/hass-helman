@@ -3,7 +3,8 @@ import { configDoc } from "./support/payload-builders";
 import { test, expect, type Locator, type Page } from "@playwright/test";
 
 import { HA_DIALOG_STUB } from "./support/ha-dialog-stub";
-import { EDITOR_BUNDLE, loadBundle } from "./support/card-page";
+import { mountConfigEditor, openEditorTab, openSectionCard } from "./support/config-editor";
+import { loadBundle } from "./support/card-page";
 
 /**
  * A device card's sections (#389).
@@ -103,57 +104,29 @@ async function mountEditor(
     validation: unknown = VALID,
     inverter: JsonObject | null = null,
 ): Promise<void> {
-    await loadBundle(page, "helman-config-editor-panel", EDITOR_BUNDLE);
-
-    await page.evaluate(
-        ({ config, report }) => {
-            const element = document.createElement(
-                "helman-config-editor-panel",
-            ) as HTMLElement & Record<string, unknown>;
-            window.__sectionsEditorConfig = () => (element as unknown as { _config: any })._config;
+    await mountConfigEditor(page, {
+        config: configDoc({
+            ...(inverter ? { energy_nodes: { inverter } } : {}),
+            devices: { consumers },
+        }),
+        arg: validation,
+        replies: (report) => {
+            window.__sectionsEditorConfig = () => (document.querySelector("helman-config-editor-panel") as unknown as { _config: any })._config;
             window.__validation = report;
-            element.hass = {
-                language: "en",
-                locale: { language: "en" },
-                user: { is_admin: true },
-                connection: window.__mockHass().connection,
-                callWS: window.__mockHass({
-                    "helman/get_config": async (request: any) => {
-                        return JSON.parse(JSON.stringify(config));
-                    },
-                    "helman/validate_config": async (request: any) => {
-                        return window.__validation;
-                    },
-                    "helman/inspect_entities": async (request: any) => {
-                        return {
-                            results: (request.targets ?? []).map((target: any) => ({
-                                key: target.key,
-                                draft: { entityId: null, status: "ok", facts: [] },
-                                saved: null,
-                            })),
-                        };
-                    }
-                }).callWS,
+            return {
+                "helman/validate_config": async () => window.__validation,
+                "helman/inspect_entities": async (request: any) => ({
+                    results: (request.targets ?? []).map((target: any) => ({
+                        key: target.key,
+                        draft: { entityId: null, status: "ok", facts: [] },
+                        saved: null,
+                    })),
+                }),
             };
-            document.body.appendChild(element);
         },
-        {
-            config: JSON.parse(JSON.stringify(configDoc({
-
-                ...(inverter ? { energy_nodes: { inverter } } : {}),
-                devices: { consumers },
-            }))),
-            report: validation,
-        },
-    );
-
-    const panel = page.locator("helman-config-editor-panel");
-    await panel.locator(".tabs").getByRole("button", { name: "Devices", exact: true }).click();
-    await panel
-        .locator("details.section-card", {
-            has: page.locator(":scope > summary .section-summary-label", { hasText: "Consumers" }),
-        })
-        .evaluate((details) => ((details as HTMLDetailsElement).open = true));
+    });
+    await openEditorTab(page, "Devices");
+    await openSectionCard(page, "Consumers");
 }
 
 /** A card's own sections, in order: label, whether open, and the summary's chips. */

@@ -1,6 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 
-import { loadCardBundle, mountInspector, clickStop, STOP_SLOT_60 } from "./support/inspector-aggregate-harness";
+import { loadCardBundle, mountAggregateInspector, clickStop, STOP_SLOT_60 } from "./support/inspector-aggregate-harness";
 
 /**
  * #202: an hour that is only partly measured must not read the same as an hour
@@ -72,7 +72,7 @@ async function houseChipIncomplete(page: Page): Promise<boolean> {
 test.describe("a day with a hole inside one hour", () => {
     test("marks the 10:00 column at 60 minutes and its own slots at 15", async ({ page }) => {
         await loadCardBundle(page);
-        await mountInspector(page);
+        await mountAggregateInspector(page);
         await punchHouseActualHole(page, ["10:15", "10:30"]);
 
         // Native 15-minute width: the missing slots mark themselves. The other
@@ -88,7 +88,7 @@ test.describe("a day with a hole inside one hour", () => {
 
     test("names the short series and says how many of its readings are missing", async ({ page }) => {
         await loadCardBundle(page);
-        await mountInspector(page);
+        await mountAggregateInspector(page);
         await punchHouseActualHole(page, ["10:15", "10:30"]);
         await clickStop(page, STOP_SLOT_60);
 
@@ -108,7 +108,7 @@ test.describe("a day with a hole inside one hour", () => {
 
     test("marks the daily-totals house chip, and no other chip", async ({ page }) => {
         await loadCardBundle(page);
-        await mountInspector(page);
+        await mountAggregateInspector(page);
         await punchHouseActualHole(page, ["10:15", "10:30"]);
         await clickStop(page, STOP_SLOT_60);
 
@@ -132,7 +132,7 @@ test.describe("a day with a hole inside one hour", () => {
 test.describe("a hole in a series the legend has switched off", () => {
     test("stops marking its column until that series is shown again", async ({ page }) => {
         await loadCardBundle(page);
-        await mountInspector(page);
+        await mountAggregateInspector(page);
         await punchHouseActualHole(page, ["10:15", "10:30"]);
         await clickStop(page, STOP_SLOT_60);
         expect(await partialBucketMarks(page)).toEqual([600]);
@@ -150,7 +150,7 @@ test.describe("a hole in a series the legend has switched off", () => {
 test.describe("a complete day", () => {
     test("is unmarked at every width, and the totals carry no marker", async ({ page }) => {
         await loadCardBundle(page);
-        await mountInspector(page);
+        await mountAggregateInspector(page);
 
         for (const stop of [0, 1, STOP_SLOT_60]) {
             await clickStop(page, stop);

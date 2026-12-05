@@ -1,6 +1,7 @@
 import { configDoc } from "./support/payload-builders";
 import { test, expect, type Page, type Locator } from "@playwright/test";
-import { EDITOR_BUNDLE, loadBundle } from "./support/card-page";
+import { mountConfigEditor } from "./support/config-editor";
+import { installFixedClock } from "./support/fixed-clock";
 
 /**
  * The config editor hearing that the stored config moved.
@@ -30,6 +31,9 @@ import { EDITOR_BUNDLE, loadBundle } from "./support/card-page";
 
 const SCHEMA = { version: 2, kinds: [] };
 
+/** The update feed's 400 ms collect window, which batches announcements before telling listeners, plus a margin. */
+const PAST_COLLECT_WINDOW_MS = 600;
+
 /** What the fake backend has stored. Swapped to stand in for another machine. */
 const STORED_CONFIG = configDoc({  forecast_days: 3 });
 const CHANGED_CONFIG = configDoc({  forecast_days: 5 });
@@ -40,7 +44,6 @@ declare global {
         __setStoredConfig: (config: unknown) => void;
         __getConfigCalls: () => number;
         __saveCalls: () => number;
-        __fireDataChanged: (kind: string, revision?: string) => void;
         /** Whether `helman/save_config` should report a successful reload. */
         __saveSucceeds: boolean;
         __saveValid: boolean;
@@ -55,11 +58,13 @@ declare global {
 }
 
 async function mountEditor(page: Page, legacyBackend = false, holdLoadValidation = false): Promise<Locator> {
-    await loadBundle(page, "helman-config-editor-panel", EDITOR_BUNDLE);
-
-    await page.evaluate(
-        ({ schema, config, legacyBackend, holdLoadValidation }) => {
-            let stored: unknown = JSON.parse(config);
+    // The page's timers run on the test's clock, so waiting out the update
+    // feed's collect window is a `runFor` rather than a sleep.
+    await installFixedClock(page, { timers: true });
+    return mountConfigEditor(page, {
+        arg: { schema: SCHEMA, config: STORED_CONFIG, legacyBackend, holdLoadValidation },
+        replies: ({ schema, config, legacyBackend, holdLoadValidation }) => {
+            let stored: unknown = structuredClone(config);
             let getConfigCalls = 0;
             window.__setStoredConfig = (next: unknown) => {
                 stored = next;
@@ -81,118 +86,62 @@ async function mountEditor(page: Page, legacyBackend = false, holdLoadValidation
             let releaseSave: (() => void) | undefined;
             window.__releaseSave = () => releaseSave?.();
 
-            const listeners: Array<(event: unknown) => void> = [];
-            window.__fireDataChanged = (kind: string, revision?: string) => {
-                for (const listener of listeners) {
-                    listener({ kind, revision });
-                }
-            };
-
-            const element = document.createElement(
-                "helman-config-editor-panel",
-            ) as HTMLElement & Record<string, unknown>;
-            element.hass = {
-                language: "en",
-                locale: { language: "en" },
-                user: { is_admin: true },
-                connection: {
-                    subscribeMessage: async (
-                        listener: (message: unknown) => void,
-                        request: { type: string },
-                    ) => {
-                        if (request.type !== "helman/subscribe_updates") {
-                            return () => undefined;
-                        }
-                        listeners.push(listener);
-                        return () => {
-                            listeners.splice(listeners.indexOf(listener), 1);
-                        };
-                    },
-                },
-                callWS: window.__mockHass({
-                    "helman/validate_config": async () => {
-                        validationCalls += 1;
-                        if (holdLoadValidation && validationCalls === 1) {
-                            await new Promise<void>((resolve) => { releaseLoadValidation = resolve; });
-                            loadValidationFinished = true;
-                            return { valid: true, errors: [], warnings: [{
-                                section: "data_and_learning", path: "data_and_learning.solar_bias.old_key",
-                                code: "unknown_key", message: "Old load warning",
-                            }] };
-                        }
+            return {
+                "helman/validate_config": async () => {
+                    validationCalls += 1;
+                    if (holdLoadValidation && validationCalls === 1) {
+                        await new Promise<void>((resolve) => { releaseLoadValidation = resolve; });
+                        loadValidationFinished = true;
                         return { valid: true, errors: [], warnings: [{
-                            section: "data_and_learning", path: "data_and_learning.solar_bias.manual_key",
-                            code: "unknown_key", message: "New manual warning",
+                            section: "data_and_learning", path: "data_and_learning.solar_bias.old_key",
+                            code: "unknown_key", message: "Old load warning",
                         }] };
-                    },
-                    "helman/get_config": async (request: {
-                        type: string;
-                        config?: unknown;
-                    }) => {
-                        getConfigCalls += 1;
-                        return JSON.parse(JSON.stringify(stored));
-                    },
-                    "helman/get_optimizer_schema": async (request: {
-                        type: string;
-                        config?: unknown;
-                    }) => {
-                        return schema;
-                    },
-                    "helman/save_config": async (request: {
-                        type: string;
-                        config?: unknown;
-                    }) => {
-                        saveCalls += 1;
-                        if (window.__holdSave) await new Promise<void>((resolve) => { releaseSave = resolve; });
-                        if (window.__saveConflicts) return {
-                            success: false, conflict: true, config: stored,
-                            revision: window.__configRevision(stored),
-                        };
-                        const succeeded = window.__saveSucceeds;
-                        const valid = window.__saveValid;
-                        if (valid) {
-                            stored = { ...(request.config as Record<string, unknown>), config_version: 29 };
-                            if (window.__compactRecentPowerHistory) {
-                                const compacted = { ...(stored as Record<string, unknown>) };
-                                delete compacted.data_and_learning;
-                                stored = compacted;
-                            }
-                            queueMicrotask(() => {
-                                window.__fireDataChanged("config", window.__compactRecentPowerHistory
-                                    ? window.__configRevision(stored) : JSON.stringify(stored));
-                            });
+                    }
+                    return { valid: true, errors: [], warnings: [{
+                        section: "data_and_learning", path: "data_and_learning.solar_bias.manual_key",
+                        code: "unknown_key", message: "New manual warning",
+                    }] };
+                },
+                "helman/get_config": async () => {
+                    getConfigCalls += 1;
+                    // A backend from before revisions answers with the bare document.
+                    return legacyBackend ? { config: structuredClone(stored) } : structuredClone(stored);
+                },
+                "helman/get_optimizer_schema": schema,
+                "helman/save_config": async (request: { config?: unknown }) => {
+                    saveCalls += 1;
+                    if (window.__holdSave) await new Promise<void>((resolve) => { releaseSave = resolve; });
+                    if (window.__saveConflicts) return {
+                        success: false, conflict: true, config: stored,
+                        revision: window.__configRevision(stored),
+                    };
+                    const succeeded = window.__saveSucceeds;
+                    const valid = window.__saveValid;
+                    if (valid) {
+                        stored = { ...(request.config as Record<string, unknown>), config_version: 32 };
+                        if (window.__compactRecentPowerHistory) {
+                            const compacted = { ...(stored as Record<string, unknown>) };
+                            delete compacted.data_and_learning;
+                            stored = compacted;
                         }
-                        return {
-                            success: valid && succeeded,
-                            ...(window.__compactRecentPowerHistory && valid
-                                ? { config: stored, revision: window.__configRevision(stored) } : {}),
-                            validation: { valid, errors: [], warnings: [] },
-                            reloadStarted: true,
-                            reloadSucceeded: succeeded,
-                            reloadError: null,
-                        };
+                        queueMicrotask(() => {
+                            window.__fireDataChanged("config", window.__compactRecentPowerHistory
+                                ? window.__configRevision(stored) : JSON.stringify(stored));
+                        });
                     }
-                }).callWS,
+                    return {
+                        success: valid && succeeded,
+                        ...(window.__compactRecentPowerHistory && valid
+                            ? { config: stored, revision: window.__configRevision(stored) } : {}),
+                        validation: { valid, errors: [], warnings: [] },
+                        reloadStarted: true,
+                        reloadSucceeded: succeeded,
+                        reloadError: null,
+                    };
+                },
             };
-            if (legacyBackend) {
-                const hass = element.hass as { callWS: (request: { type: string }) => Promise<unknown> };
-                const callWS = hass.callWS;
-                hass.callWS = async (request) => {
-                    if (request.type === "helman/get_config") {
-                        getConfigCalls += 1;
-                        return JSON.parse(JSON.stringify(stored));
-                    }
-                    return callWS(request);
-                };
-            }
-            document.body.appendChild(element);
         },
-        { schema: SCHEMA, config: JSON.stringify(STORED_CONFIG), legacyBackend, holdLoadValidation },
-    );
-
-    const panel = page.locator("helman-config-editor-panel");
-    await expect.poll(() => page.evaluate(() => window.__getConfigCalls())).toBe(1);
-    return panel;
+    });
 }
 
 /** The status badges the editor is currently showing. */
@@ -309,9 +258,9 @@ test("the machine that saved hears its own write and ignores it", async ({ page 
     await expect.poll(() => page.evaluate(() => window.__saveCalls())).toBe(1);
     await expect.poll(() => readBadges(page)).toContain("Stored config loaded");
 
-    // Past the feed's collapse window, so the announcement has definitely been
+    // Past the feed's collect window, so the announcement has definitely been
     // delivered rather than merely fired.
-    await page.waitForTimeout(600);
+    await page.clock.runFor(PAST_COLLECT_WINDOW_MS);
 
     expect(await page.evaluate(() => window.__getConfigCalls())).toBe(1);
     expect(await readBadges(page)).not.toContain(
@@ -330,7 +279,7 @@ test("a landed save whose reload failed does not report its own write as an exte
         (button as HTMLButtonElement | undefined)?.click();
     });
     await expect.poll(() => page.evaluate(() => window.__saveCalls())).toBe(1);
-    await page.waitForTimeout(600);
+    await page.clock.runFor(PAST_COLLECT_WINDOW_MS);
     expect(await readBadges(page)).not.toContain("The stored config changed elsewhere — reload to see it");
     expect(await readBadges(page)).not.toContain("Unsaved changes");
     const prompts: string[] = [];
@@ -413,7 +362,7 @@ for (const reloadSucceeds of [true, false]) for (const editDuringSave of [true, 
             const callWS = host.hass.callWS;
             host.hass = { ...host.hass, callWS: async (request: any) => {
                 if (request.type !== "helman/save_config") return callWS(request);
-                const config = { ...request.config, config_version: 29 };
+                const config = { ...request.config, config_version: 32 };
                 const response = { success, config, revision: window.__configRevision(config), validation: { valid: true, errors: [], warnings: [] } };
                 await new Promise<void>((resolve) => { window.__releaseSave = resolve; });
                 return response;
@@ -428,7 +377,7 @@ for (const reloadSucceeds of [true, false]) for (const editDuringSave of [true, 
             host.requestUpdate();
         });
         await page.evaluate(() => window.__fireDataChanged("config", "newer-revision"));
-        await page.waitForTimeout(600);
+        await page.clock.runFor(PAST_COLLECT_WINDOW_MS);
         expect(await page.evaluate(() => window.__getConfigCalls())).toBe(1);
         await page.evaluate(() => window.__releaseSave());
         if (editDuringSave) {
@@ -441,6 +390,36 @@ for (const reloadSucceeds of [true, false]) for (const editDuringSave of [true, 
         }
     });
 }
+
+test("reloading a clean draft whose YAML does not parse asks first", async ({ page }) => {
+    // The broken YAML is not in the draft, so the editor is not dirty -- but a
+    // reload would still throw the user's text away.
+    const panel = await mountEditor(page);
+    await page.evaluate(() => customElements.define("ha-yaml-editor", class extends HTMLElement {
+        connectedCallback() {
+            this.style.display = "block";
+            this.style.height = "100px";
+        }
+    }));
+    await panel.locator(".header .actions .mode-toggle button", { hasText: "YAML" }).click();
+    const yamlEditor = panel.locator("ha-yaml-editor").first();
+    await expect(yamlEditor).toBeVisible();
+    await yamlEditor.evaluate((editor) => editor.dispatchEvent(new CustomEvent("value-changed", {
+        detail: { isValid: false, errorMsg: "Invalid YAML syntax" },
+        bubbles: true,
+        composed: true,
+    })));
+    await expect(panel.locator(".yaml-error")).toContainText("Invalid YAML syntax");
+    expect(await readBadges(page)).not.toContain("Unsaved changes");
+
+    const prompts: string[] = [];
+    page.once("dialog", (dialog) => {
+        prompts.push(dialog.message());
+        void dialog.dismiss();
+    });
+    await panel.locator(".header .actions button", { hasText: "Reload stored config" }).click();
+    expect(prompts).toEqual(["Discard unsaved changes and reload the stored config?"]);
+});
 
 test("a legacy backend response fails loading safely and cannot be saved", async ({ page }) => {
     const panel = await mountEditor(page, true);

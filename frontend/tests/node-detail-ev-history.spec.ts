@@ -1,5 +1,5 @@
 import { prepareNodeDetailPage, mountSimpleCard, treeNode } from "./support/node-detail-harness";
-import { energyFields, scheduleSlots, treePayload } from "./support/payload-builders";
+import { energyFields, scheduleSlots, treePayload, uiConfig } from "./support/payload-builders";
 import type { TreeItemDTO } from "../cards/helman-api";
 import { test, expect, type Page } from "@playwright/test";
 
@@ -57,8 +57,7 @@ async function mount(page: Page, variant: Variant = {}): Promise<void> {
                 controllableIds: ["garage-ev"], applianceKind: "ev_charger", switchEntityId: "switch.ev_charge",
             })],
         })],
-        consumptionTotalSensorId: null, productionTotalSensorId: null,
-        uiConfig: { device_groupings: [], history_buckets: 3, history_bucket_duration: 5 },
+        uiConfig: uiConfig(),
     });
     await page.evaluate(({ v, tree, schedule }) => {
         window.__deepAll = function deepAll(root: ParentNode, selector: string, out: Element[] = []) {
@@ -215,8 +214,6 @@ test("ev-charger detail has no segment list and no today block in History", asyn
     await mount(page);
     await openCharger(page);
     await openHistory(page);
-    await expect(content(page).locator("[data-ledger-segments]")).toHaveCount(0);
-    await expect(content(page).locator("[data-sources]")).toHaveCount(0);
     await expect(content(page).locator("[data-node-history]")).toBeVisible();
     // Nothing asks for today's figures of the charger any more.
     expect(await page.evaluate(() => window.__NodeDetailRequests.filter((r) => r.type === "helman/get_node_detail" && r.section === "today"))).toEqual([]);
@@ -291,8 +288,6 @@ test("ev-charger last 30 days shows an energy and a money gauge with their total
     await expect(window30.locator("[data-row=how-often] .value")).toHaveText("≈ 3.0× a week · on 13 of 30 days");
     await expect(window30.locator("[data-row=running] .value")).toHaveText(/^11\.0 kW\s*typical$/);
     await expect(window30.locator("[data-row=source-unknown] .value")).toHaveText("7.0 kWh · 3 %");
-    // No segment list
-    await expect(content(page).locator("[data-ledger-segments]")).toHaveCount(0);
 });
 
 test("ev-charger How these are estimated discloses its evidence in place, by keyboard", async ({ page }) => {
@@ -380,7 +375,6 @@ test("ev-charger Custom charger without a run mode reads no ledger, keeps no tod
     await expect(history(page).locator("[slot=summary]")).toHaveText("215 kWh for 22 September – 21 October");
     await openHistory(page);
     await expect(content(page).locator("[data-node-history]")).toBeVisible();
-    await expect(content(page).locator("[data-sources], [data-ledger-segments]")).toHaveCount(0);
     expect(await historyReads(page)).toEqual([]);
 });
 

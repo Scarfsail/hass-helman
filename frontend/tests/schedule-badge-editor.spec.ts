@@ -2,6 +2,7 @@ import { test, expect, type Page } from "@playwright/test";
 import { scheduleSlots } from "./support/payload-builders";
 import { loadBundle } from "./support/card-page";
 import { mockRequests } from "./support/mock-hass";
+import { installFixedClock, pauseClock } from "./support/fixed-clock";
 
 /**
  * Pressing a scheduling badge opens the shared day editor.
@@ -234,19 +235,23 @@ async function editorState(page: Page): Promise<{
     });
 }
 
-test.describe("opening the day editor from a scheduling badge", () => {
+test.describe("the badge's now clock", () => {
     test.beforeEach(async ({ page }) => {
+        // The page's timers are the test's, from before the bundle starts any.
+        await installFixedClock(page, { timers: true });
         await loadBundle(page, "scheduling-day-editor-host");
         await installFakeBackend(page);
     });
 
     test("the badge clock pauses while the page is hidden", async ({ page }) => {
-        await page.clock.install();
         await mount(page, [
             { id: "s1", name: "Dishwasher", deferrable: true, controllableIds: ["dishwasher"] },
             { id: "s2", name: "Boiler", deferrable: true, controllableIds: ["boiler"] },
         ]);
         await expect.poll(() => badgeColor(page, "Boiler")).toContain("--schedule-authorship-user-color");
+        // From here on only the test moves time, so nothing but the now clock
+        // can tick the badge while the page is hidden.
+        await pauseClock(page);
         const initial = await page.evaluate(() => {
             const boxes = document.querySelector("helman-tree-item-list") as any;
             const row = boxes.shadowRoot.querySelector("helman-tree-item") as any;
@@ -271,6 +276,13 @@ test.describe("opening the day editor from a scheduling badge", () => {
         });
         expect(hidden).toBe(initial);
         expect(resumed).toBeGreaterThan(hidden);
+    });
+});
+
+test.describe("opening the day editor from a scheduling badge", () => {
+    test.beforeEach(async ({ page }) => {
+        await loadBundle(page, "scheduling-day-editor-host");
+        await installFakeBackend(page);
     });
 
     test("a device row opens the editor on that controllable's lane", async ({ page }) => {

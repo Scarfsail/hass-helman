@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { loadBundle } from "./support/card-page";
+import { installFixedClock } from "./support/fixed-clock";
 
 /**
  * Whether a lane is on autopilot, said on the lane itself.
@@ -70,6 +71,8 @@ async function mountBand(page: Page, options: MountOptions = {}): Promise<void> 
         labelColumn = false,
     } = options;
 
+    // The page's timers run on the test's clock: see `fireDataChanged`.
+    await installFixedClock(page, { timers: true });
     await loadBundle(page, "scheduling-entity-day-band");
 
     await page.evaluate(({ dayStartMs, hourMs, config, coverage, nonAdmin, stallReads, labelColumn }) => {
@@ -236,26 +239,22 @@ async function fireDataChanged(page: Page): Promise<void> {
     await page.evaluate(() => {
         (window as unknown as Record<string, () => void>).__fireDataChanged();
     });
-    // The shared feed collapses a burst before telling its listeners.
-    await page.waitForTimeout(600);
+    // The shared feed collects a burst for 400 ms before telling its listeners.
+    await page.clock.runFor(600);
 }
 
 test.describe("automation coverage on the schedule band", () => {
-    test("a lane an enabled optimizer targets reads as automated", async ({ page }) => {
-        await mountBand(page);
+    for (const c of [
         // One of the inverter's three is off; the lane is still driven.
-        expect(await badgeState(page, "inverter")).toBe("active");
-    });
-
-    test("a lane whose only optimizer is switched off is not automated", async ({ page }) => {
-        await mountBand(page);
-        expect(await badgeState(page, "boiler")).toBe("disabled_only");
-    });
-
-    test("a lane no optimizer targets is manual", async ({ page }) => {
-        await mountBand(page);
-        expect(await badgeState(page, "pump")).toBe("none");
-    });
+        { title: "a lane an enabled optimizer targets reads as automated", lane: "inverter", state: "active" },
+        { title: "a lane whose only optimizer is switched off is not automated", lane: "boiler", state: "disabled_only" },
+        { title: "a lane no optimizer targets is manual", lane: "pump", state: "none" },
+    ]) {
+        test(c.title, async ({ page }) => {
+            await mountBand(page);
+            expect(await badgeState(page, c.lane)).toBe(c.state);
+        });
+    }
 
     test("a manual lane's badge is inert -- there is nothing to open", async ({ page }) => {
         await mountBand(page);

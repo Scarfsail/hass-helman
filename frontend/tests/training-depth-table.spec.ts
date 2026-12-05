@@ -1,4 +1,4 @@
-import { configDoc } from "./support/payload-builders";
+import { configDoc, uiConfig } from "./support/payload-builders";
 import { installMockHass } from "./support/mock-hass";
 import { test, expect, type Page } from "@playwright/test";
 import { treeNode, treePayload } from "./support/payload-builders";
@@ -6,6 +6,7 @@ import type { TreeItemDTO } from "../cards/helman-api";
 import { readFileSync } from "node:fs";
 import { HA_DIALOG_STUB } from "./support/ha-dialog-stub";
 import { CARD_BUNDLE, EDITOR_BUNDLE } from "./support/card-page";
+import { appendConfigEditor, openEditorTab } from "./support/config-editor";
 
 /**
  * The Training tab's per-entity depth table (issue #172).
@@ -138,106 +139,74 @@ async function mountEditor(
     await page.addScriptTag({ path: EDITOR_BUNDLE, type: "module" });
     await page.waitForFunction(() => !!customElements.get("helman-config-editor-panel"));
 
-    await page.evaluate(
-        ({ config, depths, requiredByKey, deviceTree, cardModuleUrl }) => {
+    await appendConfigEditor(page, {
+        config: configOverride ?? CONFIG,
+        panel: deviceTree ? { config: { card_module_url: CARD_MODULE_URL } } : undefined,
+        arg: { depths: depthsOverride ?? DEPTHS, requiredByKey: REQUIRED_BY_KEY, deviceTree: deviceTree ?? null },
+        replies: ({ depths, requiredByKey, deviceTree }) => {
             // The backend derives each fact's `required` from the window that
             // governs that entity, so the stub does too: a house-consumption
             // entity is judged against 14, a solar-bias one against 10.
             const requiredFor = (key: string): number => requiredByKey[key] ?? 0;
-            const element = document.createElement(
-                "helman-config-editor-panel",
-            ) as HTMLElement & Record<string, unknown>;
             const requests: unknown[] = [];
             (window as any).__inspectRequests = requests;
-            element.hass = {
-                language: "en",
-                locale: { language: "en" },
-                user: { is_admin: true },
-                connection: window.__mockHass().connection,
-                callWS: window.__mockHass({
-                    "helman/get_config": async (request: any) => {
-                        return JSON.parse(JSON.stringify(config));
-                    },
-                    "helman/get_device_tree": async (request: any) => {
-                        return deviceTree;
-                    },
-                    "helman/inspect_entities": async (request: any) => {
-                        requests.push(JSON.parse(JSON.stringify(request)));
-                        return {
-                            results: (request.targets ?? []).map((target: any) => {
-                                const depth = (depths as Record<string, any>)[target.key];
-                                // Mirrors `_history_fact` (issue #186):
-                                // `available` is the deeper of the two tables
-                                // -- the effective depth a spliced training
-                                // window can reach -- and severity is judged
-                                // on that, not on raw states alone.
-                                const available = depth
-                                    ? Math.max(depth.raw_states, depth.statistics)
-                                    : 0;
-                                return {
-                                    key: target.key,
-                                    draft: depth
-                                        ? {
-                                            entityId: target.key.startsWith("helman.share_energy.")
-                                                ? `sensor.helman_share_energy_${target.key.slice("helman.share_energy.".length)}`
-                                                : "sensor.stub",
-                                            status: "ok",
-                                            facts: [
-                                                {
-                                                    id: "value",
-                                                    token: "value",
-                                                    params: { value: "1", unit: "kWh" },
-                                                    severity: "neutral",
+            return {
+                // A test holding the tree open sets `__deviceTreeHeld` from an init script.
+                "helman/get_device_tree": async () => (window as any).__deviceTreeHeld ?? deviceTree,
+                "helman/inspect_entities": async (request: any) => {
+                    requests.push(JSON.parse(JSON.stringify(request)));
+                    return {
+                        results: (request.targets ?? []).map((target: any) => {
+                            const depth = (depths as Record<string, any>)[target.key];
+                            // Mirrors `_history_fact` (issue #186):
+                            // `available` is the deeper of the two tables
+                            // -- the effective depth a spliced training
+                            // window can reach -- and severity is judged
+                            // on that, not on raw states alone.
+                            const available = depth
+                                ? Math.max(depth.raw_states, depth.statistics)
+                                : 0;
+                            return {
+                                key: target.key,
+                                draft: depth
+                                    ? {
+                                        entityId: target.key.startsWith("helman.share_energy.")
+                                            ? `sensor.helman_share_energy_${target.key.slice("helman.share_energy.".length)}`
+                                            : "sensor.stub",
+                                        status: "ok",
+                                        facts: [
+                                            {
+                                                id: "value",
+                                                token: "value",
+                                                params: { value: "1", unit: "kWh" },
+                                                severity: "neutral",
+                                            },
+                                            {
+                                                id: "history",
+                                                token: "history_depth",
+                                                params: {
+                                                    available,
+                                                    raw_states: depth.raw_states,
+                                                    statistics: depth.statistics,
+                                                    required: requiredFor(target.key),
                                                 },
-                                                {
-                                                    id: "history",
-                                                    token: "history_depth",
-                                                    params: {
-                                                        available,
-                                                        raw_states: depth.raw_states,
-                                                        statistics: depth.statistics,
-                                                        required: requiredFor(target.key),
-                                                    },
-                                                    severity: available >= requiredFor(target.key)
-                                                        ? "ok"
-                                                        : "warn",
-                                                },
-                                            ],
-                                            dependsOn: [],
-                                        }
-                                        : { entityId: null, status: "unsupported", facts: [] },
-                                    saved: null,
-                                };
-                            }),
-                        };
-                    }
-                }).callWS,
+                                                severity: available >= requiredFor(target.key)
+                                                    ? "ok"
+                                                    : "warn",
+                                            },
+                                        ],
+                                        dependsOn: [],
+                                    }
+                                    : { entityId: null, status: "unsupported", facts: [] },
+                                saved: null,
+                            };
+                        }),
+                    };
+                }
             };
-            if (deviceTree) element.panel = { config: { card_module_url: cardModuleUrl } };
-            document.body.appendChild(element);
         },
-        {
-            config: configOverride ?? JSON.parse(JSON.stringify(CONFIG)),
-            depths: depthsOverride ?? DEPTHS,
-            requiredByKey: REQUIRED_BY_KEY,
-            deviceTree: deviceTree ?? null,
-            cardModuleUrl: CARD_MODULE_URL,
-        },
-    );
-
-    await expect
-        .poll(async () =>
-            page.evaluate(() => {
-                const root = document.querySelector("helman-config-editor-panel")?.shadowRoot;
-                const tab = Array.from(root?.querySelectorAll("button") ?? []).find(
-                    (button) => button.textContent?.trim() === "Data and learning",
-                );
-                if (!tab) return false;
-                tab.click();
-                return true;
-            }),
-        )
-        .toBe(true);
+    });
+    await openEditorTab(page, "Data and learning");
 
     // The editor opens on Energy nodes, whose groups poll as they mount, so
     // the tab switch lands inside that poll's debounce and its targets arrive
@@ -871,9 +840,7 @@ const DEVICE_TREE = treePayload({
             ],
         }),
     ],
-    consumptionTotalSensorId: null,
-    productionTotalSensorId: null,
-    uiConfig: { device_groupings: [], history_buckets: 3, history_bucket_duration: 5 },
+    uiConfig: uiConfig(),
 });
 
 test("a device name opens the card's device detail, loaded from the card artifact", async ({
@@ -899,6 +866,26 @@ test("a device name opens the card's device detail, loaded from the card artifac
     // Closing the dialog unmounts it.
     await dialog.evaluate((element: any) => element.shadowRoot.querySelector("ha-dialog").close());
     await expect(dialog).toHaveCount(0);
+});
+
+test("a device name becomes a button once the saved tree lands, with nothing else changing", async ({ page }) => {
+    // The controller's tree setter has to ask the host for an update: no other
+    // event or inspection poll comes after the tree to repaint the table.
+    await page.addInitScript(() => {
+        (window as any).__deviceTreeHeld = new Promise((resolve) => {
+            (window as any).__resolveDeviceTree = resolve;
+        });
+    });
+    await mountEditor(page, undefined, undefined, DEVICE_TREE);
+
+    const row = applianceRows(page).first();
+    const button = row.locator('button[aria-label="Show details of Dishwasher"]');
+    await expect(row.locator(".training-depth-label").first()).toHaveText("Dishwasher");
+    await expect(button).toHaveCount(0);
+
+    await page.evaluate((tree) => (window as any).__resolveDeviceTree(tree), DEVICE_TREE);
+    await expect(button).toHaveCount(1);
+    await expect(button).toContainText("Dishwasher");
 });
 
 test("a device the saved tree lacks keeps its name as plain text", async ({ page }) => {

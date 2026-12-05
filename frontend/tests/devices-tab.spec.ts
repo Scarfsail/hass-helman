@@ -1,7 +1,8 @@
 import type { JsonObject } from "../cards/shared/config/types";
 import { configDoc } from "./support/payload-builders";
 import { test, expect, type Page } from "@playwright/test";
-import { EDITOR_BUNDLE, loadBundle } from "./support/card-page";
+import { editorSettled, mountConfigEditor, openEditorTab, openSectionCard } from "./support/config-editor";
+import { mockRequests } from "./support/mock-hass";
 
 /**
  * The Devices tab (#332): the `devices` tree as nested cards.
@@ -136,24 +137,25 @@ async function mountEditor(
     inverter: JsonObject | null = INVERTER,
     vendors: unknown = null,
 ): Promise<void> {
-    await loadBundle(page, "helman-config-editor-panel", EDITOR_BUNDLE);
-
-    await page.evaluate(
-        ({ config, placeholders, report, vendors }) => {
+    await mountConfigEditor(page, {
+        config: configDoc({
+            ...(inverter ? { energy_nodes: { inverter } } : {}),
+            devices: { consumers: devices },
+        }),
+        arg: { placeholders: PLACEHOLDERS, report: validation, vendors },
+        replies: ({ placeholders, report, vendors }) => {
             // Stubbed so YAML mode can be entered; driven with the
             // `value-changed` the real editor fires.
             if (!customElements.get("ha-yaml-editor")) {
                 customElements.define("ha-yaml-editor", class extends HTMLElement {});
             }
-            const element = document.createElement(
-                "helman-config-editor-panel",
-            ) as HTMLElement & Record<string, unknown>;
+            const panel = () => document.querySelector("helman-config-editor-panel")!;
             window.__devicesConfig = () =>
-                (element as unknown as { _config: { devices: { consumers: Device[] } } })._config;
+                (panel() as unknown as { _config: { devices: { consumers: Device[] } } })._config;
             window.__inspectKeys = [];
             window.__validation = report;
             window.__card = (id) =>
-                element.shadowRoot?.querySelector(
+                panel().shadowRoot?.querySelector(
                     `details.device-card[data-device-id="${id}"]`,
                 ) ?? null;
             // What a card owns: its own elements, not those of the cards
@@ -164,66 +166,40 @@ async function mountEditor(
                     (found) => found.closest("details.device-card") === card,
                 );
             };
-            element.hass = {
-                language: "en",
-                locale: { language: "en" },
-                user: { is_admin: true },
-                connection: window.__mockHass().connection,
-                callWS: window.__mockHass({
-                    "helman/get_config": async (request: any) => {
-                        return JSON.parse(JSON.stringify(config));
-                    },
-                    "helman/validate_config": async (request: any) => {
-                        return window.__validation;
-                    },
-                    "helman/get_vendors": async (request: any) => {
-                        if (request.type === "helman/get_vendors" && vendors)
-                            return vendors;
-                        return {};
-                    },
-                    "helman/inspect_entities": async (request: any) => {
-                        return {
-                            results: (request.targets ?? []).map((target: any) => {
-                                window.__inspectKeys.push(target.key);
-                                return {
-                                    key: target.key,
-                                    draft: {
-                                        entityId: null,
-                                        status: "ok",
-                                        facts: [],
-                                        // Cleaned as the backend's resolution cleans it,
-                                        // so the draft's regex shows in the answer.
-                                        placeholder: request.config?.devices?.name_cleaner_regex
-                                            ? placeholders[target.key]?.replace(new RegExp(request.config.devices.name_cleaner_regex), "")
-                                            : placeholders[target.key],
-                                    },
-                                    saved: null,
-                                };
-                            }),
-                        };
-                    }
-                }).callWS,
+            return {
+                "helman/validate_config": async () => window.__validation,
+                "helman/get_vendors": async () => vendors ?? {},
+                "helman/inspect_entities": async (request: any) => {
+                    return {
+                        results: (request.targets ?? []).map((target: any) => {
+                            window.__inspectKeys.push(target.key);
+                            return {
+                                key: target.key,
+                                draft: {
+                                    entityId: null,
+                                    status: "ok",
+                                    facts: [],
+                                    // Cleaned as the backend's resolution cleans it,
+                                    // so the draft's regex shows in the answer.
+                                    placeholder: request.config?.devices?.name_cleaner_regex
+                                        ? placeholders[target.key]?.replace(new RegExp(request.config.devices.name_cleaner_regex), "")
+                                        : placeholders[target.key],
+                                },
+                                saved: null,
+                            };
+                        }),
+                    };
+                }
             };
-            document.body.appendChild(element);
         },
-        {
-            config: JSON.parse(JSON.stringify(configDoc({
-
-                ...(inverter ? { energy_nodes: { inverter } } : {}),
-                devices: { consumers: devices },
-            }))),
-            placeholders: PLACEHOLDERS,
-            report: validation,
-            vendors,
-        },
-    );
+    });
 }
 
 test("the device settings sit above the list and the regex renames the cards", async ({
     page,
 }) => {
     await mountEditor(page);
-    await openTab(page, "Devices", false);
+    await openEditorTab(page, "Devices");
 
     const sections = page.locator("helman-config-editor-panel").locator("details.section-card");
     expect(await tabSections(page)).toEqual([
@@ -272,7 +248,7 @@ const tabSections = (page: Page) =>
 
 test("the Automation tab lists system optimizers first, every section collapsed", async ({ page }) => {
     await mountEditor(page);
-    await openTab(page, "Automation");
+    await openEditorTab(page, "Automation");
 
     await expect
         .poll(() => tabSections(page))
@@ -287,22 +263,9 @@ test("the Automation tab lists system optimizers first, every section collapsed"
  * Switch tabs. The Devices tab starts with every section collapsed, so its
  * Consumers section is opened too unless `expand` is false.
  */
-async function openTab(page: Page, label: string, expand = label === "Devices"): Promise<void> {
-    const panel = page.locator("helman-config-editor-panel");
-    await panel.locator(".tabs").getByRole("button", {
-        name: new RegExp(`^${label}(?:\\s+\\d+)?$`),
-    }).click();
-    if (expand) await openTabSection(page, "Consumers");
-}
-
-/** Open one of the active tab's own sections. */
-async function openTabSection(page: Page, label: string): Promise<void> {
-    await page
-        .locator("helman-config-editor-panel")
-        .locator("details.section-card", {
-            has: page.locator(":scope > summary .section-summary-label", { hasText: label }),
-        })
-        .evaluate((details) => ((details as HTMLDetailsElement).open = true));
+async function openDevices(page: Page): Promise<void> {
+    await openEditorTab(page, "Devices");
+    await openSectionCard(page, "Consumers");
 }
 
 const config = (page: Page) => page.evaluate(() => window.__devicesConfig().devices.consumers);
@@ -384,7 +347,7 @@ test("the Devices tab replaces Controllables and lists no inverter", async ({ pa
     await expect(tabs).toContainText(["Energy nodes", "Devices"]);
     await expect(tabs.filter({ hasText: "Controllables" })).toHaveCount(0);
 
-    await openTab(page, "Devices");
+    await openDevices(page);
     await expect
         .poll(() => visibleCardIds(page))
         .toEqual([
@@ -400,7 +363,7 @@ test("the Devices tab replaces Controllables and lists no inverter", async ({ pa
 
 test("the overview row shows the resolved name, icon and derived badges", async ({ page }) => {
     await mountEditor(page);
-    await openTab(page, "Devices");
+    await openDevices(page);
 
     // The name nobody typed comes from the backend's resolution.
     await expect
@@ -445,7 +408,7 @@ test("the filter shows schedulable or passive devices, keeping their parents", a
     page,
 }) => {
     await mountEditor(page);
-    await openTab(page, "Devices");
+    await openDevices(page);
     const filter = page.locator("helman-config-editor-panel").locator(".device-filter button");
 
     await filter.filter({ hasText: "Schedulable" }).click();
@@ -462,7 +425,7 @@ test("the filter shows schedulable or passive devices, keeping their parents", a
 test("adding a device takes one entity and generates its id", async ({ page }) => {
     // Hardware profiles on offer change nothing while Custom is picked.
     await mountEditor(page, DEVICES, undefined, INVERTER, VENDORS);
-    await openTab(page, "Devices");
+    await openDevices(page);
     // The top-level button comes after every card, each of which may hold a
     // child button of its own.
     await addDevice(page, ".add-device", "sensor.washer_energy", -1);
@@ -539,7 +502,7 @@ async function openProfileAdd(page: Page, nth: number, profileId: string): Promi
 
 test("adding a device with a hardware profile binds an HA device and stores no entity", async ({ page }) => {
     await mountEditor(page, DEVICES, undefined, INVERTER, VENDORS);
-    await openTab(page, "Devices");
+    await openDevices(page);
     const panel = page.locator("helman-config-editor-panel");
 
     // The inverter's profile goes on no device card, so only the charger's is offered.
@@ -579,7 +542,7 @@ test("adding a device with a hardware profile binds an HA device and stores no e
 
 test("a child added with a hardware profile binds an HA device the same way", async ({ page }) => {
     await mountEditor(page, DEVICES, undefined, INVERTER, VENDORS);
-    await openTab(page, "Devices");
+    await openDevices(page);
 
     await openProfileAdd(page, 0, "solax_ev_charger");
     await pickInAdd(page, "add-device-vendor-device", "garage-charger");
@@ -600,7 +563,7 @@ test("a child added with a hardware profile binds an HA device the same way", as
 
 test("new scheduling uses the displayed fixed projection without changing the selector", async ({ page }) => {
     await mountEditor(page);
-    await openTab(page, "Devices");
+    await openDevices(page);
     await addDevice(page, ".add-device", "sensor.washer_energy", -1);
     await setSchedulable(page, "washer_energy", true);
     // The figure the backend requires comes with it, so the draft stays valid.
@@ -619,7 +582,7 @@ test("scheduling keeps a configured projection's figures and seeds the required 
         },
     };
     await mountEditor(page, [learner]);
-    await openTab(page, "Devices");
+    await openDevices(page);
     await setSchedulable(page, "boiler", true);
     await expect.poll(async () => (await config(page))[0].schedulable).toBe(true);
     // The backend requires hourly_energy_kwh for every strategy, so it is
@@ -635,14 +598,14 @@ test("generated child ids avoid share sensor slug collisions", async ({ page }) 
     const breaker = structuredClone(BREAKER);
     breaker.children[0].id = "ac-room";
     await mountEditor(page, [breaker]);
-    await openTab(page, "Devices");
+    await openDevices(page);
     await addDevice(page, ".add-device", "climate.ac_room");
     await expect.poll(async () => (await config(page))[0].children.at(-1)?.id).toBe("ac_room_2");
 });
 
 test("reordering devices closes an add picker tied to the old parent path", async ({ page }) => {
     await mountEditor(page);
-    await openTab(page, "Devices");
+    await openDevices(page);
     const panel = page.locator("helman-config-editor-panel");
     await panel.locator(".add-device").first().dispatchEvent("click");
     await expect(panel.locator(".add-device-picker")).toHaveCount(1);
@@ -657,7 +620,7 @@ test("reordering devices closes an add picker tied to the old parent path", asyn
 
 test("nested children render and edit in place", async ({ page }) => {
     await mountEditor(page);
-    await openTab(page, "Devices");
+    await openDevices(page);
 
     await page.evaluate(() => {
         const field = window
@@ -677,7 +640,7 @@ test("changing a child kind clears controls that could hide its new running sign
     const study = structuredClone(STUDY);
     (study.children[1] as Device).controls.switch.entity_id = "switch.lamp";
     await mountEditor(page, [BREAKER, study, BOILER]);
-    await openTab(page, "Devices");
+    await openDevices(page);
     await page.evaluate(() => {
         const picker = window.__own("lamp", "select.device-kind")[0] as HTMLSelectElement;
         picker.value = "climate";
@@ -700,7 +663,7 @@ test("changing a child kind clears controls that could hide its new running sign
 
 test("the parent picker lists only non-schedulable meter owners", async ({ page }) => {
     await mountEditor(page);
-    await openTab(page, "Devices");
+    await openDevices(page);
 
     const options = (id: string) =>
         page.evaluate(
@@ -721,7 +684,7 @@ test("the parent picker lists only non-schedulable meter owners", async ({ page 
 
 test("the parent picker moves a device with its subtree", async ({ page }) => {
     await mountEditor(page);
-    await openTab(page, "Devices");
+    await openDevices(page);
 
     await choose(page, "study", "select.device-parent", "devices.consumers.0");
     await expect.poll(() => config(page)).toEqual([
@@ -738,7 +701,7 @@ test("the parent picker moves a device with its subtree", async ({ page }) => {
 
 test("schedulable toggles one metered device at a time", async ({ page }) => {
     await mountEditor(page);
-    await openTab(page, "Devices");
+    await openDevices(page);
 
     await setSchedulable(page, "boiler", false);
     await setSchedulable(page, "pc", true);
@@ -752,7 +715,7 @@ test("schedulable toggles one metered device at a time", async ({ page }) => {
 
 test("schedulable toggles one meterless child at a time", async ({ page }) => {
     await mountEditor(page);
-    await openTab(page, "Devices");
+    await openDevices(page);
 
     await setSchedulable(page, "klima_obyvak", false);
     await expect
@@ -771,7 +734,7 @@ test("schedulable toggles one meterless child at a time", async ({ page }) => {
 
 test("schedulable is disabled with a reason on a device with children", async ({ page }) => {
     await mountEditor(page);
-    await openTab(page, "Devices");
+    await openDevices(page);
 
     const field = await page.evaluate(() => ({
         disabled: window.__own("study", ".schedulable-field ha-switch")[0]?.hasAttribute("disabled"),
@@ -793,7 +756,7 @@ test("schedulable is disabled with a reason on a device with children", async ({
 
 test("a passive meterless child's control is editable and required", async ({ page }) => {
     await mountEditor(page);
-    await openTab(page, "Devices");
+    await openDevices(page);
 
     const group = await page.evaluate(() => {
         const found = window.__own("lamp", "helman-entity-group") as (HTMLElement & {
@@ -833,7 +796,7 @@ test("a passive meterless child's control is editable and required", async ({ pa
 
 test("the tree round-trips through YAML, whole and per card", async ({ page }) => {
     await mountEditor(page);
-    await openTab(page, "Devices");
+    await openDevices(page);
     const panel = page.locator("helman-config-editor-panel");
     const fire = (value: unknown) =>
         panel.locator("ha-yaml-editor").evaluate((editor, value) => {
@@ -880,7 +843,7 @@ test("the tree round-trips through YAML, whole and per card", async ({ page }) =
 for (const ancestor of ["card", "tab"] as const) {
     test(`replacing ${ancestor} YAML clears descendant caches and removed errors`, async ({ page }) => {
         await mountEditor(page);
-        await openTab(page, "Devices");
+        await openDevices(page);
         const panel = page.locator("helman-config-editor-panel");
         const mode = async (id: string, label: string) => {
             await page.evaluate(({ id, label }) => {
@@ -931,7 +894,7 @@ for (const ancestor of ["card", "tab"] as const) {
 for (const editKind of ["form", "device_yaml", "scope_yaml", "section_scope_yaml"] as const) {
     test(`draft change via ${editKind} marks draft dirty and stales validation through draft door`, async ({ page }) => {
         await mountEditor(page);
-        await openTab(page, "Devices");
+        await openDevices(page);
         const panel = page.locator("helman-config-editor-panel");
 
         const readBadges = () =>
@@ -1023,7 +986,7 @@ for (const editKind of ["form", "device_yaml", "scope_yaml", "section_scope_yaml
 
 test("array section scope YAML shows expected_array error on null or scalar input", async ({ page }) => {
     await mountEditor(page);
-    await openTab(page, "Devices");
+    await openDevices(page);
     const panel = page.locator("helman-config-editor-panel");
 
     const consumersSection = panel.locator("details.section-card", {
@@ -1077,7 +1040,7 @@ test("validation errors surface on the nested card they name", async ({ page }) 
         ],
         warnings: [],
     });
-    await openTab(page, "Devices");
+    await openDevices(page);
     await page
         .locator("helman-config-editor-panel")
         .locator(".actions button", { hasText: "Validate" })
@@ -1104,7 +1067,7 @@ test("validation errors surface on the nested card they name", async ({ page }) 
 
 test("the empty state says nothing is imported and offers Add device", async ({ page }) => {
     await mountEditor(page, []);
-    await openTab(page, "Devices");
+    await openDevices(page);
     const panel = page.locator("helman-config-editor-panel");
 
     await expect(panel.locator(".devices-empty")).toContainText(
@@ -1119,7 +1082,7 @@ const inverter = (page: Page) => page.evaluate(() => window.__devicesConfig().en
 test("the inverter is edited first on the Energy nodes tab", async ({ page }) => {
     await mountEditor(page);
     const panel = page.locator("helman-config-editor-panel");
-    await openTab(page, "Energy nodes");
+    await openEditorTab(page, "Energy nodes");
 
     expect((await tabSections(page)).map((section) => section.label)).toEqual([
         "Inverter",
@@ -1128,7 +1091,7 @@ test("the inverter is edited first on the Energy nodes tab", async ({ page }) =>
         "Battery",
         "Grid",
     ]);
-    await openTabSection(page, "Inverter");
+    await openSectionCard(page, "Inverter");
     // Laid out straight in its section: no card inside it repeats the title.
     const card = panel.locator(".inverter-section");
     await expect(card.locator("details.list-card, .card-title")).toHaveCount(0);
@@ -1160,8 +1123,8 @@ test("the inverter section is always there, like House: no add or remove, and ed
 }) => {
     await mountEditor(page, [BOILER], undefined, null);
     const panel = page.locator("helman-config-editor-panel");
-    await openTab(page, "Energy nodes");
-    await openTabSection(page, "Inverter");
+    await openEditorTab(page, "Energy nodes");
+    await openSectionCard(page, "Inverter");
 
     const section = panel.locator(".inverter-section");
     await expect(section).toHaveCount(1);
@@ -1189,8 +1152,8 @@ test("clearing a custom inverter's settings deconfigures it, with no remove butt
         controls: { mode: { entity_id: "select.solax_charger_use_mode" } },
     });
     const panel = page.locator("helman-config-editor-panel");
-    await openTab(page, "Energy nodes");
-    await openTabSection(page, "Inverter");
+    await openEditorTab(page, "Energy nodes");
+    await openSectionCard(page, "Inverter");
 
     await panel.locator(".inverter-section helman-entity-group").evaluate((group) => {
         group.shadowRoot?.querySelector("ha-entity-picker")?.dispatchEvent(new CustomEvent("value-changed", {
@@ -1205,7 +1168,7 @@ test("clearing a custom inverter's settings deconfigures it, with no remove butt
 test("the Devices tab has no inverter section", async ({ page }) => {
     await mountEditor(page);
     const panel = page.locator("helman-config-editor-panel");
-    await openTab(page, "Devices");
+    await openDevices(page);
 
     await expect(panel.locator(".inverter-section")).toHaveCount(0);
     await expect(panel.locator(".section-summary-label", { hasText: /^(System|Inverter)$/ })).toHaveCount(0);
@@ -1228,7 +1191,7 @@ test("the EV charger gets a meter and its lists but no projection", async ({ pag
             consumption: { energy_entity_id: "sensor.ev_energy_total" },
         },
     ]);
-    await openTab(page, "Devices");
+    await openDevices(page);
 
     const sections = await page.evaluate(() =>
         window.__own("ev", ".section-summary-label").map((label) => label.textContent?.trim()),
@@ -1254,7 +1217,7 @@ const candidate = (entityId: string) => ({
 test("viewing ambiguous suggestions keeps the draft clean and preserves other choices", async ({ page }) => {
     const device = { id: "breaker", controls: { switch: { entity_id: "switch.anchor" } } };
     await mountEditor(page, [device]);
-    await openTab(page, "Devices");
+    await openDevices(page);
     await page.evaluate(() => { window.__card("breaker")!.open = true; });
     await deviceResponse(page, "helman/suggest_device_entities", {
         energy: [candidate("sensor.energy_a"), candidate("sensor.energy_b")],
@@ -1324,7 +1287,7 @@ test("Apply suggestions fills empty singleton fields and exposes all six switche
     consumption: { energy_entity_id: "sensor.energy" },
   };
   await mountEditor(page, [passive]);
-  await openTab(page, "Devices");
+  await openDevices(page);
   await page.evaluate(() => {
     window.__card("breaker")!.open = true;
   });
@@ -1361,7 +1324,10 @@ test("Apply suggestions fills empty singleton fields and exposes all six switche
     switch: [candidate("switch.replace")],
   });
   await page.locator(".apply-suggestions").click();
-  await page.waitForTimeout(30);
+  // The answer has landed: nothing it offers may replace a picked entity.
+  await expect.poll(async () => (await mockRequests(page))
+    .filter((request) => request.type === "helman/suggest_device_entities").length).toBe(2);
+  await editorSettled(page);
   expect((await config(page))[0].consumption.power_entity_id).toBe(
     "sensor.power",
   );
@@ -1396,7 +1362,7 @@ test("import preview cancel is inert and apply changes only the draft with moves
     },
   };
   await mountEditor(page, [parent, child]);
-  await openTab(page, "Devices");
+  await openDevices(page);
   await deviceResponse(
     page,
     "helman/preview_energy_import",
@@ -1479,7 +1445,7 @@ test("late suggestions and previews are discarded after the draft changes", asyn
     consumption: { energy_entity_id: "sensor.energy" },
   };
   await mountEditor(page, [device]);
-  await openTab(page, "Devices");
+  await openDevices(page);
   await page.evaluate(() => {
     window.__card("breaker")!.open = true;
   });
@@ -1498,7 +1464,7 @@ test("late suggestions and previews are discarded after the draft changes", asyn
     });
     (window as any).__resolveDeviceRequest();
   });
-  await page.waitForTimeout(30);
+  await editorSettled(page);
   expect((await config(page))[0].consumption.power_entity_id).toBeUndefined();
   await deviceResponse(
     page,
@@ -1514,7 +1480,7 @@ test("late suggestions and previews are discarded after the draft changes", asyn
     });
     (window as any).__resolveDeviceRequest();
   });
-  await page.waitForTimeout(30);
+  await editorSettled(page);
   await expect(page.locator(".energy-import-preview")).toHaveCount(0);
   expect((await config(page))[0].name).toBe("Still newer");
 });
@@ -1527,7 +1493,7 @@ test("visible candidates disappear when the draft is replaced outside a field ed
     consumption: { energy_entity_id: "sensor.energy" },
   };
   await mountEditor(page, [device]);
-  await openTab(page, "Devices");
+  await openDevices(page);
   await page.evaluate(() => {
     window.__card("breaker")!.open = true;
   });
@@ -1557,7 +1523,7 @@ test("invalid import cannot be applied and empty state offers import", async ({
   page,
 }) => {
   await mountEditor(page, []);
-  await openTab(page, "Devices");
+  await openDevices(page);
   await expect(page.locator(".devices-empty")).toBeVisible();
   // Importing is a list action, offered beside "Add device" below the list.
   await expect(
@@ -1585,7 +1551,7 @@ test("Apply suggestions is disabled until the device has an entity to anchor on"
   page,
 }) => {
   await mountEditor(page, [{ id: "blank", name: "Blank" }]);
-  await openTab(page, "Devices");
+  await openDevices(page);
   await page.evaluate(() => {
     window.__card("blank")!.open = true;
   });
@@ -1606,7 +1572,7 @@ test("suggestions are anchored on the switching control, never a mode select", a
     },
   };
   await mountEditor(page, [ev]);
-  await openTab(page, "Devices");
+  await openDevices(page);
   await page.evaluate(() => {
     window.__card("garage-ev")!.open = true;
   });
@@ -1633,7 +1599,7 @@ test("a device's meter and climate control lead its anchors", async ({ page }) =
       controls: { climate: { entity_id: "climate.ac" } },
     },
   ]);
-  await openTab(page, "Devices");
+  await openDevices(page);
   await page.evaluate(() => {
     window.__card("ac")!.open = true;
   });
@@ -1658,7 +1624,7 @@ test("a charger with only its mode select has nothing to anchor on", async ({ pa
       controls: { use_mode: { entity_id: "select.evcc_mode" } },
     },
   ]);
-  await openTab(page, "Devices");
+  await openDevices(page);
   await page.evaluate(() => {
     window.__card("garage-ev")!.open = true;
   });
@@ -1673,7 +1639,7 @@ test("a failed suggestion request shows a readable error that a retry clears", a
     consumption: { energy_entity_id: "sensor.energy" },
   };
   await mountEditor(page, [device]);
-  await openTab(page, "Devices");
+  await openDevices(page);
   await page.evaluate(() => {
     window.__card("breaker")!.open = true;
     const panel = document.querySelector("helman-config-editor-panel") as any;
@@ -1696,7 +1662,7 @@ test("a failed suggestion request shows a readable error that a retry clears", a
 test("an up-to-date Energy preview cannot dirty an unchanged draft", async ({ page }) => {
     const device = { id: "breaker", consumption: { energy_entity_id: "sensor.energy" } };
     await mountEditor(page, [device]);
-    await openTab(page, "Devices");
+    await openDevices(page);
     await deviceResponse(page, "helman/preview_energy_import", importResponse([device], { additions: [] }));
     await page.locator(".import-energy").click();
     await expect(page.locator(".energy-import-preview")).toContainText("No changes to apply");
@@ -1708,7 +1674,7 @@ test("an up-to-date Energy preview cannot dirty an unchanged draft", async ({ pa
 test("routine hass snapshots retain pending suggestions and import previews", async ({ page }) => {
     const device = { id: "breaker", consumption: { energy_entity_id: "sensor.energy" } };
     await mountEditor(page, [device]);
-    await openTab(page, "Devices");
+    await openDevices(page);
     await page.evaluate(() => { window.__card("breaker")!.open = true; });
     await deviceResponse(page, "helman/suggest_device_entities", { energy: [], power: [candidate("sensor.power")], switch: [] }, true);
     await page.locator(".apply-suggestions").click();
@@ -1742,7 +1708,7 @@ for (const hasPower of [false, true]) {
             ],
         };
         await mountEditor(page, [parent]);
-        await openTab(page, "Devices");
+        await openDevices(page);
         await page.evaluate(() => {
             window.__card("parent")!.open = true;
             window.__card("first")!.open = true;
@@ -1766,7 +1732,7 @@ for (const hasPower of [false, true]) {
 
 test("suggestions preserve a climate child's control and shared meter", async ({ page }) => {
     await mountEditor(page, [BREAKER]);
-    await openTab(page, "Devices");
+    await openDevices(page);
     await page.evaluate(() => {
         window.__card("jistic_klimatizace_energy")!.open = true;
         window.__card("klima_obyvak")!.open = true;
@@ -1790,7 +1756,7 @@ test("suggestions on a cover device only fill cover control, never conflicting w
         controls: { cover: {} },
     };
     await mountEditor(page, [COVER_DEV]);
-    await openTab(page, "Devices");
+    await openDevices(page);
     await page.evaluate(() => {
         window.__card("awning")!.open = true;
     });

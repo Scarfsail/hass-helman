@@ -1,8 +1,9 @@
-import type { InspectorPayload } from "../../cards/helman-api";
 import { type Page } from "@playwright/test";
 
 import { loadBundle } from "./card-page";
 import { installFixedClock } from "./fixed-clock";
+import { mountInspector } from "./inspector";
+import { daySeries, solarBell } from "./payload-builders";
 
 /**
  * The harness the inspector's aggregate-view specs mount against.
@@ -42,7 +43,7 @@ export async function loadCardBundle(page: Page): Promise<void> {
  * shapes the backend really produces — a battery sensor that started recording
  * mid-day, a day the recorder never saw — and both are drawn by *not* drawing.
  */
-export async function mountInspector(
+export async function mountAggregateInspector(
     page: Page,
     holes = false,
     variant: "" | "no-gain" | "over-soc" | "no-energy" = "",
@@ -54,213 +55,162 @@ export async function mountInspector(
     // the same shape `mock-hass.ts` gives the day read.
     holdSpanRequests = false,
 ): Promise<void> {
-    await page.evaluate(([punchHoles, shape, floor, rawDayFloor, holdSpan]: [boolean, string, string, string | null, boolean]) => {
-        // Fixed by `installFixedClock` above, so the fixture's shape no longer
-        // depends on the calendar day the suite runs -- see `fixed-clock`.
-        const today = new Date();
-        const iso = (date: Date) => date.toISOString().slice(0, 10);
-        const date = iso(today);
-        // The backend answers the two views with two different floors: the
-        // aggregates are bounded by long-term statistics, the day view by the
-        // raw states the recorder purges. Same value unless a test says
-        // otherwise, so every existing case is unaffected.
-        const dayFloor = rawDayFloor ?? floor;
-
-        const corrected: Array<{ slot: string; valueWh: number }> = [];
-        const price: Array<{ slot: string; value: number }> = [];
-        // Today's own composition, spread flat across the day so that its
-        // per-slot parts sum to exactly the figures the span row for today
-        // carries. That equality is the point: a day column at D and the whole
-        // of that day at 60 are two readings of one measurement, and a test can
-        // only hold them to that if the fixture makes them the same.
-        const SLOTS_PER_DAY = 96;
-        const houseActual: Array<{ slot: string; valueWh: number }> = [];
-        const houseActualBreakdown: InspectorPayload["series"]["houseActualBreakdown"] = [];
+    // Today's own composition, spread flat across the day so that its
+    // per-slot parts sum to exactly the figures the span row for today
+    // carries. That equality is the point: a day column at D and the whole
+    // of that day at 60 are two readings of one measurement, and a test can
+    // only hold them to that if the fixture makes them the same.
+    const SLOTS_PER_DAY = 96;
+    const series = daySeries({
+        corrected: (m) => ({ valueWh: solarBell(m) }),
+        importPrice: () => ({ value: 3.5 }),
+        houseActual: () => ({ valueWh: 18000 / SLOTS_PER_DAY }),
         // The day chart resolves a click to the nearest slot the impact series
         // knows, so without these a press in the day view selects nothing at
         // all -- which is not what a bare day payload should mean here.
-        const impact: InspectorPayload["series"]["impact"] = [];
-        for (let m = 0; m < 1440; m += 15) {
-            const hh = String(Math.floor(m / 60)).padStart(2, "0");
-            const mm = String(m % 60).padStart(2, "0");
-            corrected.push({
-                slot: `${hh}:${mm}`,
-                valueWh: Math.max(0, 400 - Math.abs(m - 720) / 2),
+        impact: () => ({ rawWh: null, correctedWh: null, impactWh: null, factor: null }),
+        houseActualBreakdown: () => ({
+            unmeasuredWh: 12000 / SLOTS_PER_DAY,
+            appliances: [
+                {
+                    entityId: "sensor.washer_energy",
+                    label: "Washer",
+                    wh: 4000 / SLOTS_PER_DAY,
+                    switchEntityId: "switch.washer",
+                    powerEntityId: "sensor.washer_power",
+                    deferrable: true,
+                    controllableIds: ["washer"],
+                },
+                {
+                    entityId: "sensor.fridge_energy",
+                    label: "Fridge",
+                    wh: 2000 / SLOTS_PER_DAY,
+                    switchEntityId: null,
+                    powerEntityId: null,
+                    deferrable: false,
+                    controllableIds: [],
+                },
+            ],
+        }),
+    });
+    await mountInspector(page, {
+        replies: ({ punchHoles, shape, floor, rawDayFloor, holdSpan, series }) => {
+            // Fixed by `installFixedClock` above, so the fixture's shape no longer
+            // depends on the calendar day the suite runs -- see `fixed-clock`.
+            const iso = (date: Date) => date.toISOString().slice(0, 10);
+            const date = iso(new Date());
+            // The backend answers the two views with two different floors: the
+            // aggregates are bounded by long-term statistics, the day view by the
+            // raw states the recorder purges. Same value unless a test says
+            // otherwise, so every existing case is unaffected.
+            const dayFloor = rawDayFloor ?? floor;
+            const dayPayload = window.__inspectorDay({
+                date, status: "ok", priceUnit: "CZK/kWh",
+                range: { minDate: dayFloor, maxDate: date, canGoPrevious: true, isToday: true },
+                series,
+                availability: { hasProfile: true },
             });
-            price.push({ slot: `${hh}:${mm}`, value: 3.5 });
-            houseActual.push({
-                slot: `${hh}:${mm}`,
-                valueWh: 18000 / SLOTS_PER_DAY,
-            });
-            impact.push({
-                slot: `${hh}:${mm}`,
-                rawWh: null,
-                correctedWh: null,
-                impactWh: null,
-                factor: null,
-            });
-            houseActualBreakdown.push({
-                slot: `${hh}:${mm}`,
-                unmeasuredWh: 12000 / SLOTS_PER_DAY,
-                appliances: [
-                    {
-                        entityId: "sensor.washer_energy",
-                        label: "Washer",
-                        wh: 4000 / SLOTS_PER_DAY,
-                        switchEntityId: "switch.washer",
-                        powerEntityId: "sensor.washer_power",
-                        deferrable: true,
-                        controllableIds: ["washer"],
-                    },
-                    {
-                        entityId: "sensor.fridge_energy",
-                        label: "Fridge",
-                        wh: 2000 / SLOTS_PER_DAY,
-                        switchEntityId: null,
-                        powerEntityId: null,
-                        deferrable: false,
-                        controllableIds: [],
-                    },
-                ],
-            });
-        }
 
-        const dayPayload = window.__inspectorDay({ date,
-            timezone: "UTC",
-            status: "ok",
-            effectiveVariant: null,
-            trainedAt: null,
-            priceUnit: "CZK/kWh",
-            range: { minDate: dayFloor, maxDate: date, canGoPrevious: true, canGoNext: false,
-                isToday: true, isFuture: false,
-            },
-            series: { raw: [], profiled: [], snowAware: [], corrected, actual: [], invalidated: [], factors: [], impact,
-                houseForecast: [], houseActual,
-                houseActualBreakdown, houseForecastBreakdown: [],
-                batterySocForecast: [], batterySocActual: [],
-                gridForecast: [], gridActual: [], batteryForecast: [], batteryActual: [],
-                importPrice: price, exportPrice: [],
-            },
-            totals: { rawWh: null, correctedWh: null, actualWh: null,
-                houseForecastWh: null, houseActualWh: null,
-                gridForecastWh: null, gridActualWh: null,
-                batteryForecastWh: null, batteryActualWh: null,
-            },
-            availability: {
-                hasProfile: true,
-            },
-            batterySocBounds: [],
-        });
+            (window as any).__spanRequests = [];
+            (window as any).__dayRequests = [];
+            const pendingSpan: Array<() => void> = [];
+            (window as any).__pendingSpan = () => pendingSpan.length;
+            (window as any).__releaseSpan = () => {
+                pendingSpan.shift()?.();
+            };
 
-        (window as any).__spanRequests = [];
-        (window as any).__dayRequests = [];
-        const pendingSpan: Array<() => void> = [];
-        (window as any).__pendingSpan = () => pendingSpan.length;
-        (window as any).__releaseSpan = () => {
-            pendingSpan.shift()?.();
-        };
-
-        /** Every bucket of the requested window, with plausible numbers. */
-        const spanDays = (start: string, end: string, bucket: string, withBreakdown: boolean) => {
-            const rows: Array<Record<string, unknown>> = [];
-            const cursor = new Date(`${start}T00:00:00Z`);
-            const last = new Date(`${end}T00:00:00Z`);
-            let index = 0;
-            while (cursor <= last) {
-                const halfKnown = punchHoles && bucket !== "month" && index === 3;
-                const missing = punchHoles && bucket !== "month" && index === 4;
-                // An export price entity with no statistics: every bucket is
-                // priced on the import side and on neither other.
-                const noGain = shape === "no-gain";
-                // A BMS that rounds past the top of its own scale, and the same
-                // bucket's neighbour sitting exactly on it.
-                const overSoc = shape === "over-soc";
-                // Energy meters with no statistics at all, SoC and money intact.
-                const noEnergy = shape === "no-energy";
-                rows.push({
-                    date: iso(cursor),
-                    solarWh: missing || noEnergy ? null : 20000 + index * 500,
-                    gridImportKwh: missing || noEnergy ? null : 4,
-                    gridExportKwh: missing || noEnergy ? null : 6,
-                    batteryMinSocPct: halfKnown || missing ? null : 20,
-                    batteryMaxSocPct: missing
-                        ? null
-                        : overSoc ? (index === 0 ? 100.4 : 100) : 90,
-                    houseWh: missing || noEnergy ? null : 18000,
-                    houseSourceMix: missing || noEnergy ? null : index === 3 && bucket !== "month" ? {
-                        solar: 0,
-                        battery: 0,
-                        grid: 9000,
-                        unattributed: 9000,
-                    } : {
-                        solar: 8000,
-                        battery: 6000,
-                        grid: 4000,
-                        unattributed: 0,
-                    },
-                    // The forecast after each correction layer: the first
-                    // bucket predates the layer sensors, so only raw and the
-                    // final forecast were recorded for it.
-                    rawWh: missing ? null : 20000,
-                    profiledWh: missing || index === 0 ? null : 19000,
-                    snowAwareWh: missing || index === 0 ? null : 19000,
-                    finalWh: missing ? null : 17100,
-                    // The second bucket is the one they shipped in: its
-                    // figures leave out the hours before.
-                    layersPartial: index === 1,
-                    batteryChargeWh: missing || noEnergy ? null : 7000,
-                    batteryDischargeWh: missing || noEnergy ? null : 6000,
-                    moneyCost: missing ? null : 40,
-                    moneyGain: missing || noGain ? null : 12,
-                    // What the house was doing that bucket, in the shape the day
-                    // slot's breakdown has. The three parts add up to houseWh,
-                    // which is what lets a bucket panel be compared against the
-                    // same day's slots at 60. Absent where the house meter
-                    // reported nothing -- there is no total to split there.
-                    houseBreakdown: !withBreakdown || missing || noEnergy ? null : {
-                        unmeasuredWh: 12000,
-                        appliances: [
-                            {
-                                entityId: "sensor.washer_energy",
-                                label: "Washer",
-                                wh: 4000,
-                                switchEntityId: "switch.washer",
-                                powerEntityId: "sensor.washer_power",
-                                deferrable: true,
-                                controllableIds: ["washer"],
-                            },
-                            {
-                                entityId: "sensor.fridge_energy",
-                                label: "Fridge",
-                                wh: 2000,
-                                switchEntityId: null,
-                                powerEntityId: null,
-                                deferrable: false,
-                                controllableIds: [],
-                            },
-                        ],
-                    },
-                });
-                index += 1;
-                if (bucket === "month") {
-                    cursor.setUTCMonth(cursor.getUTCMonth() + 1, 1);
-                } else {
-                    cursor.setUTCDate(cursor.getUTCDate() + 1);
+            /** Every bucket of the requested window, with plausible numbers. */
+            const spanDays = (start: string, end: string, bucket: string, withBreakdown: boolean) => {
+                const rows: Array<Record<string, unknown>> = [];
+                const cursor = new Date(`${start}T00:00:00Z`);
+                const last = new Date(`${end}T00:00:00Z`);
+                let index = 0;
+                while (cursor <= last) {
+                    const halfKnown = punchHoles && bucket !== "month" && index === 3;
+                    const missing = punchHoles && bucket !== "month" && index === 4;
+                    // An export price entity with no statistics: every bucket is
+                    // priced on the import side and on neither other.
+                    const noGain = shape === "no-gain";
+                    // A BMS that rounds past the top of its own scale, and the same
+                    // bucket's neighbour sitting exactly on it.
+                    const overSoc = shape === "over-soc";
+                    // Energy meters with no statistics at all, SoC and money intact.
+                    const noEnergy = shape === "no-energy";
+                    rows.push({
+                        date: iso(cursor),
+                        solarWh: missing || noEnergy ? null : 20000 + index * 500,
+                        gridImportKwh: missing || noEnergy ? null : 4,
+                        gridExportKwh: missing || noEnergy ? null : 6,
+                        batteryMinSocPct: halfKnown || missing ? null : 20,
+                        batteryMaxSocPct: missing
+                            ? null
+                            : overSoc ? (index === 0 ? 100.4 : 100) : 90,
+                        houseWh: missing || noEnergy ? null : 18000,
+                        houseSourceMix: missing || noEnergy ? null : index === 3 && bucket !== "month" ? {
+                            solar: 0,
+                            battery: 0,
+                            grid: 9000,
+                            unattributed: 9000,
+                        } : {
+                            solar: 8000,
+                            battery: 6000,
+                            grid: 4000,
+                            unattributed: 0,
+                        },
+                        // The forecast after each correction layer: the first
+                        // bucket predates the layer sensors, so only raw and the
+                        // final forecast were recorded for it.
+                        rawWh: missing ? null : 20000,
+                        profiledWh: missing || index === 0 ? null : 19000,
+                        snowAwareWh: missing || index === 0 ? null : 19000,
+                        finalWh: missing ? null : 17100,
+                        // The second bucket is the one they shipped in: its
+                        // figures leave out the hours before.
+                        layersPartial: index === 1,
+                        batteryChargeWh: missing || noEnergy ? null : 7000,
+                        batteryDischargeWh: missing || noEnergy ? null : 6000,
+                        moneyCost: missing ? null : 40,
+                        moneyGain: missing || noGain ? null : 12,
+                        // What the house was doing that bucket, in the shape the day
+                        // slot's breakdown has. The three parts add up to houseWh,
+                        // which is what lets a bucket panel be compared against the
+                        // same day's slots at 60. Absent where the house meter
+                        // reported nothing -- there is no total to split there.
+                        houseBreakdown: !withBreakdown || missing || noEnergy ? null : {
+                            unmeasuredWh: 12000,
+                            appliances: [
+                                {
+                                    entityId: "sensor.washer_energy",
+                                    label: "Washer",
+                                    wh: 4000,
+                                    switchEntityId: "switch.washer",
+                                    powerEntityId: "sensor.washer_power",
+                                    deferrable: true,
+                                    controllableIds: ["washer"],
+                                },
+                                {
+                                    entityId: "sensor.fridge_energy",
+                                    label: "Fridge",
+                                    wh: 2000,
+                                    switchEntityId: null,
+                                    powerEntityId: null,
+                                    deferrable: false,
+                                    controllableIds: [],
+                                },
+                            ],
+                        },
+                    });
+                    index += 1;
+                    if (bucket === "month") {
+                        cursor.setUTCMonth(cursor.getUTCMonth() + 1, 1);
+                    } else {
+                        cursor.setUTCDate(cursor.getUTCDate() + 1);
+                    }
                 }
-            }
-            return rows;
-        };
+                return rows;
+            };
 
-        document.body.innerHTML = "";
-        const el = document.createElement("helman-solar-inspector") as any;
-        el.daylightOnlyDefault = false;
-        el.slotMinutesDefault = 30;
-        el.hass = {
-            language: "en",
-            config: { time_zone: "UTC" },
-            states: {},
-            connection: {},
-            callWS: window.__mockHass({
+            return {
                 "helman/solar_bias/day_aggregates": (msg: any) => {
                     (window as any).__spanRequests.push(msg);
                     const result = {
@@ -294,14 +244,10 @@ export async function mountInspector(
                     ((window as any).__deviceStatsRequests ??= []).push(msg.device_key);
                     return null;
                 },
-            }).callWS,
-        };
-        document.body.appendChild(el);
-    }, [holes, variant, minDate, dayMinDate, holdSpanRequests] as [boolean, string, string, string | null, boolean]);
-
-    await page.waitForFunction(() => {
-        const el = document.querySelector("helman-solar-inspector") as any;
-        return !!el?.shadowRoot?.querySelector("helman-solar-day-chart")?.shadowRoot?.querySelector(".chart-wrap svg");
+            };
+        },
+        arg: { punchHoles: holes, shape: variant, floor: minDate, rawDayFloor: dayMinDate, holdSpan: holdSpanRequests, series },
+        props: { daylightOnlyDefault: false, slotMinutesDefault: 30 },
     });
 }
 

@@ -3,7 +3,7 @@ import { test, expect, type Page } from "@playwright/test";
 import { HA_DIALOG_STUB } from "./support/ha-dialog-stub";
 import { installFixedClock } from "./support/fixed-clock";
 import { loadBundle } from "./support/card-page";
-import { treeNode, treePayload } from "./support/payload-builders";
+import { treeNode, treePayload, uiConfig } from "./support/payload-builders";
 import { expectShowMore, onDashboard } from "./support/node-detail-harness";
 import type { TreeItemDTO } from "../cards/helman-api";
 
@@ -120,13 +120,9 @@ async function mountCard(
                 ],
             }),
         ],
-        consumptionTotalSensorId: null,
-        productionTotalSensorId: null,
-        uiConfig: {
+        uiConfig: uiConfig({
             device_groupings: [{ id: "room", name: "Room", groups: [{ id: "kitchen", name: "Kitchen", short_name: "K" }] }],
-            history_buckets: 3,
-            history_bucket_duration: 5,
-        },
+        }),
     });
 
     await page.evaluate(

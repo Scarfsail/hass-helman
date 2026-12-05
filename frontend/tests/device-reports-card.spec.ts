@@ -285,6 +285,14 @@ async function rendered(page: Page): Promise<void> {
     await expect.poll(() => page.evaluate(() => !!window.__rankingRoot()?.querySelector(".row"))).toBe(true);
 }
 
+/** Wait until the card, its shell and the ranking have no update pending. */
+async function settled(page: Page): Promise<void> {
+    await page.evaluate(async () => {
+        const hosts = [window.__shellRoot()?.host, window.__rankingRoot()?.host, document.querySelector("helman-device-reports-card")];
+        for (const host of hosts) await (host as unknown as { updateComplete: Promise<unknown> }).updateComplete;
+    });
+}
+
 type RootName = "__shellRoot" | "__rankingRoot" | "__overTimeRoot" | "__dailyProfileRoot";
 
 /**
@@ -465,7 +473,7 @@ test.describe("the period and fetching", () => {
         await expect.poll(() => rankingText(page, ".row[data-id='sensor.washer'] .label"))
             .toContain("2026-10-15..2026-10-21");
         await page.evaluate(() => window.__releaseReport(0));
-        await page.waitForTimeout(100);
+        await settled(page);
         expect(await rankingText(page, ".row[data-id='sensor.washer'] .label"))
             .toContain("2026-10-15..2026-10-21");
 
@@ -835,7 +843,9 @@ test.describe("over time", () => {
         // And the day payload is still memoised.
         await clickShell(page, "button[data-report='over_time']");
         await clickShell(page, "button[data-granularity='day']");
-        await page.waitForTimeout(100);
+        await expect.poll(() => page.evaluate(
+            () => !!window.__overTimeRoot()?.querySelector(".column"),
+        )).toBe(true);
         expect(await requestCount(page)).toBe(3);
     });
 
@@ -1107,7 +1117,7 @@ test.describe("daily profile", () => {
 test("a state-only hass update renders nothing", async ({ page }) => {
     await mountCard(page);
     await rendered(page);
-    await page.waitForTimeout(200);
+    await settled(page);
     await page.evaluate(() => {
         window.__updates = {};
         for (const tag of [
@@ -1134,7 +1144,7 @@ test("a state-only hass update renders nothing", async ({ page }) => {
             await new Promise((frame) => requestAnimationFrame(frame));
         }
     });
-    await page.waitForTimeout(200);
+    await settled(page);
     expect(await page.evaluate(() => window.__updates)).toEqual({
         "helman-device-reports-card": 0,
         "helman-device-report-shell": 0,

@@ -1,5 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { loadBundle } from "./support/card-page";
+import { installFixedClock } from "./support/fixed-clock";
 import { cardTree } from "./support/payload-builders";
 
 test("stacked schedule Back closes the schedule before the node detail", async ({ page }) => {
@@ -38,6 +39,7 @@ test("stacked schedule Back closes the schedule before the node detail", async (
 });
 
 test("a config-filtered power card ignores schedule and reloads config", async ({ page }) => {
+    await installFixedClock(page, { timers: true });
     await loadBundle(page, "helman-simple-card");
     await page.evaluate((tree) => {
         const card = document.createElement("helman-simple-card") as any;
@@ -48,7 +50,8 @@ test("a config-filtered power card ignores schedule and reloads config", async (
     const reads = () => page.evaluate(() => window.__mockRequests.filter((request) => request.type === "helman/get_device_tree").length);
     await expect.poll(reads).toBe(1);
     await page.evaluate(() => window.__fireDataChanged("schedule"));
-    await page.waitForTimeout(550);
+    // Past the feed's 400 ms collect window, so the announcement is delivered.
+    await page.clock.runFor(600);
     expect(await reads()).toBe(1);
     await page.evaluate(() => window.__fireDataChanged("config"));
     await expect.poll(reads).toBe(2);

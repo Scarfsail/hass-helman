@@ -1,7 +1,7 @@
 import { configDoc } from "./support/payload-builders";
 import type { JsonObject } from "../cards/shared/config/types";
 import { test, expect, type Locator, type Page } from "@playwright/test";
-import { EDITOR_BUNDLE, loadBundle } from "./support/card-page";
+import { mountConfigEditor, openEditorTab } from "./support/config-editor";
 
 /**
  * The learned appliance energy, where a reader can see it (issue #321).
@@ -144,51 +144,27 @@ const TRAINING_STATUS = {
 };
 
 async function mountEditor(page: Page): Promise<void> {
-    await loadBundle(page, "helman-config-editor-panel", EDITOR_BUNDLE);
-
-    await page.evaluate(
-        ({ config, trainingStatus }) => {
-            const element = document.createElement(
-                "helman-config-editor-panel",
-            ) as HTMLElement & Record<string, unknown>;
-            element.hass = {
-                language: "en",
-                locale: { language: "en" },
-                user: { is_admin: true },
-                connection: window.__mockHass().connection,
-                callWS: window.__mockHass({
-                    "helman/get_config": async (request: any) => {
-                        return JSON.parse(config);
-                    },
-                    "helman/training/status": async (request: any) => {
-                        return JSON.parse(JSON.stringify(trainingStatus));
-                    },
-                    "helman/inspect_entities": async (request: any) => ({
-                        results: (request.targets ?? []).map((target: any) => ({
-                            key: target.key,
-                            draft: target.key === "helman.share_energy.lamp"
-                                ? {
-                                    entityId: "sensor.helman_share_energy_lamp",
-                                    status: "ok",
-                                    facts: [],
-                                    dependsOn: [],
-                                }
-                                : { entityId: null, status: "unsupported", facts: [] },
-                            saved: null,
-                        })),
-                    }),
-                }).callWS,
-            };
-            document.body.appendChild(element);
-        },
-        { config: JSON.stringify(CONFIG), trainingStatus: TRAINING_STATUS },
-    );
-
-    await expect(page.locator(".tabs button").first()).toBeVisible();
-}
-
-async function openTab(page: Page, label: string): Promise<void> {
-    await page.locator(".tabs").getByRole("button", { name: label, exact: true }).click();
+    await mountConfigEditor(page, {
+        config: CONFIG,
+        arg: TRAINING_STATUS,
+        replies: (trainingStatus) => ({
+            "helman/training/status": () => structuredClone(trainingStatus),
+            "helman/inspect_entities": async (request: any) => ({
+                results: (request.targets ?? []).map((target: any) => ({
+                    key: target.key,
+                    draft: target.key === "helman.share_energy.lamp"
+                        ? {
+                            entityId: "sensor.helman_share_energy_lamp",
+                            status: "ok",
+                            facts: [],
+                            dependsOn: [],
+                        }
+                        : { entityId: null, status: "unsupported", facts: [] },
+                    saved: null,
+                })),
+            }),
+        }),
+    });
 }
 
 /** The Energy cell of the appliance table's row for `name`. */
@@ -244,7 +220,7 @@ test("a history_average device shows its estimate, else its configured fallback 
     page,
 }) => {
     await mountEditor(page);
-    await openTab(page, "Data and learning");
+    await openEditorTab(page, "Data and learning");
 
     // Schedulable: its average while switched on, which the scheduler projects with.
     expect(await energyValue(learnedCell(page, "Dishwasher"))).toEqual({
@@ -271,7 +247,7 @@ test("a history_average device shows its estimate, else its configured fallback 
 
 test("every other device shows what it learned, on the same scale", async ({ page }) => {
     await mountEditor(page);
-    await openTab(page, "Data and learning");
+    await openEditorTab(page, "Data and learning");
 
     // Not schedulable, without a power while active: its mean day over 24 hours, in orange.
     expect(await energyValue(learnedCell(page, "Fridge"))).toEqual({
@@ -319,7 +295,7 @@ test("every other device shows what it learned, on the same scale", async ({ pag
 
 test("every row's hover lists the same measures in the same order", async ({ page }) => {
     await mountEditor(page);
-    await openTab(page, "Data and learning");
+    await openEditorTab(page, "Data and learning");
 
     const values = page
         .locator("details.section-card", {
@@ -346,7 +322,7 @@ test("every row's hover lists the same measures in the same order", async ({ pag
 
 test("each device's settings show the same value as its table row", async ({ page }) => {
     await mountEditor(page);
-    await openTab(page, "Data and learning");
+    await openEditorTab(page, "Data and learning");
     // Each named by its headline: a configured figure is energy per hour switched on.
     const labels: Record<string, string> = {
         Dishwasher: "Average while switched on",
@@ -360,7 +336,7 @@ test("each device's settings show the same value as its table row", async ({ pag
     const table = [];
     for (const name of names) table.push(await energyValue(learnedCell(page, name)));
 
-    await openTab(page, "Devices");
+    await openEditorTab(page, "Devices");
     for (const [index, name] of names.entries()) {
         await expect(estimateLine(page, name)).toHaveText(`${labels[name]}: ${table[index].text}`);
         expect(await energyValue(estimateLine(page, name))).toEqual(table[index]);
@@ -371,7 +347,7 @@ test("each device's settings show the same value as its table row", async ({ pag
 
 test("the Projection badge speaks auto-scaled power", async ({ page }) => {
     await mountEditor(page);
-    await openTab(page, "Devices");
+    await openEditorTab(page, "Devices");
 
     const card = page.locator("details.list-card", {
         has: page.locator(":scope > summary strong", { hasText: /^Heater$/ }),
@@ -383,7 +359,7 @@ test("the strategy select opens on the configured strategy and names the kWh fie
     page,
 }) => {
     await mountEditor(page);
-    await openTab(page, "Devices");
+    await openEditorTab(page, "Devices");
 
     const card = (name: string) =>
         page.locator("details.list-card", {

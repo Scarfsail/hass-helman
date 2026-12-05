@@ -8,6 +8,30 @@ export type MockRequest = { type: string; [key: string]: unknown };
 export type MockReply = unknown | Error | ((request: MockRequest) => unknown | Promise<unknown>);
 export type MockReplies = Record<string, MockReply>;
 
+/**
+ * Replies a spec hands a mount helper: plain data, or a function the page runs
+ * on an argument to build them. It runs in the page, so it cannot close over
+ * anything in the spec, and it is where a spec's page-side setup (counters,
+ * held promises, element stubs) goes too.
+ */
+export type PageReplies<A> = MockReplies | ((arg: A) => MockReplies);
+export type SerializedReplies = { data: MockReplies } | { source: string };
+
+/** Ready to cross into the page, where `window.__pageReplies` builds them back. */
+export function serializeReplies<A>(replies: PageReplies<A> = {}): SerializedReplies {
+    return typeof replies === "function" ? { source: replies.toString() } : { data: replies };
+}
+
+/** What `window.__mockHass` hands a card: the router, and the connection it subscribes through. */
+export interface MockHass {
+    callWS: (request: MockRequest) => Promise<unknown>;
+    setReply: (command: string, response: MockReply) => void;
+    connection: {
+        sendMessagePromise: (request: MockRequest) => Promise<unknown>;
+        subscribeMessage: (listener: (message: unknown) => void, request: MockRequest) => Promise<() => void>;
+    };
+}
+
 declare global {
     interface Window {
         __inspectorDayBase: InspectorPayload;
@@ -17,13 +41,14 @@ declare global {
         __mockRequests: MockRequest[];
         __setMockReply: (hass: { callWS: (request: MockRequest) => Promise<unknown> }, command: string, response: MockReply) => void;
         __clearMockReply: (hass: { callWS: (request: MockRequest) => Promise<unknown> }, command: string) => void;
-        __mockHass: (overrides?: MockReplies, onRequest?: (request: MockRequest) => void) => {
-            callWS: (request: MockRequest) => Promise<unknown>;
-            setReply: (command: string, response: MockReply) => void;
-            connection: {
-                sendMessagePromise: (request: MockRequest) => Promise<unknown>;
-                subscribeMessage: (listener: (message: unknown) => void, request: MockRequest) => Promise<() => void>;
-            };
+        __mockHass: (overrides?: MockReplies, onRequest?: (request: MockRequest) => void) => MockHass;
+        /** The replies `serializeReplies` sent over, built in the page. */
+        __pageReplies: (replies: SerializedReplies, arg: unknown) => MockReplies;
+        /** An admin's `hass` in `language`, answering through the shared router. */
+        __adminHass: (overrides?: MockReplies, language?: string) => MockHass & {
+            language: string;
+            locale: { language: string };
+            user: { is_admin: boolean };
         };
     }
 }
@@ -40,6 +65,9 @@ export async function installMockHass(page: Page): Promise<void> {
     await page.evaluate(({ schedule, tree, forecast, config, inspector }) => {
         if (typeof window.__mockHass === "function") return;
         window.__mockRequests = [];
+        window.__pageReplies = (replies, arg) => "data" in replies
+            ? replies.data
+            : (new Function("arg", `return (${replies.source})(arg);`) as (arg: unknown) => MockReplies)(arg);
         window.__inspectorDayBase = JSON.parse(inspector) as InspectorPayload;
         window.__inspectorDay = ({ range, series, totals, availability, ...overrides } = {}) => ({
             ...window.__inspectorDayBase,
@@ -89,7 +117,7 @@ export async function installMockHass(page: Page): Promise<void> {
                         if (request.expected_revision !== undefined && request.expected_revision !== window.__configRevision(storedConfig)) {
                             return { success: false, conflict: true, config: storedConfig, revision: window.__configRevision(storedConfig) };
                         }
-                        storedConfig = { ...(request.config as ConfigDocument), config_version: 29 };
+                        storedConfig = { ...(request.config as ConfigDocument), config_version: window.__configDocBase.config_version };
                         return { success: true, validation: { valid: true, errors: [], warnings: [] },
                             reloadStarted: true, config: storedConfig, revision: window.__configRevision(storedConfig) };
                     }
@@ -112,7 +140,10 @@ export async function installMockHass(page: Page): Promise<void> {
                         : schedule;
                 }
                 const result = await served(command, request);
-                if (command === "helman/get_config" && result && typeof result === "object" && !("revision" in result)) {
+                // A bare document is wrapped as the backend serves it; a `config`
+                // with no `revision` passes through, as a backend from before
+                // revisions answered.
+                if (command === "helman/get_config" && result && typeof result === "object" && !("revision" in result) && !("config" in result)) {
                     storedConfig = result as ConfigDocument;
                     return { config: result, revision: window.__configRevision(result) };
                 }
@@ -121,7 +152,7 @@ export async function installMockHass(page: Page): Promise<void> {
                 }
                 if (command === "helman/save_config" && result && typeof result === "object" && !("config" in result)) {
                     if ("conflict" in result || ("validation" in result && (result as { validation?: { valid?: boolean } }).validation?.valid === false)) return result;
-                    const stored = { ...(request.config as object), config_version: 29 };
+                    const stored = { ...(request.config as object), config_version: window.__configDocBase.config_version };
                     storedConfig = stored as ConfigDocument;
                     return { ...result, config: stored, revision: window.__configRevision(stored) };
                 }
@@ -150,6 +181,12 @@ export async function installMockHass(page: Page): Promise<void> {
                 },
             };
         };
+        window.__adminHass = (overrides = {}, language = "en") => ({
+            language,
+            locale: { language },
+            user: { is_admin: true },
+            ...window.__mockHass(overrides),
+        });
         const defaults: Record<string, unknown> = {
             "helman/get_appliances": { appliances: [] },
             "helman/get_node_history": { unavailable: "no_house_node" },

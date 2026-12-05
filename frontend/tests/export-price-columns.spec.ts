@@ -259,28 +259,26 @@ test.describe("the price strip", () => {
         expect(bars[0].width).toBeGreaterThan(900);
     });
 
-    test("the rate further from zero is drawn under the nearer one", async ({ page }) => {
+    for (const c of [
         // The mockup's rule: what stays visible of the taller bar is exactly the
         // spread, in the colour of the side paying it. Import is the outer rate
         // here, so import paints first and export covers the shared stretch.
-        const bars = await barsFor(page, {
-            importPrice: [{ slot: "00:00", value: 7.2 }],
-            exportPrice: [{ slot: "00:00", value: 5.8 }],
+        { title: "the rate further from zero is drawn under the nearer one", importRate: 7.2, exportRate: 5.8, fills: ["import", "export"] },
+        { title: "when export is the higher rate the layering swaps", importRate: 7.2, exportRate: 8.1, fills: ["export", "import"] },
+        // Both draw adverse, so the ordering is what carries the meaning: the
+        // further-from-zero bar underneath, the nearer one against the axis.
+        { title: "two negative rates still layer by distance from zero", importRate: -1, exportRate: -3, fills: ["negative", "negative"] },
+    ]) {
+        test(c.title, async ({ page }) => {
+            const bars = await barsFor(page, {
+                importPrice: [{ slot: "00:00", value: c.importRate }],
+                exportPrice: [{ slot: "00:00", value: c.exportRate }],
+            });
+
+            expect(bars.map((b) => b.fill)).toEqual(c.fills);
+            expect(bars[0].height).toBeGreaterThan(bars[1].height);
         });
-
-        expect(bars.map((b) => b.fill)).toEqual(["import", "export"]);
-        expect(bars[0].height).toBeGreaterThan(bars[1].height);
-    });
-
-    test("when export is the higher rate the layering swaps", async ({ page }) => {
-        const bars = await barsFor(page, {
-            importPrice: [{ slot: "00:00", value: 7.2 }],
-            exportPrice: [{ slot: "00:00", value: 8.1 }],
-        });
-
-        expect(bars.map((b) => b.fill)).toEqual(["export", "import"]);
-        expect(bars[0].height).toBeGreaterThan(bars[1].height);
-    });
+    }
 
     test("a negative rate takes the adverse colour, not its side's", async ({ page }) => {
         // A price that has gone upside down is worth seeing before the
@@ -291,18 +289,6 @@ test.describe("the price strip", () => {
         });
 
         expect(bars.map((b) => b.fill)).toEqual(["import", "negative"]);
-    });
-
-    test("two negative rates still layer by distance from zero", async ({ page }) => {
-        // Both draw adverse, so the ordering is what carries the meaning: the
-        // further-from-zero bar underneath, the nearer one against the axis.
-        const bars = await barsFor(page, {
-            importPrice: [{ slot: "00:00", value: -1 }],
-            exportPrice: [{ slot: "00:00", value: -3 }],
-        });
-
-        expect(bars.map((b) => b.fill)).toEqual(["negative", "negative"]);
-        expect(bars[0].height).toBeGreaterThan(bars[1].height);
     });
 
     test("a small negative rate gets a band of its own, not a hairline", async ({ page }) => {

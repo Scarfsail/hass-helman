@@ -1,6 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { prepareNodeDetailPage, mountSimpleCard, treeNode } from "./support/node-detail-harness";
-import { energyFields, treePayload } from "./support/payload-builders";
+import { energyFields, treePayload, uiConfig } from "./support/payload-builders";
 import type { SchedulePayload, TreeItemDTO } from "../cards/helman-api";
 
 /**
@@ -77,7 +77,7 @@ const TREE = treePayload({
             device("Lamp", { switchEntityId: "switch.lamp" }),
         ],
     }],
-    uiConfig: { device_groupings: [], history_buckets: 3, history_bucket_duration: 60 },
+    uiConfig: uiConfig({ history_bucket_duration: 60 }),
 });
 
 const generic = (id: string, name: string) => ({

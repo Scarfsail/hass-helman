@@ -1,7 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 import { CARD_BUNDLE } from "./support/card-page";
 import { installMockHass } from "./support/mock-hass";
-import { treeNode, treePayload } from "./support/payload-builders";
+import { treeNode, treePayload, uiConfig } from "./support/payload-builders";
 
 /**
  * `show_empty_groups` and `show_others_group` are options of each `helman-card`
@@ -35,7 +35,7 @@ function tree() {
                 children: [device("washer", { room: "kitchen" }), device("fridge")],
             }),
         ],
-        uiConfig: { device_groupings: GROUPINGS, history_buckets: 3, history_bucket_duration: 60 },
+        uiConfig: uiConfig({ device_groupings: GROUPINGS, history_bucket_duration: 60 }),
     });
 }
 

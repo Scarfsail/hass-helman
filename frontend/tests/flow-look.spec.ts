@@ -1,7 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
-import { CARD_BUNDLE, loadBundle } from "./support/card-page";
+import { CARD_BUNDLE, loadBundle, nextFrame } from "./support/card-page";
 import { installMockHass } from "./support/mock-hass";
-import { cardTree, treeNode, treePayload } from "./support/payload-builders";
+import { cardTree, treeNode, treePayload, uiConfig } from "./support/payload-builders";
 import { HA_DIALOG_STUB } from "./support/ha-dialog-stub";
 import { FLOW_SURGE_LENGTH, flowBeam, flowEase, flowFadeShare, flowGlow, flowGlowPeriodMs, flowGlowSize, flowLevel, flowRatio, flowScaleW, flowSpeed, flowSurgeCount, flowSurgeRate, flowSurges, flowSurgeTravel, flowTail, flowThickness, flowTrailGradient } from "../cards/shared/flow-style";
 
@@ -840,7 +840,10 @@ test("animations the browser recreates on a remount, on being shown or after a p
         await arrows.updateComplete;
     });
     expect(await arrowRates()).not.toEqual(arrowRatesBefore);
-    await page.waitForTimeout(700);
+    // A frame later the retuned arrows are still paused where they were.
+    await nextFrame(page);
+    expect(await page.evaluate((expression) =>
+        (eval(expression) as Animation[]).some((animation) => animation.playState === "paused"), BEAT_ANIMATIONS)).toBe(true);
     await page.evaluate(() => window.scrollTo(0, 0));
     await expect.poll(() => page.evaluate((expression) =>
         (eval(expression) as Animation[]).every((animation) => animation.playState === "running"), BEAT_ANIMATIONS)).toBe(true);
@@ -1089,7 +1092,7 @@ test("on the helman card the top-level rows glow and the house's devices never d
                 ],
             }),
         ],
-        uiConfig: { device_groupings: [], history_buckets: 3, history_bucket_duration: 60 },
+        uiConfig: uiConfig({ history_bucket_duration: 60 }),
     });
     await page.evaluate((payload) => {
         const watts = (value: number) => ({ state: String(value), attributes: { unit_of_measurement: "W" } });

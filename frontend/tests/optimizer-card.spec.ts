@@ -1,5 +1,5 @@
 import { test, expect, type Page, type Locator } from "@playwright/test";
-import { EDITOR_BUNDLE, loadBundle } from "./support/card-page";
+import { mountConfigEditor } from "./support/config-editor";
 
 /**
  * The schema-driven optimizer card, end to end in a bare page.
@@ -120,9 +120,10 @@ async function mountEditor(
     config: unknown = CONFIG,
     schemaDocument: unknown = SCHEMA,
 ): Promise<Locator> {
-    await loadBundle(page, "helman-config-editor-panel", EDITOR_BUNDLE);
-    await page.evaluate(
-        ({ schema, config: initialConfig }) => {
+    return mountConfigEditor(page, {
+        config,
+        arg: schemaDocument,
+        replies: (schema) => {
             // A card enters YAML mode only once `ha-yaml-editor` is defined --
             // in a real dashboard it walks HA's developer-tools chunk for it,
             // which does not exist here. A stub short-circuits that walk, and
@@ -131,40 +132,11 @@ async function mountEditor(
             if (!customElements.get("ha-yaml-editor")) {
                 customElements.define("ha-yaml-editor", class extends HTMLElement {});
             }
-            const element = document.createElement(
-                "helman-config-editor-panel",
-            ) as any;
-            element.hass = {
-                language: "en",
-                locale: { language: "en" },
-                user: { is_admin: true },
-                callWS: window.__mockHass({
-                    "helman/get_config": async (request: {
-                        type: string;
-                    }) => {
-                        return initialConfig;
-                    },
-                    "helman/get_optimizer_schema": async (request: {
-                        type: string;
-                    }) => {
-                        return schema;
-                    }
-                }).callWS,
-            };
-            document.body.appendChild(element);
+            return { "helman/get_optimizer_schema": schema };
         },
-        { schema: schemaDocument, config },
-    );
-    const panel = page.locator("helman-config-editor-panel");
-    await panel.getByRole("button", { name: "Automation" }).click();
-    // Every section of the tab starts collapsed.
-    await panel.locator("details.section-card").first().waitFor({ state: "attached" });
-    await panel
-        .locator("details.section-card")
-        .evaluateAll((sections) =>
-            sections.forEach((section) => ((section as HTMLDetailsElement).open = true)),
-        );
-    return panel;
+        // Every section of the tab starts collapsed.
+        tab: "Automation",
+    });
 }
 
 /** Open the single optimizer card and return its body. */

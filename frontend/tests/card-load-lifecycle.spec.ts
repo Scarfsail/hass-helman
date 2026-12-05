@@ -1,5 +1,5 @@
 import { installMockHass } from "./support/mock-hass";
-import { treeNode, treePayload } from "./support/payload-builders";
+import { treeNode, treePayload, uiConfig } from "./support/payload-builders";
 import { test, expect, type Page } from "@playwright/test";
 import { CARD_BUNDLE } from "./support/card-page";
 
@@ -68,7 +68,7 @@ async function installFixture(page: Page, bucketSeconds: number): Promise<void> 
         consumers: [node("house", "sensor.house", null)],
         consumptionTotalSensorId: "sensor.consumption_total",
         productionTotalSensorId: "sensor.production_total",
-        uiConfig: { device_groupings: [], history_buckets: 3, history_bucket_duration: bucketSeconds },
+        uiConfig: uiConfig({ history_bucket_duration: bucketSeconds }),
     });
     await page.evaluate(({ bucket, treePayload }) => {
         let currentTree = treePayload;

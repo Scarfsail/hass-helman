@@ -1,7 +1,7 @@
 import { configDoc } from "./support/payload-builders";
 import { test, expect, type Page } from "@playwright/test";
 import { SWITCH_CONTROL_DOMAINS } from "../cards/shared/config/devices";
-import { EDITOR_BUNDLE, loadBundle } from "./support/card-page";
+import { expandSections, mountConfigEditor, openEditorTab } from "./support/config-editor";
 
 /**
  * Sensor pickers offer the kind of sensor their field means (#354).
@@ -118,9 +118,10 @@ declare global {
 }
 
 async function mountEditor(page: Page): Promise<void> {
-    await loadBundle(page, "helman-config-editor-panel", EDITOR_BUNDLE);
-    await page.evaluate(
-        ({ config, fixtures }) => {
+    await mountConfigEditor(page, {
+        config: CONFIG,
+        arg: FIXTURES,
+        replies: (fixtures) => {
             window.__fixtures = fixtures;
             window.__describe = (picker) => {
                 const { includeDomains, entityFilter } = picker as Element & {
@@ -134,46 +135,15 @@ async function mountEditor(page: Page): Promise<void> {
                         .map((state) => state.entity_id),
                 };
             };
-            const element = document.createElement("helman-config-editor-panel") as HTMLElement &
-                Record<string, unknown>;
-            element.hass = {
-                language: "en",
-                locale: { language: "en" },
-                user: { is_admin: true },
-                connection: window.__mockHass().connection,
-                callWS: window.__mockHass({
-                    "helman/get_config": async (request: any) => {
-                        return JSON.parse(JSON.stringify(config));
-                    },
-                    "helman/validate_config": async (request: any) => {
-                        return { valid: true, errors: [], warnings: [] };
-                    }
-                }).callWS,
-            };
-            document.body.appendChild(element);
+            return {};
         },
-        { config: JSON.parse(JSON.stringify(CONFIG)), fixtures: FIXTURES },
-    );
+    });
 }
 
 /** Open a tab and every section in it, then describe each group's picker by its key. */
 async function groupPickers(page: Page, tab: string): Promise<Record<string, Picker>> {
-    const panel = page.locator("helman-config-editor-panel");
-    await panel.locator(".tabs").getByRole("button", { name: tab, exact: true }).click();
-    // Sections nest, and opening one can render another.
-    await expect
-        .poll(() =>
-            page.evaluate(() => {
-                const closed = Array.from(
-                    document.querySelector("helman-config-editor-panel")?.shadowRoot?.querySelectorAll(
-                        "details:not([open])",
-                    ) ?? [],
-                );
-                closed.forEach((details) => details.setAttribute("open", ""));
-                return closed.length;
-            }),
-        )
-        .toBe(0);
+    await openEditorTab(page, tab);
+    await expandSections(page);
     return page.evaluate(() => {
         const deepQuery = (root: ParentNode | null | undefined, selector: string): Element[] => {
             if (!root) return [];

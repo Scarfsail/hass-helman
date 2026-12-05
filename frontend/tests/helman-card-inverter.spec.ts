@@ -2,7 +2,7 @@ import { test, expect, type Page } from "@playwright/test";
 
 import { HA_DIALOG_STUB } from "./support/ha-dialog-stub";
 import { loadBundle } from "./support/card-page";
-import { treeNode, treePayload } from "./support/payload-builders";
+import { treeNode, treePayload, uiConfig } from "./support/payload-builders";
 import type { TreeItemDTO } from "../cards/helman-api";
 
 /**
@@ -31,9 +31,7 @@ async function mountCard(page: Page): Promise<void> {
             dto({ id: "battery", displayName: "Battery", powerSensorId: "sensor.battery", isSource: true, sourceType: "battery" }),
         ],
         consumers: [dto({ id: "house", displayName: "House", powerSensorId: "sensor.house" })],
-        consumptionTotalSensorId: null,
-        productionTotalSensorId: null,
-        uiConfig: { device_groupings: [], history_buckets: 3, history_bucket_duration: 5 },
+        uiConfig: uiConfig(),
     });
 
     await page.evaluate(async (tree) => {

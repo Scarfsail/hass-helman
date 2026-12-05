@@ -1,5 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
-import { loadBundle } from "./support/card-page";
+import { loadBundle, nextFrame } from "./support/card-page";
 
 /**
  * The day band as a read-only readout, which is how surfaces other than the
@@ -313,7 +313,7 @@ test.describe("entity day band, read only", () => {
                 }],
             }];
         }, { dayStartMs: DAY_START_MS, hourMs: HOUR_MS });
-        await page.waitForTimeout(50);
+        await nextFrame(page);
 
         // Only 06:00-08:00 is inside the window: it starts at the left edge and
         // is two of the window's twelve hours wide, not four.
