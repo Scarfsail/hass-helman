@@ -47,7 +47,7 @@ def numeric_timeline(
 
     if not timeline:
         return []
-    timeline.sort(key=lambda pair: pair[0])
+    timeline.sort(key=lambda pair: dt_util.as_utc(pair[0]))
     return timeline
 
 

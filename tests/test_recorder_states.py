@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import sys
 from types import SimpleNamespace
 import unittest
@@ -74,6 +74,17 @@ class RecorderStatesTests(unittest.IsolatedAsyncioTestCase):
         timeline = numeric_timeline(states)
         self.assertEqual(timeline[0][1], 20.0)
         self.assertEqual(timeline[1][1], 10.0)
+
+    def test_numeric_timeline_keeps_the_repeated_fall_back_hour_in_instant_order(self) -> None:
+        # 00:00-01:45 UTC on the night the clocks go back is 02:00-02:45 in Prague, twice.
+        start = datetime(2026, 10, 25, 0, 0, tzinfo=timezone.utc)
+        states = [
+            SimpleNamespace(state=str(i), last_updated=start + timedelta(minutes=15 * i))
+            for i in range(8)
+        ]
+        instants = [instant.astimezone(timezone.utc) for instant, _ in numeric_timeline(states)]
+        self.assertEqual(len(instants), 8)
+        self.assertTrue(all(earlier < later for earlier, later in zip(instants, instants[1:])))
 
     async def test_read_states_empty_ids(self) -> None:
         hass = SimpleNamespace()

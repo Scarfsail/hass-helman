@@ -322,6 +322,18 @@ class ForecastDstTests(unittest.TestCase):
         # 23:45 unshifted and covered
         self.assertEqual(points["2026-10-25T23:45:00+01:00"], 950.0)
 
+    def test_solar_points_on_the_fall_back_day_come_out_in_instant_order(self):
+        """The repeated hour follows the first one, not interleaved with it by wall clock."""
+        wh_period_15m = {
+            f"2026-10-25T{slot // 4:02d}:{(slot % 4) * 15:02d}:00+02:00": float(slot * 10)
+            for slot in range(96)
+        }
+        payload = asyncio.run(_build({"sensor.solar_today": {"wh_period_15m": wh_period_15m}}))
+        instants = [_as_utc(datetime.fromisoformat(point["timestamp"])) for point in payload["points"]]
+
+        self.assertEqual(len(instants), 100)
+        self.assertTrue(all(earlier < later for earlier, later in zip(instants, instants[1:])))
+
     def test_solar_points_fall_back_hourly_fallback(self):
         """An hourly solar source on fall-back day expands to 100 slots."""
         wh_period = {

@@ -356,7 +356,7 @@ class SnowCoverService:
                     condition=entry.get("condition"),
                 )
             )
-        return sorted(hours, key=lambda hour: hour.start)
+        return sorted(hours, key=lambda hour: dt_util.as_utc(hour.start))
 
     async def _async_readings(
         self,
