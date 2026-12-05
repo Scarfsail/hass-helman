@@ -2,7 +2,8 @@
 # package (the integration modules import `homeassistant.*` at load time).
 #
 # Pinned to the newest released HA; the dev container tracks HA `dev`, which is
-# not published to PyPI. HA 2026.7.x requires Python >=3.14.2.
-homeassistant==2026.7.2
+# not published to PyPI. HA 2026.12.x requires Python >=3.14.2. Helman needs HA 2026.11+
+# (`RegistryEntry.entity_name`), as hacs.json declares.
+homeassistant==2026.12.0
 pytest
 pytest-xdist

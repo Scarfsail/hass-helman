@@ -22,6 +22,9 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
+from homeassistant.helpers import entity_registry as er
+
+from _fakes import FakeHass, FakeState
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -31,6 +34,7 @@ from custom_components.helman.appliances.config import (  # noqa: E402
 )
 from custom_components.helman.controllables.config import (  # noqa: E402
     entity_friendly_name,
+    resolve_device_name,
 )
 from custom_components.helman.entity_inspection import inspect_target  # noqa: E402
 from custom_components.helman.house_device_consumers import (  # noqa: E402
@@ -76,8 +80,15 @@ def _live_config() -> dict:
     return json.loads(LIVE_CONFIG)
 
 
+def _hass(states: _States | None = None) -> FakeHass:
+    """A ``FakeHass`` reading ``states``, its entity registry empty."""
+    hass = FakeHass()
+    hass.states = states or _States()
+    return hass
+
+
 def _build(config: dict, states: _States | None = None) -> dict:
-    hass = SimpleNamespace(states=states or _States())
+    hass = _hass(states)
     return asyncio.run(tree_builder.HelmanTreeBuilder(hass, config).build()).tree
 
 
@@ -488,7 +499,7 @@ class NameResolutionTests(unittest.TestCase):
     }
 
     def test_the_card_the_runtimes_and_the_editor_agree(self) -> None:
-        hass = SimpleNamespace(states=_States())
+        hass = _hass()
 
         (row,) = [
             node
@@ -506,6 +517,81 @@ class NameResolutionTests(unittest.TestCase):
             [row["displayName"], registry.appliances[0].name, placeholder],
             ["Washer", "Washer", "Washer"],
         )
+
+
+class LegacyEntityNameTests(unittest.TestCase):
+    """HA 2026 prefixes a legacy entity's friendly name with its device's name.
+
+    A device without a name is named after its entity's own name (the user's
+    rename, else its original name) when the entity is a legacy one on a device; a ``has_entity_name`` entity keeps its
+    friendly name, whose device prefix is the meaningful part.
+    """
+
+    CASES = (
+        # (case, friendly name, registry entry or None, cleaner, expected name)
+        (
+            "legacy entity on a device",
+            "Půda obývák Markýza",
+            {"device_id": "board", "original_name": "Markýza"},
+            None,
+            "Markýza",
+        ),
+        (
+            "legacy entity whose own name contains its device's",
+            "Jistič pračka Výkon",
+            {"device_id": "breaker", "original_name": "Jistič pračka Výkon"},
+            "Výkon$",
+            "Jistič pračka",
+        ),
+        (
+            "legacy entity renamed by the user",
+            "Půda obývák Markýza venku",
+            {"device_id": "board", "name": "Markýza venku", "original_name": "Markýza"},
+            None,
+            "Markýza venku",
+        ),
+        (
+            "has_entity_name entity",
+            "Jistič pračka Výkon",
+            {"has_entity_name": True, "device_id": "breaker", "original_name": "Výkon"},
+            "Výkon$",
+            "Jistič pračka",
+        ),
+        (
+            "legacy entity without a device",
+            "Markýza venku",
+            {"original_name": "Markýza"},
+            None,
+            "Markýza venku",
+        ),
+        (
+            "legacy entity with an empty own name",
+            "Půda obývák",
+            {"device_id": "board"},
+            None,
+            "Půda obývák",
+        ),
+        ("entity not in the registry", "Půda obývák Markýza", None, None, "Půda obývák Markýza"),
+    )
+
+    def test_a_device_is_named_after_its_entitys_display_name(self) -> None:
+        entity_id = "cover.markyza"
+        device = {"id": "markyza", "consumption": {"power_entity_id": entity_id}}
+        for case, friendly_name, entry, cleaner, expected in self.CASES:
+            with self.subTest(case):
+                hass = FakeHass(
+                    {entity_id: FakeState("open", attributes={"friendly_name": friendly_name})}
+                )
+                if entry is not None:
+                    er.async_get(hass).add(entity_id, **entry)
+
+                name = resolve_device_name(
+                    device,
+                    friendly_name=lambda entity_id: entity_friendly_name(hass, entity_id),
+                    cleaner_regex=cleaner,
+                )
+
+                self.assertEqual(name, expected)
 
 
 class MissingEntityTests(unittest.TestCase):
@@ -532,7 +618,7 @@ class MissingEntityTests(unittest.TestCase):
             if device.get("id") == "jistic_klimatizace_energy"
         )
         inspection = inspect_target(
-            SimpleNamespace(states=_States(missing=frozenset({missing}))),
+            _hass(_States(missing=frozenset({missing}))),
             config,
             ("devices", "consumers", index, "consumption", "power_entity_id"),
         )

@@ -13,7 +13,11 @@ from homeassistant.helpers import (
 )
 
 from ..const import DOMAIN
-from .config import SWITCH_CONTROL_DOMAINS, read_devices_section
+from .config import (
+    SWITCH_CONTROL_DOMAINS,
+    entity_friendly_name,
+    read_devices_section,
+)
 
 
 def suggest_entities(
@@ -93,7 +97,7 @@ def suggest_entities(
         # entity named after its device carries no name of its own, and its
         # display name is the device's.
         name = str(
-            attrs.get("friendly_name")
+            entity_friendly_name(hass, entry.entity_id)
             or entry.name
             or entry.original_name
             or (entry.has_entity_name and device_display_name)

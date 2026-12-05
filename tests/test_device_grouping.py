@@ -28,6 +28,7 @@ from custom_components.helman.entity import (
 )
 from custom_components.helman import coordinator as coordinator_module
 from homeassistant.core import CoreState
+from homeassistant.helpers.typing import Undefined
 from custom_components.helman.vendors import PROFILES, VendorDevice
 from _fakes import (
     FakeConfigEntries,
@@ -99,8 +100,12 @@ class FakeRow:
         unique_id=None,
         name=None,
         disabled_by=None,
+        has_entity_name=False,
+        original_name=None,
     ) -> None:
         self.entity_id = entity_id
+        self.has_entity_name = has_entity_name
+        self.original_name = original_name
         self.device_id = device_id
         self.platform = platform
         self.config_entry_id = config_entry_id
@@ -172,7 +177,7 @@ def _consumers(*devices) -> dict:
 
 
 def _node(entity) -> str:
-    (identifier,) = entity.device_info["identifiers"]
+    (identifier,) = entity.device_info.identifiers
     assert identifier[0] == DOMAIN
     return identifier[1].removeprefix(f"{ENTRY_ID}_")
 
@@ -208,7 +213,7 @@ def test_every_sensor_sits_on_its_node_device() -> None:
     for entity in added:
         suffix = entity.unique_id.removeprefix(f"{ENTRY_ID}_")
         assert _node(entity) == _node_of_sensor(suffix), entity.unique_id
-    names = {e.device_info["name"] for e in added}
+    names = {e.device_info.name for e in added}
     assert names == {
         "Helman Solar",
         "Helman Battery",
@@ -226,8 +231,8 @@ def test_the_inverter_mode_select_sits_on_the_inverter_device() -> None:
         (select,) = _setup(select_module, entry, _hass())
 
     assert _node(select) == "inverter"
-    assert select.device_info["name"] == "Helman Inverter"
-    assert select.device_info["entry_type"] == "service"
+    assert select.device_info.name == "Helman Inverter"
+    assert select.device_info.entry_type == "service"
 
 
 def _charger(device) -> VendorDevice:
@@ -251,9 +256,9 @@ def test_the_ev_charging_switch_falls_back_to_a_device_named_after_the_charger()
         (switch,) = _setup(switch_module, entry, _hass())
 
     assert _node(switch) == "device_garage-ev"
-    assert switch.device_info["name"] == "Garage EV"
-    assert switch.device_info["manufacturer"] == "Helman"
-    assert switch.device_info.get("entry_type") is None
+    assert switch.device_info.name == "Garage EV"
+    assert switch.device_info.manufacturer == "Helman"
+    assert switch.device_info.entry_type is Undefined
     assert switch.translation_key == "ev_charging"
 
 
@@ -271,8 +276,8 @@ def test_the_fallback_name_is_the_resolved_and_cleaned_device_name() -> None:
         binding = consumer_device_binding(hass, ENTRY, config, device_id="pump")
 
     assert binding.device_entry is None
-    assert binding.device_info["name"] == "Pump"
-    assert binding.device_info["identifiers"] == {(DOMAIN, f"{ENTRY_ID}_device_pump")}
+    assert binding.device_info.name == "Pump"
+    assert binding.device_info.identifiers == {(DOMAIN, f"{ENTRY_ID}_device_pump")}
     assert not binding.shared
 
 
@@ -282,7 +287,7 @@ def test_a_consumer_missing_from_the_config_is_named_by_its_fallback_name() -> N
             _hass(), ENTRY, {}, device_id="klima", fallback_name="Klima"
         )
 
-    assert binding.device_info["name"] == "Klima"
+    assert binding.device_info.name == "Klima"
 
 
 # --- linking to real hardware ------------------------------------------------

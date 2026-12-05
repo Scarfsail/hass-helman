@@ -19,6 +19,7 @@ asserting on prose, the boundary this package exists to hold has moved.
 from __future__ import annotations
 
 from homeassistant.exceptions import Unauthorized
+from homeassistant.helpers import entity_registry as er
 
 import asyncio
 import types
@@ -45,6 +46,7 @@ from custom_components.helman.consumption_forecast_profiles import (  # noqa: E4
     fit_house_profile,
 )
 from custom_components.helman.entity_inspection import history  # noqa: E402
+from _fakes import FakeEntityRegistry  # noqa: E402
 from custom_components.helman.websockets import ws_inspect_entities  # noqa: E402
 
 POWER_PATH = ("energy_nodes", "grid", "entities", "power")
@@ -57,10 +59,11 @@ class _State:
 
 
 class _Hass:
-    """Just enough of ``hass`` for a reading: a state machine and nothing else."""
+    """Just enough of ``hass`` for a reading: a state machine and an empty entity registry."""
 
     def __init__(self, states: dict[str, _State] | None = None) -> None:
         self.states = types.SimpleNamespace(get=(states or {}).get)
+        self.data = {er.DATA_REGISTRY: FakeEntityRegistry()}
 
 
 def _config(entity: str | None = "sensor.grid_power", polarity: str | None = None) -> dict:

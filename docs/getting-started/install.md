@@ -1,5 +1,7 @@
 # Install
 
+Helman needs Home Assistant 2026.11 or newer.
+
 ## With HACS
 
 1. In Home Assistant, open **HACS → ⋮ → Custom repositories**.
