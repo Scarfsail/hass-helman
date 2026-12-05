@@ -1,3 +1,5 @@
+import type { SolarInspector } from "./support/elements";
+import type { SchedulingEntityDayEditor } from "../cards/shared/schedule/dialogs/scheduling-entity-day-editor";
 import { test, expect, type Page } from "@playwright/test";
 import { installFakeHass } from "./support/mock-hass";
 import { loadBundle } from "./support/card-page";
@@ -66,7 +68,7 @@ async function mountInspector(page: Page, houseChildren?: unknown[]): Promise<vo
         };
         for (const [command, reply] of Object.entries(replies)) w.__setMockReply(hass, command, reply);
         w.__inspector = () => document.querySelector("helman-solar-inspector-card")
-            ?.shadowRoot?.querySelector("helman-solar-inspector") as any;
+            ?.shadowRoot?.querySelector("helman-solar-inspector") as SolarInspector;
         const card = document.createElement("helman-solar-inspector-card") as any;
         card.setConfig({ type: "custom:helman-solar-inspector-card" });
         card.hass = hass;
@@ -82,7 +84,7 @@ const dayEditor = (page: Page) => page.evaluate(async () => {
     const host = (window as any).__inspector().shadowRoot.querySelector("scheduling-day-editor-host");
     await host.updateComplete;
     const editor = host.shadowRoot.querySelector("scheduling-entity-day-editor");
-    return { open: editor?.open === true, selected: editor?._selectedLaneKey ?? null, single: editor?.single === true };
+    return { open: editor?.open === true, selected: (editor as SchedulingEntityDayEditor | null)?.snapshotDraftState().selectedLaneKey ?? null, single: editor?.single === true };
 });
 
 test("+ Schedule… opens the inspector's day editor over the device detail on its lane alone", async ({ page }) => {

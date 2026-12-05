@@ -1,3 +1,5 @@
+import type { EnergyCard } from "./support/elements";
+import type { TreeItem } from "../cards/shared/data/tree-item";
 import { installMockHass } from "./support/mock-hass";
 import { treeNode, treePayload, uiConfig } from "./support/payload-builders";
 import { test, expect, type Page } from "@playwright/test";
@@ -12,7 +14,7 @@ import { CARD_BUNDLE } from "./support/card-page";
  * arriving afterwards used to install a fresh `HistoryEngine` on a detached
  * card and start its interval, and nothing was left holding a reference that
  * could ever stop it again. That is finding F3 of #229: the reproduction is a
- * card with `isConnected === false` and a live `_historyEngine._interval`.
+ * card with `isConnected === false` and a live bucket interval.
  *
  * The guard is a per-card load generation, bumped on disconnect and by every
  * replacement load, and re-checked after each await. These tests hold the two
@@ -50,6 +52,13 @@ declare global {
         /** The real `requestAnimationFrame`, so the drain below is not itself counted. */
         __rawRaf: (cb: FrameRequestCallback) => number;
         __hass: Record<string, unknown>;
+        /** Run every live bucket timer once, as the clock would at its next tick. */
+        __tickBuckets: () => void;
+        /** The card `mountLoaded` mounted, kept so a detached card can still be read. */
+        __loadedCard: EnergyCard;
+        __heldInverter: unknown;
+        __heldWatched: string[];
+        __heldHouse: TreeItem;
     }
 }
 
@@ -72,7 +81,7 @@ async function installFixture(page: Page, bucketSeconds: number): Promise<void> 
     });
     await page.evaluate(({ bucket, treePayload }) => {
         let currentTree = treePayload;
-        const liveIntervals = new Map<number, number>();
+        const liveIntervals = new Map<number, { delay: number; handler: TimerHandler }>();
         let markedIntervals = 0;
         let markedFrames = 0;
         let marked = false;
@@ -82,7 +91,7 @@ async function installFixture(page: Page, bucketSeconds: number): Promise<void> 
         const realRaf = window.requestAnimationFrame.bind(window);
         (window as any).setInterval = (handler: TimerHandler, delay?: number, ...args: any[]) => {
             const id = realSetInterval(handler as any, delay, ...args);
-            liveIntervals.set(id, delay ?? 0);
+            liveIntervals.set(id, { delay: delay ?? 0, handler });
             if (marked) markedIntervals += 1;
             return id;
         };
@@ -102,8 +111,9 @@ async function installFixture(page: Page, bucketSeconds: number): Promise<void> 
             markedFrames = 0;
         };
         window.__sinceMark = () => ({ intervals: markedIntervals, frames: markedFrames });
-        window.__liveBucketIntervals = () =>
-            [...liveIntervals.entries()].filter(([, delay]) => delay === bucket * 1000).map(([id]) => id);
+        const bucketTimers = () => [...liveIntervals.entries()].filter(([, timer]) => timer.delay === bucket * 1000);
+        window.__liveBucketIntervals = () => bucketTimers().map(([id]) => id);
+        window.__tickBuckets = () => bucketTimers().forEach(([, timer]) => (timer.handler as () => void)());
 
         const historyPayload = {
             entity_history: {
@@ -191,7 +201,7 @@ for (const tag of ["helman-card", "helman-simple-card"] as const) {
 
         test("a device tree resolved after removal starts nothing and commits nothing", async ({ page }) => {
             const result = await page.evaluate(async (name) => {
-                const card = document.createElement(name) as any;
+                const card = document.createElement(name) as EnergyCard;
                 await card.setConfig({ type: `custom:${name}` });
                 card.hass = window.__hass;
                 document.body.appendChild(card);
@@ -205,21 +215,17 @@ for (const tag of ["helman-card", "helman-simple-card"] as const) {
 
                 return {
                     connected: card.isConnected,
-                    interval: card._host.historyEngine?._interval,
-                    engine: !!card._host.historyEngine,
-                    committedTree: card._host.deviceTree.length,
+                    committedTree: card.cardState.deviceTree.length,
                     ...window.__sinceMark(),
                     liveBucketIntervals: window.__liveBucketIntervals().length,
                 };
             }, tag);
 
             expect(result.connected).toBe(false);
-            // The reproduction in #232: a detached card holding a running interval.
-            expect(result.interval).toBeUndefined();
-            expect(result.engine).toBe(false);
             expect(result.committedTree).toBe(0);
             expect(result.intervals).toBe(0);
             expect(result.frames).toBe(0);
+            // The reproduction in #232: a detached card holding a running interval.
             expect(result.liveBucketIntervals).toEqual(0);
         });
 
@@ -227,7 +233,7 @@ for (const tag of ["helman-card", "helman-simple-card"] as const) {
             // The other half: the tree lands while the card is still on screen,
             // so only the second await is outstanding when it is removed.
             const result = await page.evaluate(async (name) => {
-                const card = document.createElement(name) as any;
+                const card = document.createElement(name) as EnergyCard;
                 await card.setConfig({ type: `custom:${name}` });
                 card.hass = window.__hass;
                 document.body.appendChild(card);
@@ -245,8 +251,6 @@ for (const tag of ["helman-card", "helman-simple-card"] as const) {
                 return {
                     historyWasPending,
                     connected: card.isConnected,
-                    interval: card._host.historyEngine?._interval,
-                    engine: !!card._host.historyEngine,
                     ...window.__sinceMark(),
                     liveBucketIntervals: window.__liveBucketIntervals().length,
                 };
@@ -254,8 +258,6 @@ for (const tag of ["helman-card", "helman-simple-card"] as const) {
 
             expect(result.historyWasPending).toBe(true);
             expect(result.connected).toBe(false);
-            expect(result.interval).toBeUndefined();
-            expect(result.engine).toBe(false);
             expect(result.intervals).toBe(0);
             expect(result.frames).toBe(0);
             expect(result.liveBucketIntervals).toEqual(0);
@@ -263,7 +265,7 @@ for (const tag of ["helman-card", "helman-simple-card"] as const) {
 
         test("disconnect and reconnect while pending leaves exactly one engine", async ({ page }) => {
             const result = await page.evaluate(async (name) => {
-                const card = document.createElement(name) as any;
+                const card = document.createElement(name) as EnergyCard;
                 await card.setConfig({ type: `custom:${name}` });
                 card.hass = window.__hass;
                 document.body.appendChild(card);
@@ -283,21 +285,19 @@ for (const tag of ["helman-card", "helman-simple-card"] as const) {
 
                 return {
                     connected: card.isConnected,
-                    interval: card._host.historyEngine?._interval,
-                    liveBucketIntervals: window.__liveBucketIntervals(),
+                    loaded: card.cardState.loaded,
+                    liveBucketIntervals: window.__liveBucketIntervals().length,
                 };
             }, tag);
 
             expect(result.connected).toBe(true);
-            // The card is loaded and ticking...
-            expect(result.interval).toBeDefined();
-            // ...and its engine is the only one left running.
-            expect(result.liveBucketIntervals).toEqual([result.interval]);
+            // The card is loaded, and one engine is ticking: the obsolete load started none.
+            expect(result).toMatchObject({ loaded: true, liveBucketIntervals: 1 });
         });
 
         test("a normal mount still installs a running engine", async ({ page }) => {
             const result = await page.evaluate(async (name) => {
-                const card = document.createElement(name) as any;
+                const card = document.createElement(name) as EnergyCard;
                 await card.setConfig({ type: `custom:${name}` });
                 card.hass = window.__hass;
                 document.body.appendChild(card);
@@ -309,14 +309,12 @@ for (const tag of ["helman-card", "helman-simple-card"] as const) {
                 await new Promise<void>((done) => window.__rawRaf(() => setTimeout(done, 0)));
 
                 return {
-                    interval: card._host.historyEngine?._interval,
                     liveBucketIntervals: window.__liveBucketIntervals().length,
-                    committed: card._host.deviceTree.length,
-                    loaded: card._host.loaded,
+                    committed: card.cardState.deviceTree.length,
+                    loaded: card.cardState.loaded,
                 };
             }, tag);
 
-            expect(result.interval).toBeDefined();
             expect(result.liveBucketIntervals).toBe(1);
             expect(result.committed).toBeGreaterThan(0);
             expect(result.loaded).toBe(true);
@@ -329,7 +327,7 @@ for (const tag of ["helman-card", "helman-simple-card"] as const) {
         test(`${tag}: failed ${failedRead} refresh recovers a superseded initial load`, async ({ page }) => {
             await installFixture(page, BUCKET_SECONDS);
             await page.evaluate((name) => {
-                const card = document.createElement(name) as any;
+                const card = document.createElement(name) as EnergyCard;
                 card.setConfig({ type: `custom:${name}` });
                 card.hass = window.__hass;
                 document.body.appendChild(card);
@@ -351,11 +349,11 @@ for (const tag of ["helman-card", "helman-simple-card"] as const) {
             await page.evaluate(() => window.__resolveTreeAt(1));
             await expect.poll(() => page.evaluate(() => window.__pending().history)).toBe(1);
             await page.evaluate(() => window.__resolveHistory());
-            await expect.poll(() => page.evaluate((name) => !!(document.querySelector(name) as any)._host.historyEngine, tag)).toBe(true);
+            await expect.poll(() => page.evaluate(() => window.__liveBucketIntervals().length)).toBe(1);
             await page.evaluate(() => window.__resolveTreeAt(0));
             expect(await page.evaluate((name) => {
-                const card = document.querySelector(name) as any;
-                return { buckets: card._host.uiConfig.history_buckets, engines: window.__liveBucketIntervals().length };
+                const card = document.querySelector(name) as EnergyCard;
+                return { buckets: card.cardState.uiConfig!.history_buckets, engines: window.__liveBucketIntervals().length };
             }, tag)).toEqual({ buckets: 4, engines: 1 });
         });
     }
@@ -363,7 +361,7 @@ for (const tag of ["helman-card", "helman-simple-card"] as const) {
     test(`${tag}: initial recovery is bounded and detached responses stay obsolete`, async ({ page }) => {
         await installFixture(page, BUCKET_SECONDS);
         await page.evaluate((name) => {
-            const card = document.createElement(name) as any;
+            const card = document.createElement(name) as EnergyCard;
             card.setConfig({ type: `custom:${name}` });
             card.hass = window.__hass;
             document.body.appendChild(card);
@@ -376,11 +374,11 @@ for (const tag of ["helman-card", "helman-simple-card"] as const) {
         await page.evaluate(() => window.__rejectTreeAt(1));
         expect(await page.evaluate(() => window.__pending())).toEqual({ tree: 1, history: 0, inverter: 0 });
         await page.evaluate((name) => {
-            (document.querySelector(name) as any).remove();
+            (document.querySelector(name) as EnergyCard).remove();
             window.__resolveTreeAt(0);
         }, tag);
         expect(await page.evaluate((name) => {
-            const card = document.querySelector(name) as any;
+            const card = document.querySelector(name) as EnergyCard;
             return { pending: window.__pending(), engines: window.__liveBucketIntervals().length, connected: !!card };
         }, tag)).toEqual({ pending: { tree: 0, history: 0, inverter: 0 }, engines: 0, connected: false });
     });
@@ -388,7 +386,7 @@ for (const tag of ["helman-card", "helman-simple-card"] as const) {
     test(`${tag}: pending initial recovery stays obsolete after detach`, async ({ page }) => {
         await installFixture(page, BUCKET_SECONDS);
         await page.evaluate((name) => {
-            const card = document.createElement(name) as any;
+            const card = document.createElement(name) as EnergyCard;
             card.setConfig({ type: `custom:${name}` });
             card.hass = window.__hass;
             document.body.appendChild(card);
@@ -399,14 +397,55 @@ for (const tag of ["helman-card", "helman-simple-card"] as const) {
         await page.evaluate(() => window.__rejectTreeAt(1));
         await expect.poll(() => page.evaluate(() => window.__pending().tree)).toBe(2);
         const result = await page.evaluate(async (name) => {
-            const card = document.querySelector(name) as any;
+            const card = document.querySelector(name) as EnergyCard;
             card.remove();
             window.__resolveTree();
             await new Promise<void>((done) => setTimeout(done, 0));
-            return { engine: !!card._host.historyEngine, pending: window.__pending(), intervals: window.__liveBucketIntervals().length };
+            return { pending: window.__pending(), intervals: window.__liveBucketIntervals().length };
         }, tag);
-        expect(result).toEqual({ engine: false, pending: { tree: 0, history: 0, inverter: 0 }, intervals: 0 });
+        expect(result).toEqual({ pending: { tree: 0, history: 0, inverter: 0 }, intervals: 0 });
     });
+}
+
+/** The held requests of each kind. */
+const pending = (page: Page) => page.evaluate(() => window.__pending());
+/** The bucket timers running now: one per installed history engine. */
+const liveIntervals = (page: Page) => page.evaluate(() => window.__liveBucketIntervals());
+
+/** Mount `tag` as `window.__loadedCard` and answer its first load, until its bucket timer runs. */
+async function mountLoaded(page: Page, tag: string): Promise<void> {
+    await page.evaluate((name) => {
+        const card = document.createElement(name) as EnergyCard;
+        card.setConfig({ type: `custom:${name}` });
+        card.hass = window.__hass;
+        document.body.appendChild(card);
+        window.__loadedCard = card;
+    }, tag);
+    await expect.poll(() => pending(page)).toMatchObject({ tree: 1 });
+    await page.evaluate(() => window.__resolveTree());
+    await expect.poll(() => pending(page)).toMatchObject({ history: 1 });
+    await page.evaluate(() => window.__resolveHistory());
+    await expect.poll(async () => (await liveIntervals(page)).length).toBe(1);
+}
+
+/** Announce a config change, as the backend does, and let the refresh it starts read `buckets`. */
+async function startRefresh(page: Page, buckets?: number): Promise<void> {
+    await page.evaluate((count) => {
+        if (count !== undefined) window.__setTreeBuckets(count);
+        window.__fireDataChanged("config");
+    }, buckets);
+    await expect.poll(() => pending(page)).toMatchObject({ tree: 1 });
+}
+
+/** Fail the started refresh at `failedRead`. The rejection settles in microtasks, before the next evaluate. */
+async function failRefresh(page: Page, failedRead: "tree" | "history"): Promise<void> {
+    if (failedRead === "tree") {
+        await page.evaluate(() => window.__rejectTree());
+        return;
+    }
+    await page.evaluate(() => window.__resolveTree());
+    await expect.poll(() => pending(page)).toMatchObject({ history: 1 });
+    await page.evaluate(() => window.__rejectHistory());
 }
 
 for (const tag of ["helman-card", "helman-simple-card"] as const) {
@@ -414,199 +453,109 @@ for (const tag of ["helman-card", "helman-simple-card"] as const) {
         for (const detach of [false, true]) {
             test(`${tag}: pending inverter ${detach ? "stays obsolete after detach" : "recovers"} when ${failedRead} refresh fails`, async ({ page }) => {
                 await installFixture(page, BUCKET_SECONDS);
-                const result = await page.evaluate(async ({ tag, failedRead, detach }) => {
-                    const card = document.createElement(tag) as any;
-                    await card.setConfig({ type: `custom:${tag}` });
-                    card.hass = window.__hass;
-                    document.body.appendChild(card);
-                    await new Promise<void>((done) => setTimeout(done, 0));
-                    window.__resolveTree();
-                    await new Promise<void>((done) => setTimeout(done, 0));
-                    window.__resolveHistory();
-                    await new Promise<void>((done) => setTimeout(done, 0));
-                    const oldEngine = card._host.historyEngine;
-                    const pendingBeforeRefresh = window.__pending().inverter;
+                await mountLoaded(page, tag);
+                const engine = await liveIntervals(page);
+                expect((await pending(page)).inverter).toBe(1);
 
-                    const refresh = card._host.loadBackendData(true);
-                    await new Promise<void>((done) => setTimeout(done, 0));
-                    if (failedRead === "tree") window.__rejectTree();
-                    else {
-                        window.__resolveTree();
-                        await new Promise<void>((done) => setTimeout(done, 0));
-                        window.__rejectHistory();
-                    }
-                    await refresh;
-                    const retained = card._host.historyEngine === oldEngine && card._host.inverter === null;
-                    if (detach) card.remove();
+                await startRefresh(page);
+                await failRefresh(page, failedRead);
+                expect(await liveIntervals(page)).toEqual(engine);
+                expect(await page.evaluate(() => window.__loadedCard.cardState.inverter)).toBeNull();
+
+                await page.evaluate((detach) => {
+                    if (detach) window.__loadedCard.remove();
                     window.__resolveInverter();
-                    await new Promise<void>((done) => setTimeout(done, 0));
-                    const result = {
-                        pendingBeforeRefresh,
-                        retained,
-                        inverterLoaded: card._host.inverter?.node === "inverter",
-                        watching: card._host.watchedEntityIds.has("select.inverter_mode")
-                            && card._host.watchedEntityIds.has("sensor.inverter_link_success_rate"),
+                }, detach);
+                const inverter = () => page.evaluate(() => {
+                    const host = window.__loadedCard.cardState;
+                    return {
+                        loaded: host.inverter?.node === "inverter",
+                        watching: host.watchedEntityIds.has("select.inverter_mode") && host.watchedEntityIds.has("sensor.inverter_link_success_rate"),
                     };
-                    if (!detach) card.remove();
-                    return result;
-                }, { tag, failedRead, detach });
-
-                expect(result).toEqual({
-                    pendingBeforeRefresh: 1,
-                    retained: true,
-                    inverterLoaded: !detach,
-                    watching: !detach,
                 });
+                if (detach) expect(await inverter()).toEqual({ loaded: false, watching: false });
+                else await expect.poll(inverter).toEqual({ loaded: true, watching: true });
             });
         }
         test(`${tag}: failed ${failedRead} refresh retains a healthy inverter without another read`, async ({ page }) => {
             await installFixture(page, BUCKET_SECONDS);
-            const result = await page.evaluate(async ({ tag, failedRead }) => {
-                const card = document.createElement(tag) as any;
-                card.setConfig({ type: `custom:${tag}` });
-                card.hass = window.__hass;
-                document.body.appendChild(card);
-                const drain = () => new Promise<void>((done) => setTimeout(done, 0));
-                await drain();
-                window.__resolveTree();
-                await drain();
-                window.__resolveHistory();
-                await drain();
-                window.__resolveInverter();
-                await drain();
-                const inverter = card._host.inverter;
-                const watched = [...card._host.watchedEntityIds];
-                const engine = card._host.historyEngine;
-                const refresh = card._host.loadBackendData(true);
-                await drain();
-                if (failedRead === "tree") window.__rejectTree();
-                else {
-                    window.__resolveTree();
-                    await drain();
-                    window.__rejectHistory();
-                }
-                await drain();
-                await refresh;
-                const pending = window.__pending().inverter;
-                window.__resolveInverter();
-                await drain();
-                const result = {
-                    pending,
-                    retained: !!inverter && card._host.inverter === inverter && card._host.historyEngine === engine,
-                    watched: JSON.stringify([...card._host.watchedEntityIds]) === JSON.stringify(watched),
-                };
-                card.remove();
-                return result;
-            }, { tag, failedRead });
-            expect(result).toEqual({ pending: 0, retained: true, watched: true });
+            await mountLoaded(page, tag);
+            await page.evaluate(() => window.__resolveInverter());
+            await expect.poll(() => page.evaluate(() => window.__loadedCard.cardState.inverter?.node)).toBe("inverter");
+            const engine = await liveIntervals(page);
+            await page.evaluate(() => {
+                window.__heldInverter = window.__loadedCard.cardState.inverter;
+                window.__heldWatched = [...window.__loadedCard.cardState.watchedEntityIds];
+            });
+
+            await startRefresh(page);
+            await failRefresh(page, failedRead);
+            expect(await pending(page)).toEqual({ tree: 0, history: 0, inverter: 0 });
+            expect(await liveIntervals(page)).toEqual(engine);
+            expect(await page.evaluate(() => ({
+                inverter: window.__loadedCard.cardState.inverter === window.__heldInverter,
+                watched: [...window.__loadedCard.cardState.watchedEntityIds],
+            }))).toEqual({ inverter: true, watched: await page.evaluate(() => window.__heldWatched) });
         });
         test(`${tag}: a failed ${failedRead} refresh keeps history live until replacement`, async ({ page }) => {
             await installFixture(page, BUCKET_SECONDS);
-            const result = await page.evaluate(async ({ tag, failedRead }) => {
-                const card = document.createElement(tag) as any;
-                await card.setConfig({ type: `custom:${tag}` });
-                card.hass = window.__hass;
-                document.body.appendChild(card);
-                await new Promise<void>((done) => setTimeout(done, 0));
-                window.__resolveTree();
-                await new Promise<void>((done) => setTimeout(done, 0));
-                window.__resolveHistory();
-                await new Promise<void>((done) => setTimeout(done, 0));
+            await mountLoaded(page, tag);
+            const engine = await liveIntervals(page);
+            await page.evaluate((name) => {
+                const host = window.__loadedCard.cardState;
+                window.__heldHouse = name === "helman-card" ? host.deviceTree[1].children[0] : host.energyNodes.houseNode!;
+            }, tag);
 
-                const oldEngine = card._host.historyEngine;
-                const oldNode = tag === "helman-card"
-                    ? card._deviceTree[1].children[0]
-                    : card._host.energyNodes.houseNode;
-                const refresh = () => card._host.loadBackendData(true);
-                const first = refresh();
-                await new Promise<void>((done) => setTimeout(done, 0));
-                const duringTree = card._host.historyEngine === oldEngine
-                    && window.__liveBucketIntervals().includes(oldEngine._interval);
-                if (failedRead === "tree") window.__rejectTree();
-                else {
-                    window.__resolveTree();
-                    await new Promise<void>((done) => setTimeout(done, 0));
-                    if (window.__pending().history !== 1) throw new Error("history was not requested");
-                    window.__rejectHistory();
-                }
-                await first;
-                const afterFailure = card._host.historyEngine === oldEngine
-                    && window.__liveBucketIntervals().length === 1
-                    && window.__liveBucketIntervals()[0] === oldEngine._interval
-                    && (tag === "helman-card" ? card._deviceTree[1].children[0] : card._host.energyNodes.houseNode) === oldNode;
+            await startRefresh(page);
+            // While the refresh reads the tree, the old engine keeps ticking.
+            expect(await liveIntervals(page)).toEqual(engine);
+            await failRefresh(page, failedRead);
+            expect(await liveIntervals(page)).toEqual(engine);
+            expect(await page.evaluate((name) => {
+                const host = window.__loadedCard.cardState;
+                return (name === "helman-card" ? host.deviceTree[1].children[0] : host.energyNodes.houseNode) === window.__heldHouse;
+            }, tag)).toBe(true);
 
-                (window.__hass as any).states["sensor.house"] = { state: "250", attributes: {} };
-                oldEngine.advanceBuckets(
-                    card._host.deviceTree,
-                    card._host.sourceNodes,
-                );
-                const updatedPower = oldNode.powerValue;
-
-                const second = refresh();
-                await new Promise<void>((done) => setTimeout(done, 0));
-                window.__resolveTree();
-                await new Promise<void>((done) => setTimeout(done, 0));
-                window.__resolveHistory();
-                await second;
-                const newEngine = card._host.historyEngine;
-                const replaced = newEngine !== oldEngine
-                    && oldEngine._interval === undefined
-                    && window.__liveBucketIntervals().length === 1
-                    && window.__liveBucketIntervals()[0] === newEngine._interval;
-                card.remove();
-                return { duringTree, afterFailure, updatedPower, replaced, remaining: window.__liveBucketIntervals().length };
-            }, { tag, failedRead });
-
-            expect(result).toEqual({
-                duringTree: true,
-                afterFailure: true,
-                updatedPower: 250,
-                replaced: true,
-                remaining: 0,
+            // The old engine's next tick still reads the live state into the kept tree.
+            const power = await page.evaluate(() => {
+                (window.__hass.states as Record<string, unknown>)["sensor.house"] = { state: "250", attributes: {} };
+                window.__tickBuckets();
+                return window.__heldHouse.powerValue;
             });
+            expect(power).toBe(250);
+
+            await startRefresh(page);
+            await page.evaluate(() => window.__resolveTree());
+            await expect.poll(() => pending(page)).toMatchObject({ history: 1 });
+            await page.evaluate(() => window.__resolveHistory());
+            // Replaced: one engine ticks, and it is not the old one.
+            await expect.poll(async () => {
+                const live = await liveIntervals(page);
+                return live.length === 1 && live[0] !== engine[0];
+            }).toBe(true);
+            await page.evaluate(() => window.__loadedCard.remove());
+            expect(await liveIntervals(page)).toEqual([]);
         });
     }
 }
 
 test("helman-card: children use the incoming bucket count on mount and refresh", async ({ page }) => {
     await installFixture(page, BUCKET_SECONDS);
-    const counts = await page.evaluate(async () => {
-        window.__omitHouseHistory();
-        const card = document.createElement("helman-card") as any;
-        await card.setConfig({ type: "custom:helman-card" });
-        card.hass = window.__hass;
-        document.body.appendChild(card);
-        await new Promise<void>((done) => setTimeout(done, 0));
-        window.__resolveTree();
-        await new Promise<void>((done) => setTimeout(done, 0));
-        window.__resolveHistory();
-        await new Promise<void>((done) => setTimeout(done, 0));
-
-        const initial = {
-            root: card._deviceTree[1].historyBuckets,
-            child: card._deviceTree[1].children[0].historyBuckets,
-        };
-        window.__setTreeBuckets(5);
-        const refresh = card._host.loadBackendData(true);
-        await new Promise<void>((done) => setTimeout(done, 0));
-        window.__resolveTree();
-        await new Promise<void>((done) => setTimeout(done, 0));
-        const visibleDuringRefresh = card._deviceTree[1].children[0].historyBuckets;
-        window.__resolveHistory();
-        await refresh;
-        const updated = {
-            root: card._deviceTree[1].historyBuckets,
-            child: card._deviceTree[1].children[0].historyBuckets,
-        };
-        card.remove();
-        return { initial, visibleDuringRefresh, updated };
+    await page.evaluate(() => window.__omitHouseHistory());
+    await mountLoaded(page, "helman-card");
+    const buckets = () => page.evaluate(() => {
+        const consumers = window.__loadedCard.cardState.deviceTree[1];
+        return { root: consumers.historyBuckets, child: consumers.children[0].historyBuckets };
     });
+    expect(await buckets()).toEqual({ root: 3, child: 3 });
 
-    expect(counts).toEqual({
-        initial: { root: 3, child: 3 },
-        visibleDuringRefresh: 3,
-        updated: { root: 5, child: 5 },
-    });
+    await startRefresh(page, 5);
+    await page.evaluate(() => window.__resolveTree());
+    await expect.poll(() => pending(page)).toMatchObject({ history: 1 });
+    // The fresh tree waits for its history; the visible one keeps its count.
+    expect(await buckets()).toEqual({ root: 3, child: 3 });
+    await page.evaluate(() => window.__resolveHistory());
+    await expect.poll(buckets).toEqual({ root: 5, child: 5 });
 });
 
 test.describe("helman-card: root titles", () => {
@@ -622,7 +571,7 @@ test.describe("helman-card: root titles", () => {
             const names = await page.evaluate(async (lang) => {
                 window.__hass.language = lang;
                 window.__hass.locale = { language: lang };
-                const card = document.createElement("helman-card") as any;
+                const card = document.createElement("helman-card") as EnergyCard;
                 await card.setConfig({ type: "custom:helman-card" });
                 card.hass = window.__hass;
                 document.body.appendChild(card);
@@ -633,7 +582,7 @@ test.describe("helman-card: root titles", () => {
                 window.__resolveHistory();
                 await new Promise<void>((done) => window.__rawRaf(() => setTimeout(done, 0)));
 
-                return (card._deviceTree ?? []).map((item: { name: string }) => item.name);
+                return (card.cardState.deviceTree ?? []).map((item: { name: string }) => item.name);
             }, language);
 
             expect(names).toEqual([sources, consumers]);

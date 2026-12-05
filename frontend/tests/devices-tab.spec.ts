@@ -1,3 +1,4 @@
+import type { ConfigEditorPanel } from "./support/elements";
 import type { JsonObject } from "../cards/shared/config/types";
 import { configDoc } from "./support/payload-builders";
 import { test, expect, type Page } from "@playwright/test";
@@ -151,7 +152,7 @@ async function mountEditor(
             }
             const panel = () => document.querySelector("helman-config-editor-panel")!;
             window.__devicesConfig = () =>
-                (panel() as unknown as { _config: { devices: { consumers: Device[] } } })._config;
+                (panel() as ConfigEditorPanel).draftConfig as unknown as { devices: { consumers: Device[] } };
             window.__inspectKeys = [];
             window.__validation = report;
             window.__card = (id) =>
@@ -269,6 +270,18 @@ async function openDevices(page: Page): Promise<void> {
 }
 
 const config = (page: Page) => page.evaluate(() => window.__devicesConfig().devices.consumers);
+
+/** Rename a device through its card's Name field, as a user would. */
+async function renameDevice(page: Page, id: string, name: string): Promise<void> {
+    await page.evaluate(({ id, name }) => {
+        const field = window
+            .__own(id, ".field")
+            .find((candidate) => candidate.querySelector("label")?.textContent?.trim() === "Name");
+        const input = field?.querySelector("input") as HTMLInputElement;
+        input.value = name;
+        input.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
+    }, { id, name });
+}
 
 /** The ids of the cards the tab shows, in document order, hidden ones left out. */
 const visibleCardIds = (page: Page) =>
@@ -906,7 +919,6 @@ for (const editKind of ["form", "device_yaml", "scope_yaml", "section_scope_yaml
         expect(await readBadges()).toContain("Stored config loaded");
         expect(await readBadges()).not.toContain("Unsaved changes");
         await expect(panel.locator(".message.success")).toHaveText("Validation passed in the backend.");
-        expect(await panel.evaluate((el: any) => el._dirty)).toBe(false);
 
         // 2. Perform edit
         if (editKind === "form") {
@@ -976,9 +988,6 @@ for (const editKind of ["form", "device_yaml", "scope_yaml", "section_scope_yaml
         expect(await readBadges()).toContain("Validation results are stale until you validate or save");
         expect(await readBadges()).not.toContain("Last validation passed");
         expect(await readBadges()).not.toContain("Stored config loaded");
-        expect(await panel.evaluate((el: any) => el._dirty)).toBe(true);
-        expect(await panel.evaluate((el: any) => el._validation)).toBeNull();
-        expect(await panel.evaluate((el: any) => el._message)).toBeNull();
         await expect(panel.locator(".page > .message")).toHaveCount(0);
         await expect(panel.locator(".header button", { hasText: "Save" })).toBeEnabled();
     });
@@ -1226,7 +1235,7 @@ test("viewing ambiguous suggestions keeps the draft clean and preserves other ch
     });
     await page.locator(".apply-suggestions").click();
     await expect(page.locator('select.suggestion-candidates[data-field="energy"]')).toBeVisible();
-    expect(await page.evaluate(() => (document.querySelector("helman-config-editor-panel") as any)._dirty)).toBe(false);
+    await expect(page.locator("helman-config-editor-panel .status-row .badge", { hasText: "Unsaved changes" })).toHaveCount(0);
     expect(await config(page)).toEqual([device]);
     await page.locator('select.suggestion-candidates[data-field="energy"]').selectOption("sensor.energy_b");
     await expect(page.locator('select.suggestion-candidates[data-field="power"]')).toBeVisible();
@@ -1242,7 +1251,7 @@ async function deviceResponse(
 ): Promise<void> {
   await page.evaluate(
     ({ type, response, deferred }) => {
-      const panel = document.querySelector("helman-config-editor-panel") as any;
+      const panel = document.querySelector("helman-config-editor-panel") as ConfigEditorPanel;
       window.__setMockReply(panel.hass, type, async (request: any) => {
         (window as any).__deviceRequest = request;
         if (deferred)
@@ -1457,13 +1466,8 @@ test("late suggestions and previews are discarded after the draft changes", asyn
   );
   await page.locator(".apply-suggestions").click();
   await page.waitForFunction(() => !!(window as any).__resolveDeviceRequest);
-  await page.evaluate(() => {
-    const panel = document.querySelector("helman-config-editor-panel") as any;
-    panel._applyMutation((draft: any) => {
-      draft.devices.consumers[0].name = "New draft name";
-    });
-    (window as any).__resolveDeviceRequest();
-  });
+  await renameDevice(page, "breaker", "New draft name");
+  await page.evaluate(() => (window as any).__resolveDeviceRequest());
   await editorSettled(page);
   expect((await config(page))[0].consumption.power_entity_id).toBeUndefined();
   await deviceResponse(
@@ -1473,13 +1477,8 @@ test("late suggestions and previews are discarded after the draft changes", asyn
     true,
   );
   await page.locator(".import-energy").click();
-  await page.evaluate(() => {
-    const panel = document.querySelector("helman-config-editor-panel") as any;
-    panel._applyMutation((draft: any) => {
-      draft.devices.consumers[0].name = "Still newer";
-    });
-    (window as any).__resolveDeviceRequest();
-  });
+  await renameDevice(page, "breaker", "Still newer");
+  await page.evaluate(() => (window as any).__resolveDeviceRequest());
   await editorSettled(page);
   await expect(page.locator(".energy-import-preview")).toHaveCount(0);
   expect((await config(page))[0].name).toBe("Still newer");
@@ -1507,12 +1506,14 @@ test("visible candidates disappear when the draft is replaced outside a field ed
     page.locator('select.suggestion-candidates[data-field="power"]'),
   ).toHaveCount(1);
   // YAML editors and reloads assign the draft directly, keeping the device id.
-  await page.evaluate(() => {
-    const panel = document.querySelector("helman-config-editor-panel") as any;
-    panel._config = {
-      ...panel._config,
-      devices: { consumers: [{ id: "breaker", consumption: { energy_entity_id: "sensor.new" } }] },
-    };
+  const panel = page.locator("helman-config-editor-panel");
+  await panel.locator(".scope-toolbar .mode-toggle button", { hasText: "YAML" }).click();
+  await panel.locator("ha-yaml-editor").evaluate((editor) => {
+    editor.dispatchEvent(new CustomEvent("value-changed", {
+      detail: { value: { consumers: [{ id: "breaker", consumption: { energy_entity_id: "sensor.new" } }] }, isValid: true },
+      bubbles: true,
+      composed: true,
+    }));
   });
   await expect(
     page.locator('select.suggestion-candidates[data-field="power"]'),
@@ -1642,7 +1643,7 @@ test("a failed suggestion request shows a readable error that a retry clears", a
   await openDevices(page);
   await page.evaluate(() => {
     window.__card("breaker")!.open = true;
-    const panel = document.querySelector("helman-config-editor-panel") as any;
+    const panel = document.querySelector("helman-config-editor-panel") as ConfigEditorPanel;
     window.__setMockReply(panel.hass, "helman/suggest_device_entities", () =>
       Promise.reject({ code: "unknown_error" }));
   });
@@ -1667,7 +1668,7 @@ test("an up-to-date Energy preview cannot dirty an unchanged draft", async ({ pa
     await page.locator(".import-energy").click();
     await expect(page.locator(".energy-import-preview")).toContainText("No changes to apply");
     await expect(page.locator(".apply-energy-import")).toBeDisabled();
-    expect(await page.evaluate(() => (document.querySelector("helman-config-editor-panel") as any)._dirty)).toBe(false);
+    await expect(page.locator("helman-config-editor-panel .status-row .badge", { hasText: "Unsaved changes" })).toHaveCount(0);
     expect(await config(page)).toEqual([device]);
 });
 
@@ -1680,7 +1681,7 @@ test("routine hass snapshots retain pending suggestions and import previews", as
     await page.locator(".apply-suggestions").click();
     await page.waitForFunction(() => !!(window as any).__resolveDeviceRequest);
     await page.evaluate(() => {
-        const panel = document.querySelector("helman-config-editor-panel") as any;
+        const panel = document.querySelector("helman-config-editor-panel") as ConfigEditorPanel;
         panel.hass = { ...panel.hass, states: { ...panel.hass.states } };
         (window as any).__resolveDeviceRequest();
         delete (window as any).__resolveDeviceRequest;
@@ -1690,7 +1691,7 @@ test("routine hass snapshots retain pending suggestions and import previews", as
     await page.locator(".import-energy").click();
     await page.waitForFunction(() => !!(window as any).__resolveDeviceRequest);
     await page.evaluate(() => {
-        const panel = document.querySelector("helman-config-editor-panel") as any;
+        const panel = document.querySelector("helman-config-editor-panel") as ConfigEditorPanel;
         panel.hass = { ...panel.hass, states: { ...panel.hass.states } };
         (window as any).__resolveDeviceRequest();
     });
@@ -1725,7 +1726,7 @@ for (const hasPower of [false, true]) {
         } else {
             await expect(page.locator('details[data-device-id="first"] select.suggestion-candidates[data-field="energy"]')).toBeVisible();
             expect(await config(page)).toEqual([parent]);
-            expect(await page.evaluate(() => (document.querySelector("helman-config-editor-panel") as any)._dirty)).toBe(false);
+            await expect(page.locator("helman-config-editor-panel .status-row .badge", { hasText: "Unsaved changes" })).toHaveCount(0);
         }
     });
 }

@@ -1,6 +1,7 @@
+import type { ConfigEditorPanel } from "./support/elements";
 import { configDoc } from "./support/payload-builders";
 import { test, expect, type Page, type Locator } from "@playwright/test";
-import { mountConfigEditor } from "./support/config-editor";
+import { editDocumentYaml, mountConfigEditor } from "./support/config-editor";
 import { installFixedClock } from "./support/fixed-clock";
 
 /**
@@ -183,18 +184,8 @@ for (const newerResult of ["manual validation", "rejected save"]) {
 
 /** Type into the General tab's forecast-days field, making the editor dirty. */
 async function makeDirty(page: Page): Promise<void> {
-    await page.evaluate(() => {
-        const editor = document.querySelector("helman-config-editor-panel") as
-            | (HTMLElement & { _dirty?: boolean; requestUpdate?: () => void })
-            | null;
-        // The dirty flag is what every guard in the editor reads; setting it
-        // directly is the same state a keystroke in any field produces, without
-        // depending on which fields this schema happens to render.
-        if (editor) {
-            editor._dirty = true;
-            editor.requestUpdate?.();
-        }
-    });
+    // An edit in the document's YAML, which every schema has.
+    await editDocumentYaml(page, { forecast_days: 4 });
     await expect.poll(() => readBadges(page)).toContain("Unsaved changes");
 }
 
@@ -358,7 +349,7 @@ for (const reloadSucceeds of [true, false]) for (const editDuringSave of [true, 
         await mountEditor(page);
         await makeDirty(page);
         await page.evaluate(({ newer, success }) => {
-            const host = document.querySelector("helman-config-editor-panel") as any;
+            const host = document.querySelector("helman-config-editor-panel") as ConfigEditorPanel;
             const callWS = host.hass.callWS;
             host.hass = { ...host.hass, callWS: async (request: any) => {
                 if (request.type !== "helman/save_config") return callWS(request);
@@ -370,12 +361,7 @@ for (const reloadSucceeds of [true, false]) for (const editDuringSave of [true, 
             window.__setStoredConfig(JSON.parse(newer));
         }, { newer: JSON.stringify(CHANGED_CONFIG), success: reloadSucceeds });
         await page.locator("helman-config-editor-panel").getByRole("button", { name: "Save and reload" }).click();
-        if (editDuringSave) await page.evaluate(() => {
-            const host = document.querySelector("helman-config-editor-panel") as any;
-            host._config = { ...host._config, forecast_days: 99 };
-            host._dirty = true;
-            host.requestUpdate();
-        });
+        if (editDuringSave) await editDocumentYaml(page, { forecast_days: 99 });
         await page.evaluate(() => window.__fireDataChanged("config", "newer-revision"));
         await page.clock.runFor(PAST_COLLECT_WINDOW_MS);
         expect(await page.evaluate(() => window.__getConfigCalls())).toBe(1);

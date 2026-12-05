@@ -1,6 +1,6 @@
 import { configDoc } from "./support/payload-builders";
 import { test, expect, type Page } from "@playwright/test";
-import { mountConfigEditor } from "./support/config-editor";
+import { editDocumentYaml, mountConfigEditor } from "./support/config-editor";
 import { FIXED_NOW_ISO, installFixedClock } from "./support/fixed-clock";
 
 /**
@@ -317,9 +317,7 @@ test("unsaved changes disable every training command", async ({ page }) => {
     await mountEditor(page, status());
     await openTrainingTab(page);
 
-    await page.locator("helman-config-editor-panel").evaluate((element: any) => {
-        element._dirty = true;
-    });
+    await editDocumentYaml(page, { forecast_days: 4 });
 
     await expect(page.locator("helman-training-status button.train-all")).toBeDisabled();
     const jobButtons = page.locator("helman-training-job-status button.train-job");
@@ -438,18 +436,10 @@ test("a degraded-only status puts no badge on the Training tab", async ({ page }
             appliance_energy: { health: "degraded", lastOutcome: "no_history" },
         }),
     );
-    // Wait for the status poll to have landed before asserting an absence.
-    await expect
-        .poll(() =>
-            page.evaluate(
-                () =>
-                    (document.querySelector("helman-config-editor-panel") as any)._trainingStatus !==
-                    null,
-            ),
-        )
-        .toBe(true);
-
     await expect(page.locator(".tabs button.active")).not.toContainText("Data and learning");
+    // The answered poll draws its degraded jobs on the tab: only then is the missing badge an answer.
+    await openTrainingTab(page);
+    await expect(healthBadge(page, "solar_bias")).toHaveClass(/health-degraded/);
     await expect(page.locator(".tab-warning-dot")).toHaveCount(0);
 });
 

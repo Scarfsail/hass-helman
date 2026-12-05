@@ -1,3 +1,4 @@
+import type { EnergyCard } from "./support/elements";
 import { prepareNodeDetailPage, mountSimpleCard, liveFigures, onDashboard, expectShowMore } from "./support/node-detail-harness";
 import { cardTree, forecastPayload } from "./support/payload-builders";
 import type { ForecastPayload } from "../cards/helman-api";
@@ -292,7 +293,7 @@ test("grid gauge keeps its place and height when the grid switches from idle to 
     await expect(gauge.locator("button")).toHaveCount(3);
     const idle = await gauge.boundingBox();
     await page.evaluate(() => {
-        const card = document.querySelector("helman-simple-card") as any;
+        const card = document.querySelector("helman-simple-card") as EnergyCard;
         const hass = window.__NodeDetailHass;
         const states = { ...hass.states, "sensor.grid": { ...hass.states["sensor.grid"], state: "1200" }, "sensor.house": { ...hass.states["sensor.house"], state: "1200" } };
         window.__NodeDetailHass = { ...hass, states };

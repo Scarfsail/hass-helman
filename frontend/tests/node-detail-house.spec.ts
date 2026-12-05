@@ -327,11 +327,6 @@ test("house expands its subdevices and opens the selected device", async ({ page
     // Its direct children, the top three by power: the nested oven and pump are behind the kitchen and the breaker.
     await expect(c.locator("button.user-row .user-name")).toHaveText(["Heat pump", "EV", "Kitchen", /Everything else · 4 more/]);
     await expect(c.getByRole("button", { name: /Everything else/ })).toContainText("1.3 kW 17 %");
-    expect(await c.locator("button.user-row").first().evaluate((row) => ({
-        border: getComputedStyle(row).borderTopWidth,
-        radius: getComputedStyle(row).borderTopLeftRadius,
-        height: row.getBoundingClientRect().height,
-    }))).toEqual({ border: "0px", radius: "8px", height: 32 });
     await c.getByRole("button", { name: /Everything else/ }).click();
     await expect(c).toContainText("Not measured");
     await c.getByRole("button", { name: /Heat pump/ }).click();

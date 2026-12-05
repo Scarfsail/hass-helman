@@ -1,3 +1,4 @@
+import type { SolarInspector } from "./support/elements";
 import { test, expect, type Page } from "@playwright/test";
 import {
     STOP_MONTH_VIEW,
@@ -195,9 +196,9 @@ test.describe("the day pills and the chart highlight together", () => {
         // and background over 120ms, so a single read lands mid-animation and
         // compares against a colour that is on its way somewhere.
         const look = (day: string) => page.evaluate((wanted) => {
-            const pill = (document.querySelector("helman-solar-inspector") as any)
-                .shadowRoot.querySelector("helman-solar-day-pills")
-                .shadowRoot.querySelector(`.pill[data-day="${wanted}"]`) as HTMLElement;
+            const pill = (document.querySelector("helman-solar-inspector") as SolarInspector)
+                .shadowRoot!.querySelector("helman-solar-day-pills")!
+                .shadowRoot!.querySelector(`.pill[data-day="${wanted}"]`) as HTMLElement;
             const style = getComputedStyle(pill);
             return {
                 classes: [...pill.classList].sort().join(" "),
@@ -219,8 +220,8 @@ test.describe("the day pills and the chart highlight together", () => {
 
         // Now let the card's browsed day land on the same pill.
         await page.evaluate((day) => {
-            const pills = (document.querySelector("helman-solar-inspector") as any)
-                .shadowRoot.querySelector("helman-solar-day-pills") as any;
+            const pills = (document.querySelector("helman-solar-inspector") as SolarInspector)
+                .shadowRoot!.querySelector("helman-solar-day-pills") as any;
             pills.selectedDate = day;
             return pills.updateComplete;
         }, wanted);
@@ -341,9 +342,9 @@ test.describe("where the correlation does and does not reach", () => {
         // And pressing the one below the floor picks its column rather than
         // trying to open a day the recorder cannot answer for.
         await clickDayPill(page, `${floorMonth}-09`);
-        expect(await page.evaluate(() => (document.querySelector("helman-solar-inspector") as any)
-            .shadowRoot.querySelector("helman-solar-aggregate-chart")
-            .shadowRoot.querySelector(".bucket-column.selected")?.getAttribute("data-bucket")))
+        expect(await page.evaluate(() => (document.querySelector("helman-solar-inspector") as SolarInspector)
+            .shadowRoot!.querySelector("helman-solar-aggregate-chart")!
+            .shadowRoot!.querySelector(".bucket-column.selected")?.getAttribute("data-bucket")))
             .toBe(`${floorMonth}-09`);
     });
 });
@@ -493,8 +494,8 @@ async function pillBorderStyles(
     page: Page,
 ): Promise<Array<{ day: string; state: string; border: string; borderLeft: string }>> {
     return page.evaluate(() => {
-        const root = (document.querySelector("helman-solar-inspector") as any)
-            .shadowRoot.querySelector("helman-solar-day-pills")?.shadowRoot;
+        const root = (document.querySelector("helman-solar-inspector") as SolarInspector)
+            .shadowRoot!.querySelector("helman-solar-day-pills")?.shadowRoot;
         if (!root) return [];
         return [...root.querySelectorAll(".pill")].map((pill: Element) => ({
             day: pill.getAttribute("data-day") ?? "",
@@ -609,8 +610,8 @@ async function hoverBorderColor(page: Page, selector: string): Promise<string> {
 
 /** Whether the picker's "more" toggle is on screen at all. */
 async function hasMoreToggle(page: Page): Promise<boolean> {
-    return page.evaluate(() => !!(document.querySelector("helman-solar-inspector") as any)
-        .shadowRoot.querySelector(".nav-more"));
+    return page.evaluate(() => !!(document.querySelector("helman-solar-inspector") as SolarInspector)
+        .shadowRoot!.querySelector(".nav-more"));
 }
 
 /**
@@ -643,9 +644,9 @@ test.describe("what a change of granularity carries across", () => {
         // D is drawing that month's days.
         expect((await columns(page))[0]).toBe(wanted);
         // And no day inside it is picked, because none was.
-        expect(await page.evaluate(() => (document.querySelector("helman-solar-inspector") as any)
-            .shadowRoot.querySelector("helman-solar-aggregate-chart")
-            .shadowRoot.querySelector(".bucket-column.selected"))).toBeNull();
+        expect(await page.evaluate(() => (document.querySelector("helman-solar-inspector") as SolarInspector)
+            .shadowRoot!.querySelector("helman-solar-aggregate-chart")!
+            .shadowRoot!.querySelector(".bucket-column.selected"))).toBeNull();
     });
 
     test("the day being read at 15/30/60 arrives at D already picked", async ({ page }) => {
@@ -659,9 +660,9 @@ test.describe("what a change of granularity carries across", () => {
 
         await clickStop(page, STOP_MONTH_VIEW);
         await waitForAggregateChart(page);
-        expect(await page.evaluate(() => (document.querySelector("helman-solar-inspector") as any)
-            .shadowRoot.querySelector("helman-solar-aggregate-chart")
-            .shadowRoot.querySelector(".bucket-column.selected")?.getAttribute("data-bucket")))
+        expect(await page.evaluate(() => (document.querySelector("helman-solar-inspector") as SolarInspector)
+            .shadowRoot!.querySelector("helman-solar-aggregate-chart")!
+            .shadowRoot!.querySelector(".bucket-column.selected")?.getAttribute("data-bucket")))
             .toBe(wanted);
 
         // And back again lands on the same day rather than on a span start.

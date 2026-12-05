@@ -1,10 +1,12 @@
-import { test, expect, type Page } from "@playwright/test";
+import type { DayChart, DayBand } from "./support/elements";
+import { test, expect } from "@playwright/test";
 import { nextFrame } from "./support/card-page";
 
 import { FIXED_NOW_ISO } from "./support/fixed-clock";
 import {
     STOP_MONTH_VIEW,
     STOP_SLOT_60,
+    activeStops,
     clickColumn,
     clickStop,
     columns,
@@ -43,18 +45,13 @@ import {
  * The three-day fixture lives in `support/pan-inspector`.
  */
 
-/** Which view the card is in: "day", or "month" and "year" for D and M. */
-function viewMode(page: Page): Promise<string> {
-    return page.evaluate(() => (document.querySelector("helman-solar-inspector") as any)._viewMode);
-}
-
 test.describe("dragging the inspector's day view", () => {
     test("a left drag moves the window later and draws the next day in the overhang, aligned", async ({ page }) => {
         await mountThreeDays(page, { daylightOnly: false });
         expect(await readView(page)).toMatchObject({ selected: TODAY, start: 0, end: 1440, overlayDate: null });
         await page.evaluate(() => {
             const chart = document.querySelector("helman-solar-inspector")!.shadowRoot!
-                .querySelector("helman-solar-day-chart") as any;
+                .querySelector("helman-solar-day-chart") as DayChart;
             (window as any).__modelBefore = { view: chart.view, stacks: chart.stacks };
         });
 
@@ -67,7 +64,7 @@ test.describe("dragging the inspector's day view", () => {
         // objects they were before it.
         expect(await page.evaluate(() => {
             const chart = document.querySelector("helman-solar-inspector")!.shadowRoot!
-                .querySelector("helman-solar-day-chart") as any;
+                .querySelector("helman-solar-day-chart") as DayChart;
             const before = (window as any).__modelBefore;
             return chart.view === before.view && chart.stacks === before.stacks;
         })).toBe(true);
@@ -82,7 +79,7 @@ test.describe("dragging the inspector's day view", () => {
             const moneyOverlay = root.querySelector("helman-solar-money-strip[overlay]") as any;
             const midnightX = base.layout.xForMinutes(1440);
             const band = root.querySelector("helman-solar-schedule-band-strip")!.shadowRoot!
-                .querySelector("scheduling-entity-day-band") as any;
+                .querySelector("scheduling-entity-day-band") as DayBand;
             const tomorrowStartMs = Date.parse(`${overlay.date}T00:00:00Z`);
             const rects = (element: any) => [...element.shadowRoot.querySelectorAll("svg rect[fill-opacity]")]
                 .map((rect: Element) => Number(rect.getAttribute("x")));
@@ -202,7 +199,7 @@ test.describe("dragging the inspector's day view", () => {
         // band's span takes the earlier day's editable start, not tomorrow's.
         expect(await page.evaluate(() => (document.querySelector("helman-solar-inspector")!.shadowRoot!
             .querySelector("helman-solar-schedule-band-strip")!.shadowRoot!
-            .querySelector("scheduling-entity-day-band") as any).day.editableFromMs))
+            .querySelector("scheduling-entity-day-band") as DayBand).day.editableFromMs))
             .toBe(Date.parse(FIXED_NOW_ISO));
         expect(await readPanels(page)).toEqual(tomorrowPanels);
         expect(await page.evaluate(() => (window as any).__sawLoading)).toBe(false);
@@ -240,7 +237,7 @@ test.describe("dragging the inspector's day view", () => {
         const band = await page.evaluate(() => {
             const band = document.querySelector("helman-solar-inspector")!.shadowRoot!
                 .querySelector("helman-solar-schedule-band-strip")!.shadowRoot!
-                .querySelector("scheduling-entity-day-band") as any;
+                .querySelector("scheduling-entity-day-band") as DayBand;
             return band === null ? null : {
                 windowStartMs: band.windowStartMs,
                 windowEndMs: band.windowEndMs,
@@ -438,9 +435,8 @@ test.describe("dragging the inspector's day view", () => {
 
     test("with the impact row on and empty, the neighbour's SoC row stays level", async ({ page }) => {
         await mountThreeDays(page, { daylightOnly: false });
-        await page.evaluate(() => {
-            (document.querySelector("helman-solar-inspector") as any)._correctionsShown = true;
-        });
+        // Open the forecast corrections by their raw row.
+        await page.locator("helman-solar-inspector .metrics-section", { hasText: "Daily totals" }).locator("[data-corrections] [data-layer=raw]").click();
         await mouseDrag(page, -1 / 3);
         await expect.poll(() => readView(page)).toMatchObject({ overlayDate: TOMORROW });
         const tops = await page.evaluate(() => {
@@ -517,7 +513,7 @@ test.describe("dragging the inspector's day view", () => {
         await expect.poll(() => readView(page)).toMatchObject({ selected: TODAY, start: 360, end: 1800 });
 
         await clickStop(page, STOP_MONTH_VIEW);
-        await expect.poll(() => viewMode(page)).toBe("month");
+        await expect.poll(() => activeStops(page)).toEqual(["D"]);
         await clickStop(page, STOP_SLOT_60);
         await expect.poll(() => readView(page)).toMatchObject({
             selected: TODAY, start: 360, end: 1800, overlayDate: TOMORROW,

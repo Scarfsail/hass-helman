@@ -1,3 +1,4 @@
+import type { EnergyCard } from "./support/elements";
 import { test, expect, type Page } from "@playwright/test";
 import { mountSimpleCard, state } from "./support/node-detail-harness";
 
@@ -32,7 +33,7 @@ test("a push that changes only the snow sensor updates the badge", async ({ page
         const hass = window.__NodeDetailHass;
         const pushed = { ...hass, states: { ...hass.states, "sensor.helman_solar_snow_cover": window.__nodeDetailState(cover, "%") } };
         window.__NodeDetailHass = pushed;
-        (document.querySelector("helman-card") as any).hass = pushed;
+        (document.querySelector("helman-card") as EnergyCard).hass = pushed;
     }, cover);
     await push("40.0");
     await expect(badge(page)).toHaveText("❄40%");

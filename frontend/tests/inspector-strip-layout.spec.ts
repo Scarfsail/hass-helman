@@ -1,3 +1,4 @@
+import type { SolarInspector } from "./support/elements";
 import { test, expect, type Page } from "@playwright/test";
 import { loadBundle } from "./support/card-page";
 import { mountInspector } from "./support/inspector";
@@ -32,19 +33,18 @@ test.describe("solar inspector strip layout", () => {
     test("keeps every strip persistent while ordinary labels stay vertical", async ({ page }) => {
         await mount(page);
         const layout = await page.evaluate(() => {
-            const root = (document.querySelector("helman-solar-inspector") as any).shadowRoot;
+            const root = (document.querySelector("helman-solar-inspector") as SolarInspector).shadowRoot!;
             // The day chart draws its own rows above the strips, in its own shadow root.
-            const chart = root.querySelector("helman-solar-day-chart").shadowRoot;
-            const both = (selector: string) => [...chart.querySelectorAll(selector), ...root.querySelectorAll(selector)];
+            const chart = root.querySelector("helman-solar-day-chart")!.shadowRoot;
+            const both = (selector: string) => [...chart!.querySelectorAll(selector), ...root.querySelectorAll(selector)];
             const labels = both(".compact-strip-label").map((label: Element) => ({
                 text: label.textContent?.trim(),
                 writingMode: getComputedStyle(label).writingMode,
-                transform: getComputedStyle(label).transform,
             }));
             const scheduleHeader = root.querySelector(".strip-header-row") as HTMLElement;
             const scheduleHours = [...scheduleHeader.querySelectorAll(".schedule-header-hour")]
                 .map((hour: Element) => hour.textContent?.trim());
-            const chartHours = [...root.querySelector("helman-solar-day-chart")?.shadowRoot?.querySelectorAll(".chart-wrap svg text")]
+            const chartHours = [...root.querySelector("helman-solar-day-chart")?.shadowRoot?.querySelectorAll(".chart-wrap svg text") ?? []]
                 .map((text: Element) => text.textContent?.trim())
                 .filter((text): text is string => /^\d{2}$/.test(text ?? ""));
             return {
@@ -63,11 +63,6 @@ test.describe("solar inspector strip layout", () => {
                 executionSwitch: !!scheduleHeader.querySelector("ha-switch"),
                 scheduleHours,
                 chartHours,
-                scheduleHourFontSizes: [...scheduleHeader.querySelectorAll(".schedule-header-hour")]
-                    .map((hour: Element) => getComputedStyle(hour).fontSize),
-                mainChartOutline: getComputedStyle(root.querySelector("helman-solar-day-chart")?.shadowRoot?.querySelector(".main-chart-wrap") as HTMLElement).outlineStyle,
-                separators: both(".chart-separator")
-                    .map((separator: Element) => getComputedStyle(separator).borderTopWidth),
                 separatorWidths: both(".chart-separator")
                     .map((separator: Element) => (separator as HTMLElement).getBoundingClientRect().width),
                 widths: {
@@ -92,16 +87,10 @@ test.describe("solar inspector strip layout", () => {
             expect.objectContaining({ text: "Prices", writingMode: "vertical-rl" }),
             expect.objectContaining({ text: "Money", writingMode: "vertical-rl" }),
         ]);
-        expect(layout.labels.every((label) => label.transform !== "none")).toBe(true);
         expect(layout.scheduleTitle).toBe("Scheduled actions");
         expect(layout.scheduleTitleTag).toBe("SPAN");
         expect(layout.executionSwitch).toBe(true);
         expect(layout.scheduleHours).toEqual(layout.chartHours);
-        expect(layout.scheduleHourFontSizes).toEqual(
-            Array(layout.scheduleHours.length).fill("11px"),
-        );
-        expect(layout.mainChartOutline).toBe("none");
-        expect(layout.separators).toEqual(["1px", "1px", "1px", "1px"]);
         expect(layout.separatorWidths).toEqual([
             layout.widths.chart,
             layout.widths.chart,

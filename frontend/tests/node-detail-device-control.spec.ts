@@ -1,3 +1,5 @@
+import type { EnergyCard, DayEditor, DayEditorHost } from "./support/elements";
+import type { SchedulingEntityDayEditor } from "../cards/shared/schedule/dialogs/scheduling-entity-day-editor";
 import { test, expect, type Page } from "@playwright/test";
 import { prepareNodeDetailPage, mountSimpleCard, treeNode } from "./support/node-detail-harness";
 import { treePayload, uiConfig } from "./support/payload-builders";
@@ -119,18 +121,18 @@ async function mount(page: Page, schedule: SchedulePayload = plan()): Promise<vo
         // HA's entity toggle: reflects the state handed to it, and a click asks for the other one.
         customElements.define("ha-entity-toggle", class extends HTMLElement {
             hass: any;
-            private _stateObj: any;
+            private current: any;
             set stateObj(value: any) {
-                this._stateObj = value;
+                this.current = value;
                 this.setAttribute("data-state", value?.state ?? "");
                 this.setAttribute("data-entity", value?.entity_id ?? "");
             }
-            get stateObj() { return this._stateObj; }
+            get stateObj() { return this.current; }
             connectedCallback() {
                 this.textContent = "toggle";
                 this.addEventListener("click", () => {
-                    const on = this._stateObj?.state === "on";
-                    this.hass.callService("homeassistant", on ? "turn_off" : "turn_on", { entity_id: this._stateObj.entity_id });
+                    const on = this.current?.state === "on";
+                    this.hass.callService("homeassistant", on ? "turn_off" : "turn_on", { entity_id: this.current.entity_id });
                 });
             }
         });
@@ -208,10 +210,10 @@ const switchTile = (page: Page) => page.locator("node-detail-device-content helm
 const editor = (page: Page) => page.locator("scheduling-entity-day-editor");
 /** Whether the card's day editor is open, the lane it selected, and whether on that lane alone. */
 const dayEditor = (page: Page) => page.evaluate(async () => {
-    const host = document.querySelector("helman-card")!.shadowRoot!.querySelector("scheduling-day-editor-host") as any;
+    const host = document.querySelector("helman-card")!.shadowRoot!.querySelector("scheduling-day-editor-host") as DayEditorHost;
     await host.updateComplete;
-    const editor = host.shadowRoot.querySelector("scheduling-entity-day-editor") as any;
-    return { open: editor?.open === true, selected: editor?._selectedLaneKey ?? null, single: editor?.single === true };
+    const editor = host.shadowRoot!.querySelector("scheduling-entity-day-editor") as DayEditor;
+    return { open: editor?.open === true, selected: (editor as SchedulingEntityDayEditor | null)?.snapshotDraftState().selectedLaneKey ?? null, single: editor?.single === true };
 });
 const writes = (page: Page) => page.evaluate(() => window.__NodeDetailRequests.filter((r) => r.type === "helman/set_schedule").map((r) => r.slots));
 
@@ -468,7 +470,7 @@ test.describe("direct control tiles", () => {
         const tile = switchTile(page).locator("button");
         await expect(tile).toHaveAttribute("aria-pressed", "true");
         await page.evaluate(() => {
-            const card = document.querySelector("helman-card") as any;
+            const card = document.querySelector("helman-card") as EnergyCard;
             card.hass = { ...window.__NodeDetailHass, states: {
                 ...window.__NodeDetailHass.states,
                 "switch.lamp": { ...window.__NodeDetailHass.states["switch.lamp"], state: "off" },
@@ -488,7 +490,7 @@ test.describe("direct control tiles", () => {
             { type: "call_service", domain: "light", service: "turn_on", service_data: { entity_id: "light.living_room" } },
         ]);
         await page.evaluate(() => {
-            const card = document.querySelector("helman-card") as any;
+            const card = document.querySelector("helman-card") as EnergyCard;
             card.hass = { ...window.__NodeDetailHass, states: {
                 ...window.__NodeDetailHass.states,
                 "light.living_room": { ...window.__NodeDetailHass.states["light.living_room"], state: "on" },
@@ -536,7 +538,7 @@ test.describe("direct control tiles", () => {
         const tile = switchTile(page).locator("button");
         await expect(tile).toContainText("HA cool");
         await page.evaluate(() => {
-            const card = document.querySelector("helman-card") as any;
+            const card = document.querySelector("helman-card") as EnergyCard;
             card.hass = { ...window.__NodeDetailHass, states: {
                 ...window.__NodeDetailHass.states,
                 "climate.bedroom": { ...window.__NodeDetailHass.states["climate.bedroom"], state: "heat" },
@@ -546,7 +548,7 @@ test.describe("direct control tiles", () => {
     });
 
     const setState = (page: Page, entityId: string, state: string) => page.evaluate(({ entityId, state }) => {
-        const card = document.querySelector("helman-card") as any;
+        const card = document.querySelector("helman-card") as EnergyCard;
         window.__NodeDetailHass = { ...window.__NodeDetailHass, states: {
             ...window.__NodeDetailHass.states,
             [entityId]: { ...window.__NodeDetailHass.states[entityId], state },
@@ -597,7 +599,7 @@ test.describe("direct control tiles", () => {
         await expect(switchTile(page)).toHaveCount(1);
         expect(await switchTile(page).evaluate((tile: any) => tile.entityId)).toBe("switch.heater_breaker");
         await expect.poll(() => page.evaluate(() => {
-            const watched = (document.querySelector("helman-card") as any)._host.watchedEntityIds;
+            const watched = (document.querySelector("helman-card") as unknown as EnergyCard).cardState.watchedEntityIds;
             return watched.has("switch.heater_breaker") && watched.has("climate.heater");
         })).toBe(true);
         // The breaker is off: a mode pick sets the mode and turns the device on.
@@ -617,7 +619,7 @@ test.describe("direct control tiles", () => {
             { type: "call_service", domain: "fan", service: "turn_on", service_data: { entity_id: "fan.bathroom" } },
         ]);
         await page.evaluate(() => {
-            const card = document.querySelector("helman-card") as any;
+            const card = document.querySelector("helman-card") as EnergyCard;
             card.hass = { ...window.__NodeDetailHass, states: {
                 ...window.__NodeDetailHass.states,
                 "fan.bathroom": { ...window.__NodeDetailHass.states["fan.bathroom"], state: "on" },
@@ -632,7 +634,7 @@ test.describe("direct control tiles", () => {
 
     const coverTile = (page: Page) => switchTile(page).locator("button");
     const setCover = (page: Page, entityId: string, state: string) => page.evaluate(({ entityId, state }) => {
-        const card = document.querySelector("helman-card") as any;
+        const card = document.querySelector("helman-card") as EnergyCard;
         card.hass = { ...window.__NodeDetailHass, states: {
             ...window.__NodeDetailHass.states,
             [entityId]: { ...window.__NodeDetailHass.states[entityId], state },
@@ -701,7 +703,7 @@ test.describe("direct control tiles", () => {
             const hass = window.__NodeDetailHass;
             const orig = hass.callWS;
             hass.callWS = (req: any) => req.type === "call_service" && req.domain === "cover" ? Promise.reject(new Error("Cover jammed")) : orig(req);
-            (document.querySelector("helman-card") as any).hass = { ...hass };
+            (document.querySelector("helman-card") as EnergyCard).hass = { ...hass };
         });
         await coverTile(page).click();
         await expect.poll(() => page.evaluate(() => (window as any).__notifications)).toEqual(["Cover jammed"]);

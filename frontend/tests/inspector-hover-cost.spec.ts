@@ -1,3 +1,5 @@
+import type { HelmanSolarAggregateChart } from "../cards/helman-solar-inspector/helman-solar-aggregate-chart";
+import type { HelmanSolarDayChart } from "../cards/helman-solar-inspector/helman-solar-day-chart";
 import { test, expect, type Page } from "@playwright/test";
 import {
     STOP_MONTH_VIEW,
@@ -9,7 +11,7 @@ import {
     waitForAggregateChart,
 } from "./support/inspector-aggregate-harness";
 import { loadBundle, nextFrame } from "./support/card-page";
-import { mountInspector } from "./support/inspector";
+import { mountInspector, pressStop } from "./support/inspector";
 import { daySeries, solarBell } from "./support/payload-builders";
 
 /**
@@ -93,8 +95,8 @@ async function mount(page: Page): Promise<void> {
  * opening sequence costs is not what this test is about.
  *
  * The day model is pure functions the card memoises (`inspector-day-model.ts`),
- * so a rebuild is visible as a new identity on the field the card stores its
- * result in -- each step returns a fresh object whenever it runs, and the very
+ * so a rebuild is visible as a new identity on the property the card hands its
+ * day chart or money strip -- each step returns a fresh object whenever it runs, and the very
  * same one whenever it does not. Those fields are compared after every update.
  */
 async function installCounters(page: Page): Promise<void> {
@@ -133,20 +135,21 @@ async function installCounters(page: Page): Promise<void> {
                 return original.apply(this, args);
             };
         };
-        watch("helman-solar-inspector", inspector, {
-            view: "_view",
-            coverage: "_coverage",
-            stacks: "_stacks",
-            layout: "_layout",
-            socBars: "_socBarsModel",
-            selectedMinutes: "_selectedMinutesModel",
-            stripGeometry: "_stripGeometry",
+        // What the card hands its day chart and its money strip.
+        watch("helman-solar-day-chart", inspector.shadowRoot.querySelector("helman-solar-day-chart:not([overlay])")!, {
+            view: "view",
+            coverage: "coverage",
+            stacks: "stacks",
+            layout: "layout",
+            socBars: "socBars",
         });
         watch("helman-solar-price-strip", inspector.shadowRoot.querySelector("helman-solar-price-strip")!, {
             priceColumns: "importColumns",
         });
         watch("helman-solar-money-strip", inspector.shadowRoot.querySelector("helman-solar-money-strip")!, {
-            moneyCells: "_cells",
+            selectedMinutes: "selectedMinutes",
+            stripGeometry: "geometry",
+            moneyCells: "cells",
         });
     });
 }
@@ -169,9 +172,7 @@ async function sweep(
         const root = el.shadowRoot as ShadowRoot;
         const svg = root.querySelector("helman-solar-day-chart")?.shadowRoot?.querySelector(".chart-wrap svg") as SVGSVGElement;
         const rect = svg.getBoundingClientRect();
-        // Whichever name the layout is kept under, so the same sweep can be run
-        // against a build from before it was hoisted out of `render()`.
-        const layout = el._layout ?? el._lastLayoutForStrip;
+        const layout = (el.shadowRoot.querySelector("helman-solar-day-chart:not([overlay])") as HelmanSolarDayChart).layout!;
         const span = layout.dayEndMinutes - layout.dayStartMinutes;
         const clientXFor = (minutes: number): number => {
             const svgX = layout.margin.left
@@ -240,11 +241,7 @@ test.describe("what a hover over the inspector costs", () => {
 
     test("a change of slot width does rebuild them", async ({ page }) => {
         // The guard above is only meaningful if these counters can move at all.
-        await page.evaluate(() => {
-            const el = document.querySelector("helman-solar-inspector") as unknown as
-                Record<string, unknown>;
-            (el as unknown as { _setSlotMinutes: (m: number) => void })._setSlotMinutes(60);
-        });
+        await pressStop(page, "60");
         await nextFrame(page);
 
         const counts = await page.evaluate(() => window.__hoverCounts);
@@ -270,15 +267,11 @@ test.describe("what a hover over the aggregate chart costs", () => {
         await mountAggregateInspector(page);
         await clickStop(page, STOP_MONTH_VIEW);
         await waitForAggregateChart(page);
+        // A restack hands the chart a new stack object.
         await page.evaluate(() => {
-            const proto = customElements.get("helman-solar-aggregate-chart")!.prototype as
-                unknown as Record<string, (...args: unknown[]) => unknown>;
-            const original = proto._buildStack;
-            (window as unknown as { __stackBuilds: number }).__stackBuilds = 0;
-            proto._buildStack = function counted(this: unknown, ...args: unknown[]) {
-                (window as unknown as { __stackBuilds: number }).__stackBuilds += 1;
-                return original.apply(this, args);
-            };
+            const chart = document.querySelector("helman-solar-inspector")!.shadowRoot!
+                .querySelector("helman-solar-aggregate-chart") as HelmanSolarAggregateChart;
+            (window as unknown as { __stackBefore: unknown }).__stackBefore = chart.stack;
         });
     });
 
@@ -287,8 +280,11 @@ test.describe("what a hover over the aggregate chart costs", () => {
             await hoverColumn(page, index);
         }
 
-        expect(await page.evaluate(() => (window as unknown as { __stackBuilds: number }).__stackBuilds))
-            .toBe(0);
+        expect(await page.evaluate(() => {
+            const chart = document.querySelector("helman-solar-inspector")!.shadowRoot!
+                .querySelector("helman-solar-aggregate-chart") as HelmanSolarAggregateChart;
+            return chart.stack !== null && chart.stack === (window as unknown as { __stackBefore: unknown }).__stackBefore;
+        })).toBe(true);
         // And the hover did land -- a column reads as hovered.
         expect(await columnsWithClass(page, "hovered")).toHaveLength(1);
     });

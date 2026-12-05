@@ -1,3 +1,4 @@
+import type { DayBand } from "./support/elements";
 import { test, expect, type Page } from "@playwright/test";
 import { loadBundle, nextFrame } from "./support/card-page";
 
@@ -274,6 +275,21 @@ async function readEvents(page: Page): Promise<{ type: string; detail: Record<st
     return page.evaluate(() => (window as unknown as Record<string, unknown>).__events as never);
 }
 
+/** Hand the band a connection whose automation coverage read answers: no lane is covered. */
+async function answerAutomationCoverage(page: Page): Promise<void> {
+    await page.locator("scheduling-entity-day-band").evaluate((band) => {
+        const live = band as HTMLElement & { hass: Record<string, unknown> };
+        live.hass = {
+            ...live.hass,
+            connection: { subscribeMessage: async () => () => undefined },
+            callWS: async (message: { type: string }) => {
+                if (message.type === "helman/get_automation_coverage") return { masterEnabled: true, controllables: {} };
+                throw new Error(`unexpected ${message.type}`);
+            },
+        };
+    });
+}
+
 test.describe("entity day band, read only", () => {
     test("runs are placed as a fraction of the whole day", async ({ page }) => {
         await mountBand(page);
@@ -544,8 +560,8 @@ test.describe("entity day band, label column", () => {
             const band = document.querySelector("scheduling-entity-day-band") as unknown as Record<string, unknown>;
             const [lane] = band.lanes as { blocks: { endMs: number }[] }[];
             band.lanes = [{ ...lane, blocks: [{ ...lane.blocks[0], endMs: lane.blocks[0].endMs + 8.5 * 3_600_000 }] }];
-            band._automationCoverage = new Map();
         });
+        await answerAutomationCoverage(page);
         const label = page.locator("scheduling-entity-day-band").locator(".lane .track-label");
         await expect(label.locator(".automation-badge")).toHaveCount(1);
         // The total gives way on a phone, so the name has the room.
@@ -577,8 +593,8 @@ test.describe("entity day band, label column", () => {
                 boiler,
                 { ...pump, name: "Heat pump", blocks: [{ ...boiler.blocks[0], endMs: boiler.blocks[0].endMs + 3.5 * 3_600_000 }] },
             ];
-            band._automationCoverage = new Map();
         });
+        await answerAutomationCoverage(page);
         const labels = page.locator("scheduling-entity-day-band").locator(".lane .track-label");
         await expect(labels.locator(".automation-badge")).toHaveCount(2);
         await expect(labels.locator(".lane-total")).toHaveCount(2);
@@ -1126,7 +1142,7 @@ test.describe("entity day band, panning", () => {
     test("the axis names the midnight, rules it down the tracks, and opens at now", async ({ page }) => {
         await mountPannable(page);
         await page.evaluate(async () => {
-            const band = document.querySelector("scheduling-entity-day-band") as any;
+            const band = document.querySelector("scheduling-entity-day-band") as DayBand;
             band.localize = (key: string) => key === "scheduling.window.now_mark" ? "now" : key;
             await band.updateComplete;
         });
@@ -1157,11 +1173,11 @@ test.describe("entity day band, panning", () => {
     test("the now label is the host's to ask for, not inferred from the start", async ({ page }) => {
         await mountPannable(page);
         const nowLabels = await page.evaluate(async () => {
-            const band = document.querySelector("scheduling-entity-day-band") as any;
+            const band = document.querySelector("scheduling-entity-day-band") as DayBand;
             // A window that merely starts at the same instant, as a run's would.
             band.windowAtNow = false;
             await band.updateComplete;
-            return band.shadowRoot.querySelectorAll(".axis-now").length;
+            return band.shadowRoot!.querySelectorAll(".axis-now").length;
         });
         expect(nowLabels).toBe(0);
     });

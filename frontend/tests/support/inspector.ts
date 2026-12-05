@@ -1,5 +1,9 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
+import type { HelmanSolarDayChart } from "../../cards/helman-solar-inspector/helman-solar-day-chart";
+import type { HelmanSolarInspector } from "../../cards/helman-solar-inspector/helman-solar-inspector";
+import type { SlotSelectionMode } from "../../cards/helman-solar-inspector/slot-selection";
+import { elementOf, type ElementOf, type Mocked } from "./elements";
 import { serializeReplies, type PageReplies } from "./mock-hass";
 import { inspectorDay, type InspectorDayOverrides } from "./payload-builders";
 
@@ -47,4 +51,77 @@ export async function mountInspector<A = undefined>(page: Page, options: Inspect
     const mounted = page.locator("helman-solar-inspector");
     await expect(mounted.locator(ready).first()).toBeAttached();
     return mounted;
+}
+
+/** The inspector in `scope`, typed. */
+export function inspectorElement(scope: Page | Locator): ElementOf<Mocked<HelmanSolarInspector>> {
+    return elementOf<Mocked<HelmanSolarInspector>>(scope, "helman-solar-inspector");
+}
+
+/** The day chart the inspector draws, not a pan neighbour, typed: what it is handed is what the inspector shows. */
+export function dayChart(scope: Page | Locator): ElementOf<HelmanSolarDayChart> {
+    return elementOf<HelmanSolarDayChart>(scope, "helman-solar-day-chart:not([overlay])");
+}
+
+/**
+ * Press the day chart at `minutes` of the day, as a click there does: the
+ * chart's own `slot-pick`, which the inspector turns into its selection.
+ */
+export async function pickSlot(scope: Page | Locator, minutes: number, mode: SlotSelectionMode = "replace"): Promise<void> {
+    await dayChart(scope).evaluate(async (chart, detail) => {
+        chart.dispatchEvent(new CustomEvent("slot-pick", { detail, bubbles: true, composed: true }));
+        const inspector = (chart.getRootNode() as ShadowRoot).host as HelmanSolarInspector;
+        await inspector.updateComplete;
+        await chart.updateComplete;
+    }, { minutes, mode });
+}
+
+/** Press a stop of the slot-size toggle by its label: "15", "60", "D", "M". */
+export async function pressStop(page: Page, label: string): Promise<void> {
+    await page.locator("helman-solar-inspector .slot-size-toggle .slot-size-button").filter({ hasText: new RegExp(`^${label}$`) }).click();
+}
+
+/** Select these "HH:MM" slots, as a click on the first and a toggle-click on each other does. */
+export async function selectSlots(scope: Page | Locator, slots: readonly string[]): Promise<void> {
+    const minutes = (slot: string) => Number(slot.slice(0, 2)) * 60 + Number(slot.slice(3, 5));
+    for (const [index, slot] of slots.entries()) await pickSlot(scope, minutes(slot), index === 0 ? "replace" : "toggle");
+}
+
+/** One row of the day chart's hover popup: its label and which of its two columns hold a value. */
+export interface PopupRow {
+    label: string;
+    actual: boolean;
+    forecast: boolean;
+}
+
+/**
+ * Move the pointer over the day chart at `minutes` of the day, mapped through
+ * the layout the chart is drawn at, and read the popup it raises.
+ */
+export async function hoverDayChart(scope: Page | Locator, minutes: number): Promise<PopupRow[]> {
+    await dayChart(scope).evaluate(async (chart, at) => {
+        const layout = chart.layout!;
+        const svg = chart.shadowRoot!.querySelector(".chart-wrap svg") as SVGSVGElement;
+        const rect = svg.getBoundingClientRect();
+        const svgX = layout.margin.left + ((at - layout.dayStartMinutes) / (layout.dayEndMinutes - layout.dayStartMinutes)) * layout.plotWidth;
+        svg.dispatchEvent(new MouseEvent("mousemove", {
+            bubbles: true,
+            clientX: rect.left + (svgX / layout.width) * rect.width,
+            clientY: rect.top + rect.height / 2,
+        }));
+        const inspector = (chart.getRootNode() as ShadowRoot).host as HelmanSolarInspector;
+        await inspector.updateComplete;
+    }, minutes);
+    return scope.locator(".hover-tooltip-table").first().evaluate((table) => {
+        const hasActual = table.classList.contains("has-actual");
+        const filled = (cell: Element | null) => !!cell && cell.textContent!.trim() !== "—";
+        return [...table.querySelectorAll(".hover-tooltip-label")].map((label) => {
+            const first = label.nextElementSibling;
+            return {
+                label: label.textContent!.trim(),
+                actual: hasActual && filled(first),
+                forecast: filled(hasActual ? first?.nextElementSibling ?? null : first),
+            };
+        });
+    });
 }

@@ -1,3 +1,5 @@
+import type { SolarInspector } from "./support/elements";
+import type { HelmanSolarDayChart } from "../cards/helman-solar-inspector/helman-solar-day-chart";
 import { test, expect, type Page } from "@playwright/test";
 import { loadBundle } from "./support/card-page";
 import { mountInspector } from "./support/inspector";
@@ -47,8 +49,8 @@ async function gridLines(
     selector: string,
 ): Promise<Array<{ x: number; opacity: number }>> {
     return page.evaluate((sel) => {
-        const el = document.querySelector("helman-solar-inspector") as any;
-        const svg = el.shadowRoot.querySelector("helman-solar-day-chart").shadowRoot.querySelector(sel) as SVGSVGElement;
+        const el = document.querySelector("helman-solar-inspector") as SolarInspector;
+        const svg = el.shadowRoot!.querySelector("helman-solar-day-chart")!.shadowRoot!.querySelector(sel) as SVGSVGElement;
         return [...svg.querySelectorAll("line")]
             .filter((line) => line.getAttribute("x1") === line.getAttribute("x2"))
             .map((line) => ({
@@ -63,8 +65,8 @@ async function gridLines(
 /** The hour numbers printed under the main chart, in the order they are drawn. */
 async function hourLabels(page: Page): Promise<string[]> {
     return page.evaluate(() => {
-        const el = document.querySelector("helman-solar-inspector") as any;
-        return [...el.shadowRoot.querySelector("helman-solar-day-chart")?.shadowRoot?.querySelectorAll(".chart-wrap svg text")]
+        const el = document.querySelector("helman-solar-inspector") as SolarInspector;
+        return [...el.shadowRoot!.querySelector("helman-solar-day-chart")?.shadowRoot?.querySelectorAll(".chart-wrap svg text") ?? []]
             .map((text) => text.textContent ?? "")
             .filter((text) => /^\d{2}$/.test(text));
     });
@@ -73,8 +75,8 @@ async function hourLabels(page: Page): Promise<string[]> {
 /** The chart's x scale, read off the layout the card is actually drawing at. */
 async function chartXForMinutes(page: Page, minutes: number): Promise<number> {
     return page.evaluate((m) => {
-        const el = document.querySelector("helman-solar-inspector") as any;
-        const layout = el._layout;
+        const el = document.querySelector("helman-solar-inspector") as SolarInspector;
+        const layout = (el.shadowRoot!.querySelector("helman-solar-day-chart:not([overlay])") as HelmanSolarDayChart).layout!;
         const span = layout.dayEndMinutes - layout.dayStartMinutes;
         return layout.margin.left + ((m - layout.dayStartMinutes) / span) * layout.plotWidth;
     }, minutes);
@@ -127,8 +129,8 @@ test.describe("solar inspector slot grid", () => {
         expect(strong).toHaveLength(25);
         expect(muted).toHaveLength(72);
         const labelXs = await page.evaluate(() => {
-            const el = document.querySelector("helman-solar-inspector") as any;
-            return [...el.shadowRoot.querySelector("helman-solar-day-chart")?.shadowRoot?.querySelectorAll(".chart-wrap svg text")]
+            const el = document.querySelector("helman-solar-inspector") as SolarInspector;
+            return [...el.shadowRoot!.querySelector("helman-solar-day-chart")?.shadowRoot?.querySelectorAll(".chart-wrap svg text") ?? []]
                 .filter((text) => /^\d{2}$/.test(text.textContent ?? ""))
                 .map((text) => Math.round(Number(text.getAttribute("x"))));
         });

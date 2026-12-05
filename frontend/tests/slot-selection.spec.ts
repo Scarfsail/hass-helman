@@ -1,5 +1,7 @@
+import type { SolarInspector } from "./support/elements";
+import type { HelmanSolarDayChart } from "../cards/helman-solar-inspector/helman-solar-day-chart";
 import { test, expect, type Page } from "@playwright/test";
-import { loadBundle, nextFrame } from "./support/card-page";
+import { loadBundle } from "./support/card-page";
 import { mountInspector } from "./support/inspector";
 import { daySeries, solarBell } from "./support/payload-builders";
 
@@ -30,17 +32,17 @@ function slotLabel(minutes: number): string {
  * is a comfortably clickable ~27px band. Daylight cropping is off so the x axis
  * spans the whole day (0..1440) and the geometry below is exact.
  */
-async function mount(page: Page): Promise<void> {
+async function mount(page: Page, series = daySeries({
+    // A gentle midday bump so the chart has something to draw.
+    corrected: (m) => ({ valueWh: solarBell(m) }),
+    impact: (m) => ({ rawWh: solarBell(m), correctedWh: solarBell(m), impactWh: 0, factor: 1 }),
+})): Promise<void> {
     const date = "2026-07-18";
     await mountInspector(page, {
         day: {
             date, status: "ok",
             range: { minDate: date, maxDate: date, isToday: true },
-            series: daySeries({
-                // A gentle midday bump so the chart has something to draw.
-                corrected: (m) => ({ valueWh: solarBell(m) }),
-                impact: (m) => ({ rawWh: solarBell(m), correctedWh: solarBell(m), impactWh: 0, factor: 1 }),
-            }),
+            series,
             availability: { hasProfile: true },
         },
         // Full-day axis + hour-wide slots so the click geometry is exact and wide.
@@ -66,10 +68,10 @@ type ChartGeom = {
  */
 async function chartGeom(page: Page): Promise<ChartGeom> {
     return page.evaluate(() => {
-        const el = document.querySelector("helman-solar-inspector") as any;
-        const svg = el.shadowRoot.querySelector("helman-solar-day-chart")?.shadowRoot?.querySelector(".chart-wrap svg") as SVGSVGElement;
+        const el = document.querySelector("helman-solar-inspector") as SolarInspector;
+        const svg = el.shadowRoot!.querySelector("helman-solar-day-chart")?.shadowRoot?.querySelector(".chart-wrap svg") as SVGSVGElement;
         const r = svg.getBoundingClientRect();
-        const layout = el._layout;
+        const layout = (el.shadowRoot!.querySelector("helman-solar-day-chart:not([overlay])") as HelmanSolarDayChart).layout!;
         return {
             rect: { left: r.left, top: r.top, width: r.width, height: r.height },
             viewWidth: layout.width,
@@ -98,8 +100,8 @@ function pagePoint(geom: ChartGeom, viewBoxX: number): { x: number; y: number } 
 /** Currently-selected slot label on the inspector, or null. */
 async function selectedSlot(page: Page): Promise<string | null> {
     return page.evaluate(() => {
-        const el = document.querySelector("helman-solar-inspector") as any;
-        return el._selectedSlot ?? null;
+        const el = document.querySelector("helman-solar-inspector")!;
+        return (el.shadowRoot!.querySelector("helman-solar-day-chart:not([overlay])") as HelmanSolarDayChart).selection.focusSlot ?? null;
     });
 }
 
@@ -147,8 +149,8 @@ test.describe("solar inspector slot selection alignment", () => {
             // Hover first (the reference the user says already works)...
             await page.mouse.move(x, y);
             const hoveredSlotStart = await page.evaluate((slot) => {
-                const el = document.querySelector("helman-solar-inspector") as any;
-                const min = el._hoveredMinutes as number | null;
+                const el = document.querySelector("helman-solar-inspector")!;
+                const min = (el.shadowRoot!.querySelector("helman-solar-day-chart:not([overlay])") as HelmanSolarDayChart).hoverMinutes;
                 return min === null ? null : Math.floor(min / slot) * slot;
             }, SLOT_MINUTES);
             expect(hoveredSlotStart).toBe(targetSlotStart);
@@ -176,27 +178,13 @@ test.describe("solar inspector selection on a partly forecast day", () => {
         page,
     }) => {
         await loadBundle(page, "helman-solar-inspector");
-        await mount(page);
-
-        await page.evaluate(() => {
-            const el = document.querySelector("helman-solar-inspector") as any;
-            const payload = JSON.parse(JSON.stringify(el._payload));
-            const minutesOf = (label: string) =>
-                Number(label.slice(0, 2)) * 60 + Number(label.slice(3, 5));
-            // Forecast and impact from noon on; the morning keeps actuals only.
-            payload.series.actual = payload.series.corrected.filter(
-                (p: any) => minutesOf(p.slot) < 720,
-            );
-            payload.series.corrected = payload.series.corrected.filter(
-                (p: any) => minutesOf(p.slot) >= 720,
-            );
-            payload.series.impact = payload.series.impact.filter(
-                (p: any) => minutesOf(p.slot) >= 720,
-            );
-            el._payload = payload;
-            el.requestUpdate();
-        });
-        await nextFrame(page);
+        // Forecast and impact from noon on; the morning keeps actuals only.
+        const morning = (m: number) => m < 720;
+        await mount(page, daySeries({
+            actual: (m) => morning(m) ? { valueWh: solarBell(m) } : null,
+            corrected: (m) => morning(m) ? null : { valueWh: solarBell(m) },
+            impact: (m) => morning(m) ? null : { rawWh: solarBell(m), correctedWh: solarBell(m), impactWh: 0, factor: 1 },
+        }));
 
         const geom = await chartGeom(page);
         for (const minutes of [7 * 60, 8 * 60, 9 * 60]) {

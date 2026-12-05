@@ -1,3 +1,4 @@
+import type { SolarInspector } from "./support/elements";
 import { test, expect, type Page } from "@playwright/test";
 
 import { FIXED_NOW_ISO, FIXED_TODAY, installFixedClock } from "./support/fixed-clock";
@@ -5,6 +6,9 @@ import { loadBundle, nextFrame } from "./support/card-page";
 import { forecastPayload, scheduleSlots } from "./support/payload-builders";
 import type { BatteryCapacityForecastHourDTO, GridForecastSlotDTO } from "../cards/helman-api";
 import { mountInspector } from "./support/inspector";
+import { selectedSpan } from "./support/inspector-aggregate-harness";
+import type { HelmanSolarDayPills } from "../cards/helman-solar-inspector/helman-solar-day-pills";
+import type { HelmanSolarInspector } from "../cards/helman-solar-inspector/helman-solar-inspector";
 
 /**
  * The solar inspector's day pills.
@@ -934,9 +938,9 @@ const calendarRow = (page: Page) => page.locator("helman-solar-day-pills .contin
 
 async function calendarState(page: Page) {
     return page.evaluate(() => {
-        const inspector = document.querySelector("helman-solar-inspector") as any;
-        const picker = inspector.shadowRoot.querySelector("helman-solar-day-pills");
-        const row = picker.shadowRoot.querySelector(".continuous") as HTMLElement;
+        const picker = document.querySelector("helman-solar-inspector")!.shadowRoot!
+            .querySelector("helman-solar-day-pills") as HelmanSolarDayPills;
+        const row = picker.shadowRoot!.querySelector(".continuous") as HTMLElement;
         const box = row.getBoundingClientRect();
         const cells = [...row.querySelectorAll<HTMLElement>("[data-day]")].map((pill) => {
             const rect = pill.getBoundingClientRect();
@@ -944,9 +948,9 @@ async function calendarState(page: Page) {
         });
         return {
             cells, visible: cells.filter((cell) => (cell.top + cell.bottom) / 2 >= 0 && (cell.top + cell.bottom) / 2 < box.height),
-            selected: inspector._selectedDate, month: inspector._browsedMonth,
+            selected: picker.selectedDate, month: picker.browsedMonth,
             requests: [...(window as any).__requestedDates], summaries: [...(window as any).__requestedRanges],
-            stored: inspector._historyDays.map((day: any) => day.dayKey),
+            stored: picker.historyDays.map((day) => day.dayKey),
             top: row.scrollTop, height: box.height, width: row.clientWidth, scrollWidth: row.scrollWidth,
         };
     });
@@ -982,8 +986,9 @@ test.describe("the scrolling calendar scales to what is on screen", () => {
     test("a brighter day still in the buffer does not shrink today's bar", async ({ page }) => {
         const state = await page.evaluate(() => {
             const picker = document.querySelector("helman-solar-inspector")!
-                .shadowRoot!.querySelector("helman-solar-day-pills") as any;
+                .shadowRoot!.querySelector("helman-solar-day-pills") as HelmanSolarDayPills;
             const root = picker.shadowRoot as ShadowRoot;
+            const measuredWh = (day: string | undefined) => picker.historyDays.find((candidate) => candidate.dayKey === day)?.aggregate?.solarWh ?? 0;
             const row = root.querySelector(".continuous") as HTMLElement;
             const box = row.getBoundingClientRect();
             const onScreen = (pill: Element) => {
@@ -993,16 +998,12 @@ test.describe("the scrolling calendar scales to what is on screen", () => {
             };
             const today = new Date().toISOString().slice(0, 10);
             const pill = root.querySelector(`[data-day="${today}"]`)!;
-            const fill = pill.querySelector(".day-aggregate-gauge.solar .day-aggregate-gauge-fill") as HTMLElement;
             return {
                 todayOnScreen: onScreen(pill),
-                rowScaleWh: picker._model.scale.solarMaxWh,
-                visibleScaleWh: picker._visibleScale?.solarMaxWh ?? null,
+                brightestBufferedWh: Math.max(...picker.historyDays.map((day) => day.aggregate?.solarWh ?? 0)),
                 brightestOnScreenWh: Math.max(...[...root.querySelectorAll("[data-day]")]
                     .filter(onScreen)
-                    .map((cell) => picker._model.pills.find((candidate: any) =>
-                        candidate.dayKey === (cell as HTMLElement).dataset.day)?.aggregate?.solarWh ?? 0)),
-                todayFillPct: Number.parseFloat(fill.style.width),
+                    .map((cell) => measuredWh((cell as HTMLElement).dataset.day))),
             };
         });
 
@@ -1010,35 +1011,49 @@ test.describe("the scrolling calendar scales to what is on screen", () => {
         // is not. Without both, the assertion below says nothing. The month on
         // screen peaks at the 6 kWh its measured days carry.
         expect(state.todayOnScreen).toBe(true);
-        expect(state.rowScaleWh).toBe(30000);
+        expect(state.brightestBufferedWh).toBe(30000);
         expect(state.brightestOnScreenWh).toBe(6000);
 
-        // So the bar is drawn against the month being read: today's expected
-        // 5.4 kWh against the 6 kWh beside it, and not the 18 % that a summer
-        // day two months back would have left it.
-        expect(state.visibleScaleWh).toBe(6000);
-        expect(state.todayFillPct).toBeCloseTo(90, 1);
+        // So the bars are drawn against the month being read: its 6 kWh day
+        // fills its bar, and today's expected 5.4 kWh fills 90 % of its own,
+        // not the 18 % that a summer day two months back would have left it.
+        expect(await solarFills(page)).toEqual({ today: expect.closeTo(90, 1), sixKwh: 100 });
     });
 
     test("scrolling the brighter month into view scales the days against it", async ({ page }) => {
+        expect((await solarFills(page)).sixKwh).toBe(100);
         await browseMonth(page, `${FIXED_TODAY.slice(0, 4)}-${String(Number(FIXED_TODAY.slice(5, 7)) - 1).padStart(2, "0")}`);
-        await expect.poll(async () => page.evaluate(() => {
-            const picker = document.querySelector("helman-solar-inspector")!
-                .shadowRoot!.querySelector("helman-solar-day-pills") as any;
-            return picker._visibleScale?.solarMaxWh ?? null;
-        })).toBe(30000);
+        // The 30 kWh day on screen now sets the scale: this month's 6 kWh day fills a fifth.
+        await expect.poll(async () => (await solarFills(page)).sixKwh).toBeCloseTo(20, 1);
     });
 
     test("closing the picker gives the row its own scale back", async ({ page }) => {
         await pressMore(page);
         await waitForDays(page, Array.from({ length: 8 }, (_, offset) => dayAt(offset)));
-        await expect.poll(async () => page.evaluate(() => {
-            const picker = document.querySelector("helman-solar-inspector")!
-                .shadowRoot!.querySelector("helman-solar-day-pills") as any;
-            return picker._visibleScale;
-        })).toBe(null);
+        // Today's 5.4 kWh is the brightest of the row's own days, so it fills its bar again,
+        // rather than the 90 % the calendar's on-screen 6 kWh scale drew.
+        await expect.poll(async () => (await solarFills(page)).today).toBe(100);
     });
 });
+
+/**
+ * The drawn width, in percent, of the solar bar of today and of this month's
+ * first 6 kWh day: what the scale the bars share makes of each.
+ */
+async function solarFills(page: Page): Promise<{ today: number; sixKwh: number | null }> {
+    return page.evaluate(() => {
+        const picker = document.querySelector("helman-solar-inspector")!
+            .shadowRoot!.querySelector("helman-solar-day-pills") as HelmanSolarDayPills;
+        const root = picker.shadowRoot as ShadowRoot;
+        const fill = (day: string | undefined) => {
+            const bar = day ? root.querySelector(`[data-day="${day}"] .day-aggregate-gauge.solar .day-aggregate-gauge-fill`) as HTMLElement | null : null;
+            return bar ? Number.parseFloat(bar.style.width) : null;
+        };
+        const today = new Date().toISOString().slice(0, 10);
+        const sixKwh = picker.historyDays.find((day) => day.dayKey.slice(0, 7) === today.slice(0, 7) && day.aggregate?.solarWh === 6000)?.dayKey;
+        return { today: fill(today)!, sixKwh: fill(sixKwh) };
+    });
+}
 
 test.describe("continuous detail calendar", () => {
     test.beforeEach(async ({ page }) => {
@@ -1061,13 +1076,13 @@ test.describe("continuous detail calendar", () => {
                     // Native scroll events run before animation callbacks; sample
                     // after delivery so their queued viewport work is visible.
                     await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-                    const inspector = document.querySelector("helman-solar-inspector") as any;
-                    const picker = inspector.shadowRoot.querySelector("helman-solar-day-pills") as any;
+                    const inspector = document.querySelector("helman-solar-inspector") as HelmanSolarInspector;
+                    const picker = inspector.shadowRoot!.querySelector("helman-solar-day-pills") as HelmanSolarDayPills;
                     return {
-                        top: picker.shadowRoot.querySelector(".continuous").scrollTop,
-                        idle: !inspector._loading && !inspector.isUpdatePending
-                            && !picker.isUpdatePending && picker._frame === 0
-                            && picker._revealed === picker.revealVersion && !picker._restore,
+                        top: picker.shadowRoot!.querySelector(".continuous")!.scrollTop,
+                        // Not loading and no render pending: the scroll restore runs in the render that follows a load.
+                        idle: !inspector.isUpdatePending && !picker.isUpdatePending
+                            && !inspector.shadowRoot!.querySelector('.content-shell[aria-busy="true"]'),
                     };
                 });
                 const settled = state.idle && state.top === previousTop;
@@ -1165,15 +1180,17 @@ test.describe("continuous detail calendar", () => {
         await pressMore(page);
         await pressMore(page);
         await waitForDays(page, daysOfThisMonth());
-        await page.evaluate(() => {
-            const inspector = document.querySelector("helman-solar-inspector") as any;
-            inspector._selectedDate = "2026-07-14";
-            inspector._load();
-        });
+        // Selected from outside the calendar: drilled into from a July column of the day-by-day view.
+        await page.locator(".slot-size-button").filter({ hasText: /^D$/ }).click();
+        await page.locator('helman-solar-span-pills .months .pill[data-span="2026-07-01"]').click();
+        await page.locator("helman-solar-aggregate-chart .bucket-column").nth(13).dblclick();
+        await expect(calendarRow(page)).toBeAttached();
+        await expect.poll(async () => (await calendarState(page)).selected).toBe("2026-07-14");
         await expect.poll(async () => (await calendarState(page)).month).toBe("2026-07-01");
         await browseMonth(page, "2026-02");
         await page.locator(".slot-size-button").filter({ hasText: /^D$/ }).click();
-        await expect.poll(() => page.evaluate(() => (document.querySelector("helman-solar-inspector") as any)._selectedDate.slice(0, 7))).toBe("2026-07");
+        // The day-by-day view opens on the loaded day's month, not the browsed one.
+        await expect.poll(() => selectedSpan(page)).toBe("2026-07-01");
     });
 
     test("six-row months fit on mobile and repeated month clicks restore the full month", async ({ page }) => {
@@ -1202,11 +1219,8 @@ test.describe("continuous detail calendar", () => {
         expect(state.visible.filter((cell) => cell.day.startsWith("2026-05"))).toHaveLength(21);
         expect(state.visible.filter((cell) => cell.day.startsWith("2026-06"))).toHaveLength(21);
         expect(state.month).toBe("2026-06-01");
-        await page.evaluate(async () => {
-            const inspector = document.querySelector("helman-solar-inspector") as any;
-            inspector._browsedMonth = "2026-04-01";
-            await inspector.updateComplete;
-        });
+        // Browsed to a month that is neither of the two tied.
+        await browseMonth(page, "2026-04");
         await alignTie();
         state = await calendarState(page);
         expect(state.month).toBe("2026-05-01");
@@ -1214,7 +1228,7 @@ test.describe("continuous detail calendar", () => {
 
     test("pending and failed summaries retain overlap and stale replies cannot overwrite a revisited window", async ({ page }) => {
         await page.evaluate(() => {
-            const inspector = document.querySelector("helman-solar-inspector") as any;
+            const inspector = document.querySelector("helman-solar-inspector") as SolarInspector;
             (window as any).__pendingSummaries = [];
             window.__setMockReply(inspector.hass, "helman/solar_bias/day_aggregates",
                 (message: any) => new Promise((resolve, reject) =>
@@ -1236,8 +1250,8 @@ test.describe("continuous detail calendar", () => {
             pending[0].resolve({ days: [row(1111)] });
             pending[1].reject(new Error("offline"));
         });
-        await expect.poll(() => page.evaluate(() => (document.querySelector("helman-solar-inspector") as any)
-            ._historyDays.find((day: any) => day.dayKey === "2026-09-15")?.aggregate.solarWh)).toBe(7777);
+        await expect.poll(() => page.evaluate(() => (document.querySelector("helman-solar-inspector")!.shadowRoot!.querySelector("helman-solar-day-pills") as HelmanSolarDayPills)
+            .historyDays.find((day) => day.dayKey === "2026-09-15")?.aggregate?.solarWh)).toBe(7777);
         await browseMonth(page, "2026-08");
         await page.evaluate(() => (window as any).__pendingSummaries.at(-1).reject(new Error("offline")));
         expect((await calendarState(page)).stored).toContain("2026-09-15");
@@ -1250,10 +1264,10 @@ test.describe("continuous detail calendar", () => {
         await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
         const before = await calendarState(page);
         await page.setViewportSize({ width: 420, height: 900 });
-        await page.evaluate(async () => {
-            const inspector = document.querySelector("helman-solar-inspector") as any;
-            inspector._historyDays = [...inspector._historyDays];
-            await inspector.updateComplete;
+        // A summary update hands the picker a fresh history array.
+        await page.locator("helman-solar-day-pills").evaluate(async (picker: HelmanSolarDayPills) => {
+            picker.historyDays = [...picker.historyDays];
+            await picker.updateComplete;
         });
         expect((await calendarState(page)).top).toBe(before.top);
         expect((await calendarState(page)).requests).toEqual(before.requests);

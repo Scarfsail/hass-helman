@@ -1,3 +1,4 @@
+import type { EnergyCard } from "./support/elements";
 import { test, expect, type Page } from "@playwright/test";
 import { prepareNodeDetailPage, mountSimpleCard, treeNode } from "./support/node-detail-harness";
 import { energyFields, treePayload, uiConfig } from "./support/payload-builders";
@@ -167,9 +168,9 @@ const lane = (page: Page, id: string) => house(page).locator(`[data-lane="${id}"
 const controls = (page: Page) => page.locator("helman-node-control");
 const requests = (page: Page, type: string) => page.evaluate((type) => window.__NodeDetailRequests.filter((r) => r.type === type), type);
 const hostState = (page: Page) => page.evaluate(() => {
-    const card = document.querySelector("helman-simple-card, helman-card") as any;
-    const target = card._host.dialogRequest;
-    return { target: typeof target === "string" || target === null ? target : target.id, section: card._host._dialogSectionRequest?.section };
+    const card = document.querySelector("helman-simple-card, helman-card") as unknown as EnergyCard;
+    const target = card.cardState.dialogRequest;
+    return { target: typeof target === "string" || target === null ? target : target.id, section: card.cardState.dialogParams?.sectionRequest?.section };
 });
 
 /** Open an energy node's detail the ordinary way, from the card. */

@@ -1,3 +1,4 @@
+import type { ConfigEditorPanel } from "./support/elements";
 import { configDoc } from "./support/payload-builders";
 import { test, expect, type Page } from "@playwright/test";
 import { consumerGroups } from "../cards/shared/config/devices";
@@ -92,7 +93,7 @@ async function mountEditor(page: Page): Promise<void> {
         }),
         arg: PLACEHOLDERS,
         replies: (placeholders) => {
-            window.__membershipConfig = () => (document.querySelector("helman-config-editor-panel") as unknown as { _config: any })._config;
+            window.__membershipConfig = () => (document.querySelector("helman-config-editor-panel") as ConfigEditorPanel).draftConfig as any;
             return {
                 "helman/inspect_entities": async (request: any) => ({
                     results: (request.targets ?? []).map((target: any) => ({

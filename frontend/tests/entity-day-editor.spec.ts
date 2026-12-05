@@ -1,3 +1,6 @@
+import type { DayEditor, DayBand } from "./support/elements";
+import type { SchedulingEntityDayBand as EntityDayBand } from "../cards/shared/schedule/components/scheduling-entity-day-band";
+import type { SchedulingEntityDayEditor as EntityDayEditor } from "../cards/shared/schedule/dialogs/scheduling-entity-day-editor";
 import { test, expect, type Page } from "@playwright/test";
 import { loadBundle } from "./support/card-page";
 
@@ -164,6 +167,7 @@ async function mountEditor(
             controls: { switch: { entityId: "switch.pump" } },
         };
 
+        // The fixture's appliances, lanes and slots are loose literals, not the DTOs.
         const el = document.createElement("scheduling-entity-day-editor") as any;
         el.localize = (key: string) => key;
         el.target = "boiler";
@@ -327,7 +331,7 @@ async function mountEditor(
     });
 
     await page.waitForFunction(() => {
-        const el = document.querySelector("scheduling-entity-day-editor") as any;
+        const el = document.querySelector("scheduling-entity-day-editor") as DayEditor;
         return !!el?.shadowRoot?.querySelector(".edit-panel");
     });
 }
@@ -335,9 +339,9 @@ async function mountEditor(
 /** A lane's runs on the band as `range | authorship | past | dirty`, in order. */
 async function readBlocks(page: Page, laneKey = "boiler") {
     return page.evaluate((lane) => {
-        const el = document.querySelector("scheduling-entity-day-editor") as any;
-        const band = el.shadowRoot.querySelector("scheduling-entity-day-band") as any;
-        return [...band.shadowRoot.querySelectorAll(`.lane[data-lane="${lane}"] .segment:not(.actual)`)]
+        const el = document.querySelector("scheduling-entity-day-editor") as DayEditor;
+        const band = el.shadowRoot!.querySelector("scheduling-entity-day-band") as DayBand;
+        return [...band.shadowRoot!.querySelectorAll(`.lane[data-lane="${lane}"] .segment:not(.actual)`)]
             .map((segment: Element) => ({
                 range: /\d\d:\d\d–\d\d:\d\d/.exec(segment.getAttribute("aria-label") ?? "")?.[0] ?? "",
                 authorship: /authorship-(user|automation)\b/.exec(segment.className)?.[1] ?? null,
@@ -355,9 +359,9 @@ async function readRanges(page: Page, laneKey = "boiler"): Promise<string[]> {
 /** The range the edit panel currently shows, as `from|to` ms. */
 async function editingRange(page: Page): Promise<string | null> {
     return page.evaluate(() => {
-        const el = document.querySelector("scheduling-entity-day-editor") as any;
-        const from = el.shadowRoot.querySelector(".edit-panel select[data-from]");
-        const to = el.shadowRoot.querySelector(".edit-panel select[data-to]");
+        const el = document.querySelector("scheduling-entity-day-editor") as DayEditor;
+        const from = el.shadowRoot!.querySelector<HTMLSelectElement>(".edit-panel select[data-from]");
+        const to = el.shadowRoot!.querySelector<HTMLSelectElement>(".edit-panel select[data-to]");
         return from && to ? `${from.value}|${to.value}` : null;
     });
 }
@@ -365,8 +369,8 @@ async function editingRange(page: Page): Promise<string | null> {
 /** Whether Save is offered; `ha-button` carries the attribute the binding sets. */
 async function saveDisabled(page: Page): Promise<boolean> {
     return page.evaluate(() => {
-        const el = document.querySelector("scheduling-entity-day-editor") as any;
-        return el.shadowRoot.querySelector("ha-button[slot=primaryAction]").hasAttribute("disabled");
+        const el = document.querySelector("scheduling-entity-day-editor") as DayEditor;
+        return el.shadowRoot!.querySelector("ha-button[slot=primaryAction]")!.hasAttribute("disabled");
     });
 }
 
@@ -377,13 +381,13 @@ async function trackPoint(
     laneKey?: string,
 ): Promise<{ x: number; y: number }> {
     return page.evaluate(({ ms, lane }) => {
-        const el = document.querySelector("scheduling-entity-day-editor") as any;
-        const band = el.shadowRoot.querySelector("scheduling-entity-day-band") as any;
+        const el = document.querySelector("scheduling-entity-day-editor") as DayEditor;
+        const band = el.shadowRoot!.querySelector("scheduling-entity-day-band") as DayBand;
         const selector = lane === undefined ? ".track" : `.lane[data-lane="${lane}"] .track`;
-        const track = band.shadowRoot.querySelector(selector) as HTMLElement;
+        const track = band.shadowRoot!.querySelector(selector) as HTMLElement;
         const rect = track.getBoundingClientRect();
         // The band draws its window, not the whole horizon it is handed.
-        const ratio = (ms - band.windowStartMs) / (band.windowEndMs - band.windowStartMs);
+        const ratio = (ms - band.windowStartMs!) / (band.windowEndMs! - band.windowStartMs!);
         return { x: rect.left + ratio * rect.width, y: rect.top + rect.height / 2 };
     }, { ms: atMs, lane: laneKey });
 }
@@ -579,9 +583,9 @@ test.describe("entity day editor", () => {
         await mountEditor(page);
 
         const layout = await page.evaluate(() => {
-            const el = document.querySelector("scheduling-entity-day-editor") as any;
-            const dialog = el.shadowRoot.querySelector("ha-dialog") as HTMLElement;
-            const content = el.shadowRoot.querySelector(".dialog-content") as HTMLElement;
+            const el = document.querySelector("scheduling-entity-day-editor") as DayEditor;
+            const dialog = el.shadowRoot!.querySelector("ha-dialog") as HTMLElement;
+            const content = el.shadowRoot!.querySelector(".dialog-content") as HTMLElement;
             return {
                 width: dialog.getAttribute("width"),
                 contentWidth: getComputedStyle(content).width,
@@ -794,7 +798,7 @@ test.describe("entity day editor", () => {
         // Hourly prices: 3 from 13:00 to 06:00 next morning, 1 around it; the
         // same price repeated at every hour is no change.
         await page.evaluate(({ dayOne }) => {
-            const el = document.querySelector("scheduling-entity-day-editor") as any;
+            const el = document.querySelector("scheduling-entity-day-editor") as DayEditor;
             const start = Date.parse(dayOne + "T00:00:00Z");
             el.importPricePoints = Array.from({ length: 48 }, (_unused, hour) => ({
                 timestamp: new Date(start + hour * 3_600_000).toISOString(),
@@ -813,7 +817,7 @@ test.describe("entity day editor", () => {
         await mountEditor(page);
         // The price changes at 18:00, an hour after the block's start: +1 h already ends there.
         await page.evaluate(({ dayOne }) => {
-            const el = document.querySelector("scheduling-entity-day-editor") as any;
+            const el = document.querySelector("scheduling-entity-day-editor") as DayEditor;
             const start = Date.parse(dayOne + "T00:00:00Z");
             el.importPricePoints = Array.from({ length: 48 }, (_unused, hour) => ({
                 timestamp: new Date(start + hour * 3_600_000).toISOString(),
@@ -884,8 +888,8 @@ test.describe("entity day editor", () => {
         await dragAcross(page, at("20:30"), at("21:30"));
         expect(await editingRange(page)).toBe(`${at("20:00")}|${at("22:00")}`);
         await page.evaluate(() => {
-            const el = document.querySelector("scheduling-entity-day-editor") as any;
-            el.shadowRoot.querySelector("scheduling-entity-action-editor").dispatchEvent(new CustomEvent(
+            const el = document.querySelector("scheduling-entity-day-editor") as DayEditor;
+            el.shadowRoot!.querySelector("scheduling-entity-action-editor")!.dispatchEvent(new CustomEvent(
                 "entity-action-change",
                 { bubbles: true, composed: true, detail: { action: { on: true }, valid: false } },
             ));
@@ -1108,8 +1112,8 @@ test.describe("entity day editor", () => {
         await dragAcross(page, at("20:30"), at("18:30"));
         expect(await editingRange(page)).toBe(`${at("18:00")}|${at("21:00")}`);
         await page.evaluate(() => {
-            const el = document.querySelector("scheduling-entity-day-editor") as any;
-            el.shadowRoot.querySelector("scheduling-entity-action-editor").dispatchEvent(new CustomEvent(
+            const el = document.querySelector("scheduling-entity-day-editor") as DayEditor;
+            el.shadowRoot!.querySelector("scheduling-entity-action-editor")!.dispatchEvent(new CustomEvent(
                 "entity-action-change",
                 { bubbles: true, composed: true, detail: { action: { on: true }, valid: false } },
             ));
@@ -1304,14 +1308,14 @@ test.describe("entity day editor", () => {
         // `ha-button` is not a native control here, so ask for the attribute
         // the disabled binding actually sets.
         const saveDisabled = () => page.evaluate(() => {
-            const el = document.querySelector("scheduling-entity-day-editor") as any;
-            return el.shadowRoot.querySelector("ha-button[slot=primaryAction]").hasAttribute("disabled");
+            const el = document.querySelector("scheduling-entity-day-editor") as DayEditor;
+            return el.shadowRoot!.querySelector("ha-button[slot=primaryAction]")!.hasAttribute("disabled");
         });
         expect(await saveDisabled()).toBe(false);
 
         // Time moves past the drafted block, as the card's clock tick would.
         await page.evaluate((nowMs) => {
-            (document.querySelector("scheduling-entity-day-editor") as any).nowMs = nowMs;
+            (document.querySelector("scheduling-entity-day-editor") as DayEditor).nowMs = nowMs;
         }, Date.parse(`${DAY_ONE}T12:30:00Z`));
 
         expect(await saveDisabled()).toBe(true);
@@ -1335,13 +1339,13 @@ test.describe("entity day editor", () => {
         await mountEditor(page, { pruned: true });
 
         const band = await page.evaluate(() => {
-            const el = document.querySelector("scheduling-entity-day-editor") as any;
-            const bandEl = el.shadowRoot.querySelector("scheduling-entity-day-band") as any;
+            const el = document.querySelector("scheduling-entity-day-editor") as DayEditor;
+            const bandEl = el.shadowRoot!.querySelector("scheduling-entity-day-band") as DayBand;
             return {
-                contextRows: bandEl.shadowRoot.querySelectorAll(".context-row").length,
-                pastOverlays: bandEl.shadowRoot.querySelectorAll(".past-overlay").length,
+                contextRows: bandEl.shadowRoot!.querySelectorAll(".context-row").length,
+                pastOverlays: bandEl.shadowRoot!.querySelectorAll(".past-overlay").length,
                 // The forecast is drawn for the window's slots alone.
-                slotHits: bandEl.shadowRoot.querySelectorAll(".context-row.price .slot-hit").length,
+                slotHits: bandEl.shadowRoot!.querySelectorAll(".context-row.price .slot-hit").length,
             };
         });
 
@@ -1353,8 +1357,8 @@ test.describe("entity day editor", () => {
         expect(await readRanges(page)).toEqual(["17:00–19:00"]);
         await tapAt(page, at("18:00"));
         const options = await page.evaluate(() => {
-            const el = document.querySelector("scheduling-entity-day-editor") as any;
-            const select = el.shadowRoot.querySelector(".edit-panel select[data-from]") as HTMLSelectElement;
+            const el = document.querySelector("scheduling-entity-day-editor") as DayEditor;
+            const select = el.shadowRoot!.querySelector(".edit-panel select[data-from]") as HTMLSelectElement;
             return [...select.options].map((option) => Number(option.value));
         });
         expect(Math.min(...options)).toBe(at("10:00"));
@@ -1370,12 +1374,12 @@ test.describe("entity day editor", () => {
         await mountEditor(page, { pruned: true });
 
         const titles = await page.evaluate(() => {
-            const el = document.querySelector("scheduling-entity-day-editor") as any;
-            const band = el.shadowRoot.querySelector("scheduling-entity-day-band") as any;
+            const el = document.querySelector("scheduling-entity-day-editor") as DayEditor;
+            const band = el.shadowRoot!.querySelector("scheduling-entity-day-band") as DayBand;
             const rowTitle = (selector: string, index: number) =>
-                band.shadowRoot.querySelectorAll(`${selector} .slot-hit`)[index]?.getAttribute("title");
+                band.shadowRoot!.querySelectorAll(`${selector} .slot-hit`)[index]?.getAttribute("title");
             // The charts stack solar, battery, price.
-            const chartRows = band.shadowRoot.querySelectorAll(".context-row:not(.price)");
+            const chartRows = band.shadowRoot!.querySelectorAll(".context-row:not(.price)");
             // The window's slots, from the one running now (10:00).
             return {
                 battery: chartRows[1]?.querySelectorAll(".slot-hit")[1]?.getAttribute("title"),
@@ -1383,7 +1387,7 @@ test.describe("entity day editor", () => {
                 // Midnight has no sun and so no bar, and still answers.
                 solarAtMidnight: chartRows[0]
                     ?.querySelectorAll(".slot-hit")[14]?.getAttribute("title"),
-                hitsPerRow: band.shadowRoot.querySelectorAll(".context-row.price .slot-hit").length,
+                hitsPerRow: band.shadowRoot!.querySelectorAll(".context-row.price .slot-hit").length,
             };
         });
 
@@ -1406,8 +1410,8 @@ test.describe("entity day editor", () => {
         // reading repeats its neighbour's carries no number, so a row's cells
         // are not one-per-hour and counting along them would find the wrong one.
         const values = await page.evaluate(() => {
-            const el = document.querySelector("scheduling-entity-day-editor") as any;
-            const band = el.shadowRoot.querySelector("scheduling-entity-day-band") as any;
+            const el = document.querySelector("scheduling-entity-day-editor") as DayEditor;
+            const band = el.shadowRoot!.querySelector("scheduling-entity-day-band") as DayBand;
             // The window opens at 10:30, so a cell's hour is 10.5 plus its
             // offset, floored: the running slot is clipped to the left edge.
             const read = (row: Element) => Object.fromEntries(
@@ -1416,11 +1420,11 @@ test.describe("entity day editor", () => {
                     cell.textContent?.trim(),
                 ]),
             );
-            const chartRows = band.shadowRoot.querySelectorAll(".context-row:not(.price)");
+            const chartRows = band.shadowRoot!.querySelectorAll(".context-row:not(.price)");
             return {
                 solar: read(chartRows[0]),
                 battery: read(chartRows[1]),
-                price: read(band.shadowRoot.querySelector(".context-row.price")),
+                price: read(band.shadowRoot!.querySelector(".context-row.price")!),
             };
         });
 
@@ -1448,15 +1452,15 @@ test.describe("entity day editor", () => {
         await page.mouse.move(point.x, point.y);
 
         const marked = await page.evaluate(() => {
-            const el = document.querySelector("scheduling-entity-day-editor") as any;
-            const band = el.shadowRoot.querySelector("scheduling-entity-day-band") as any;
+            const el = document.querySelector("scheduling-entity-day-editor") as DayEditor;
+            const band = el.shadowRoot!.querySelector("scheduling-entity-day-band") as DayBand;
             const slots = (selector: string) =>
-                [...band.shadowRoot.querySelectorAll(selector)]
+                [...band.shadowRoot!.querySelectorAll(selector)]
                     .map((cell: Element) => cell.getAttribute("data-slot"));
             return {
                 pointed: slots(".slot-pick.hovered"),
                 alongside: slots(".slot-pick.co-hovered").length,
-                charts: band.shadowRoot.querySelectorAll(".context-row .slot-hit.co-hovered").length,
+                charts: band.shadowRoot!.querySelectorAll(".context-row .slot-hit.co-hovered").length,
             };
         });
 
@@ -1492,14 +1496,14 @@ test.describe("entity day editor", () => {
      */
     test.describe("with every entity stacked", () => {
         const laneState = (page: Page) => page.evaluate(() => {
-            const el = document.querySelector("scheduling-entity-day-editor") as any;
-            const band = el.shadowRoot.querySelector("scheduling-entity-day-band") as any;
+            const el = document.querySelector("scheduling-entity-day-editor") as DayEditor;
+            const band = el.shadowRoot!.querySelector("scheduling-entity-day-band") as DayBand;
             return {
-                lanes: [...band.shadowRoot.querySelectorAll(".lane")].map((lane: Element) => ({
+                lanes: [...band.shadowRoot!.querySelectorAll(".lane")].map((lane: Element) => ({
                     key: lane.getAttribute("data-lane"),
                     selected: lane.classList.contains("selected"),
                 })),
-                panelLane: el.shadowRoot.querySelector(".edit-panel .lane-name")
+                panelLane: el.shadowRoot!.querySelector(".edit-panel .lane-name")
                     ?.textContent?.trim() ?? null,
             };
         });
@@ -1523,10 +1527,10 @@ test.describe("entity day editor", () => {
             await mountEditor(page, { multiLane: true });
 
             const heights = await page.evaluate(() => {
-                const el = document.querySelector("scheduling-entity-day-editor") as any;
-                const band = el.shadowRoot.querySelector("scheduling-entity-day-band") as any;
-                const height = (lane: string) => band.shadowRoot
-                    .querySelector(`.lane[data-lane="${lane}"] .track`).getBoundingClientRect().height;
+                const el = document.querySelector("scheduling-entity-day-editor") as DayEditor;
+                const band = el.shadowRoot!.querySelector("scheduling-entity-day-band") as DayBand;
+                const height = (lane: string) => band.shadowRoot!
+                    .querySelector(`.lane[data-lane="${lane}"] .track`)!.getBoundingClientRect().height;
                 return { selected: height("boiler"), muted: height("inverter") };
             });
             expect(heights.selected).toBe(44);
@@ -1580,8 +1584,8 @@ test.describe("entity day editor", () => {
             await tapAt(page, at("13:00"), "inverter");
             await tapAt(page, at("13:00"), "inverter");
             const pickStopExport = () => page.evaluate(async () => {
-                const el = document.querySelector("scheduling-entity-day-editor") as any;
-                const editor = el.shadowRoot.querySelector("scheduling-entity-action-editor") as any;
+                const el = document.querySelector("scheduling-entity-day-editor") as DayEditor;
+                const editor = el.shadowRoot!.querySelector("scheduling-entity-action-editor") as any;
                 const card = [...editor.shadowRoot.querySelectorAll("scheduling-action-option-card")]
                     .find((option: any) => option.action.kind === "stop_export") as any;
                 card.dispatchEvent(new CustomEvent("schedule-action-option-select", {
@@ -1618,15 +1622,15 @@ test.describe("entity day editor", () => {
             // A plain element with a value property would pass the typing checks
             // even if it rendered nothing, so assert the field has a real box.
             const fieldHeight = await page.evaluate(() => {
-                const el = document.querySelector("scheduling-entity-day-editor") as any;
-                const editor = el.shadowRoot.querySelector("scheduling-entity-action-editor") as any;
+                const el = document.querySelector("scheduling-entity-day-editor") as DayEditor;
+                const editor = el.shadowRoot!.querySelector("scheduling-entity-action-editor") as any;
                 return editor.shadowRoot.querySelector(".target-field input")?.getBoundingClientRect().height ?? 0;
             });
             expect(fieldHeight).toBeGreaterThan(0);
 
             const typeSoc = (value: string) => page.evaluate((next) => {
-                const el = document.querySelector("scheduling-entity-day-editor") as any;
-                const editor = el.shadowRoot.querySelector("scheduling-entity-action-editor") as any;
+                const el = document.querySelector("scheduling-entity-day-editor") as DayEditor;
+                const editor = el.shadowRoot!.querySelector("scheduling-entity-action-editor") as any;
                 const field = editor.shadowRoot.querySelector(".target-field input") as any;
                 field.value = next;
                 field.dispatchEvent(new Event("input", { bubbles: true }));
@@ -1648,9 +1652,9 @@ test.describe("entity day editor", () => {
             await mountEditor(page, { multiLane: true });
 
             const lanes = await page.evaluate(() => {
-                const el = document.querySelector("scheduling-entity-day-editor") as any;
-                const band = el.shadowRoot.querySelector("scheduling-entity-day-band") as any;
-                return Object.fromEntries([...band.shadowRoot.querySelectorAll(".lane")].map((lane: Element) => [
+                const el = document.querySelector("scheduling-entity-day-editor") as DayEditor;
+                const band = el.shadowRoot!.querySelector("scheduling-entity-day-band") as DayBand;
+                return Object.fromEntries([...band.shadowRoot!.querySelectorAll(".lane")].map((lane: Element) => [
                     lane.getAttribute("data-lane"),
                     {
                         actual: lane.querySelectorAll(".segment.actual").length,
@@ -1673,9 +1677,9 @@ test.describe("entity day editor", () => {
             await mountEditor(page, { multiLane: true });
 
             const marked = await page.evaluate(() => {
-                const el = document.querySelector("scheduling-entity-day-editor") as any;
-                const band = el.shadowRoot.querySelector("scheduling-entity-day-band") as any;
-                const read = (laneKey: string) => [...band.shadowRoot
+                const el = document.querySelector("scheduling-entity-day-editor") as DayEditor;
+                const band = el.shadowRoot!.querySelector("scheduling-entity-day-band") as DayBand;
+                const read = (laneKey: string) => [...band.shadowRoot!
                     .querySelectorAll(`.lane[data-lane="${laneKey}"] .segment`)]
                     .map((segment: Element) => ({
                         left: Math.round(parseFloat((segment as HTMLElement).style.left)),
@@ -1715,16 +1719,16 @@ test.describe("entity day editor, window", () => {
     const HOUR_MS = 3_600_000;
 
     const readWindow = (page: Page) => page.evaluate(() => {
-        const el = document.querySelector("scheduling-entity-day-editor") as any;
-        const band = el.shadowRoot.querySelector("scheduling-entity-day-band") as any;
+        const el = document.querySelector("scheduling-entity-day-editor") as DayEditor;
+        const band = el.shadowRoot!.querySelector("scheduling-entity-day-band") as DayBand;
         return { startMs: band.windowStartMs as number, endMs: band.windowEndMs as number };
     });
 
     /** The axis strip's box, which is the handle the window is moved by. */
     const axisBox = (page: Page) => page.evaluate(() => {
-        const el = document.querySelector("scheduling-entity-day-editor") as any;
-        const band = el.shadowRoot.querySelector("scheduling-entity-day-band") as any;
-        const rect = band.shadowRoot.querySelector(".axis").getBoundingClientRect();
+        const el = document.querySelector("scheduling-entity-day-editor") as DayEditor;
+        const band = el.shadowRoot!.querySelector("scheduling-entity-day-band") as DayBand;
+        const rect = band.shadowRoot!.querySelector(".axis")!.getBoundingClientRect();
         return { left: rect.left, width: rect.width, y: rect.top + rect.height / 2 };
     });
 
@@ -1843,23 +1847,23 @@ test.describe("entity day editor, window", () => {
         await mountEditor(page, { multiLane: true });
         // The label as it reads, rather than its key: its room is sized for "now".
         await page.evaluate(async () => {
-            const el = document.querySelector("scheduling-entity-day-editor") as any;
+            const el = document.querySelector("scheduling-entity-day-editor") as DayEditor;
             el.localize = (key: string) => key === "scheduling.window.now_mark" ? "now" : key;
             await el.updateComplete;
         });
 
         const axis = await page.evaluate(() => {
-            const el = document.querySelector("scheduling-entity-day-editor") as any;
-            const band = el.shadowRoot.querySelector("scheduling-entity-day-band") as any;
+            const el = document.querySelector("scheduling-entity-day-editor") as DayEditor;
+            const band = el.shadowRoot!.querySelector("scheduling-entity-day-band") as DayBand;
             const root = band.shadowRoot;
-            const now = root.querySelector(".axis-now") as HTMLElement;
+            const now = root!.querySelector(".axis-now") as HTMLElement;
             const nowRect = now.getBoundingClientRect();
-            const hours = [...root.querySelectorAll(".axis-tick:not(.axis-now)")] as HTMLElement[];
+            const hours = [...root!.querySelectorAll(".axis-tick:not(.axis-now)")] as HTMLElement[];
             return {
                 now: now.textContent?.replace(/\s+/g, " ").trim(),
-                midnights: [...root.querySelectorAll(".axis-tick.midnight")].map((tick: Element) => tick.textContent?.trim()),
+                midnights: [...root!.querySelectorAll(".axis-tick.midnight")].map((tick: Element) => tick.textContent?.trim()),
                 // One dashed line per row: three lanes, no forecast rows here.
-                midnightLines: root.querySelectorAll(".lane .time-grid-line.midnight").length,
+                midnightLines: root!.querySelectorAll(".lane .time-grid-line.midnight").length,
                 overlapping: hours.filter((tick) => tick.getBoundingClientRect().left < nowRect.right).length,
                 hourCount: hours.length,
             };
@@ -1875,10 +1879,11 @@ test.describe("entity day editor, window", () => {
     /** Park the window at a later start, as a pan that landed there would. */
     async function viewFrom(page: Page, startMs: number): Promise<void> {
         await page.evaluate(async (ms) => {
-            const el = document.querySelector("scheduling-entity-day-editor") as any;
-            el._setViewStart(ms);
+            const el = document.querySelector("scheduling-entity-day-editor") as EntityDayEditor;
+            const band = el.shadowRoot!.querySelector("scheduling-entity-day-band") as EntityDayBand;
+            band.dispatchEvent(new CustomEvent("entity-day-band-window-change", { detail: { startMs: ms }, bubbles: true, composed: true }));
             await el.updateComplete;
-            await el.shadowRoot.querySelector("scheduling-entity-day-band").updateComplete;
+            await band.updateComplete;
         }, startMs);
     }
 
@@ -1903,10 +1908,10 @@ test.describe("entity day editor, window", () => {
         expect(await editingRange(page)).toBe(`${at("22:00")}|${at("02:00", DAY_TWO)}`);
 
         const handles = await page.evaluate(() => {
-            const el = document.querySelector("scheduling-entity-day-editor") as any;
-            const band = el.shadowRoot.querySelector("scheduling-entity-day-band") as any;
-            const segment = band.shadowRoot.querySelector(".segment.editing");
-            return { start: segment.querySelectorAll(".handle.start").length, end: segment.querySelectorAll(".handle.end").length };
+            const el = document.querySelector("scheduling-entity-day-editor") as DayEditor;
+            const band = el.shadowRoot!.querySelector("scheduling-entity-day-band") as DayBand;
+            const segment = band.shadowRoot!.querySelector(".segment.editing");
+            return { start: segment!.querySelectorAll(".handle.start").length, end: segment!.querySelectorAll(".handle.end").length };
         });
         expect(handles).toEqual({ start: 0, end: 1 });
         // The picker still reaches the hidden start.
@@ -1917,9 +1922,9 @@ test.describe("entity day editor, window", () => {
         await loadCardBundle(page);
         await mountEditor(page, { overMidnight: true });
         const total = () => page.evaluate(() => {
-            const el = document.querySelector("scheduling-entity-day-editor") as any;
-            const band = el.shadowRoot.querySelector("scheduling-entity-day-band") as any;
-            return band.shadowRoot.querySelector('.lane[data-lane="boiler"] .lane-total')?.textContent?.trim();
+            const el = document.querySelector("scheduling-entity-day-editor") as DayEditor;
+            const band = el.shadowRoot!.querySelector("scheduling-entity-day-band") as DayBand;
+            return band.shadowRoot!.querySelector('.lane[data-lane="boiler"] .lane-total')?.textContent?.trim();
         });
 
         // 17:00-19:00 and 22:00-02:00, both in a window opening at now.
@@ -1935,10 +1940,10 @@ test.describe("entity day editor, window", () => {
         await page.locator('[data-jump="tomorrow"]').click();
 
         const gaps = await page.evaluate(async () => {
-            const el = document.querySelector("scheduling-entity-day-editor") as any;
-            const band = el.shadowRoot.querySelector("scheduling-entity-day-band") as any;
+            const el = document.querySelector("scheduling-entity-day-editor") as DayEditor;
+            const band = el.shadowRoot!.querySelector("scheduling-entity-day-band") as DayBand;
             await band.updateComplete;
-            return [...band.shadowRoot.querySelectorAll('.lane[data-lane="boiler"] .gap')]
+            return [...band.shadowRoot!.querySelectorAll('.lane[data-lane="boiler"] .gap')]
                 .map((gap: Element) => parseFloat((gap as HTMLElement).style.width));
         });
         // 10:00-17:00 on day one is off screen; only 19:00 onwards reaches in.
@@ -1979,10 +1984,10 @@ test.describe("entity day editor, window", () => {
         const from = await trackPoint(page, at("13:30"));
         const to = await trackPoint(page, at("15:30"));
         const box = await axisBox(page);
-        await page.evaluate(({ from, to, slotPx }) => {
-            const el = document.querySelector("scheduling-entity-day-editor") as any;
-            const band = el.shadowRoot.querySelector("scheduling-entity-day-band") as any;
-            const target = band.shadowRoot.elementFromPoint(from.x, from.y) as Element;
+        await page.evaluate(async ({ from, to, slotPx }) => {
+            const el = document.querySelector("scheduling-entity-day-editor") as DayEditor;
+            const band = el.shadowRoot!.querySelector("scheduling-entity-day-band") as DayBand;
+            const target = band.shadowRoot!.elementFromPoint(from.x, from.y) as Element;
             const touch = (type: string, pointerId: number, x: number, on: EventTarget) => on.dispatchEvent(
                 new PointerEvent(type, {
                     pointerId, pointerType: "touch", isPrimary: pointerId === 1, button: 0,
@@ -1991,7 +1996,9 @@ test.describe("entity day editor, window", () => {
             );
             touch("pointerdown", 1, from.x, target);
             touch("pointermove", 1, to.x, window);
-            (window as any).paintedBeforePan = el._editing !== null;
+            await el.updateComplete;
+            await band.updateComplete;
+            (window as any).paintedBeforePan = band.shadowRoot!.querySelector(".segment.editing") !== null;
             touch("pointerdown", 2, to.x + 40, target);
             // Both fingers move 2.4 hours to the left: the window follows.
             touch("pointermove", 1, to.x - 2.4 * slotPx, window);
@@ -2043,7 +2050,7 @@ test.describe("entity day editor, window", () => {
         await windowHoursButton(page, 12).click();
 
         await page.evaluate(async () => {
-            const el = document.querySelector("scheduling-entity-day-editor") as any;
+            const el = document.querySelector("scheduling-entity-day-editor") as DayEditor;
             el.open = false;
             await el.updateComplete;
             el.open = true;
@@ -2070,13 +2077,13 @@ test.describe("entity day editor, window", () => {
         await loadCardBundle(page);
         await mountEditor(page, { multiLane: true });
         const labelColumn = () => page.evaluate(() => {
-            const el = document.querySelector("scheduling-entity-day-editor") as any;
-            return el.shadowRoot.querySelector("scheduling-entity-day-band").labelColumn as boolean;
+            const el = document.querySelector("scheduling-entity-day-editor") as DayEditor;
+            return (el.shadowRoot!.querySelector("scheduling-entity-day-band") as DayBand).labelColumn;
         });
         expect(await labelColumn()).toBe(true);
 
         await page.evaluate(async () => {
-            const el = document.querySelector("scheduling-entity-day-editor") as any;
+            const el = document.querySelector("scheduling-entity-day-editor") as DayEditor;
             el.single = true;
             await el.updateComplete;
         });
@@ -2103,8 +2110,8 @@ test.describe("entity day editor, explain mode", () => {
         await expect(page.locator("scheduling-entity-day-editor").locator(".explain-hint"))
             .toHaveCount(1);
         await page.waitForFunction(() => {
-            const el = document.querySelector("scheduling-entity-day-editor") as any;
-            const band = el.shadowRoot.querySelector("scheduling-entity-day-band") as any;
+            const el = document.querySelector("scheduling-entity-day-editor") as DayEditor;
+            const band = el.shadowRoot!.querySelector("scheduling-entity-day-band") as DayBand;
             return band?.shadowRoot?.querySelectorAll(".lane").length === 2;
         });
     }
@@ -2141,9 +2148,9 @@ test.describe("entity day editor, explain mode", () => {
         // The pump's record is null: no optimizer ever touched it, so there is
         // nothing to press it for.
         const lanes = await page.evaluate(() => {
-            const el = document.querySelector("scheduling-entity-day-editor") as any;
-            const band = el.shadowRoot.querySelector("scheduling-entity-day-band") as any;
-            return [...band.shadowRoot.querySelectorAll(".lane")]
+            const el = document.querySelector("scheduling-entity-day-editor") as DayEditor;
+            const band = el.shadowRoot!.querySelector("scheduling-entity-day-band") as DayBand;
+            return [...band.shadowRoot!.querySelectorAll(".lane")]
                 .map((lane: Element) => lane.getAttribute("data-lane"));
         });
         expect(lanes).toEqual(["inverter", "boiler"]);
@@ -2153,7 +2160,7 @@ test.describe("entity day editor, explain mode", () => {
         await loadCardBundle(page);
         await mountEditor(page, { multiLane: true, explainable: true });
         await page.evaluate(() => {
-            const el = document.querySelector("scheduling-entity-day-editor") as any;
+            const el = document.querySelector("scheduling-entity-day-editor") as DayEditor;
             const original = el.hass.callWS;
             (window as any).explanationCalls = 0;
             el.hass.callWS = (message: any) => {
@@ -2167,13 +2174,13 @@ test.describe("entity day editor, explain mode", () => {
         // One per local day the window shows: the rest of day one, and day two.
         await page.waitForFunction(() => (window as any).explanationCalls === 2);
         await page.evaluate(async () => {
-            const el = document.querySelector("scheduling-entity-day-editor") as any;
+            const el = document.querySelector("scheduling-entity-day-editor") as DayEditor;
             el.open = false;
             await el.updateComplete;
             el.open = true;
             await el.updateComplete;
-            el._setMode("explain");
         });
+        await enterExplain(page);
         expect(await page.evaluate(() => (window as any).explanationCalls)).toBe(2);
     });
 
@@ -2183,14 +2190,16 @@ test.describe("entity day editor, explain mode", () => {
         await tapAt(page, at("13:00"), "inverter");
         await tapAt(page, at("13:00"), "inverter");
         const sameDays = await page.evaluate(async () => {
-            const el = document.querySelector("scheduling-entity-day-editor") as any;
-            const before = el._horizon();
-            const actionEditor = el.shadowRoot.querySelector("scheduling-entity-action-editor") as any;
-            const field = actionEditor.shadowRoot.querySelector(".target-field input") as HTMLInputElement;
+            const el = document.querySelector("scheduling-entity-day-editor") as EntityDayEditor;
+            // The horizon as the editor hands it to its band.
+            const band = () => el.shadowRoot!.querySelector("scheduling-entity-day-band") as EntityDayBand;
+            const before = band().day;
+            const actionEditor = el.shadowRoot!.querySelector("scheduling-entity-action-editor")!;
+            const field = actionEditor.shadowRoot!.querySelector(".target-field input") as HTMLInputElement;
             field.value = "75";
             field.dispatchEvent(new Event("input", { bubbles: true }));
             await el.updateComplete;
-            return el._horizon() === before;
+            return band().day === before;
         });
         expect(sameDays).toBe(true);
     });
@@ -2201,9 +2210,9 @@ test.describe("entity day editor, explain mode", () => {
         await enterExplain(page);
 
         const picks = await page.evaluate(() => {
-            const el = document.querySelector("scheduling-entity-day-editor") as any;
-            const band = el.shadowRoot.querySelector("scheduling-entity-day-band") as any;
-            return band.shadowRoot.querySelectorAll('.lane[data-lane="inverter"] .slot-pick').length;
+            const el = document.querySelector("scheduling-entity-day-editor") as DayEditor;
+            const band = el.shadowRoot!.querySelector("scheduling-entity-day-band") as DayBand;
+            return band.shadowRoot!.querySelectorAll('.lane[data-lane="inverter"] .slot-pick').length;
         });
         expect(picks).toBe(25);
 
@@ -2253,9 +2262,9 @@ test.describe("entity day editor, explain mode", () => {
         await pressSlot(page, Date.parse(`${DAY_ONE}T13:00:00Z`), "boiler");
 
         const marked = await page.evaluate(() => {
-            const el = document.querySelector("scheduling-entity-day-editor") as any;
-            const band = el.shadowRoot.querySelector("scheduling-entity-day-band") as any;
-            return [...band.shadowRoot.querySelectorAll(".slot-pick.selected")]
+            const el = document.querySelector("scheduling-entity-day-editor") as DayEditor;
+            const band = el.shadowRoot!.querySelector("scheduling-entity-day-band") as DayBand;
+            return [...band.shadowRoot!.querySelectorAll(".slot-pick.selected")]
                 .map((pick: Element) => [
                     pick.closest(".lane")?.getAttribute("data-lane"),
                     pick.getAttribute("data-slot"),
@@ -2272,41 +2281,48 @@ test.describe("entity day editor, explain mode", () => {
         await expect(editor(page).locator(".edit-panel .lane-name")).toHaveText("Boiler");
     });
 
-    test("snapshotDraftState captures and restoreDraftState restores unsaved drafts and lane selection", async ({ page }) => {
+    test("snapshotDraftState captures and restoreDraftState restores unsaved drafts, block splits and lane selection", async ({ page }) => {
         await loadCardBundle(page);
         await mountEditor(page, { multiLane: true });
 
-        const result = await page.evaluate(() => {
-            const el = document.querySelector("scheduling-entity-day-editor") as any;
-            el._drafts = { boiler: { "slot-1": { kind: "switch", on: true } } };
-            el._blockSplits = { boiler: new Set([12345]) };
-            el._selectedLaneKey = "boiler";
+        // An unsaved block right after the boiler's run, held apart from it by
+        // its edge; selecting the run commits that edge.
+        await tapAt(page, at("19:00"), "boiler");
+        await tapAt(page, at("18:00"), "boiler");
+        expect(await readRanges(page)).toEqual(["17:00–19:00", "19:00–20:00"]);
 
+        const taken = await page.evaluate(async () => {
+            const el = document.querySelector("scheduling-entity-day-editor") as EntityDayEditor;
             const snapshot = el.snapshotDraftState();
+            (window as unknown as { __draftSnapshot: typeof snapshot }).__draftSnapshot = snapshot;
 
-            // Re-seed to empty
-            el._seedFromSlots();
-
-            // Restore for different target
-            el.restoreDraftState(snapshot, "inverter");
-            const forInverter = {
-                drafts: el._drafts,
-                selected: el._selectedLaneKey,
+            // Reopened, so the editor re-seeds from the slots and the draft is gone.
+            el.open = false;
+            await el.updateComplete;
+            el.open = true;
+            await el.updateComplete;
+            return {
+                drafts: Object.keys(snapshot.drafts),
+                splits: Object.fromEntries(Object.entries(snapshot.blockSplits).map(([lane, edges]) => [lane, [...edges]])),
+                selected: snapshot.selectedLaneKey,
+                reseeded: el.snapshotDraftState().drafts,
             };
-
-            // Restore for same target
-            el.restoreDraftState(snapshot, "boiler");
-            const forBoiler = {
-                drafts: el._drafts,
-                selected: el._selectedLaneKey,
-            };
-
-            return { snapshot, forInverter, forBoiler };
         });
+        expect(taken).toEqual({ drafts: ["boiler"], splits: { boiler: [at("19:00")] }, selected: "boiler", reseeded: {} });
+        expect(await readRanges(page)).toEqual(["17:00–19:00"]);
 
-        expect(result.snapshot.drafts).toEqual({ boiler: { "slot-1": { kind: "switch", on: true } } });
-        expect(result.forInverter.drafts).toEqual({ boiler: { "slot-1": { kind: "switch", on: true } } });
-        expect(result.forInverter.selected).toBe("inverter");
-        expect(result.forBoiler.selected).toBe("boiler");
+        const restore = (target: string) => page.evaluate(async (target) => {
+            const el = document.querySelector("scheduling-entity-day-editor") as EntityDayEditor;
+            el.restoreDraftState((window as unknown as { __draftSnapshot: ReturnType<EntityDayEditor["snapshotDraftState"]> }).__draftSnapshot, target);
+            await el.updateComplete;
+            return { drafts: Object.keys(el.snapshotDraftState().drafts), selected: el.snapshotDraftState().selectedLaneKey };
+        }, target);
+
+        // Restored for another lane, the boiler's block comes back still apart from its run.
+        expect(await restore("inverter")).toEqual({ drafts: ["boiler"], selected: "inverter" });
+        expect(await readRanges(page)).toEqual(["17:00–19:00", "19:00–20:00"]);
+
+        expect(await restore("boiler")).toEqual({ drafts: ["boiler"], selected: "boiler" });
+        expect(await readRanges(page)).toEqual(["17:00–19:00", "19:00–20:00"]);
     });
 });

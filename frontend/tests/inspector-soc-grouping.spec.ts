@@ -1,6 +1,8 @@
+import type { SolarInspector } from "./support/elements";
+import type { HelmanSolarDayChart } from "../cards/helman-solar-inspector/helman-solar-day-chart";
 import { test, expect, type Page } from "@playwright/test";
 import { loadBundle } from "./support/card-page";
-import { mountInspector } from "./support/inspector";
+import { mountInspector, selectSlots } from "./support/inspector";
 import { daySeries, solarBell } from "./support/payload-builders";
 
 /**
@@ -46,12 +48,12 @@ async function mount(page: Page, slotMinutes: number): Promise<void> {
 /** Every SoC column drawn as charging, as the minute-of-day it starts at. */
 async function chargingColumnMinutes(page: Page): Promise<number[]> {
     return page.evaluate(() => {
-        const el = document.querySelector("helman-solar-inspector") as any;
-        const layout = el._layout;
+        const el = document.querySelector("helman-solar-inspector") as SolarInspector;
+        const layout = (el.shadowRoot!.querySelector("helman-solar-day-chart:not([overlay])") as HelmanSolarDayChart).layout!;
         const span = layout.dayEndMinutes - layout.dayStartMinutes;
         const minutesForX = (x: number) =>
             layout.dayStartMinutes + ((x - 0.5 - layout.margin.left) / layout.plotWidth) * span;
-        const svg = el.shadowRoot.querySelector("helman-solar-day-chart")?.shadowRoot?.querySelector(".soc-strip-wrap svg") as SVGSVGElement;
+        const svg = el.shadowRoot!.querySelector("helman-solar-day-chart")?.shadowRoot?.querySelector(".soc-strip-wrap svg") as SVGSVGElement;
         return [...svg.querySelectorAll("rect")]
             .filter((rect) => (rect.getAttribute("style") ?? "").includes("--helman-charge"))
             .map((rect) => Math.round(minutesForX(Number(rect.getAttribute("x")))))
@@ -76,8 +78,8 @@ test.describe("solar inspector SoC strip grouping", () => {
     test("a 60-minute column is labelled with the level its hour ends at", async ({ page }) => {
         await mount(page, 60);
         const labels = await page.evaluate(() => {
-            const el = document.querySelector("helman-solar-inspector") as any;
-            const svg = el.shadowRoot.querySelector("helman-solar-day-chart")?.shadowRoot?.querySelector(".soc-strip-wrap svg") as SVGSVGElement;
+            const el = document.querySelector("helman-solar-inspector") as SolarInspector;
+            const svg = el.shadowRoot!.querySelector("helman-solar-day-chart")?.shadowRoot?.querySelector(".soc-strip-wrap svg") as SVGSVGElement;
             // A column's own label is the centred one; the strip's percentage
             // axis is drawn with the same element on the left margin.
             return [...svg.querySelectorAll('text[text-anchor="middle"]')]
@@ -99,21 +101,17 @@ test.describe("solar inspector SoC strip grouping", () => {
      */
     test("a multi-slot selection reports the level it ends at", async ({ page }) => {
         await mount(page, 15);
-        const socMetric = async (slots: string[]) =>
-            page.evaluate((selected) => {
-                const el = document.querySelector("helman-solar-inspector") as any;
-                el._slotSelection = {
-                    selectedSlots: selected,
-                    focusSlot: selected[0],
-                    anchorSlot: selected[0],
-                };
-                el.requestUpdate();
+        const socMetric = async (slots: string[]) => {
+            await selectSlots(page, slots);
+            return page.evaluate(() => {
+                const el = document.querySelector("helman-solar-inspector") as SolarInspector;
                 return el.updateComplete.then(() => {
-                    const cards = [...el.shadowRoot.querySelectorAll(".metric-card")];
+                    const cards = [...el.shadowRoot!.querySelectorAll(".metric-card")];
                     const soc = cards.find((card: Element) => /SoC/.test(card.textContent ?? ""));
                     return (soc?.querySelector(".metric-value")?.textContent ?? "").trim();
                 });
-            }, slots);
+            });
+        };
 
         // 10:00–11:00 charges 40% to 60%, four quarter hours at 5% each.
         expect(await socMetric(["10:00"])).toBe("45.0 %");

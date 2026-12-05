@@ -1,3 +1,4 @@
+import type { EnergyCard } from "./support/elements";
 import { test, expect, type Page } from "@playwright/test";
 
 import { HA_DIALOG_STUB } from "./support/ha-dialog-stub";
@@ -185,7 +186,7 @@ async function mountCard(
                     }
                 }).callWS,
             };
-            const card = document.createElement("helman-card") as any;
+            const card = document.createElement("helman-card") as EnergyCard;
             await card.setConfig({ type: "custom:helman-card" });
             (window as any).__hass = hass;
             card.hass = hass;
@@ -1004,7 +1005,7 @@ test("an unavailable entity in Technical details is still listed with the unavai
     await section.locator("button").first().click();
     await expect(section.locator('[data-entities] [data-row="sensor.boiler_power"] .value')).toHaveText("1200 W");
     await page.evaluate(() => {
-        const card = document.querySelector("helman-card") as any;
+        const card = document.querySelector("helman-card") as EnergyCard;
         const hass = (window as any).__hass;
         const nextHass = {
             ...hass,
@@ -1027,7 +1028,7 @@ test("a state change in Home Assistant updates the entity reading live while the
     await section.locator("button").first().click();
     await expect(section.locator('[data-entities] [data-row="sensor.boiler_power"] .value')).toHaveText("1200 W");
     await page.evaluate(() => {
-        const card = document.querySelector("helman-card") as any;
+        const card = document.querySelector("helman-card") as EnergyCard;
         const hass = (window as any).__hass;
         const nextHass = {
             ...hass,

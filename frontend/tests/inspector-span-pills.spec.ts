@@ -1,3 +1,5 @@
+import type { SolarInspector } from "./support/elements";
+import type { HelmanSolarDayPills } from "../cards/helman-solar-inspector/helman-solar-day-pills";
 import { test, expect, type Page } from "@playwright/test";
 import { nextFrame } from "./support/card-page";
 import {
@@ -59,8 +61,8 @@ interface ProbedPill {
 /** One row's pills, in order. */
 async function pills(page: Page, row: PillRow): Promise<ProbedPill[]> {
     return page.evaluate((which) => {
-        const host = (document.querySelector("helman-solar-inspector") as any)
-            .shadowRoot.querySelector("helman-solar-span-pills");
+        const host = (document.querySelector("helman-solar-inspector") as SolarInspector)
+            .shadowRoot!.querySelector("helman-solar-span-pills");
         if (!host?.shadowRoot) return [];
         return [...host.shadowRoot.querySelectorAll(`.pill-row.${which} .pill`)]
             .map((pill: Element) => ({
@@ -75,9 +77,9 @@ async function pills(page: Page, row: PillRow): Promise<ProbedPill[]> {
 /** Click the pill carrying the given span key, in the given row. */
 async function clickPill(page: Page, row: PillRow, key: string): Promise<void> {
     await page.evaluate(([which, wanted]) => {
-        const host = (document.querySelector("helman-solar-inspector") as any)
-            .shadowRoot.querySelector("helman-solar-span-pills");
-        const pill = host.shadowRoot
+        const host = (document.querySelector("helman-solar-inspector") as SolarInspector)
+            .shadowRoot!.querySelector("helman-solar-span-pills");
+        const pill = host!.shadowRoot!
             .querySelector(`.pill-row.${which} .pill[data-span="${wanted}"]`) as HTMLElement;
         pill.click();
     }, [row, key] as [PillRow, string]);
@@ -293,16 +295,16 @@ test.describe("solar inspector span pills", () => {
         // No new span was asked for: nothing about what is drawn has changed.
         expect(await spanStarts(page, "month")).toEqual(before);
         const columns = await page.evaluate(() => {
-            const chart = (document.querySelector("helman-solar-inspector") as any)
-                .shadowRoot.querySelector("helman-solar-aggregate-chart");
-            return chart.shadowRoot.querySelectorAll(".bucket-column").length;
+            const chart = (document.querySelector("helman-solar-inspector") as SolarInspector)
+                .shadowRoot!.querySelector("helman-solar-aggregate-chart");
+            return chart!.shadowRoot!.querySelectorAll(".bucket-column").length;
         });
         // Still a year of months.
         expect(columns).toBe(12);
         // And the column it named is the selected one.
-        expect(await page.evaluate(() => [...(document.querySelector("helman-solar-inspector") as any)
-            .shadowRoot.querySelector("helman-solar-aggregate-chart")
-            .shadowRoot.querySelectorAll(".bucket-column.selected")]
+        expect(await page.evaluate(() => [...(document.querySelector("helman-solar-inspector") as SolarInspector)
+            .shadowRoot!.querySelector("helman-solar-aggregate-chart")!
+            .shadowRoot!.querySelectorAll(".bucket-column.selected")]
             .map((rect: Element) => rect.getAttribute("data-bucket"))))
             .toEqual([iso(THIS_YEAR, 3)]);
     });
@@ -356,8 +358,8 @@ test.describe("solar inspector span pills", () => {
         await nextFrame(page);
 
         const stillSelected = await page.evaluate(() => !!(
-            document.querySelector("helman-solar-inspector") as any
-        ).shadowRoot.querySelector(".metrics-section"));
+            document.querySelector("helman-solar-inspector") as SolarInspector
+        ).shadowRoot!.querySelector(".metrics-section"));
 
         expect(await spanStarts(page, "day")).toEqual(before);
         expect(stillSelected).toBe(true);
@@ -365,9 +367,9 @@ test.describe("solar inspector span pills", () => {
         // And a minutes stop opens the column that is selected, which is what
         // the reader pointed at -- not the date span navigation happens to have
         // parked `_selectedDate` on.
-        const column = await page.evaluate(() => (document.querySelector("helman-solar-inspector") as any)
-            .shadowRoot.querySelector("helman-solar-aggregate-chart")
-            .shadowRoot.querySelector(".bucket-column.selected")?.getAttribute("data-bucket"));
+        const column = await page.evaluate(() => (document.querySelector("helman-solar-inspector") as SolarInspector)
+            .shadowRoot!.querySelector("helman-solar-aggregate-chart")!
+            .shadowRoot!.querySelector(".bucket-column.selected")?.getAttribute("data-bucket"));
         await clickStop(page, STOP_SLOT_60);
         await waitForDayChart(page);
         const landed = await page.evaluate(() => {
@@ -391,9 +393,9 @@ test.describe("solar inspector span pills", () => {
         await waitForAggregateChart(page);
 
         const overflows = await page.evaluate(() => {
-            const host = (document.querySelector("helman-solar-inspector") as any)
-                .shadowRoot.querySelector("helman-solar-span-pills");
-            const row = host.shadowRoot.querySelector(".pill-row.months") as HTMLElement;
+            const host = (document.querySelector("helman-solar-inspector") as SolarInspector)
+                .shadowRoot!.querySelector("helman-solar-span-pills");
+            const row = host!.shadowRoot!.querySelector(".pill-row.months") as HTMLElement;
             return row.scrollWidth > row.clientWidth;
         });
         // The premise. Without it the assertion below would pass on a row that
@@ -407,16 +409,16 @@ test.describe("solar inspector span pills", () => {
         // on the centre was satisfied before the scroll had begun and then read
         // the offset mid-animation.
         await expect.poll(() => page.evaluate(() => {
-            const host = (document.querySelector("helman-solar-inspector") as any)
-                .shadowRoot.querySelector("helman-solar-span-pills");
+            const host = (document.querySelector("helman-solar-inspector") as SolarInspector)
+                .shadowRoot!.querySelector("helman-solar-span-pills");
             return (host?.shadowRoot?.querySelector(".pill-row.months") as HTMLElement | null)
                 ?.scrollLeft ?? 0;
         }), { timeout: 3000 }).toBeGreaterThan(0);
 
         const scrollLeft = await page.evaluate(() => {
-            const host = (document.querySelector("helman-solar-inspector") as any)
-                .shadowRoot.querySelector("helman-solar-span-pills");
-            return (host.shadowRoot.querySelector(".pill-row.months") as HTMLElement).scrollLeft;
+            const host = (document.querySelector("helman-solar-inspector") as SolarInspector)
+                .shadowRoot!.querySelector("helman-solar-span-pills");
+            return (host!.shadowRoot!.querySelector(".pill-row.months") as HTMLElement).scrollLeft;
         });
         expect(scrollLeft).toBeGreaterThan(0);
     });
@@ -430,13 +432,13 @@ test.describe("solar inspector span pills", () => {
         await waitForAggregateChart(page);
 
         const innards = await page.evaluate(() => {
-            const host = (document.querySelector("helman-solar-inspector") as any)
-                .shadowRoot.querySelector("helman-solar-span-pills");
-            const pill = host.shadowRoot.querySelector(".pill") as HTMLElement;
+            const host = (document.querySelector("helman-solar-inspector") as SolarInspector)
+                .shadowRoot!.querySelector("helman-solar-span-pills");
+            const pill = host!.shadowRoot!.querySelector(".pill") as HTMLElement;
             return {
                 children: pill.children.length,
-                svg: host.shadowRoot.querySelectorAll("svg").length,
-                gauges: host.shadowRoot.querySelectorAll(
+                svg: host!.shadowRoot!.querySelectorAll("svg").length,
+                gauges: host!.shadowRoot!.querySelectorAll(
                     ".day-aggregate-gauge, .gauge, .strip, helman-solar-day-pills",
                 ).length,
             };
@@ -506,8 +508,8 @@ test.describe("day pills inside an aggregate view", () => {
         await waitForAggregateChart(page);
         await toggleMore(page);
 
-        const lit = await page.evaluate(() => (document.querySelector("helman-solar-inspector") as any)
-            .shadowRoot.querySelector("helman-solar-day-pills")
+        const lit = await page.evaluate(() => (document.querySelector("helman-solar-inspector") as SolarInspector)
+            .shadowRoot!.querySelector("helman-solar-day-pills")
             ?.shadowRoot?.querySelectorAll(".pill.selected").length ?? -1);
         expect(lit).toBe(0);
     });
@@ -532,9 +534,9 @@ test.describe("day pills inside an aggregate view", () => {
         // The press picks the column and stays where it is: at D these pills
         // *are* the columns, so pressing one is pressing the column.
         await clickDayPill(page, wanted);
-        expect(await page.evaluate(() => (document.querySelector("helman-solar-inspector") as any)
-            .shadowRoot.querySelector("helman-solar-aggregate-chart")
-            .shadowRoot.querySelector(".bucket-column.selected")?.getAttribute("data-bucket")))
+        expect(await page.evaluate(() => (document.querySelector("helman-solar-inspector") as SolarInspector)
+            .shadowRoot!.querySelector("helman-solar-aggregate-chart")!
+            .shadowRoot!.querySelector(".bucket-column.selected")?.getAttribute("data-bucket")))
             .toBe(wanted);
         expect(await activeStops(page)).toEqual(["D"]);
 
@@ -542,9 +544,9 @@ test.describe("day pills inside an aggregate view", () => {
         await clickStop(page, STOP_SLOT_60);
         await waitForDayChart(page);
         expect(await activeStops(page)).toEqual(["60"]);
-        const lit = await page.evaluate(() => (document.querySelector("helman-solar-inspector") as any)
-            .shadowRoot.querySelector("helman-solar-day-pills")
-            .shadowRoot.querySelector(".pill.selected")?.getAttribute("data-day"));
+        const lit = await page.evaluate(() => (document.querySelector("helman-solar-inspector") as SolarInspector)
+            .shadowRoot!.querySelector("helman-solar-day-pills")!
+            .shadowRoot!.querySelector(".pill.selected")?.getAttribute("data-day"));
         expect(lit).toBe(wanted);
     });
 });
@@ -552,7 +554,7 @@ test.describe("day pills inside an aggregate view", () => {
 /** Which of the two pill rows the card currently has mounted. */
 async function visibleRows(page: Page): Promise<{ day: boolean; span: boolean }> {
     return page.evaluate(() => {
-        const root = (document.querySelector("helman-solar-inspector") as any).shadowRoot;
+        const root = (document.querySelector("helman-solar-inspector") as SolarInspector).shadowRoot!;
         return {
             day: !!root.querySelector("helman-solar-day-pills"),
             span: !!root.querySelector("helman-solar-span-pills"),
@@ -620,7 +622,7 @@ test.describe("the expanded picker in the day view", () => {
         // day view lights a minutes stop.
         expect(await activeStops(page)).not.toEqual(["D"]);
         // The same day of the month, in the month that was picked.
-        expect(await page.evaluate(() => (document.querySelector("helman-solar-inspector") as any)._selectedDate)).toBe(from);
+        expect(await page.locator("helman-solar-day-pills").evaluate((pills: HelmanSolarDayPills) => pills.selectedDate)).toBe(from);
         expect(await page.evaluate(() => ((window as any).__dayRequests as string[]).length)).toBe(requests);
         // And the calendar moved with it.
         expect(await dayPillDates(page)).toContain(`${THIS_YEAR - 1}-03-01`);
@@ -680,15 +682,15 @@ test.describe("days the calendar cannot open", () => {
 
 /** The lit day pill's date, or "" when the row lights none. */
 async function selectedDayPill(page: Page): Promise<string> {
-    return page.evaluate(() => (document.querySelector("helman-solar-inspector") as any)
-        .shadowRoot.querySelector("helman-solar-day-pills")
+    return page.evaluate(() => (document.querySelector("helman-solar-inspector") as SolarInspector)
+        .shadowRoot!.querySelector("helman-solar-day-pills")
         ?.shadowRoot?.querySelector(".pill.selected")?.getAttribute("data-day") ?? "");
 }
 
 /** The labels of the width toggle's active stops. */
 async function activeStops(page: Page): Promise<string[]> {
-    return page.evaluate(() => [...(document.querySelector("helman-solar-inspector") as any)
-        .shadowRoot.querySelectorAll(".slot-size-button")]
+    return page.evaluate(() => [...(document.querySelector("helman-solar-inspector") as SolarInspector)
+        .shadowRoot!.querySelectorAll(".slot-size-button")]
         .filter((button: Element) => button.classList.contains("active"))
         .map((button: Element) => button.textContent?.trim() ?? ""));
 }

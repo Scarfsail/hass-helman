@@ -110,3 +110,22 @@ export async function openSectionCard(page: Page, label: string): Promise<void> 
         })
         .evaluate((details) => ((details as HTMLDetailsElement).open = true));
 }
+
+/** Edit the whole document in the header's YAML mode, as typing there does: `patch` is merged over its top level. The editor ends in the mode it started in. */
+export async function editDocumentYaml(page: Page, patch: Record<string, unknown>): Promise<void> {
+    const panel = page.locator("helman-config-editor-panel");
+    const toggle = panel.locator(".header .actions .mode-toggle");
+    const yaml = toggle.locator("button", { hasText: "YAML" });
+    const wasVisual = await yaml.getAttribute("aria-pressed") !== "true";
+    // The editor waits for Home Assistant's own YAML editor; a bare element stands in for it.
+    await page.evaluate(() => {
+        if (!customElements.get("ha-yaml-editor")) customElements.define("ha-yaml-editor", class extends HTMLElement {});
+    });
+    if (wasVisual) await yaml.click();
+    await panel.locator(".list-card ha-yaml-editor").evaluate((editor, patch) => {
+        const value = { ...(editor as HTMLElement & { defaultValue: Record<string, unknown> }).defaultValue, ...patch };
+        editor.dispatchEvent(new CustomEvent("value-changed", { detail: { value, isValid: true }, bubbles: true, composed: true }));
+    }, patch);
+    // Back to the mode it was in, so the tabs are on screen again.
+    if (wasVisual) await toggle.locator("button", { hasText: "Visual" }).click();
+}

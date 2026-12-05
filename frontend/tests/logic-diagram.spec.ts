@@ -732,28 +732,55 @@ function diagram(page: Page) {
     return page.locator("scheduling-explanation-panel scheduling-logic-diagram");
 }
 
-test("records the diagram rows produced by explanationRows before model extraction", async ({ page }) => {
-    await mountPanel(page);
-    const rows = [];
-    for (let index = 0; index < SLOT_IDS.length; index += 1) {
+/**
+ * The four slots of {@link PAYLOAD}, drawn: every block with the group it
+ * belongs to (`@N`) and whether it decided the outcome (`*`), and every edge,
+ * from the conditions into their group's AND through the groups into the OR
+ * to the terminal, marked `*` where it carries the decision.
+ */
+const DIAGRAM_ROWS = [
+    {
+        // 13:00: group 1 of three passing groups runs it
+        terminal: "execute",
+        blocks: "input-0-0@0 input-0-1@0 and-0@0 input-1-0@1* input-1-1@1* and-1@1* input-2-0@2 input-2-1@2 and-2@2 or* final* verdict* custom@1 exec* terminal*",
+        edges: "input-0-0>and-0 input-0-1>and-0 input-1-0>and-1* input-1-1>and-1* input-2-0>and-2 input-2-1>and-2 and-0>or and-1>or* and-2>or or>final* final>verdict* verdict>exec* custom>exec exec>terminal*",
+    },
+    {
+        // 13:30: every group fails, nothing is eligible
+        terminal: "not_eligible",
+        blocks: "input-0-0@0 input-0-1@0* and-0@0* input-1-0@1* input-1-1@1 and-1@1* input-2-0@2* input-2-1@2 and-2@2* or* final* verdict* custom exec* terminal*",
+        edges: "input-0-0>and-0 input-0-1>and-0* input-1-0>and-1* input-1-1>and-1 input-2-0>and-2* input-2-1>and-2 and-0>or* and-1>or* and-2>or* or>final* final>verdict* verdict>exec* custom>exec exec>terminal*",
+    },
+    {
+        // 14:00: group 0 passes, its custom condition says no
+        terminal: "candidate",
+        blocks: "input-0-0@0* input-0-1@0* and-0@0* input-1-0@1 input-1-1@1 and-1@1 input-2-0@2 input-2-1@2 and-2@2 or* final* verdict* custom@1* exec* terminal*",
+        edges: "input-0-0>and-0* input-0-1>and-0* input-1-0>and-1 input-1-1>and-1 input-2-0>and-2 input-2-1>and-2 and-0>or* and-1>or and-2>or or>final* final>verdict* verdict>exec* custom>exec* exec>terminal*",
+    },
+    {
+        // 14:30: everything passes, the writer vetoes
+        terminal: "blocked",
+        blocks: "input-0-0@0 input-0-1@0 and-0@0 input-1-0@1 input-1-1@1 and-1@1 input-2-0@2 input-2-1@2 and-2@2 or gate-0* final* verdict* custom@0 exec* terminal*",
+        edges: "input-0-0>and-0 input-0-1>and-0 input-1-0>and-1 input-1-1>and-1 input-2-0>and-2 input-2-1>and-2 and-0>or and-1>or and-2>or or>final gate-0>final* final>verdict* verdict>exec* custom>exec exec>terminal*",
+    },
+];
+
+for (const [index, row] of DIAGRAM_ROWS.entries()) {
+    test(`slot ${SLOT_IDS[index].slice(11, 16)} draws its blocks and edges`, async ({ page }) => {
+        await mountPanel(page);
         await openDiagram(page, index);
-        rows.push(await diagram(page).locator("svg.logic").evaluate((root) => ({
+        const drawn = await diagram(page).locator("svg.logic").evaluate((root) => ({
             terminal: root.getAttribute("data-terminal"),
-            blocks: Array.from(root.querySelectorAll("g.block")).map((block) => ({
-                id: block.getAttribute("data-id"),
-                state: block.getAttribute("data-state"),
-                decisive: block.getAttribute("data-decisive"),
-                group: block.getAttribute("data-group"),
-            })),
-            edges: Array.from(root.querySelectorAll("path.edge")).map((edge) => ({
-                from: edge.getAttribute("data-from"),
-                to: edge.getAttribute("data-to"),
-                decisive: edge.getAttribute("data-decisive"),
-            })),
-        })));
-    }
-    expect(JSON.stringify(rows, null, 2)).toMatchSnapshot("explanation-rows-diagrams.json");
-});
+            blocks: [...root.querySelectorAll("g.block")].map((block) => {
+                const group = block.getAttribute("data-group");
+                return `${block.getAttribute("data-id")}${group === null ? "" : `@${group}`}${block.getAttribute("data-decisive") === "true" ? "*" : ""}`;
+            }).join(" "),
+            edges: [...root.querySelectorAll("path.edge")].map((edge) =>
+                `${edge.getAttribute("data-from")}>${edge.getAttribute("data-to")}${edge.getAttribute("data-decisive") === "true" ? "*" : ""}`).join(" "),
+        }));
+        expect(drawn).toEqual(row);
+    });
+}
 
 /**
  * Open a slot's diagram.

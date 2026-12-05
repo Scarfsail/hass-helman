@@ -1,3 +1,4 @@
+import type { EnergyCard } from "./support/elements";
 import { test, expect, type Page } from "@playwright/test";
 import { CARD_BUNDLE, loadBundle, nextFrame } from "./support/card-page";
 import { installMockHass } from "./support/mock-hass";
@@ -242,7 +243,7 @@ async function mountSimpleCard(page: Page, powers: { solar: number; house: numbe
     await page.addScriptTag({ path: CARD_BUNDLE, type: "module" });
     await page.waitForFunction(() => !!customElements.get("helman-simple-card"));
     await page.evaluate(() => {
-        const card = document.createElement("helman-simple-card") as any;
+        const card = document.createElement("helman-simple-card") as EnergyCard;
         card.setConfig({ type: "custom:helman-simple-card" });
         card.hass = (window as any).__hass;
         document.getElementById("stage")!.appendChild(card);
@@ -603,7 +604,7 @@ test("a beam the layout resizes is measured again, and its surges keep their px/
     const [before] = await surgeSpeeds(page, [beam]);
     // A larger card stretches the overlay, and the diagonal from the grid to the house on it.
     await page.evaluate(async () => {
-        const card = document.querySelector("helman-simple-card") as any;
+        const card = document.querySelector("helman-simple-card") as EnergyCard;
         card.setConfig({ type: "custom:helman-simple-card", width: 320, height: 300 });
         card.requestUpdate();
         await card.updateComplete;
@@ -660,7 +661,7 @@ test("on an overlay stretched one way, a diagonal pulse lies along its beam, a p
     // Battery to the house along the bottom, and the grid to the house down the diagonal.
     await mountSimpleCard(page, { solar: 0, house: 3000, battery: -1500, grid: 1500 });
     await page.evaluate(async () => {
-        const card = document.querySelector("helman-simple-card") as any;
+        const card = document.querySelector("helman-simple-card") as EnergyCard;
         card.setConfig({ type: "custom:helman-simple-card", width: 300 });
         card.requestUpdate();
         await card.updateComplete;
@@ -870,7 +871,7 @@ test("a power change retunes the rate in place: no animation restarts and no sur
 
         const hass = (window as any).__hass;
         const watts = (value: number) => ({ state: String(value), attributes: { unit_of_measurement: "W" } });
-        const card = document.querySelector("helman-simple-card") as any;
+        const card = document.querySelector("helman-simple-card") as EnergyCard;
         card.hass = { ...hass, states: { ...hass.states, "sensor.house": watts(1600), "sensor.grid": watts(8100) } };
         await card.updateComplete;
         const arrows = document.querySelector("power-flow-arrows") as any;
@@ -1108,7 +1109,7 @@ test("on the helman card the top-level rows glow and the house's devices never d
     }, tree);
     await page.addScriptTag({ path: CARD_BUNDLE, type: "module" });
     await page.evaluate(() => {
-        const card = document.createElement("helman-card") as any;
+        const card = document.createElement("helman-card") as EnergyCard;
         card.setConfig({ type: "custom:helman-card" });
         card.hass = (window as any).__hass;
         document.body.appendChild(card);
@@ -1156,7 +1157,7 @@ test("the helman card draws its arrows against the largest node maximum, and ign
     }, cardTree());
     await page.addScriptTag({ path: CARD_BUNDLE, type: "module" });
     await page.evaluate(() => {
-        const card = document.createElement("helman-card") as any;
+        const card = document.createElement("helman-card") as EnergyCard;
         // A dashboard saved before the option was removed still carries it; it scales nothing.
         card.setConfig({ type: "custom:helman-card", max_power: 1000 });
         card.hass = (window as any).__hass;

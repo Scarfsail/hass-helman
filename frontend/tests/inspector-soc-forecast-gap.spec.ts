@@ -1,3 +1,4 @@
+import type { SolarInspector } from "./support/elements";
 import { test, expect, type Page } from "@playwright/test";
 import { loadBundle } from "./support/card-page";
 import { mountInspector } from "./support/inspector";
@@ -50,8 +51,8 @@ async function mount(page: Page, gap: boolean): Promise<void> {
 /** The dashed forecast trace's `d`, or "" when it is not drawn. */
 async function forecastLinePath(page: Page): Promise<string> {
     return page.evaluate(() => {
-        const el = document.querySelector("helman-solar-inspector") as any;
-        const svg = el.shadowRoot.querySelector("helman-solar-day-chart")?.shadowRoot?.querySelector(".soc-strip-wrap svg") as SVGSVGElement;
+        const el = document.querySelector("helman-solar-inspector") as SolarInspector;
+        const svg = el.shadowRoot!.querySelector("helman-solar-day-chart")?.shadowRoot?.querySelector(".soc-strip-wrap svg") as SVGSVGElement;
         const dashed = [...svg.querySelectorAll("path")].find(
             (path) => path.getAttribute("stroke-dasharray") === "4 3",
         );

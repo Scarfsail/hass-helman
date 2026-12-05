@@ -1,3 +1,4 @@
+import type { ConfigEditorPanel } from "./support/elements";
 import { configDoc } from "./support/payload-builders";
 import { test, expect, type Page } from "@playwright/test";
 import { expandSections, mountConfigEditor, openEditorTab } from "./support/config-editor";
@@ -320,7 +321,7 @@ test("reverting restores both the entity and the setting beside it", async ({ pa
     // Move the draft away from the stored document on both of the group's own
     // paths, so the revert has to restore two values rather than one.
     await page.evaluate((path) => {
-        const editor = document.querySelector("helman-config-editor-panel") as any;
+        const editor = document.querySelector("helman-config-editor-panel") as ConfigEditorPanel;
         editor.setValue(path, "sensor.some_other_meter");
         editor.setValue(["energy_nodes", "grid", "entities", "power_polarity"], "positive_is_export");
     }, GRID_PATH);
@@ -340,7 +341,7 @@ test("reverting restores both the entity and the setting beside it", async ({ pa
     await expect
         .poll(async () =>
             page.evaluate(() => {
-                const editor = document.querySelector("helman-config-editor-panel") as any;
+                const editor = document.querySelector("helman-config-editor-panel") as ConfigEditorPanel;
                 return editor.getValue(["energy_nodes", "grid", "entities"]);
             }),
         )
@@ -419,7 +420,7 @@ test("clearing a configured entity keeps the saved reading and its revert", asyn
     // *after* the clear still carries the group.
     const before = await requestCount(page);
     await page.evaluate((path) => {
-        const editor = document.querySelector("helman-config-editor-panel") as any;
+        const editor = document.querySelector("helman-config-editor-panel") as ConfigEditorPanel;
         editor.setValue(path, "");
     }, GRID_PATH);
 
@@ -442,7 +443,7 @@ test("clearing a configured entity keeps the saved reading and its revert", asyn
     await expect
         .poll(async () =>
             page.evaluate(() => {
-                const editor = document.querySelector("helman-config-editor-panel") as any;
+                const editor = document.querySelector("helman-config-editor-panel") as ConfigEditorPanel;
                 return editor.getValue(["energy_nodes", "grid", "entities", "power"]);
             }),
         )
@@ -515,7 +516,7 @@ test("typing does not send one request per keystroke", async ({ page }) => {
     const before = await requestCount(page);
 
     await page.evaluate(() => {
-        const editor = document.querySelector("helman-config-editor-panel") as any;
+        const editor = document.querySelector("helman-config-editor-panel") as ConfigEditorPanel;
         for (let index = 0; index < 10; index += 1) {
             editor.setValue(["devices", "power_sensor_label"], "x".repeat(index + 1));
         }
@@ -553,7 +554,7 @@ test("a slow answer cannot repaint a reading the user has already cleared", asyn
 
     await page.evaluate(() => {
         (window as any).__inspectDelayMs = 700;
-        const editor = document.querySelector("helman-config-editor-panel") as any;
+        const editor = document.querySelector("helman-config-editor-panel") as ConfigEditorPanel;
         // The slow request goes out first, carrying the entity...
         editor.setValue(["energy_nodes", "grid", "entities", "power"], "sensor.grid_power");
     });
@@ -563,7 +564,7 @@ test("a slow answer cannot repaint a reading the user has already cleared", asyn
     // the empty-targets path.
     await page.clock.runFor(DEBOUNCE_MS + 50);
     await page.evaluate(() => {
-        const editor = document.querySelector("helman-config-editor-panel") as any;
+        const editor = document.querySelector("helman-config-editor-panel") as ConfigEditorPanel;
         editor.setValue(["energy_nodes", "grid", "entities", "power"], "");
     });
 
@@ -699,7 +700,7 @@ test("a revert restores what the reading was made of, and nothing else", async (
 
     await page.evaluate(
         ({ entityPath, minDaysPath, windowPath }) => {
-            const editor = document.querySelector("helman-config-editor-panel") as any;
+            const editor = document.querySelector("helman-config-editor-panel") as ConfigEditorPanel;
             editor.setValue(entityPath, "sensor.some_other_meter");
             editor.setValue(minDaysPath, 5);
             editor.setValue(windowPath, 90);
@@ -722,7 +723,7 @@ test("a revert restores what the reading was made of, and nothing else", async (
     await expect
         .poll(async () =>
             page.evaluate(() => {
-                const editor = document.querySelector("helman-config-editor-panel") as any;
+                const editor = document.querySelector("helman-config-editor-panel") as ConfigEditorPanel;
                 return editor.getValue(["energy_nodes", "house", "forecast"]);
             }),
         )
@@ -734,7 +735,7 @@ test("a revert restores what the reading was made of, and nothing else", async (
     await expect
         .poll(async () =>
             page.evaluate(() => {
-                const editor = document.querySelector("helman-config-editor-panel") as any;
+                const editor = document.querySelector("helman-config-editor-panel") as ConfigEditorPanel;
                 return editor.getValue(["data_and_learning", "house_consumption"]);
             }),
         )

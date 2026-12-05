@@ -1,6 +1,8 @@
+import type { SolarInspector, DayEditorHost } from "./support/elements";
 import { test, expect, type Page } from "@playwright/test";
 
 import { installFakeHass } from "./support/mock-hass";
+import { dayChart } from "./support/inspector";
 import { FIXED_NOW_ISO } from "./support/fixed-clock";
 import { CARD_BUNDLE, loadBundle } from "./support/card-page";
 import { scheduleSlots } from "./support/payload-builders";
@@ -56,8 +58,7 @@ async function mountInspector(page: Page): Promise<void> {
 
 /** The card's own coarse clock, whatever the page's says. */
 function cardNowMs(page: Page): Promise<number> {
-    return page.evaluate(() =>
-        (document.querySelector("helman-solar-inspector") as any)._nowMs as number);
+    return dayChart(page).evaluate((chart) => chart.nowMs);
 }
 
 /** Open the picker and take the last day before today out of the month. */
@@ -76,9 +77,8 @@ async function selectPreviousDay(page: Page): Promise<void> {
     });
     await expect.poll(() => page.evaluate(() => window.__pendingInspector())).toBe(1);
     await page.evaluate(() => window.__releaseInspector());
-    await expect.poll(() => page.evaluate(() =>
-        (document.querySelector("helman-solar-inspector") as any)._payload?.date
-        !== new Date().toISOString().slice(0, 10))).toBe(true);
+    await expect.poll(() => dayChart(page).evaluate((chart) =>
+        chart.date !== new Date().toISOString().slice(0, 10))).toBe(true);
 }
 
 /** Report the page as hidden or visible, the way a backgrounded tab does. */
@@ -104,12 +104,12 @@ test.describe("the inspector's clock", () => {
         await selectPreviousDay(page);
         const before = await cardNowMs(page);
         // The shared schedule owner ticks too. Its snapshot did not move, nor did
-        // the slot it normalizes on, so neither object the card holds in a
-        // `@state` -- nor the one it hands the pills -- may either.
+        // the slot it normalizes on, so the schedule the card hands the pills
+        // may not either.
         await page.evaluate(() => {
-            const inspector = document.querySelector("helman-solar-inspector") as any;
-            const pills = inspector.shadowRoot.querySelector("helman-solar-day-pills");
-            (window as any).__snapshotsBefore = [inspector._scheduleSnapshot, pills.normalizedSchedule];
+            const inspector = document.querySelector("helman-solar-inspector") as SolarInspector;
+            const pills = inspector.shadowRoot!.querySelector("helman-solar-day-pills");
+            (window as any).__snapshotsBefore = pills!.normalizedSchedule;
         });
 
         await page.clock.runFor(TICK_SPAN_MS);
@@ -118,10 +118,9 @@ test.describe("the inspector's clock", () => {
         // finished, and the day has not rolled over.
         expect(await cardNowMs(page)).toBe(before);
         expect(await page.evaluate(() => {
-            const inspector = document.querySelector("helman-solar-inspector") as any;
-            const pills = inspector.shadowRoot.querySelector("helman-solar-day-pills");
-            const [inspectorBefore, pillsBefore] = (window as any).__snapshotsBefore;
-            return inspector._scheduleSnapshot === inspectorBefore && pills.normalizedSchedule === pillsBefore;
+            const inspector = document.querySelector("helman-solar-inspector") as SolarInspector;
+            const pills = inspector.shadowRoot!.querySelector("helman-solar-day-pills");
+            return pills!.normalizedSchedule === (window as any).__snapshotsBefore;
         })).toBe(true);
     });
 
@@ -213,7 +212,7 @@ test.describe("the schedule host's clock", () => {
                 }).callWS,
             };
 
-            const host = document.createElement("scheduling-day-editor-host") as any;
+            const host = document.createElement("scheduling-day-editor-host") as DayEditorHost;
             host.hass = hass;
             host.timeZone = "UTC";
             host.preload = true;
@@ -294,7 +293,7 @@ test.describe("the schedule host's clock", () => {
     test("a boundary refresh uses the new slot before the next coarse tick", async ({ page }) => {
         await mountHost(page, "2026-10-21T12:59:45.000Z");
         const nextSlotId = "2026-10-21T13:00:00.000Z";
-        expect(await page.evaluate(() => (window as any).__host._normalized.currentSlotId))
+        expect(await page.evaluate(() => (window as any).__host.normalized.currentSlotId))
             .toBe("2026-10-21T12:00:00.000Z");
 
         // The owner's boundary timer fires at 13:00:00.050; its 30 s clock
@@ -302,7 +301,7 @@ test.describe("the schedule host's clock", () => {
         await page.clock.runFor(15_100);
 
         await expect.poll(() => page.evaluate(
-            () => (window as any).__host._normalized.currentSlotId,
+            () => (window as any).__host.normalized.currentSlotId,
         )).toBe(nextSlotId);
         expect(await page.evaluate(() => (window as any).__host.nowMs as number))
             .toBeLessThan(Date.parse("2026-10-21T13:00:15.000Z"));
@@ -315,7 +314,7 @@ test.describe("the schedule host's clock", () => {
         await page.clock.runFor(15_010);
         await page.evaluate(() => {
             const first = (window as any).__host;
-            const second = document.createElement("scheduling-day-editor-host") as any;
+            const second = document.createElement("scheduling-day-editor-host") as DayEditorHost;
             second.hass = first.hass;
             second.timeZone = "UTC";
             second.preload = true;
@@ -324,7 +323,7 @@ test.describe("the schedule host's clock", () => {
         });
 
         await expect.poll(() => page.evaluate(
-            () => (window as any).__secondHost._normalized.currentSlotId,
+            () => (window as any).__secondHost.normalized.currentSlotId,
         )).toBe("2026-10-21T13:00:00.000Z");
     });
 

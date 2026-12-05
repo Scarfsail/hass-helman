@@ -1,3 +1,4 @@
+import type { EnergyCard } from "./support/elements";
 import { test, expect, type Page } from "@playwright/test";
 import { CARD_BUNDLE } from "./support/card-page";
 import { installMockHass } from "./support/mock-hass";
@@ -55,7 +56,7 @@ async function mountCards(page: Page, configs: Record<string, unknown>[]): Promi
     await page.addScriptTag({ path: CARD_BUNDLE, type: "module" });
     await page.evaluate((configs) => {
         for (const config of configs) {
-            const card = document.createElement("helman-card") as any;
+            const card = document.createElement("helman-card") as EnergyCard;
             card.setConfig({ type: "custom:helman-card", ...config });
             card.hass = (window as any).__hass;
             document.body.appendChild(card);
@@ -94,7 +95,7 @@ test("a config change regroups at once, and an explicit false hides Others", asy
     await expect.poll(() => groupRows(page, 0)).toEqual(["Kitchen (K)", "Others"]);
 
     await page.evaluate(() => {
-        const card = document.querySelector("helman-card") as any;
+        const card = document.querySelector("helman-card") as EnergyCard;
         card.setConfig({ type: "custom:helman-card", show_others_group: false, show_empty_groups: true });
     });
 

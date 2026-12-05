@@ -6,7 +6,7 @@ import "./tree-item-row";
 import "./tree-item-list";
 import { HelmanCardConfig, HelmanUiConfig } from "./HelmanCardConfig";
 import { InverterDetailPayload } from "../helman-api";
-import { EnergyCardHost } from "../shared/energy-card-host";
+import { EnergyCardHost, type EnergyCardState } from "../shared/energy-card-host";
 import type { LocalizeFunction } from "../localize/localize";
 import "../node-detail/node-detail-dialog";
 import "../helman-simple/inverter-cell";
@@ -66,6 +66,9 @@ export class HelmanCard extends LitElement implements LovelaceCard {
         this.toggleAttribute("light-theme", hass.themes?.darkMode === false);
         this._host.setHass(hass);
     }
+
+    /** What the card has loaded and shows, read-only. */
+    public get cardState(): EnergyCardState { return this._host; }
 
     private get _hass(): HomeAssistant | undefined { return this._host.hass; }
     private get _deviceTree(): TreeItem[] { return this._host.deviceTree; }

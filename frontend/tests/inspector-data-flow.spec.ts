@@ -1,6 +1,10 @@
+import type { SolarInspector } from "./support/elements";
+import type { HelmanSolarDayPills } from "../cards/helman-solar-inspector/helman-solar-day-pills";
+import type { HelmanSolarDayChart } from "../cards/helman-solar-inspector/helman-solar-day-chart";
 import { test, expect, type Page } from "@playwright/test";
 import { installFakeHass } from "./support/mock-hass";
 import { CARD_BUNDLE } from "./support/card-page";
+import { dayChart } from "./support/inspector";
 import { STOP_MONTH_VIEW, STOP_YEAR_VIEW, clickStop } from "./support/inspector-aggregate-harness";
 import { FIXED_NOW_ISO, FIXED_TODAY } from "./support/fixed-clock";
 import { forecastPayload, scheduleSlots } from "./support/payload-builders";
@@ -107,13 +111,14 @@ test.describe("the forecast-health banner", () => {
 test.describe("the schedule the day pills draw", () => {
     test("is normalized in the payload's zone once the payload names one other than hass's", async ({ page }) => {
         await mountInspector(page, { timeZone: "America/New_York" });
-        // The owner's normalized model is cached on its arguments, so the pills
-        // hold the UTC one exactly when the inspector last asked for UTC.
+        // The pills are handed the payload's zone and a schedule normalized in it:
+        // each slot falls on its UTC day, not New York's (the first, at 00:00 UTC, is the day before there).
         await expect.poll(() => page.evaluate(() => {
-            const el = document.querySelector("helman-solar-inspector") as any;
-            const pills = el.shadowRoot.querySelector("helman-solar-day-pills") as any;
-            return pills.timeZone === "UTC"
-                && pills.normalizedSchedule === el._scheduleOwner.getNormalized("UTC", "en");
+            const el = document.querySelector("helman-solar-inspector") as SolarInspector;
+            const pills = el.shadowRoot!.querySelector("helman-solar-day-pills") as HelmanSolarDayPills;
+            const [slot] = pills.normalizedSchedule.slots;
+            return pills.timeZone === "UTC" && slot !== undefined
+                && slot.dayKey === new Date(slot.startMs).toISOString().slice(0, 10);
         })).toBe(true);
     });
 
@@ -125,10 +130,10 @@ test.describe("the day chart on a touch screen", () => {
     /** The viewport point over the main chart at `minutes` of the day, mid-height. */
     function chartPoint(page: Page, minutes: number): Promise<{ x: number; y: number }> {
         return page.evaluate((at) => {
-            const el = document.querySelector("helman-solar-inspector") as any;
-            const svg = el.shadowRoot.querySelector("helman-solar-day-chart")?.shadowRoot?.querySelector(".chart-wrap svg") as SVGSVGElement;
+            const el = document.querySelector("helman-solar-inspector") as SolarInspector;
+            const svg = el.shadowRoot!.querySelector("helman-solar-day-chart")?.shadowRoot?.querySelector(".chart-wrap svg") as SVGSVGElement;
             const rect = svg.getBoundingClientRect();
-            const layout = el._layout;
+            const layout = (el.shadowRoot!.querySelector("helman-solar-day-chart:not([overlay])") as HelmanSolarDayChart).layout!;
             const span = layout.dayEndMinutes - layout.dayStartMinutes;
             const svgX = layout.margin.left + ((at - layout.dayStartMinutes) / span) * layout.plotWidth;
             return { x: rect.left + (svgX / layout.width) * rect.width, y: rect.top + rect.height / 2 };
@@ -163,7 +168,7 @@ test.describe("the day chart on a touch screen", () => {
         await mountInspector(page);
         const noon = await chartPoint(page, 12 * 60 + 10);
         const hovered = () => page.evaluate(() =>
-            (document.querySelector("helman-solar-inspector") as any)._hoveredMinutes);
+            (document.querySelector("helman-solar-inspector")!.shadowRoot!.querySelector("helman-solar-day-chart:not([overlay])") as HelmanSolarDayChart).hoverMinutes);
 
         await page.touchscreen.tap(noon.x, noon.y);
         await expect.poll(() => popupTitle(page)).not.toBeNull();
@@ -182,14 +187,12 @@ test.describe("the day chart on a touch screen", () => {
         await page.touchscreen.tap(noon.x, noon.y);
         await expect.poll(() => popupTitle(page)).not.toBeNull();
 
-        const before = await page.evaluate(() => (document.querySelector("helman-solar-inspector") as any)._payload);
+        // The same day again, as a new answer: the chart is handed a new view of it.
+        await dayChart(page).evaluate((chart) => { (window as any).__viewBefore = chart.view; });
         await page.evaluate(() => window.__fireDataChanged("plan"));
         await expect.poll(() => page.evaluate(() => window.__pendingInspector())).toBe(1);
         await page.evaluate(() => window.__releaseInspector());
-        await expect.poll(() => page.evaluate((old) =>
-            (document.querySelector("helman-solar-inspector") as any)._payload !== null
-            && JSON.stringify((document.querySelector("helman-solar-inspector") as any)._payload) === JSON.stringify(old),
-        before)).toBe(true);
+        await expect.poll(() => dayChart(page).evaluate((chart) => chart.view !== null && chart.view !== (window as any).__viewBefore)).toBe(true);
         await expect.poll(() => popupTitle(page)).toBeNull();
     });
 });

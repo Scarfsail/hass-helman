@@ -1,3 +1,4 @@
+import type { ConfigEditorPanel } from "./support/elements";
 import { configDoc } from "./support/payload-builders";
 import { test, expect, type Page } from "@playwright/test";
 import { expandSections, mountConfigEditor, openEditorTab } from "./support/config-editor";
@@ -304,7 +305,7 @@ test("a group in a nested shadow root is seen by the collector and the guard", a
     await openEditorTab(page, "Automation");
 
     await page.evaluate((path) => {
-        const panel = document.querySelector("helman-config-editor-panel") as any;
+        const panel = document.querySelector("helman-config-editor-panel") as ConfigEditorPanel;
         const host = document.createElement("div");
         const shadow = host.attachShadow({ mode: "open" });
 
@@ -322,7 +323,7 @@ test("a group in a nested shadow root is seen by the collector and the guard", a
         field.appendChild(document.createElement("ha-entity-picker"));
         shadow.appendChild(field);
 
-        panel.shadowRoot.appendChild(host);
+        panel.shadowRoot!.appendChild(host);
     }, ["energy_nodes", "grid", "entities", "power"]);
 
     expect(await barePickerLabels(page)).toEqual(["Nested picker"]);

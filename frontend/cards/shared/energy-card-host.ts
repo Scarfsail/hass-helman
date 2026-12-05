@@ -48,6 +48,13 @@ export interface EnergyCardHostOptions {
     whichNodesToWalk: WhichNodesToWalk;
 }
 
+/**
+ * What an energy card has loaded and shows, read-only: its tree and readings, the inverter, the entities it
+ * watches and the detail it has open. Loading, opening and closing stay behind the card's own inputs.
+ */
+export type EnergyCardState = Readonly<Pick<EnergyCardHost,
+    "deviceTree" | "energyNodes" | "readings" | "uiConfig" | "inverter" | "watchedEntityIds" | "dialogRequest" | "dialogParams" | "loaded" | "hass">>;
+
 export class EnergyCardHost implements ReactiveController {
     public readonly host: ReactiveControllerHost & HTMLElement;
     private readonly _options: EnergyCardHostOptions;

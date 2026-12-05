@@ -1,3 +1,4 @@
+import type { ConfigEditorPanel } from "./support/elements";
 import { configDoc } from "./support/payload-builders";
 import { test, expect, type Page } from "@playwright/test";
 import {
@@ -100,7 +101,7 @@ async function mountEditor(page: Page, groupings: Array<typeof BREAKERS> = [BREA
             devices: { ...(groupings.length > 0 ? { groupings } : {}), consumers: [AC, BOILER, LAMP, PANEL] },
         }),
         replies: () => {
-            window.__phaseConfig = () => (document.querySelector("helman-config-editor-panel") as unknown as { _config: any })._config;
+            window.__phaseConfig = () => (document.querySelector("helman-config-editor-panel") as ConfigEditorPanel).draftConfig as any;
             window.__saved = [];
             return {
                 "helman/save_config": async (request: any) => {
