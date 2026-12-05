@@ -1,3 +1,4 @@
+import type { DayEditor, DayEditorHost } from "./support/elements";
 import { test, expect, type Page } from "@playwright/test";
 import { scheduleSlots } from "./support/payload-builders";
 import { loadBundle } from "./support/card-page";
@@ -54,6 +55,7 @@ async function installFakeBackend(page: Page): Promise<void> {
             controls: { switch: { entityId: `switch.${id}` } },
         });
         (window as any).__roster = [appliance("dishwasher", "Dishwasher"), appliance("boiler", "Boiler")];
+        (window as any).__schedule = schedule;
         (window as any).__fireConfig = () => (window as any).__onHelmanUpdate?.({ kind: "config" });
 
         window.__fakeHass = {
@@ -139,7 +141,7 @@ async function mount(page: Page, nodes: FakeNode[], waitForRoster = true): Promi
         });
 
         const wrapper = document.createElement("div");
-        const host = document.createElement("scheduling-day-editor-host") as any;
+        const host = document.createElement("scheduling-day-editor-host") as DayEditorHost;
         host.hass = window.__fakeHass;
         host.timeZone = "UTC";
         wrapper.addEventListener("helman-open-schedule-editor", (event: any) => {
@@ -162,7 +164,7 @@ async function mount(page: Page, nodes: FakeNode[], waitForRoster = true): Promi
     // The host needs its schedule and the roster before it has lanes to open
     // on; until then a press is correctly a no-op.
     if (waitForRoster) await page.waitForFunction(() => {
-        const host = document.querySelector("scheduling-day-editor-host") as any;
+        const host = document.querySelector("scheduling-day-editor-host") as DayEditorHost;
         return (host?.lanes?.length ?? 0) >= 2;
     });
 }
@@ -221,18 +223,40 @@ async function editorState(page: Page): Promise<{
     hasHint: boolean;
 }> {
     return page.evaluate(async () => {
-        const host = document.querySelector("scheduling-day-editor-host") as any;
+        const host = document.querySelector("scheduling-day-editor-host") as DayEditorHost;
         await host.updateComplete;
-        const editor = host.shadowRoot.querySelector("scheduling-entity-day-editor") as any;
+        const editor = host.shadowRoot!.querySelector("scheduling-entity-day-editor") as DayEditor;
         if (!editor) return { open: false, target: null, selected: null, hasHint: false };
         await editor.updateComplete;
         return {
             open: editor.open === true,
             target: editor.target ?? null,
-            selected: editor._selectedLaneKey ?? null,
-            hasHint: !!editor.shadowRoot.querySelector(".select-hint"),
+            selected: editor.snapshotDraftState().selectedLaneKey ?? null,
+            hasHint: !!editor.shadowRoot!.querySelector(".select-hint"),
         };
     });
+}
+
+/**
+ * Select the boiler's first manual run on the band and delete it.
+ *
+ * By keyboard: the run is the one running now, so in a window that opens
+ * at now it sits at the track's left edge, under the lane's own label.
+ */
+async function deleteFirstBoilerRun(page: Page): Promise<void> {
+    await page.locator('scheduling-entity-day-band .lane[data-lane="boiler"] .segment.authorship-user')
+        .first().press("Enter");
+    await page.locator("scheduling-entity-day-editor .edit-panel [data-delete]").click();
+}
+
+/** Move the page's clock a minute past the schedule's last slot, and let the now clock tick. */
+async function pastLastSlot(page: Page): Promise<void> {
+    const lastEndMs = await page.evaluate(() => {
+        const schedule = (window as any).__schedule as { slotMinutes: number; slots: Array<{ id: string }> };
+        return Date.parse(schedule.slots[schedule.slots.length - 1].id) + schedule.slotMinutes * 60_000;
+    });
+    await page.clock.setFixedTime(new Date(lastEndMs + 60_000));
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
 }
 
 test.describe("the badge's now clock", () => {
@@ -253,13 +277,15 @@ test.describe("the badge's now clock", () => {
         // can tick the badge while the page is hidden.
         await pauseClock(page);
         const initial = await page.evaluate(() => {
-            const boxes = document.querySelector("helman-tree-item-list") as any;
-            const row = boxes.shadowRoot.querySelector("helman-tree-item") as any;
-            const info = row.shadowRoot.querySelector("helman-tree-item-info") as any;
-            const badge = info.shadowRoot.querySelector("helman-schedule-badge") as any;
-            const source = badge._source as any;
+            // Each tick of the badges' clock re-renders them: count the renders.
+            const proto = customElements.get("helman-schedule-badge")!.prototype as unknown as { updated: (...args: unknown[]) => void };
+            const updated = proto.updated;
             (window as any).badgeTickCount = 0;
-            (window as any).stopBadgeTicks = source.subscribe(() => (window as any).badgeTickCount++);
+            proto.updated = function (this: unknown, ...args: unknown[]) {
+                (window as any).badgeTickCount++;
+                return updated.apply(this, args);
+            };
+            (window as any).stopBadgeTicks = () => { proto.updated = updated; };
             const initial = (window as any).badgeTickCount;
             Object.defineProperty(document, "hidden", { configurable: true, value: true });
             document.dispatchEvent(new Event("visibilitychange"));
@@ -267,9 +293,19 @@ test.describe("the badge's now clock", () => {
         });
         await page.clock.runFor(31_000);
         const hidden = await page.evaluate(() => (window as any).badgeTickCount as number);
-        const resumed = await page.evaluate(() => {
+        const resumed = await page.evaluate(async () => {
             Object.defineProperty(document, "hidden", { configurable: true, value: false });
             document.dispatchEvent(new Event("visibilitychange"));
+            // The badges render once the tick has asked them to.
+            const badges: Array<HTMLElement & { updateComplete: Promise<unknown> }> = [];
+            const collect = (root: ParentNode) => {
+                for (const element of root.querySelectorAll("*")) {
+                    if (element.localName === "helman-schedule-badge") badges.push(element as HTMLElement & { updateComplete: Promise<unknown> });
+                    if (element.shadowRoot) collect(element.shadowRoot);
+                }
+            };
+            collect(document);
+            await Promise.all(badges.map((badge) => badge.updateComplete));
             const resumed = (window as any).badgeTickCount as number;
             (window as any).stopBadgeTicks();
             return resumed;
@@ -334,7 +370,7 @@ test.describe("opening the day editor from a scheduling badge", () => {
     test("a band lane press opens the same host's editor", async ({ page }) => {
         await mount(page, []);
         const opened = await page.evaluate(async () => {
-            const host = document.querySelector("scheduling-day-editor-host") as any;
+            const host = document.querySelector("scheduling-day-editor-host") as DayEditorHost;
             const strip = document.createElement("helman-solar-schedule-band-strip") as any;
             strip.hass = window.__fakeHass;
             strip.editorHost = host;
@@ -358,31 +394,19 @@ test.describe("opening the day editor from a scheduling badge", () => {
             const lanes = band.lanes.length;
             band.dispatchEvent(new CustomEvent("entity-day-band-lane-select", {
                 detail: {
-                    laneKey: host.lanes.find((lane: any) => lane.target === "boiler").key,
+                    laneKey: host.lanes.find((lane: any) => lane.target === "boiler")!.key,
                 },
                 bubbles: true,
                 composed: true,
             }));
             await host.updateComplete;
-            const editor = host.shadowRoot.querySelector("scheduling-entity-day-editor") as any;
+            const editor = host.shadowRoot!.querySelector("scheduling-entity-day-editor") as DayEditor;
             return { lanes, target: editor?.target ?? null };
         });
 
         expect(opened.lanes).toBeGreaterThan(0);
         expect(opened.target).toBe("boiler");
     });
-
-    /**
-     * Select the boiler's first manual run on the band and delete it.
-     *
-     * By keyboard: the run is the one running now, so in a window that opens
-     * at now it sits at the track's left edge, under the lane's own label.
-     */
-    async function deleteFirstBoilerRun(page: Page): Promise<void> {
-        await page.locator('scheduling-entity-day-band .lane[data-lane="boiler"] .segment.authorship-user')
-            .first().press("Enter");
-        await page.locator("scheduling-entity-day-editor .edit-panel [data-delete]").click();
-    }
 
     /**
      * A refused write keeps the day on screen -- correctly, since the draft is
@@ -439,40 +463,6 @@ test.describe("opening the day editor from a scheduling badge", () => {
     });
 
     /**
-     * A refresh asked for while the write is in flight -- a data-changed event
-     * from some other writer -- is owed once the write's answer lands, since
-     * that answer may predate whatever the event announced.
-     */
-    test("a refresh during a save re-reads the schedule once the write commits", async ({ page }) => {
-        await mount(page, [
-            { id: "s1", name: "Dishwasher", deferrable: true, controllableIds: ["dishwasher"] },
-            { id: "s2", name: "Boiler", deferrable: true, controllableIds: ["boiler"] },
-        ]);
-        await pressBadge(page, "Boiler");
-        await page.evaluate(() => {
-            const hass = window.__fakeHass as any;
-            const host = document.querySelector("scheduling-day-editor-host") as any;
-            window.__setMockReply(hass, "helman/set_schedule", () => new Promise((resolve) => {
-                (window as any).__releaseWrite = () => resolve(host._scheduleOwner.getSnapshot().schedule);
-            }));
-        });
-        const before = (await mockRequests(page)).length;
-
-        await deleteFirstBoilerRun(page);
-        await page.locator("ha-button[slot=primaryAction]").click();
-        await page.waitForFunction(() => typeof (window as any).__releaseWrite === "function");
-        await page.evaluate(() => {
-            const host = document.querySelector("scheduling-day-editor-host") as any;
-            void host._scheduleOwner.refresh();
-        });
-        const types = async () => (await mockRequests(page)).slice(before).map((request) => request.type);
-        expect(await types()).not.toContain("helman/get_schedule");
-
-        await page.evaluate(() => (window as any).__releaseWrite());
-        await expect.poll(types).toEqual(["helman/set_schedule", "helman/get_schedule"]);
-    });
-
-    /**
      * The roster carries each controllable's resting state, so the badges and
      * the editor need nothing but `helman/get_appliances` to tell a scheduled
      * run from a scheduled stop.
@@ -516,7 +506,7 @@ test.describe("opening the day editor from a scheduling badge", () => {
         });
 
         await expect.poll(async () => page.evaluate(() => {
-            const host = document.querySelector("scheduling-day-editor-host") as any;
+            const host = document.querySelector("scheduling-day-editor-host") as DayEditorHost;
             return host.lanes.map((lane: any) => lane.target);
         })).toContain("pump");
         await expect.poll(() => badgeColor(page, "Boiler")).not.toContain("--schedule-authorship-user-color");
@@ -568,15 +558,14 @@ test.describe("opening the day editor from a scheduling badge", () => {
             { id: "s2", name: "Boiler", deferrable: true, controllableIds: ["boiler"] },
         ]);
 
+        // Every slot elapsed: the editor would have nothing to draw, and a
+        // dialog that renders nothing never reports itself closed.
+        await pastLastSlot(page);
         const opened = await page.evaluate(async () => {
-            const host = document.querySelector("scheduling-day-editor-host") as any;
-            // Every slot elapsed: the editor would have nothing to draw, and a
-            // dialog that renders nothing never reports itself closed.
-            host._nowMs = Math.max(...host.dayView.slots.map((slot: { endMs: number }) => slot.endMs)) + 60_000;
-            await host.updateComplete;
+            const host = document.querySelector("scheduling-day-editor-host") as DayEditorHost;
             host.openFor("boiler");
             await host.updateComplete;
-            return host._editorMounted;
+            return host.shadowRoot!.querySelector("scheduling-entity-day-editor") !== null;
         });
         expect(opened).toBe(false);
         expect((await editorState(page)).open).toBe(false);
@@ -588,18 +577,21 @@ test.describe("opening the day editor from a scheduling badge", () => {
             { id: "s2", name: "Boiler", deferrable: true, controllableIds: ["boiler"] },
         ]);
 
-        const state = await page.evaluate(async () => {
-            const host = document.querySelector("scheduling-day-editor-host") as any;
+        const mounted = () => page.evaluate(async () => {
+            const host = document.querySelector("scheduling-day-editor-host") as DayEditorHost;
+            await host.updateComplete;
+            return host.shadowRoot!.querySelector("scheduling-entity-day-editor") !== null;
+        });
+        await page.evaluate(async () => {
+            const host = document.querySelector("scheduling-day-editor-host") as DayEditorHost;
             host.openFor("boiler");
             await host.updateComplete;
-            const wasOpen = host._editorMounted;
-            host._nowMs = Math.max(...host.dayView.slots.map((slot: { endMs: number }) => slot.endMs)) + 60_000;
-            await host.updateComplete;
-            await new Promise((resolve) => setTimeout(resolve, 50));
-            await host.updateComplete;
-            return { wasOpen, mounted: host._editorMounted, open: host._editorOpen };
         });
-        expect(state).toEqual({ wasOpen: true, mounted: false, open: false });
+        expect(await mounted()).toBe(true);
+        expect((await editorState(page)).open).toBe(true);
+        await pastLastSlot(page);
+        await expect.poll(mounted).toBe(false);
+        expect((await editorState(page)).open).toBe(false);
     });
 });
 
@@ -608,3 +600,44 @@ declare global {
         __fakeHass: Record<string, unknown>;
     }
 }
+
+/**
+ * A refresh asked for while the write is in flight -- a data-changed event
+ * from some other writer -- is owed once the write's answer lands, since
+ * that answer may predate whatever the event announced.
+ */
+test("a refresh during a save re-reads the schedule once the write commits", async ({ page }) => {
+    // The feed collects events for 400 ms before it tells anyone, so the test owns the timers.
+    await installFixedClock(page, { timers: true });
+    await loadBundle(page, "scheduling-day-editor-host");
+    await installFakeBackend(page);
+    await mount(page, [
+        { id: "s1", name: "Dishwasher", deferrable: true, controllableIds: ["dishwasher"] },
+        { id: "s2", name: "Boiler", deferrable: true, controllableIds: ["boiler"] },
+    ]);
+    await pressBadge(page, "Boiler");
+    await page.evaluate(() => {
+        const hass = window.__fakeHass as any;
+        window.__setMockReply(hass, "helman/set_schedule", () => new Promise((resolve) => {
+            // The write answers with the day it produced: the boiler's run deleted.
+            const written = structuredClone((window as any).__schedule);
+            for (const slot of written.slots) delete slot.controllables.boiler;
+            (window as any).__releaseWrite = () => resolve(written);
+        }));
+    });
+    const before = (await mockRequests(page)).length;
+
+    await deleteFirstBoilerRun(page);
+    await page.locator("ha-button[slot=primaryAction]").click();
+    await expect.poll(() => page.evaluate(() => typeof (window as any).__releaseWrite)).toBe("function");
+    await pauseClock(page);
+    // Another writer announces a schedule change, and the feed passes it on.
+    await page.evaluate(() => (window as any).__onHelmanUpdate({ kind: "schedule" }));
+    await page.clock.runFor(500);
+    const types = async () => (await mockRequests(page)).slice(before).map((request) => request.type)
+        .filter((type) => type.endsWith("_schedule"));
+    expect(await types()).toEqual(["helman/set_schedule"]);
+
+    await page.evaluate(() => (window as any).__releaseWrite());
+    await expect.poll(types).toEqual(["helman/set_schedule", "helman/get_schedule"]);
+});

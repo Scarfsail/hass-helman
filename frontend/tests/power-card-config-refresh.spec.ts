@@ -1,3 +1,5 @@
+import type { TreeItem } from "../cards/shared/data/tree-item";
+import { energyCard, type EnergyCard } from "./support/elements";
 import { test, expect } from "@playwright/test";
 import { CARD_BUNDLE } from "./support/card-page";
 import { installFixedClock } from "./support/fixed-clock";
@@ -25,17 +27,17 @@ for (const tag of ["helman-card", "helman-simple-card"] as const) {
         }, cardTree());
         await page.addScriptTag({ path: CARD_BUNDLE, type: "module" });
         await page.evaluate((name) => {
-            const card = document.createElement(name) as any;
+            const card = document.createElement(name) as EnergyCard;
             card.setConfig({ type: `custom:${name}` });
             card.hass = (window as any).__hass;
             document.body.appendChild(card);
         }, tag);
         const overview = () => page.evaluate((name) => {
-            const card = document.querySelector(name) as any;
+            const card = document.querySelector(name) as EnergyCard;
             return {
-                id: card._host.inverter?.entities.link_success_rate,
-                oldWatched: card._host.watchedEntityIds.has("sensor.old_inverter"),
-                newWatched: card._host.watchedEntityIds.has("sensor.new_inverter"),
+                id: card.cardState.inverter?.entities.link_success_rate,
+                oldWatched: card.cardState.watchedEntityIds.has("sensor.old_inverter"),
+                newWatched: card.cardState.watchedEntityIds.has("sensor.new_inverter"),
             };
         }, tag);
         const overviewRequests = () => page.evaluate(() => window.__mockRequests.filter((request) => request.type === "helman/get_node_detail" && request.node === "inverter").length);
@@ -80,7 +82,7 @@ for (const tag of ["helman-card", "helman-simple-card"] as const) {
             }, { tree: cardTree(), failedRequest });
             await page.addScriptTag({ path: CARD_BUNDLE, type: "module" });
             await page.evaluate((name) => {
-                const card = document.createElement(name) as any;
+                const card = document.createElement(name) as EnergyCard;
                 card.setConfig({ type: `custom:${name}` });
                 card.hass = (window as any).__hass;
                 document.body.appendChild(card);
@@ -88,11 +90,11 @@ for (const tag of ["helman-card", "helman-simple-card"] as const) {
             const requests = (type: string) => page.evaluate((type) =>
                 window.__mockRequests.filter((request) => request.type === type).length, type);
             const overview = () => page.evaluate((name) => {
-                const card = document.querySelector(name) as any;
+                const card = document.querySelector(name) as EnergyCard;
                 return {
-                    id: card._host.inverter?.entities.link_success_rate,
-                    oldWatched: card._host.watchedEntityIds.has("sensor.old_inverter"),
-                    newWatched: card._host.watchedEntityIds.has("sensor.new_inverter"),
+                    id: card.cardState.inverter?.entities.link_success_rate,
+                    oldWatched: card.cardState.watchedEntityIds.has("sensor.old_inverter"),
+                    newWatched: card.cardState.watchedEntityIds.has("sensor.new_inverter"),
                 };
             }, tag);
             const oldOverview = { id: "sensor.old_inverter", oldWatched: true, newWatched: false };
@@ -131,7 +133,7 @@ for (const tag of ["helman-card", "helman-simple-card"] as const) {
         }, cardTree());
         await page.addScriptTag({ path: CARD_BUNDLE, type: "module" });
         await page.evaluate((name) => {
-            const card = document.createElement(name) as any;
+            const card = document.createElement(name) as EnergyCard;
             card.setConfig({ type: `custom:${name}` });
             card.hass = (window as any).__hass;
             document.body.appendChild(card);
@@ -141,21 +143,21 @@ for (const tag of ["helman-card", "helman-simple-card"] as const) {
         await page.evaluate(() => window.__fireDataChanged("config"));
         await expect.poll(inverterRequests).toBe(2);
         await page.evaluate((name) => {
-            const card = document.createElement(name) as any;
+            const card = document.createElement(name) as EnergyCard;
             card.setConfig({ type: `custom:${name}` });
             card.hass = (window as any).__hass;
             card.id = "late-card";
             document.body.appendChild(card);
         }, tag);
-        await expect.poll(() => page.evaluate(() => !!(document.getElementById("late-card") as any)?._host.historyEngine)).toBe(true);
+        await expect.poll(() => page.evaluate(() => !!(document.getElementById("late-card") as EnergyCard | null)?.cardState.loaded)).toBe(true);
         expect(await inverterRequests()).toBe(2);
         await page.evaluate(() => (window as any).__releaseInverter(1));
-        await expect.poll(() => page.evaluate((name) => (document.querySelector(name) as any)._host.inverter?.entities.link_success_rate, tag)).toBe("sensor.new_inverter");
-        await expect.poll(() => page.evaluate(() => (document.getElementById("late-card") as any)._host.inverter?.entities.link_success_rate)).toBe("sensor.new_inverter");
+        await expect.poll(() => page.evaluate((name) => (document.querySelector(name) as EnergyCard).cardState.inverter?.entities.link_success_rate, tag)).toBe("sensor.new_inverter");
+        await expect.poll(() => page.evaluate(() => (document.getElementById("late-card") as EnergyCard).cardState.inverter?.entities.link_success_rate)).toBe("sensor.new_inverter");
         await page.evaluate(() => (window as any).__releaseInverter(0));
         expect(await page.evaluate((name) => {
-            const card = document.querySelector(name) as any;
-            return { inverter: card._host.inverter?.entities.link_success_rate, oldWatched: card._host.watchedEntityIds.has("sensor.old_inverter"), newWatched: card._host.watchedEntityIds.has("sensor.new_inverter") };
+            const card = document.querySelector(name) as EnergyCard;
+            return { inverter: card.cardState.inverter?.entities.link_success_rate, oldWatched: card.cardState.watchedEntityIds.has("sensor.old_inverter"), newWatched: card.cardState.watchedEntityIds.has("sensor.new_inverter") };
         }, tag)).toEqual({ inverter: "sensor.new_inverter", oldWatched: false, newWatched: true });
     });
 
@@ -173,18 +175,25 @@ for (const tag of ["helman-card", "helman-simple-card"] as const) {
         }, initial);
         await page.addScriptTag({ path: CARD_BUNDLE, type: "module" });
         await page.evaluate((name) => {
-            const card = document.createElement(name) as any;
+            const card = document.createElement(name) as EnergyCard;
             card.setConfig({ type: `custom:${name}` });
             card.hass = (window as any).__hass;
             document.body.appendChild(card);
         }, tag);
         await expect.poll(() => page.evaluate((name) => {
-            const card = document.querySelector(name) as any;
-            return name === "helman-card" ? card._deviceTree[1]?.children[0]?.children.length : card._host.energyNodes.houseNode?.children.length;
+            const card = document.querySelector(name) as EnergyCard;
+            return name === "helman-card" ? card.cardState.deviceTree[1]?.children[0]?.children.length : card.cardState.energyNodes.houseNode?.children.length;
         }, tag)).toBe(1);
+        // Open the appliance the way a user does: its row in the tree, or the house detail's subdevice list.
+        if (tag === "helman-card") {
+            await page.locator("helman-tree-item .deviceName", { hasText: "Old appliance" }).click();
+        } else {
+            await page.locator(".node-cell:has(simple-card-house)").click();
+            await page.locator("helman-subdevice-list .user-row", { hasText: "Old appliance" }).click();
+        }
+        await expect(page.locator("node-detail-dialog [slot=headerTitle]")).toHaveText("Old appliance");
         await page.evaluate((name) => {
-            const card = document.querySelector(name) as any;
-            card._host.openNode(name === "helman-card" ? card._deviceTree[1].children[0].children[0] : card._host.energyNodes.houseNode.children[0]);
+            const card = document.querySelector(name) as EnergyCard;
             card.dispatchEvent(new CustomEvent("helman-watched-entities", {
                 bubbles: true,
                 composed: true,
@@ -196,10 +205,10 @@ for (const tag of ["helman-card", "helman-simple-card"] as const) {
             (window as any).__tree = next;
             window.__fireDataChanged("config");
         }, tag);
-        await expect.poll(() => page.evaluate((name) => (document.querySelector(name) as any)._host.dialogRequest?.name, tag)).toBe("New appliance");
+        await expect(page.locator("node-detail-dialog [slot=headerTitle]")).toHaveText("New appliance");
         expect(await page.evaluate((name) => {
-            const card = document.querySelector(name) as any;
-            return { sensor: card._host.dialogRequest?.powerSensorId, oldWatched: card._host.watchedEntityIds.has("sensor.old_appliance"), newWatched: card._host.watchedEntityIds.has("sensor.new_appliance") };
+            const card = document.querySelector(name) as EnergyCard;
+            return { sensor: (card.cardState.dialogRequest as TreeItem | null)?.powerSensorId, oldWatched: card.cardState.watchedEntityIds.has("sensor.old_appliance"), newWatched: card.cardState.watchedEntityIds.has("sensor.new_appliance") };
         }, tag)).toEqual({ sensor: "sensor.new_appliance", oldWatched: false, newWatched: true });
         await page.evaluate(() => {
             const next = structuredClone((window as any).__tree);
@@ -207,8 +216,8 @@ for (const tag of ["helman-card", "helman-simple-card"] as const) {
             (window as any).__tree = next;
             window.__fireDataChanged("config");
         });
-        await expect.poll(() => page.evaluate((name) => (document.querySelector(name) as any)._host.dialogRequest, tag)).toBeNull();
-        expect(await page.evaluate((name) => (document.querySelector(name) as any)._host.watchedEntityIds.has("sensor.new_appliance"), tag)).toBe(false);
+        await expect(page.locator("node-detail-dialog")).toHaveCount(0);
+        expect(await page.evaluate((name) => (document.querySelector(name) as EnergyCard).cardState.watchedEntityIds.has("sensor.new_appliance"), tag)).toBe(false);
     });
 
     test(`${tag} relocalizes nested unmeasured rows`, async ({ page }) => {
@@ -217,19 +226,18 @@ for (const tag of ["helman-card", "helman-simple-card"] as const) {
         const tree = cardTree();
         tree.consumers[0].children = [treeNode({ id: "remainder", displayName: "", isUnmeasured: true })];
         await page.addScriptTag({ path: CARD_BUNDLE, type: "module" });
-        const names = await page.evaluate(async ({ name, tree }) => {
-            const card = document.createElement(name) as any;
+        await page.evaluate(({ name, tree }) => {
+            const card = document.createElement(name) as EnergyCard;
             card.setConfig({ type: `custom:${name}` });
-            card.hass = { ...window.__mockHass({ "helman/get_device_tree": tree, "helman/get_history": { entity_history: {} } }), language: "en", locale: { language: "en" }, config: { time_zone: "UTC" }, states: {} };
+            (window as any).__hass = { ...window.__mockHass({ "helman/get_device_tree": tree, "helman/get_history": { entity_history: {} } }), language: "en", locale: { language: "en" }, config: { time_zone: "UTC" }, states: {} };
+            card.hass = (window as any).__hass;
             document.body.appendChild(card);
-            const remainder = () => name === "helman-card" ? card._deviceTree[1]?.children[0]?.children[0] : card._host.energyNodes.houseNode?.children[0];
-            while (!remainder()) await new Promise((resolve) => setTimeout(resolve, 10));
-            const before = remainder().name;
-            card.hass = { ...card._host.latestHass, language: "cs", locale: { language: "cs" } };
-            await card.updateComplete;
-            return { before, after: remainder().name };
         }, { name: tag, tree });
-        expect(names).toEqual({ before: "👻 Untracked consumption", after: "👻 Nesledovaná spotřeba" });
+        const remainder = () => energyCard(page, tag).evaluate((card, name) =>
+            (name === "helman-card" ? card.cardState.deviceTree[1]?.children[0]?.children[0] : card.cardState.energyNodes.houseNode?.children[0])?.name, tag);
+        await expect.poll(remainder).toBe("👻 Untracked consumption");
+        await energyCard(page, tag).evaluate((card) => { card.hass = { ...(window as any).__hass, language: "cs", locale: { language: "cs" } }; });
+        await expect.poll(remainder).toBe("👻 Nesledovaná spotřeba");
     });
 
     if (tag === "helman-card") test("helman-card keeps configured names when nested IDs match section roots", async ({ page }) => {
@@ -241,17 +249,20 @@ for (const tag of ["helman-card", "helman-simple-card"] as const) {
             treeNode({ id: "consumers", displayName: "My consumers" }),
         ];
         await page.addScriptTag({ path: CARD_BUNDLE, type: "module" });
-        const names = await page.evaluate(async (tree) => {
-            const card = document.createElement("helman-card") as any;
+        await page.evaluate((tree) => {
+            const card = document.createElement("helman-card") as EnergyCard;
             card.setConfig({ type: "custom:helman-card" });
-            card.hass = { ...window.__mockHass({ "helman/get_device_tree": tree, "helman/get_history": { entity_history: {} } }), language: "en", locale: { language: "en" }, config: { time_zone: "UTC" }, states: {} };
+            (window as any).__hass = { ...window.__mockHass({ "helman/get_device_tree": tree, "helman/get_history": { entity_history: {} } }), language: "en", locale: { language: "en" }, config: { time_zone: "UTC" }, states: {} };
+            card.hass = (window as any).__hass;
             document.body.appendChild(card);
-            while (!card._deviceTree[1]?.children[0]?.children.length) await new Promise((resolve) => setTimeout(resolve, 10));
-            card.hass = { ...card._host.latestHass, language: "cs", locale: { language: "cs" } };
-            await card.updateComplete;
-            return { roots: card._deviceTree.map((root: any) => root.name), nested: card._deviceTree[1].children[0].children.map((child: any) => child.name) };
         }, tree);
-        expect(names).toEqual({ roots: ["Zdroje energie", "Distribuce"], nested: ["My sources", "My consumers"] });
+        const names = () => energyCard(page, "helman-card").evaluate((card) => ({
+            roots: card.cardState.deviceTree.map((root) => root.name),
+            nested: card.cardState.deviceTree[1]?.children[0]?.children.map((child) => child.name),
+        }));
+        await expect.poll(async () => (await names()).nested).toEqual(["My sources", "My consumers"]);
+        await energyCard(page, "helman-card").evaluate((card) => { card.hass = { ...(window as any).__hass, language: "cs", locale: { language: "cs" } }; });
+        await expect.poll(names).toEqual({ roots: ["Zdroje energie", "Distribuce"], nested: ["My sources", "My consumers"] });
     });
 
     test(`${tag} shares the fresh tree with cards mounted after a config announcement`, async ({ page }) => {
@@ -276,7 +287,7 @@ for (const tag of ["helman-card", "helman-simple-card"] as const) {
         }, cardTree());
         await page.addScriptTag({ path: CARD_BUNDLE, type: "module" });
         const mount = (id: string) => page.evaluate(({ name, id }) => {
-            const card = document.createElement(name) as any;
+            const card = document.createElement(name) as EnergyCard;
             card.id = id;
             card.setConfig({ type: `custom:${name}` });
             card.hass = (window as any).__hass;
@@ -284,10 +295,10 @@ for (const tag of ["helman-card", "helman-simple-card"] as const) {
         }, { name: tag, id });
         const treeRequests = () => page.evaluate(() => window.__mockRequests.filter((request) => request.type === "helman/get_device_tree").length);
         const currentTree = (id: string) => page.evaluate(({ name, id }) => {
-            const card = document.getElementById(id) as any;
+            const card = document.getElementById(id) as EnergyCard;
             return name === "helman-card"
-                ? card._deviceTree[0]?.children[0]?.name
-                : card._host.energyNodes.solarNode?.powerSensorId;
+                ? card.cardState.deviceTree[0]?.children[0]?.name
+                : card.cardState.energyNodes.solarNode?.powerSensorId;
         }, { name: tag, id });
         const expected = tag === "helman-card" ? "New solar meter" : "sensor.new_solar";
 
@@ -331,7 +342,7 @@ for (const tag of ["helman-card", "helman-simple-card"] as const) {
         }, cardTree());
         await page.addScriptTag({ path: CARD_BUNDLE, type: "module" });
         const mount = (id: string) => page.evaluate(({ name, id }) => {
-            const card = document.createElement(name) as any;
+            const card = document.createElement(name) as EnergyCard;
             card.id = id;
             card.setConfig({ type: `custom:${name}` });
             card.hass = (window as any).__hass;
@@ -340,8 +351,8 @@ for (const tag of ["helman-card", "helman-simple-card"] as const) {
         const treeRequests = () => page.evaluate(() => window.__mockRequests.filter((request) => request.type === "helman/get_device_tree").length);
         const historyRequests = () => page.evaluate(() => window.__mockRequests.filter((request) => request.type === "helman/get_history").length);
         const solarHistory = (id: string) => page.evaluate(({ name, id }) => {
-            const card = document.getElementById(id) as any;
-            const solar = name === "helman-card" ? card._deviceTree[0]?.children[0] : card._host.energyNodes.solarNode;
+            const card = document.getElementById(id) as EnergyCard;
+            const solar = name === "helman-card" ? card.cardState.deviceTree[0]?.children[0] : card.cardState.energyNodes.solarNode;
             return { sensor: solar?.powerSensorId, firstBucket: solar?.powerHistory[0] };
         }, { name: tag, id });
 
@@ -384,17 +395,17 @@ for (const tag of ["helman-card", "helman-simple-card"] as const) {
         }, cardTree());
         await page.addScriptTag({ path: CARD_BUNDLE, type: "module" });
         await page.evaluate((name) => {
-            const card = document.createElement(name) as any;
+            const card = document.createElement(name) as EnergyCard;
             card.setConfig({ type: `custom:${name}` });
             card.hass = (window as any).__hass;
             document.body.appendChild(card);
         }, tag);
         const treeRequests = () => page.evaluate(() => window.__mockRequests.filter((request) => request.type === "helman/get_device_tree").length);
         const currentTree = () => page.evaluate((name) => {
-            const card = document.querySelector(name) as any;
+            const card = document.querySelector(name) as EnergyCard;
             return name === "helman-card"
-                ? card._deviceTree[0]?.children[0]?.name
-                : card._host.energyNodes.solarNode?.powerSensorId;
+                ? card.cardState.deviceTree[0]?.children[0]?.name
+                : card.cardState.energyNodes.solarNode?.powerSensorId;
         }, tag);
         const expected = tag === "helman-card" ? "New solar meter" : "sensor.new_solar";
         await expect.poll(treeRequests).toBe(1);
@@ -435,7 +446,7 @@ for (const tag of ["helman-card", "helman-simple-card"] as const) {
         }, cardTree());
         await page.addScriptTag({ path: CARD_BUNDLE, type: "module" });
         await page.evaluate((name) => {
-            const card = document.createElement(name) as any;
+            const card = document.createElement(name) as EnergyCard;
             card.setConfig({ type: `custom:${name}` });
             card.hass = (window as any).__hass;
             document.body.appendChild(card);
@@ -447,10 +458,10 @@ for (const tag of ["helman-card", "helman-simple-card"] as const) {
         });
         await expect.poll(() => page.evaluate(() => window.__mockRequests.filter((r) => r.type === "helman/get_device_tree").length)).toBe(2);
         await expect.poll(() => page.evaluate((name) => {
-            const card = document.querySelector(name) as any;
+            const card = document.querySelector(name) as EnergyCard;
             return name === "helman-card"
-                ? card._deviceTree[0]?.children[0]?.name
-                : card._host.energyNodes.solarNode?.powerSensorId;
+                ? card.cardState.deviceTree[0]?.children[0]?.name
+                : card.cardState.energyNodes.solarNode?.powerSensorId;
         }, tag)).toBe(tag === "helman-card" ? "New solar meter" : "sensor.new_solar");
         if (tag === "helman-card") {
             await expect(page.locator("helman-card")).toContainText("New solar meter");
@@ -478,33 +489,25 @@ for (const tag of ["helman-card", "helman-simple-card"] as const) {
         await page.setContent("<!doctype html><html><body></body></html>");
         await installMockHass(page);
         await page.addScriptTag({ path: CARD_BUNDLE, type: "module" });
-        const labels = await page.evaluate(async ({ name, tree }) => {
-            const card = document.createElement(name) as any;
+        await page.evaluate(({ name, tree }) => {
+            const card = document.createElement(name) as EnergyCard;
             card.setConfig({ type: `custom:${name}` });
-            card.hass = { ...window.__mockHass({
-                "helman/get_device_tree": tree,
+            (window as any).__hass = { ...window.__mockHass({
+                // The simple card's tree never answers, so it keeps saying it is loading.
+                "helman/get_device_tree": name === "helman-card" ? tree : () => new Promise(() => undefined),
                 "helman/get_history": { entity_history: {} },
             }), language: "en", locale: { language: "en" }, states: {}, config: { time_zone: "UTC" } };
+            card.hass = (window as any).__hass;
             document.body.appendChild(card);
-            if (name === "helman-card") {
-                while (!card._deviceTree.length) await new Promise((resolve) => setTimeout(resolve, 10));
-            }
-            await card.updateComplete;
-            const before = card._localize("card.loading");
-            const beforeRendered = name === "helman-card" ? card._deviceTree[1]?.name : card.shadowRoot?.textContent ?? "";
-            card.hass = { ...card._host.latestHass, language: "cs", locale: { language: "cs" } };
-            await card.updateComplete;
-            const after = card._localize("card.loading");
-            return { before, after, beforeRendered, rendered: name === "helman-card" ? card._deviceTree[1]?.name : card.shadowRoot?.textContent ?? "" };
         }, { name: tag, tree: cardTree() });
-        expect(labels.before).toBe("Loading energy data…");
-        expect(labels.after).toBe("Načítání energetických dat…");
-        if (tag === "helman-simple-card") expect(labels.rendered).toContain(labels.after);
-        if (tag === "helman-card") {
-            expect(labels.beforeRendered).toContain("Distribution");
-            expect(labels.rendered).toContain("Distribuce");
-            await expect(page.locator("helman-card")).toContainText("Distribuce");
-        }
+        // The tree card titles its distribution root; the simple card says it is loading.
+        const [english, czech] = tag === "helman-card"
+            ? ["Distribution", "Distribuce"]
+            : ["Loading energy data…", "Načítání energetických dat…"];
+        await expect(page.locator(tag)).toContainText(english);
+        await energyCard(page, tag).evaluate((card) => { card.hass = { ...(window as any).__hass, language: "cs", locale: { language: "cs" } }; });
+        await expect(page.locator(tag)).toContainText(czech);
+        await expect(page.locator(tag)).not.toContainText(english);
     });
 }
 
@@ -513,7 +516,7 @@ test("simple card forwards schedule editor watched entity changes", async ({ pag
     await installMockHass(page);
     await page.addScriptTag({ path: CARD_BUNDLE, type: "module" });
     const state = await page.evaluate(async () => {
-        const card = document.createElement("helman-simple-card") as any;
+        const card = document.createElement("helman-simple-card") as EnergyCard;
         card.setConfig({ type: "custom:helman-simple-card" });
         const hass = { ...window.__mockHass(), language: "en", locale: { language: "en" }, states: {
             "sensor.schedule": { state: "off", attributes: {} },
@@ -528,7 +531,7 @@ test("simple card forwards schedule editor watched entity changes", async ({ pag
         } };
         card.hass = next;
         await card.updateComplete;
-        return (card._hass as typeof next).states["sensor.schedule"].state;
+        return card.cardState.hass!.states["sensor.schedule"].state;
     });
     expect(state).toBe("on");
 });
@@ -538,30 +541,31 @@ test("simple card forwards the latest hass when schedule watches arrive late", a
     await installMockHass(page);
     await page.addScriptTag({ path: CARD_BUNDLE, type: "module" });
     await page.evaluate((tree) => {
-        const card = document.createElement("helman-simple-card") as any;
+        const card = document.createElement("helman-simple-card") as EnergyCard;
         card.setConfig({ type: "custom:helman-simple-card" });
-        card.hass = { ...window.__mockHass({
+        (window as any).__hass = { ...window.__mockHass({
             "helman/get_device_tree": tree,
             "helman/get_history": { entity_history: {} },
         }), language: "en", locale: { language: "en" }, states: {
             "sensor.schedule": { state: "off", attributes: {} },
             "sensor.solar": { state: "100", attributes: {} },
         }, config: { time_zone: "UTC" } };
+        card.hass = (window as any).__hass;
         document.body.appendChild(card);
     }, cardTree());
-    await expect.poll(() => page.evaluate(() => !!(document.querySelector("helman-simple-card") as any)._host.loaded)).toBe(true);
+    await expect.poll(() => page.evaluate(() => !!(document.querySelector("helman-simple-card") as EnergyCard).cardState.loaded)).toBe(true);
     const state = await page.evaluate(async () => {
-        const card = document.querySelector("helman-simple-card") as any;
-        const old = card._host.latestHass;
+        const card = document.querySelector("helman-simple-card") as EnergyCard;
+        const old = (window as any).__hass;
         card.hass = { ...old, states: {
             ...old.states, "sensor.schedule": { state: "on", attributes: {} },
         } };
-        const before = card._hass.states["sensor.schedule"].state;
+        const before = card.cardState.hass!.states["sensor.schedule"].state;
         card.dispatchEvent(new CustomEvent("helman-watched-entities", {
             detail: { source: "schedule", entityIds: ["sensor.schedule"] }, bubbles: true, composed: true,
         }));
         await card.updateComplete;
-        return { before, after: card._hass.states["sensor.schedule"].state };
+        return { before, after: card.cardState.hass!.states["sensor.schedule"].state };
     });
     expect(state).toEqual({ before: "off", after: "on" });
 });

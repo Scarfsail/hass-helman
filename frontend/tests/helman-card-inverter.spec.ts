@@ -1,3 +1,5 @@
+import { energyCard, type EnergyCard } from "./support/elements";
+import { installFixedClock, pauseClock } from "./support/fixed-clock";
 import { test, expect, type Page } from "@playwright/test";
 
 import { HA_DIALOG_STUB } from "./support/ha-dialog-stub";
@@ -91,7 +93,7 @@ async function mountCard(page: Page): Promise<void> {
                 }
             }).callWS,
         };
-        const card = document.createElement("helman-card") as any;
+        const card = document.createElement("helman-card") as EnergyCard;
         await card.setConfig({ type: "custom:helman-card" });
         card.hass = hass;
         (window as any).__hass = hass;
@@ -157,7 +159,7 @@ test.describe("the distribution row's inverter cell", () => {
                 ...previous,
                 states: { ...previous.states, "select.helman_inverter_mode": { state: "stop_charging", attributes: {} } },
             };
-            (document.querySelector("helman-card") as any).hass = hass;
+            (document.querySelector("helman-card") as EnergyCard).hass = hass;
         });
         await expect(button(page).locator(".inverter-mode")).toHaveText("No charging");
     });
@@ -206,9 +208,11 @@ test.describe("the distribution row's inverter cell", () => {
 });
 
 test("live history and detail context use watts for mixed-case power units", async ({ page }) => {
+    await installFixedClock(page, { timers: true });
     await mountCard(page);
-    const values = await page.evaluate(() => {
-        const card = document.querySelector("helman-card") as any;
+    await pauseClock(page);
+    await page.evaluate(() => {
+        const card = document.querySelector("helman-card") as EnergyCard;
         const hass = (window as any).__hass;
         // New state objects, as Home Assistant hands them on every change.
         card.hass = { ...hass, states: {
@@ -216,10 +220,16 @@ test("live history and detail context use watts for mixed-case power units", asy
             "sensor.house": { state: "2.4", attributes: { unit_of_measurement: "KW" } },
             "sensor.solar": { state: "4.2", attributes: { unit_of_measurement: "kW" } },
         } };
-        card._host.historyEngine.advanceBuckets(card._computedNodes.sourcesChildren, card._computedNodes.sourcesChildren);
-        card._host.historyEngine.advanceBuckets(card._computedNodes.consumersChildren, card._computedNodes.sourcesChildren);
-        const context = card._host.readings;
-        return { housePower: context.housePower, solarPower: context.solarPower, solarPowerReading: context.solarPowerReading };
     });
-    expect(values).toEqual({ housePower: 2400, solarPower: 4200, solarPowerReading: 4200 });
+    // One live bucket, pushed by the card's own timer.
+    await page.clock.runFor(uiConfig().history_bucket_duration * 1000);
+    const values = await energyCard(page, "helman-card").evaluate((card) => {
+        const context = card.cardState.readings!;
+        const consumers = card.cardState.deviceTree.find((node) => node.id === "consumers")!;
+        return {
+            housePower: context.housePower, solarPower: context.solarPower, solarPowerReading: context.solarPowerReading,
+            houseBucket: consumers.children.find((node) => node.id === "house")?.powerHistory.at(-1),
+        };
+    });
+    expect(values).toEqual({ housePower: 2400, solarPower: 4200, solarPowerReading: 4200, houseBucket: 2400 });
 });

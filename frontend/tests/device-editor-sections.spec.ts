@@ -1,3 +1,4 @@
+import type { ConfigEditorPanel } from "./support/elements";
 import type { JsonObject } from "../cards/shared/config/types";
 import { configDoc } from "./support/payload-builders";
 import { test, expect, type Locator, type Page } from "@playwright/test";
@@ -111,7 +112,7 @@ async function mountEditor(
         }),
         arg: validation,
         replies: (report) => {
-            window.__sectionsEditorConfig = () => (document.querySelector("helman-config-editor-panel") as unknown as { _config: any })._config;
+            window.__sectionsEditorConfig = () => (document.querySelector("helman-config-editor-panel") as ConfigEditorPanel).draftConfig as any;
             window.__validation = report;
             return {
                 "helman/validate_config": async () => window.__validation,

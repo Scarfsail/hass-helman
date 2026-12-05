@@ -4,7 +4,7 @@ import { keyed } from "lit/directives/keyed.js";
 import type { HomeAssistant, LovelaceCard } from "../../types/ha";
 import { HelmanSimpleCardConfig } from "./HelmanSimpleCardConfig";
 import { TreeItem } from "../shared/data/tree-item";
-import { EnergyCardHost } from "../shared/energy-card-host";
+import { EnergyCardHost, type EnergyCardState } from "../shared/energy-card-host";
 import type { NodeType } from "../node-detail/node-detail-types";
 import "../node-detail/node-detail-dialog";
 import "./inverter-cell";
@@ -208,6 +208,9 @@ export class HelmanSimpleCard extends LitElement implements LovelaceCard {
         this.toggleAttribute("light-theme", hass.themes?.darkMode === false);
         this._host.setHass(hass);
     }
+
+    /** What the card has loaded and shows, read-only. */
+    public get cardState(): EnergyCardState { return this._host; }
 
     private get _hass(): HomeAssistant | undefined { return this._host.hass; }
     private get _localize() { return this._host.localize; }

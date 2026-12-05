@@ -1,3 +1,4 @@
+import { energyCard, type EnergyCard } from "./support/elements";
 import { test, expect } from "@playwright/test";
 import { mountSimpleCard, state, inverterOverview } from "./support/node-detail-harness";
 import { cardTree } from "./support/payload-builders";
@@ -70,10 +71,7 @@ test.describe("EnergyCardHost", () => {
                 },
             }, tag);
 
-            const watched = () => page.evaluate((selector) => {
-                const card = document.querySelector(selector) as any;
-                return [...card._host.watchedEntityIds];
-            }, tag);
+            const watched = () => energyCard(page, tag).evaluate((card) => [...card.cardState.watchedEntityIds]);
 
             // Source A announces watched entities
             await page.evaluate((selector) => {
@@ -152,7 +150,7 @@ test.describe("EnergyCardHost", () => {
             });
             await page.addScriptTag({ path: CARD_BUNDLE, type: "module" });
             await page.evaluate((name) => {
-                const card = document.createElement(name) as any;
+                const card = document.createElement(name) as EnergyCard;
                 card.setConfig({ type: `custom:${name}` });
                 card.hass = (window as any).__hass;
                 document.body.appendChild(card);
@@ -162,7 +160,7 @@ test.describe("EnergyCardHost", () => {
 
             // Home Assistant hands a new hass on every state change anywhere in the house.
             await page.evaluate(async (name) => {
-                const card = document.querySelector(name) as any;
+                const card = document.querySelector(name) as EnergyCard;
                 for (let i = 1; i <= 20; i++) {
                     const hass = (window as any).__hass;
                     card.hass = { ...hass, states: { ...hass.states, "sensor.solar": { state: String(i), attributes: {} } } };
@@ -194,12 +192,11 @@ test.describe("EnergyCardHost", () => {
         await page.locator(".inverter-cell").click();
         await expect(page.locator("node-detail-inverter-content")).toBeVisible();
         await page.locator("node-detail-dialog").evaluate((dialog: any) => { dialog.__beforeRefresh = true; });
-        await page.evaluate(() => {
-            (window as any).__engineBeforeRefresh = (document.querySelector("helman-simple-card") as any)._host.historyEngine;
-            window.__fireDataChanged("config");
-        });
-        await expect.poll(() => page.evaluate(() =>
-            (document.querySelector("helman-simple-card") as any)._host.historyEngine !== (window as any).__engineBeforeRefresh)).toBe(true);
+        const historyReads = () => page.evaluate(() => window.__mockRequests.filter((r) => r.type === "helman/get_history").length);
+        const readsBefore = await historyReads();
+        await page.evaluate(() => window.__fireDataChanged("config"));
+        // The refresh has read the fresh tree and its history; their replies settle before the next evaluate.
+        await expect.poll(historyReads).toBe(readsBefore + 1);
 
         // The same dialog element, never torn down for a loading placeholder.
         expect(await page.locator("node-detail-dialog").evaluate((dialog: any) => dialog.__beforeRefresh === true)).toBe(true);
@@ -218,11 +215,11 @@ test.describe("EnergyCardHost", () => {
             window.__setMockReply(hass, "helman/get_device_tree", tree);
             // An unwatched entity changes: the card filters this push out.
             const pushed = { ...hass, states: { ...hass.states, "sensor.solar_moved": window.__nodeDetailState("7100", "W") } };
-            (document.querySelector("helman-simple-card") as any).hass = pushed;
+            (document.querySelector("helman-simple-card") as EnergyCard).hass = pushed;
             window.__NodeDetailHass = pushed;
             window.__fireDataChanged("config");
         }, moved);
         await expect.poll(() => page.evaluate(() =>
-            (document.querySelector("helman-simple-card") as any)._host.readings.solarPower)).toBe(7100);
+            (document.querySelector("helman-simple-card") as EnergyCard).cardState.readings?.solarPower)).toBe(7100);
     });
 });

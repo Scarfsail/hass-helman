@@ -273,6 +273,9 @@ export class HelmanSolarAggregateChart extends LitElement {
     private _stackIndices: number[] = [];
     private _stackFor: readonly SpanAggregateRow[] | null = null;
 
+    /** The meters stacked per bucket; a new object exactly when they were stacked again. */
+    public get stack(): StackSet | null { return this._stack; }
+
     protected willUpdate(): void {
         const rows = this.rows ?? [];
         if (this._stackFor === rows) {

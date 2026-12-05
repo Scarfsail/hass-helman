@@ -161,6 +161,10 @@ export class HelmanConfigEditorPanel
   @state() private _validation: ValidationReport | null = null;
   private _validationGeneration = 0;
   @state() private _message: StatusMessage | null = null;
+
+  /** The config as edited here, saved or not; null until the stored one has loaded. */
+  public get draftConfig(): JsonObject | null { return this._config; }
+
   /**
    * The stored config moved while a draft was open, and we refused to reload.
    */

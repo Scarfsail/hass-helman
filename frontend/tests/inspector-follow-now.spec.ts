@@ -1,3 +1,4 @@
+import type { SolarInspector } from "./support/elements";
 import { test, expect, type Page } from "@playwright/test";
 import { nextFrame } from "./support/card-page";
 
@@ -56,7 +57,8 @@ test.describe("the inspector's today view follows now", () => {
 
     test("a silent refresh keeps following", async ({ page }) => {
         await mountThreeDays(page, { daylightOnly: true, nowIso: `${TODAY}T12:20:00.000Z` });
-        await page.evaluate(() => (document.querySelector("helman-solar-inspector") as any)._refreshActiveView(true));
+        // A data change refreshes the day silently.
+        await page.evaluate(() => window.__fireDataChanged("plan"));
         await setClock(page, `${TODAY}T14:10:00.000Z`);
         await expect.poll(() => readView(page)).toMatchObject({ selected: TODAY, start: 780, end: 780 + SUN_WIDTH });
     });
@@ -112,7 +114,7 @@ test.describe("the inspector's today view follows now", () => {
         // as Home Assistant does every few seconds.
         await page.clock.setFixedTime(new Date(`${TOMORROW}T00:00:05.000Z`));
         await page.evaluate(() => {
-            const inspector = document.querySelector("helman-solar-inspector") as any;
+            const inspector = document.querySelector("helman-solar-inspector") as SolarInspector;
             inspector.hass = { ...inspector.hass };
         });
         await expect.poll(() => readView(page)).toMatchObject({

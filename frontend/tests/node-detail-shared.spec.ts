@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { CARD_BUNDLE, loadBundle } from "./support/card-page";
 import { HA_DIALOG_STUB } from "./support/ha-dialog-stub";
 import { HA_SELECT_STUB } from "./support/ha-select-stub";
@@ -154,6 +154,13 @@ test("a help popup near the right edge stays inside a 390 px viewport", async ({
     }).toBe(true);
 });
 
+/** A chart's Show more inside the detail, as its link raises it: the one event, with the chart's own href. */
+async function showMore(page: Page, href: string): Promise<void> {
+    await page.locator("node-detail-dialog ha-dialog").evaluate((dialog, href) => {
+        dialog.dispatchEvent(new CustomEvent("helman-show-history", { detail: { href }, bubbles: true, composed: true }));
+    }, href);
+}
+
 test("a Show more closes the node detail and navigates only once the detail's own Back step has landed", async ({ page }) => {
     await onDashboard(page);
     await loadBundle(page, "node-detail-dialog");
@@ -164,14 +171,6 @@ test("a Show more closes the node detail and navigates only once the detail's ow
         detail.localize = (key: string) => key;
         detail.hass = { ...window.__mockHass(), states: {}, config: { time_zone: "UTC" } };
         detail.params = { nodeType: "house", item: { id: "house", children: [] } };
-        // Any chart's Show more raises the one event; its href is the chart's own.
-        detail._renderContent = () => {
-            const link = document.createElement("button");
-            link.dataset.showMore = "";
-            link.addEventListener("click", () => link.dispatchEvent(new CustomEvent("helman-show-history",
-                { detail: { href: "/history?entity_id=sensor.house" }, bubbles: true, composed: true })));
-            return link;
-        };
         detail.open = true;
         detail.addEventListener("closed", () => detail.remove());
         document.body.append(detail);
@@ -184,7 +183,7 @@ test("a Show more closes the node detail and navigates only once the detail's ow
         window.addEventListener("popstate", () => log.push("popstate"));
         window.addEventListener("location-changed", () => log.push(location.pathname + location.search));
     });
-    await page.locator("node-detail-dialog [data-show-more]").click();
+    await showMore(page, "/history?entity_id=sensor.house");
     await expect(page.locator("node-detail-dialog")).toHaveCount(0);
     await expect.poll(() => page.evaluate(() => (window as any).__historyLog)).toEqual(["popstate", "/history?entity_id=sensor.house"]);
     expect(await page.evaluate(() => location.pathname + location.search)).toBe("/history?entity_id=sensor.house");
@@ -203,13 +202,6 @@ test("a Show more after node jumps unwinds every dialog history entry in one ste
         detail.localize = (key: string) => key;
         detail.hass = { ...window.__mockHass(), states: {}, config: { time_zone: "UTC" } };
         detail.params = { nodeType: "house", item: { id: "house", children: [] } };
-        detail._renderContent = () => {
-            const link = document.createElement("button");
-            link.dataset.showMore = "";
-            link.addEventListener("click", () => link.dispatchEvent(new CustomEvent("helman-show-history",
-                { detail: { href: "/history?entity_id=" + (detail.params.nodeType === "device" ? detail.params.item.id : detail.params.nodeType) }, bubbles: true, composed: true })));
-            return link;
-        };
         detail.open = true;
         detail.addEventListener("closed", () => detail.remove());
         document.body.append(detail);
@@ -220,7 +212,8 @@ test("a Show more after node jumps unwinds every dialog history entry in one ste
     // Jump to another node inside the dialog
     await page.evaluate(() => {
         const detail = document.querySelector("node-detail-dialog") as any;
-        detail.params = { nodeType: "device", item: { id: "kettle", children: [] } };
+        detail.hass = { ...detail.hass, states: { "sensor.kettle_power": { entity_id: "sensor.kettle_power", state: "1500", attributes: { unit_of_measurement: "W" } } } };
+        detail.params = { nodeType: "device", item: { id: "kettle", name: "Kettle", powerSensorId: "sensor.kettle_power", children: [] } };
     });
     await expect.poll(() => page.evaluate(() => window.history.state?.__helmanNodeDetailDialogId)).toBeGreaterThan(firstId);
 
@@ -232,11 +225,18 @@ test("a Show more after node jumps unwinds every dialog history entry in one ste
         window.addEventListener("location-changed", () => log.push(location.pathname + location.search));
     });
 
-    await page.locator("node-detail-dialog [data-show-more]").click();
+    // The kettle detail's own Show more, under its Forecast chart, which links the kettle's power history.
+    const forecast = page.locator("node-detail-device-content helman-detail-section[data-forecast]");
+    await forecast.locator("button").first().click();
+    await forecast.locator("[data-show-more]").click();
     await expect(page.locator("node-detail-dialog")).toHaveCount(0);
     // Unwinds both entries in a single popstate, then navigates to the show-more href
-    await expect.poll(() => page.evaluate(() => (window as any).__historyLog)).toEqual(["popstate", "/history?entity_id=kettle"]);
-    expect(await page.evaluate(() => location.pathname + location.search)).toBe("/history?entity_id=kettle");
+    await expect.poll(() => page.evaluate(() => (window as any).__historyLog?.length)).toBe(2);
+    const [popstate, navigated] = await page.evaluate(() => (window as any).__historyLog as string[]);
+    expect(popstate).toBe("popstate");
+    const target = new URL(navigated, "http://ha.local");
+    expect([target.pathname, target.searchParams.get("entity_id")]).toEqual(["/history", "sensor.kettle_power"]);
+    expect(await page.evaluate(() => location.pathname + location.search)).toBe(navigated);
     await page.evaluate(() => window.history.back());
     await expect.poll(() => page.evaluate(() => location.pathname)).toBe("/lovelace/energy");
     expect(await page.evaluate(() => window.history.state)).toEqual({ dashboard: "energy" });
@@ -251,7 +251,6 @@ test("when an async return is superseded, the new node advances history and subs
         const detail = document.createElement("node-detail-dialog") as any;
         detail.localize = (key: string) => key;
         detail.hass = { ...window.__mockHass(), states: {}, config: { time_zone: "UTC" } };
-        detail._renderContent = () => document.createElement("div");
         detail.params = { nodeType: "house", item: { id: "house", displayName: "House", children: [] } };
         detail.open = true;
         detail.addEventListener("closed", () => detail.remove());

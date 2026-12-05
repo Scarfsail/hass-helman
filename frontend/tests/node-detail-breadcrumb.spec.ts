@@ -1,3 +1,4 @@
+import type { EnergyCard } from "./support/elements";
 import { test, expect, type Page } from "@playwright/test";
 import { prepareNodeDetailPage, mountSimpleCard, treeNode } from "./support/node-detail-harness";
 import { treePayload, uiConfig } from "./support/payload-builders";
@@ -120,7 +121,7 @@ test("a switched parent's icon carries its state, an unswitched one its own icon
 
     // The switch's state follows HA live.
     await page.evaluate(() => {
-        const card = document.querySelector("helman-card") as any;
+        const card = document.querySelector("helman-card") as EnergyCard;
         card.hass = { ...window.__NodeDetailHass, states: {
             ...window.__NodeDetailHass.states,
             "switch.panel": { ...window.__NodeDetailHass.states["switch.panel"], state: "off" },

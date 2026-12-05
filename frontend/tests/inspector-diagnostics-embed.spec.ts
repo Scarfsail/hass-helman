@@ -3,6 +3,9 @@ import { readFileSync } from "node:fs";
 import { installFakeHass } from "./support/mock-hass";
 import { configDoc } from "./support/payload-builders";
 import { CARD_BUNDLE, EDITOR_BUNDLE } from "./support/card-page";
+import { openEditorTab } from "./support/config-editor";
+import type { HelmanSolarInspector } from "../cards/helman-solar-inspector/helman-solar-inspector";
+import type { HelmanSolarInspectorCard } from "../cards/helman-solar-inspector/helman-solar-inspector-card";
 
 /**
  * The solar inspector embedded in the Training tab's solar Diagnostics.
@@ -136,14 +139,7 @@ async function mountEditor(page: Page, options: { cardUrl?: string } = {}): Prom
         document.body.appendChild(element);
     }, { cardUrl: options.cardUrl === undefined ? CARD_MODULE_URL : options.cardUrl, config: JSON.parse(JSON.stringify(configDoc())) });
 
-    await page.evaluate(async () => {
-        const panel = document.querySelector("helman-config-editor-panel") as HTMLElement &
-            { _activeTab: string; requestUpdate: () => void; updateComplete: Promise<unknown> };
-        await panel.updateComplete;
-        panel._activeTab = "data_and_learning";
-        panel.requestUpdate();
-        await panel.updateComplete;
-    });
+    await openEditorTab(page, "Data and learning");
     await page.waitForFunction(() => !!solarDiagnosticsDetails());
     return errors;
 }
@@ -158,9 +154,13 @@ async function mountEditor(page: Page, options: { cardUrl?: string } = {}): Prom
  */
 declare global {
     function solarDiagnosticsDetails(): HTMLDetailsElement | null;
-    function embeddedCard(): (HTMLElement & { _latestHass?: unknown }) | null;
+    function embeddedCard(): HTMLElement | null;
     function houseDiagnosticsDetails(): HTMLDetailsElement | null;
-    function houseEmbeddedCard(): (HTMLElement & { _config?: Record<string, unknown> }) | null;
+    function houseEmbeddedCard(): HTMLElement | null;
+    /** The inspector an embedded card draws, with the options it was handed. */
+    function embeddedInspector(card: HTMLElement | null): HelmanSolarInspector | null;
+    /** The options an embedded card hands its inspector. */
+    function options(inspector: HelmanSolarInspector): { houseFocus: boolean; hideAggregateViews: boolean; chartSeries: unknown };
     interface Window {
         __fakeHass: Record<string, unknown>;
         __requestedDates: string[];
@@ -184,6 +184,13 @@ async function installWalkers(page: Page): Promise<void> {
                 ?.closest("details") ?? null;
         (window as unknown as Record<string, unknown>).houseEmbeddedCard = () =>
             houseDiagnosticsDetails()?.querySelector("helman-solar-inspector-card") ?? null;
+        (window as unknown as Record<string, unknown>).embeddedInspector = (card: HTMLElement | null) =>
+            card?.shadowRoot?.querySelector("helman-solar-inspector") ?? null;
+        (window as unknown as Record<string, unknown>).options = (inspector: HelmanSolarInspector) => ({
+            houseFocus: inspector.houseFocus,
+            hideAggregateViews: inspector.hideAggregateViews,
+            chartSeries: inspector.chartSeries,
+        });
     });
 }
 
@@ -359,18 +366,18 @@ test("the mounted card receives later hass values", async ({ page }) => {
     await setDiagnosticsOpen(page, true);
     await waitForCard(page);
 
-    const received = await page.evaluate(async () => {
-        const panel = document.querySelector("helman-config-editor-panel") as HTMLElement &
-            { hass: unknown; updateComplete: Promise<unknown> };
-        // A fresh object with a different `states` map, as a real Home Assistant
-        // hands down: the card's own filter passes that through.
-        const next = { ...(window.__fakeHass as Record<string, unknown>), states: {} };
+    await page.evaluate(() => {
+        const panel = document.querySelector("helman-config-editor-panel") as HTMLElement & { hass: unknown };
+        // A fresh object in another language, as a real Home Assistant hands
+        // down: the card's own filter passes that through to its inspector.
+        const next = { ...(window.__fakeHass as Record<string, unknown>), language: "cs", locale: { language: "cs" } };
+        (window as unknown as { __nextHass: unknown }).__nextHass = next;
         panel.hass = next;
-        await panel.updateComplete;
-        return embeddedCard()?._latestHass === next;
     });
 
-    expect(received).toBe(true);
+    await expect.poll(() => page.evaluate(() =>
+        (embeddedCard() as HelmanSolarInspectorCard | null)?.shadowRoot?.querySelector<HelmanSolarInspector>("helman-solar-inspector")?.hass
+            === (window as unknown as { __nextHass: unknown }).__nextHass)).toBe(true);
 });
 
 test("a failed artifact load says so in the section", async ({ page }) => {
@@ -458,15 +465,11 @@ test("the house Diagnostics mounts its own card from the same artifact", async (
 
     const configs = await page.evaluate(() => ({
         distinct: houseEmbeddedCard() !== embeddedCard(),
-        solar: (embeddedCard() as unknown as { _config: Record<string, unknown> })._config,
-        house: houseEmbeddedCard()!._config!,
+        solar: options(embeddedInspector(embeddedCard())!),
+        house: options(embeddedInspector(houseEmbeddedCard())!),
     }));
     expect(configs.distinct).toBe(true);
     // The solar embed is untouched by the house one's options.
-    expect(configs.solar.house_focus).toBe(false);
-    expect(configs.solar.hide_aggregate_views).toBe(false);
-    expect(configs.solar.chart_series).toEqual(["actual", "corrected"]);
-    expect(configs.house.house_focus).toBe(true);
-    expect(configs.house.hide_aggregate_views).toBe(true);
-    expect(configs.house.chart_series).toEqual(["houseForecast", "houseActual"]);
+    expect(configs.solar).toEqual({ houseFocus: false, hideAggregateViews: false, chartSeries: ["actual", "corrected"] });
+    expect(configs.house).toEqual({ houseFocus: true, hideAggregateViews: true, chartSeries: ["houseForecast", "houseActual"] });
 });

@@ -1,3 +1,5 @@
+import type { DayEditor, DayBand, DayEditorHost } from "./support/elements";
+import type { SchedulingEntityDayEditor } from "../cards/shared/schedule/dialogs/scheduling-entity-day-editor";
 import { test, expect, type Page } from "@playwright/test";
 import { prepareNodeDetailPage, mountSimpleCard } from "./support/node-detail-harness";
 import { treeNode, treePayload, uiConfig } from "./support/payload-builders";
@@ -27,6 +29,9 @@ declare global {
         __coverageFails: boolean;
         __configFails: boolean;
         __scheduleWrite: Promise<void> | null;
+        /** Hold the next roster reads until `__releaseRoster`. */
+        __holdRoster: boolean;
+        __releaseRoster?: () => void;
     }
 }
 
@@ -107,12 +112,24 @@ async function mount(page: Page, setup: Setup = {}, card = "helman-simple-card")
         window.__scheduleWrite = null;
         window.__releaseNodeSave = null;
         window.__coverageFails = !!o.coverageFails;
+        window.__holdRoster = false;
         window.__configFails = !!o.configFails;
         window.addEventListener("hass-notification", (event) => window.__toasts.push((event as CustomEvent).detail.message));
         window.addEventListener("hass-more-info", (event) => window.__moreInfo.push((event as CustomEvent).detail.entityId));
         if (typeof schedule === "object") window.__schedule = schedule;
         const kinds = ["normal", "stop_charging", "stop_discharging", "charge_to_target_soc", "discharge_to_target_soc", "stop_export"];
         const coverage = o.coverage ?? "active";
+        const roster = (): unknown => {
+            if (window.__holdRoster) return new Promise((resolve) => {
+                window.__releaseRoster = () => { window.__holdRoster = false; resolve(roster()); };
+            });
+            if (o.rosterFails) throw new Error("roster down");
+            if (o.appliances) return { appliances: o.appliances };
+            return { appliances: [{
+                id: "inverter", name: "Inverter", kind: "inverter", primaryEntityId: "select.helman_inverter_mode",
+                supportsAuthoring: true, normalState: "normal", actionOptions: Object.fromEntries(kinds.map((kind) => [kind, kind])),
+            }] };
+        };
         window.__configureNodeDetail({
             ...(tree ? { tree } : {}),
             states: {
@@ -132,14 +149,7 @@ async function mount(page: Page, setup: Setup = {}, card = "helman-simple-card")
                     if (window.__setScheduleFails) throw new Error("write refused");
                     return window.__schedule;
                 },
-                "helman/get_appliances": () => {
-                    if (o.rosterFails) throw new Error("roster down");
-                    if (o.appliances) return { appliances: o.appliances };
-                    return { appliances: [{
-                        id: "inverter", name: "Inverter", kind: "inverter", primaryEntityId: "select.helman_inverter_mode",
-                        supportsAuthoring: true, normalState: "normal", actionOptions: Object.fromEntries(kinds.map((kind) => [kind, kind])),
-                    }] };
-                },
+                "helman/get_appliances": roster,
                 // What the day editor reads as it opens.
                 "helman/get_entity_actual_history": { entities: {} },
                 "helman/get_appliance_projections": { appliances: [] },
@@ -213,16 +223,16 @@ async function save(page: Page): Promise<void> {
 
 /** Whether the card's day editor is open, the lane it selected, and whether on that lane alone. */
 const dayEditor = (page: Page, card = "helman-simple-card") => page.evaluate(async (card) => {
-    const host = document.querySelector(card)!.shadowRoot!.querySelector("scheduling-day-editor-host") as any;
+    const host = document.querySelector(card)!.shadowRoot!.querySelector("scheduling-day-editor-host") as DayEditorHost;
     await host.updateComplete;
-    const editor = host.shadowRoot.querySelector("scheduling-entity-day-editor") as any;
-    return { open: editor?.open === true, selected: editor?._selectedLaneKey ?? null, single: editor?.single === true };
+    const editor = host.shadowRoot!.querySelector("scheduling-entity-day-editor") as DayEditor;
+    return { open: editor?.open === true, selected: editor?.snapshotDraftState().selectedLaneKey ?? null, single: editor?.single === true };
 }, card);
 
 /** Close the card's day editor as its header's close does. */
 const closeDayEditor = (page: Page, card = "helman-simple-card") => page.evaluate((card) => {
-    const host = document.querySelector(card)!.shadowRoot!.querySelector("scheduling-day-editor-host") as any;
-    host.shadowRoot.querySelector("scheduling-entity-day-editor").shadowRoot.querySelector("ha-dialog").close();
+    const host = document.querySelector(card)!.shadowRoot!.querySelector("scheduling-day-editor-host") as DayEditorHost;
+    host.shadowRoot!.querySelector("scheduling-entity-day-editor")!.shadowRoot!.querySelector<HTMLElement & { close(): void }>("ha-dialog")!.close();
 }, card);
 
 const setScheduleSlots = async (page: Page) => (await requests(page, "helman/set_schedule")).map((r) => r.slots as Array<{ id: string; controllables: unknown }>);
@@ -579,7 +589,7 @@ test.describe("+ Schedule…", () => {
         await control(page).locator("[data-add]").click();
         expect((await dayEditor(page)).open).toBe(false);
         await page.locator("helman-simple-card").evaluate((card) => {
-            (card.shadowRoot!.querySelector("scheduling-day-editor-host") as any).requestUpdate();
+            (card.shadowRoot!.querySelector("scheduling-day-editor-host") as DayEditorHost).requestUpdate();
         });
         await expect.poll(() => dayEditor(page)).toEqual({ open: true, selected: "inverter", single: true });
     });
@@ -587,17 +597,18 @@ test.describe("+ Schedule…", () => {
     test("pressed before its lane is listed, it opens on that lane alone once it is, never on every lane", async ({ page }) => {
         await mount(page);
         await openControl(page);
-        await page.locator("helman-simple-card").evaluate((card) => {
-            const host = card.shadowRoot!.querySelector("scheduling-day-editor-host") as any;
-            host._savedControllables = host._controllables;
-            host._controllables = [];
+        // A config change makes the host forget its roster and read it again; that read is held.
+        const rosterReads = () => requests(page, "helman/get_appliances").then((list) => list.length);
+        const before = await rosterReads();
+        await page.evaluate(() => {
+            window.__holdRoster = true;
+            window.__fireDataChanged("config");
         });
+        await flushDataChanged(page);
+        await expect.poll(rosterReads).toBeGreaterThan(before);
         await control(page).locator("[data-add]").click();
         expect((await dayEditor(page)).open).toBe(false);
-        await page.locator("helman-simple-card").evaluate((card) => {
-            const host = card.shadowRoot!.querySelector("scheduling-day-editor-host") as any;
-            host._controllables = host._savedControllables;
-        });
+        await page.evaluate(() => window.__releaseRoster!());
         await expect.poll(() => dayEditor(page)).toEqual({ open: true, selected: "inverter", single: true });
     });
 
@@ -632,11 +643,8 @@ test.describe("+ Schedule…", () => {
     test("with nothing ahead in the schedule it says so instead of opening", async ({ page }) => {
         await mount(page);
         await openControl(page);
-        // The host's clock past the schedule's last slot.
-        await page.locator("helman-simple-card").evaluate((card) => {
-            const host = card.shadowRoot!.querySelector("scheduling-day-editor-host") as any;
-            host._nowMs = Date.parse("2026-10-22T13:00:00Z");
-        });
+        // The clock past the schedule's last slot.
+        await tickAt(page, "2026-10-22T13:00:00Z");
         await control(page).locator("[data-add]").click();
         await expect.poll(() => page.evaluate(() => window.__toasts)).toEqual(["The schedule has no slot in progress to start from."]);
         expect((await dayEditor(page)).open).toBe(false);
@@ -793,19 +801,26 @@ test.describe("Schedule lane icons in power card editor", () => {
             },
         }, card);
         await expect.poll(() => page.locator(card).evaluate((el) =>
-            (el.shadowRoot?.querySelector("scheduling-day-editor-host") as any)?.lanes?.length ?? 0,
+            (el.shadowRoot?.querySelector("scheduling-day-editor-host") as DayEditorHost).lanes?.length ?? 0,
         )).toBe(3);
         // As the card's schedule entry opens it: every lane, on the inverter's.
-        await page.locator(card).evaluate((el) => (el.shadowRoot!.querySelector("scheduling-day-editor-host") as any).openFor("inverter"));
+        await page.locator(card).evaluate((el) => (el.shadowRoot!.querySelector("scheduling-day-editor-host") as DayEditorHost).openFor("inverter"));
         await expect.poll(() => dayEditor(page, card)).toEqual({ open: true, selected: "inverter", single: false });
     };
 
+    /** The inverter lane's unsaved draft in the card's day editor. */
+    const inverterDraft = (page: Page, card: string) => page.evaluate((card) => {
+        const host = document.querySelector(card)!.shadowRoot!.querySelector("scheduling-day-editor-host")!;
+        const editor = host.shadowRoot!.querySelector("scheduling-entity-day-editor") as SchedulingEntityDayEditor | null;
+        return editor?.snapshotDraftState().drafts.inverter;
+    }, card);
+
     const clickLaneIcon = async (page: Page, card: string, laneKey: string) => {
         await page.evaluate(({ card, laneKey }) => {
-            const host = document.querySelector(card)!.shadowRoot!.querySelector("scheduling-day-editor-host") as any;
-            const editor = host.shadowRoot.querySelector("scheduling-entity-day-editor") as any;
-            const band = editor.shadowRoot.querySelector("scheduling-entity-day-band") as any;
-            const tracks = [...band.shadowRoot.querySelectorAll(".track-label")];
+            const host = document.querySelector(card)!.shadowRoot!.querySelector("scheduling-day-editor-host") as DayEditorHost;
+            const editor = host.shadowRoot!.querySelector("scheduling-entity-day-editor") as DayEditor;
+            const band = editor.shadowRoot!.querySelector("scheduling-entity-day-band") as DayBand;
+            const tracks = [...band.shadowRoot!.querySelectorAll(".track-label")];
             const laneTrack = tracks.find((track: any) => track.textContent.includes(laneKey === "boiler" ? "Boiler" : laneKey === "inverter" ? "Inverter" : "Unmatched"));
             if (!laneTrack) throw new Error(`track for ${laneKey} not found`);
             const badge = laneTrack.querySelector("state-badge, ha-icon");
@@ -829,9 +844,9 @@ test.describe("Schedule lane icons in power card editor", () => {
             await expect(detail).toHaveCount(0);
             await expect.poll(() => dayEditor(page, card)).toEqual({ open: true, selected: "inverter", single: false });
             await page.evaluate(({ card }) => {
-                const host = document.querySelector(card)!.shadowRoot!.querySelector("scheduling-day-editor-host") as any;
-                const editor = host.shadowRoot.querySelector("scheduling-entity-day-editor") as any;
-                editor.shadowRoot.querySelector("ha-dialog").close();
+                const host = document.querySelector(card)!.shadowRoot!.querySelector("scheduling-day-editor-host") as DayEditorHost;
+                const editor = host.shadowRoot!.querySelector("scheduling-entity-day-editor") as DayEditor;
+                editor.shadowRoot!.querySelector<HTMLElement & { close(): void }>("ha-dialog")!.close();
             }, { card });
             await expect.poll(() => page.evaluate(() => window.history.state)).toEqual({ dashboard: "energy" });
         });
@@ -839,30 +854,23 @@ test.describe("Schedule lane icons in power card editor", () => {
         test(`+ Schedule… from device detail opened over day editor brings editor forward on that device alone, keeping the drafts, from ${card}`, async ({ page }) => {
             await page.evaluate(() => window.history.replaceState({ dashboard: "energy" }, ""));
             await openDayEditor(page, card);
-            await page.evaluate(({ card }) => {
-                const host = document.querySelector(card)!.shadowRoot!.querySelector("scheduling-day-editor-host") as any;
-                const editor = host.shadowRoot.querySelector("scheduling-entity-day-editor") as any;
-                editor._drafts = {
-                    inverter: { "2026-10-21T13:00:00+00:00": { kind: "stop_export" } },
-                };
-            }, { card });
+            // An unsaved override on the inverter's lane.
+            await overrideHour(page, "stop_export");
+            const drafted = await inverterDraft(page, card);
+            expect(Object.keys(drafted ?? {})).not.toHaveLength(0);
             await clickLaneIcon(page, card, "boiler");
             const detail = page.locator("node-detail-dialog");
             await expect(detail.locator('[slot="headerTitle"]')).toHaveText("Boiler");
             await scheduleButton(page).click();
             await control(page).locator("[data-add]").click();
             await expect.poll(() => dayEditor(page, card)).toEqual({ open: true, selected: "boiler", single: true });
-            await expect.poll(() => page.evaluate(({ card }) => {
-                const host = document.querySelector(card)!.shadowRoot!.querySelector("scheduling-day-editor-host") as any;
-                const editor = host.shadowRoot.querySelector("scheduling-entity-day-editor") as any;
-                return editor?._drafts?.inverter;
-            }, { card })).toEqual({ "2026-10-21T13:00:00+00:00": { kind: "stop_export" } });
+            await expect.poll(() => inverterDraft(page, card)).toEqual(drafted);
             // The inverter's lane is not on screen, so the editor says Save writes it too.
             await expect(editor(page).locator("[data-other-lanes-unsaved]")).toHaveText("Unsaved changes on 1 other devices will also be saved.");
             await page.evaluate(({ card }) => {
-                const host = document.querySelector(card)!.shadowRoot!.querySelector("scheduling-day-editor-host") as any;
-                const editor = host.shadowRoot.querySelector("scheduling-entity-day-editor") as any;
-                editor.shadowRoot.querySelector("ha-dialog").close();
+                const host = document.querySelector(card)!.shadowRoot!.querySelector("scheduling-day-editor-host") as DayEditorHost;
+                const editor = host.shadowRoot!.querySelector("scheduling-entity-day-editor") as DayEditor;
+                editor.shadowRoot!.querySelector<HTMLElement & { close(): void }>("ha-dialog")!.close();
             }, { card });
             await expect.poll(() => dayEditor(page, card).then((editor) => editor.open)).toBe(false);
             await detail.locator("ha-dialog").evaluate((dialog: any) => dialog.close());

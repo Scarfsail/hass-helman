@@ -1,6 +1,7 @@
+import type { SolarInspector } from "./support/elements";
 import { test, expect, type Page } from "@playwright/test";
 import { loadBundle } from "./support/card-page";
-import { mountInspector } from "./support/inspector";
+import { mountInspector, selectSlots } from "./support/inspector";
 import { daySeries } from "./support/payload-builders";
 
 /**
@@ -75,18 +76,11 @@ async function moneyTile(
     label: string,
     slots: string[] | null = null,
 ): Promise<string> {
+    if (slots !== null) await selectSlots(page, slots);
     return page.evaluate(({ wanted, selected }) => {
-        const el = document.querySelector("helman-solar-inspector") as any;
-        if (selected !== null) {
-            el._slotSelection = {
-                selectedSlots: selected,
-                focusSlot: selected[0],
-                anchorSlot: selected[0],
-            };
-            el.requestUpdate();
-        }
+        const el = document.querySelector("helman-solar-inspector") as SolarInspector;
         return el.updateComplete.then(() => {
-            const sections = [...el.shadowRoot.querySelectorAll(".metrics-section")];
+            const sections = [...el.shadowRoot!.querySelectorAll(".metrics-section")];
             // The selection panel is rendered above the daily totals, so the
             // day's tiles are always the last section's.
             const section = selected === null

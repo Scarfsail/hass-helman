@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
-import { installFakeHass } from "./support/mock-hass";
+import { installFakeHass, type MockHass } from "./support/mock-hass";
+import { FIXED_TODAY } from "./support/fixed-clock";
 import {
     STOP_MONTH_VIEW,
     STOP_SLOT_60,
@@ -7,6 +8,13 @@ import {
     waitForAggregateChart,
 } from "./support/inspector-aggregate-harness";
 import { loadBundle } from "./support/card-page";
+
+declare global {
+    interface Window {
+        /** Let the held, older span answer land. */
+        __releaseStale: () => void;
+    }
+}
 
 /**
  * The solar inspector refreshing under the user rather than at them.
@@ -238,25 +246,17 @@ test("an announced span refresh is silent, the refresh button is not", async ({ 
     await clickStop(page, STOP_MONTH_VIEW);
     await waitForAggregateChart(page);
 
-    const shown = await page.evaluate(() => {
-        const card = document.querySelector("helman-solar-inspector") as any;
-        const hass = card.hass;
-        // Held open, so both loads are still in flight when they are read.
-        window.__setMockReply(hass, "helman/solar_bias/day_aggregates",
-            () => new Promise(() => { /* never lands */ }));
-        // The key answers "same window", which is exactly the case here; the
-        // refresh path clears it, so do that rather than fake a navigation.
-        card._spanRequest.reset();
-        void card._loadSpan(true);
-        const silent = card._spanLoading;
-        card._spanRequest.reset();
-        void card._loadSpan(false);
-        const loud = card._spanLoading;
-        window.__clearMockReply(hass, "helman/solar_bias/day_aggregates");
-        return { silent, loud };
-    });
+    // Held open, so each load is still in flight when the card is read.
+    await page.evaluate(() => window.__setMockReply(window.__fakeHass as unknown as MockHass, "helman/solar_bias/day_aggregates",
+        () => new Promise(() => { /* never lands */ })));
+    const reads = await heldSpanReads(page);
+    await page.evaluate(() => window.__fireDataChanged("plan"));
+    await expect.poll(() => heldSpanReads(page)).toBe(reads + 1);
+    expect(await readCard(page)).toMatchObject({ overlayText: "", dimmed: false });
 
-    expect(shown).toEqual({ silent: false, loud: true });
+    await page.locator("helman-solar-inspector .icon-button", { hasText: "⟳" }).click();
+    await expect.poll(() => heldSpanReads(page)).toBe(reads + 2);
+    await expect.poll(() => readCard(page).then((card) => card.overlayText !== "")).toBe(true);
 });
 
 /**
@@ -272,32 +272,41 @@ test("a slow span answer cannot land on top of a newer one", async ({ page }) =>
     await clickStop(page, STOP_MONTH_VIEW);
     await waitForAggregateChart(page);
 
-    const landed = await page.evaluate(async () => {
-        const card = document.querySelector("helman-solar-inspector") as any;
-        const hass = card.hass;
-        const sample = card._span.days[0];
+    const day = (solarWh: number) => ({ date: FIXED_TODAY, solarWh, gridImportKwh: null, gridExportKwh: null, batteryMinSocPct: null, batteryMaxSocPct: null });
+    await page.evaluate((stale) => {
+        window.__setMockReply(window.__fakeHass as unknown as MockHass, "helman/solar_bias/day_aggregates",
+            () => new Promise((resolve) => { window.__releaseStale = () => resolve({ priceUnit: "CZK/kWh", days: [stale] }); }));
+        window.__fireDataChanged("plan");
+    }, day(1111));
+    await expect.poll(() => page.evaluate(() => typeof window.__releaseStale)).toBe("function");
 
-        let releaseStale: ((value: unknown) => void) | null = null;
-        window.__setMockReply(hass, "helman/solar_bias/day_aggregates",
-            () => new Promise((resolve) => { releaseStale = resolve; }));
-        card._spanRequest.reset();
-        const stale = card._loadSpan(true);
+    // The same window again, and this answer is the current one.
+    await page.evaluate((fresh) => {
+        window.__setMockReply(window.__fakeHass as unknown as MockHass, "helman/solar_bias/day_aggregates", { priceUnit: "CZK/kWh", days: [fresh] });
+        window.__fireDataChanged("plan");
+    }, day(7777));
+    await expect.poll(() => readCard(page).then((card) => card.totals)).toContain("7.8");
 
-        // The same window again, and this answer is the current one.
-        window.__setMockReply(hass, "helman/solar_bias/day_aggregates",
-            { priceUnit: "CZK/kWh", days: [sample, { ...sample }] });
-        card._spanRequest.reset();
-        await card._loadSpan(true);
-        const afterFresh = card._span.days.length;
-
-        releaseStale!({ priceUnit: "CZK/kWh", days: [] });
-        await stale;
-        window.__clearMockReply(hass, "helman/solar_bias/day_aggregates");
-        return { afterFresh, afterStale: card._span.days.length, loading: card._spanLoading };
+    await page.evaluate(() => window.__releaseStale());
+    // A later announcement, held open: its read goes out only after the feed's
+    // 400 ms collect window, long after the released answer has been handled.
+    const reads = await heldSpanReads(page);
+    await page.evaluate(() => {
+        window.__setMockReply(window.__fakeHass as unknown as MockHass, "helman/solar_bias/day_aggregates", () => new Promise(() => { /* never lands */ }));
+        window.__fireDataChanged("plan");
     });
-
-    expect(landed).toEqual({ afterFresh: 2, afterStale: 2, loading: false });
+    await expect.poll(() => heldSpanReads(page)).toBe(reads + 1);
+    const card = await readCard(page);
+    expect(card.totals).toContain("7.8");
+    expect(card.totals).not.toContain("1.1");
+    expect(card).toMatchObject({ overlayText: "", dimmed: false });
 });
+
+/** Span reads sent: the mock records every request as it goes out, bucket and all. */
+function heldSpanReads(page: Page): Promise<number> {
+    return page.evaluate(() => window.__mockRequests
+        .filter((request) => request.type === "helman/solar_bias/day_aggregates" && typeof request.bucket === "string").length);
+}
 
 /** The span reads only: the day pills share the command without a bucket. */
 function spanReads(page: Page): Promise<Array<{ start: string; end: string; bucket: string | null }>> {

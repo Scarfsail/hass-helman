@@ -239,9 +239,10 @@ export async function liveFigures(page: Page, content: string, node: "solar" | "
         return {
             card,
             headline: (headline?.shadowRoot?.textContent ?? "").replace(/\s+/g, " ").trim(),
-            // The parts the gauge draws, none while it is hidden.
-            gauge: !gauge || (gauge as HTMLElement).hidden ? 0 : Math.round(((gauge as any)._shown as Array<{ powerW: number }>)
-                .reduce((sum, item) => sum + item.powerW, 0)),
+            // The figures its active pills draw, none while it is hidden.
+            gauge: !gauge || (gauge as HTMLElement).hidden ? 0 : Math.round([...gauge.shadowRoot!.querySelectorAll(".pill[data-active] .gauge-figure")]
+                .map((figure) => /^([\d.]+)\s*(k?)W/.exec(figure.textContent!.trim())!)
+                .reduce((sum, [, value, kilo]) => sum + Number(value) * (kilo ? 1000 : 1), 0)),
         };
     }, { content, node });
 }

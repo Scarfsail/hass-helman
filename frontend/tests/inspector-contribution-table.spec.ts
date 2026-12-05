@@ -1,6 +1,7 @@
+import type { SolarInspector } from "./support/elements";
 import { test, expect, type Page } from "@playwright/test";
 import { loadBundle } from "./support/card-page";
-import { mountInspector } from "./support/inspector";
+import { dayChart, mountInspector, pickSlot } from "./support/inspector";
 import { daySeries, solarBell } from "./support/payload-builders";
 
 /**
@@ -82,16 +83,12 @@ async function mountPurgedPastDay(
 
 /** Select a slot the way a chart click would, then let the card re-render. */
 async function selectSlot(page: Page, slot: string): Promise<void> {
-    await page.evaluate(async (slot) => {
-        const el = document.querySelector("helman-solar-inspector") as any;
-        el._selectSlot(slot, "replace");
-        await el.updateComplete;
-    }, slot);
+    await pickSlot(page, Number(slot.slice(0, 2)) * 60 + Number(slot.slice(3, 5)));
 }
 
 function contributionToggleText(page: Page): Promise<string | null> {
     return page.evaluate(() => {
-        const el = document.querySelector("helman-solar-inspector") as any;
+        const el = document.querySelector("helman-solar-inspector") as SolarInspector;
         const btn = el.shadowRoot?.querySelector(".contribution-toggle");
         return btn ? (btn.textContent ?? "").trim() : null;
     });
@@ -100,8 +97,8 @@ function contributionToggleText(page: Page): Promise<string | null> {
 /** Click the contribution toggle, then let the card re-render. */
 async function toggleContribution(page: Page): Promise<void> {
     await page.evaluate(async () => {
-        const el = document.querySelector("helman-solar-inspector") as any;
-        el.shadowRoot.querySelector(".contribution-toggle").click();
+        const el = document.querySelector("helman-solar-inspector") as SolarInspector;
+        el.shadowRoot!.querySelector<HTMLElement>(".contribution-toggle")!.click();
         await el.updateComplete;
     });
 }
@@ -109,7 +106,7 @@ async function toggleContribution(page: Page): Promise<void> {
 /** The first cell of every contribution row currently drawn, or null if collapsed. */
 function contributionRowDates(page: Page): Promise<string[] | null> {
     return page.evaluate(() => {
-        const el = document.querySelector("helman-solar-inspector") as any;
+        const el = document.querySelector("helman-solar-inspector") as SolarInspector;
         const table = el.shadowRoot?.querySelector(".contribution-table");
         if (!table) return null;
         return [...table.querySelectorAll("tbody tr td:first-child")]
@@ -154,14 +151,9 @@ test("moving to another day asks for the training explainability no second time"
 
     // A training row navigates to its day; the day it lands on names the same
     // trained model, so the explainability already held serves it.
-    await page.evaluate(() => {
-        const el = document.querySelector("helman-solar-inspector") as any;
-        el._selectTrainingDate("2026-07-03");
-    });
-    await page.waitForFunction(() => {
-        const el = document.querySelector("helman-solar-inspector") as any;
-        return el._payload?.date === "2026-07-03" && !el._loading;
-    });
+    await page.locator("helman-solar-inspector .contribution-table tbody tr", { hasText: "2026-07-03" }).click();
+    await expect.poll(() => dayChart(page).evaluate((chart) => chart.date)).toBe("2026-07-03");
+    await expect(page.locator("helman-solar-inspector .content-shell.is-loading")).toHaveCount(0);
 
     const requests = await page.evaluate(() => window.__mockRequests.map((request) => request.type));
     expect(requests.filter((type) => type === "helman/solar_bias/inspector").length).toBeGreaterThan(1);

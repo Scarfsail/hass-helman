@@ -1,11 +1,15 @@
 import { test, expect, type Page } from "@playwright/test";
-import { installFakeHass } from "./support/mock-hass";
+import { installFakeHass, type FakeHassOptions } from "./support/mock-hass";
 import {
     HOUSE_INSPECTOR_EMBED_CONFIG,
     SOLAR_INSPECTOR_EMBED_CONFIG,
 } from "../config-editor/solar-inspector-embed";
 import { loadBundle } from "./support/card-page";
-import { daySeries } from "./support/payload-builders";
+import { dayAt } from "./support/pan-inspector";
+import { daySeries, scheduleSlots, type InspectorDayOverrides } from "./support/payload-builders";
+import { FIXED_TODAY } from "./support/fixed-clock";
+import { dayChart, hoverDayChart, pickSlot, pressStop, type PopupRow } from "./support/inspector";
+import type { HelmanSolarDayPills } from "../cards/helman-solar-inspector/helman-solar-day-pills";
 
 /**
  * The solar-only options on `helman-solar-inspector-card`:
@@ -43,11 +47,14 @@ const RAW_COLOR = "#64748b";
 const GRID_COLOR = "#38bdf8";
 const BATT_COLOR = "#22c55e";
 
-/** Mount the wrapper card against the fake backend with the given config. */
-async function mountCard(page: Page, config: Record<string, unknown>): Promise<void> {
+/**
+ * Mount the wrapper card against the fake backend with the given config, serving `fake`'s day and forecast,
+ * and wait until the inspector draws `ready`: its metrics, or a note for a day it cannot draw.
+ */
+async function mountCard(page: Page, config: Record<string, unknown>, fake: Omit<FakeHassOptions, "pillDays"> = {}, ready = ".metrics-section"): Promise<void> {
     await page.goto("about:blank");
     await loadBundle(page, "helman-solar-inspector-card");
-    await installFakeHass(page, { pillDays: 4 });
+    await installFakeHass(page, { pillDays: 4, ...fake });
 
     await page.evaluate((cfg) => {
         (window as unknown as { __inspectorRoot: () => ShadowRoot | null | undefined })
@@ -68,10 +75,14 @@ async function mountCard(page: Page, config: Record<string, unknown>): Promise<v
     await page.evaluate(() => (window as unknown as {
         __releaseInspector: () => void;
     }).__releaseInspector());
-    await page.waitForFunction(() => !!(window as unknown as {
+    await page.waitForFunction((selector) => !!(window as unknown as {
         __inspectorRoot: () => ShadowRoot | null | undefined;
-    }).__inspectorRoot()?.querySelector(".metrics-section"));
+    }).__inspectorRoot()?.querySelector(selector), ready);
 }
+
+const HOURS = Array.from({ length: 24 }, (_, hour) => `${String(hour).padStart(2, "0")}:00`);
+const hourlyWh = (valueWh: number) => HOURS.map((slot) => ({ slot, valueWh }));
+const hourlyPct = (pct: number) => HOURS.map((slot) => ({ slot, pct }));
 
 /**
  * Give the day every series the four rows and the stacks read from.
@@ -80,51 +91,38 @@ async function mountCard(page: Page, config: Record<string, unknown>): Promise<v
  * have no SoC row and no house, grid or battery columns to compare against --
  * and "absent" would prove nothing.
  */
-async function seedEverySeries(page: Page): Promise<void> {
-    await page.evaluate(() => {
-        const root = (window as unknown as {
-            __inspectorRoot: () => ShadowRoot | null | undefined;
-        }).__inspectorRoot();
-        const el = root?.host as any;
-        const payload = JSON.parse(JSON.stringify(el._payload));
-        const hours = Array.from({ length: 24 }, (_, hour) =>
-            `${String(hour).padStart(2, "0")}:00`);
-        const wh = (valueWh: number) =>
-            hours.map((slot) => ({ slot, valueWh }));
-        const pct = (value: number) => hours.map((slot) => ({ slot, pct: value }));
-        payload.series.corrected = wh(500);
-        payload.series.raw = wh(400);
-        payload.series.profiled = wh(480);
-        payload.series.snowAware = wh(480);
-        payload.series.actual = wh(450);
+const EVERY_SERIES = {
+    series: {
+        corrected: hourlyWh(500),
+        raw: hourlyWh(400),
+        profiled: hourlyWh(480),
+        snowAware: hourlyWh(480),
+        actual: hourlyWh(450),
         // Consumption-positive, as the backend sends it; the card flips it.
-        payload.series.houseForecast = wh(300);
-        payload.series.houseActual = wh(320);
-        payload.series.gridForecast = wh(-100);
-        payload.series.gridActual = wh(-120);
-        payload.series.batteryForecast = wh(-80);
-        payload.series.batteryActual = wh(-90);
-        payload.series.batterySocForecast = pct(50);
-        payload.series.batterySocActual = pct(55);
-        payload.totals.rawWh = 9600;
-        payload.totals.houseForecastWh = 7200;
-        payload.totals.houseActualWh = 7680;
-        payload.totals.gridForecastWh = -2400;
-        payload.totals.gridActualWh = -2880;
-        payload.totals.batteryForecastWh = -1920;
-        payload.totals.batteryActualWh = -2160;
-        payload.totals.moneyActual = { cost: 12.5, gain: 1.25, net: 11.25 };
-        el._payload = payload;
-        el.requestUpdate();
-    });
-    // Awaited, not merely read: `updateComplete` is a promise, so a truthiness
-    // check passes before Lit has rendered anything.
-    await page.evaluate(async () => {
-        const root = (window as unknown as {
-            __inspectorRoot: () => ShadowRoot | null | undefined;
-        }).__inspectorRoot();
-        await (root?.host as any)?.updateComplete;
-    });
+        houseForecast: hourlyWh(300),
+        houseActual: hourlyWh(320),
+        gridForecast: hourlyWh(-100),
+        gridActual: hourlyWh(-120),
+        batteryForecast: hourlyWh(-80),
+        batteryActual: hourlyWh(-90),
+        batterySocForecast: hourlyPct(50),
+        batterySocActual: hourlyPct(55),
+    },
+    totals: {
+        rawWh: 9600,
+        houseForecastWh: 7200,
+        houseActualWh: 7680,
+        gridForecastWh: -2400,
+        gridActualWh: -2880,
+        batteryForecastWh: -1920,
+        batteryActualWh: -2160,
+        moneyActual: { cost: 12.5, gain: 1.25, net: 11.25 },
+    },
+} satisfies InspectorDayOverrides;
+
+/** {@link EVERY_SERIES} with `series` over its own. */
+function everySeries(series: InspectorDayOverrides["series"], rest: Omit<InspectorDayOverrides, "series"> = {}): InspectorDayOverrides {
+    return { ...EVERY_SERIES, ...rest, series: { ...EVERY_SERIES.series, ...series } };
 }
 
 /** Which of the four rows below the chart are currently in the DOM. */
@@ -189,20 +187,26 @@ function chartColors(page: Page): Promise<string[]> {
     });
 }
 
-/** Whether the inspector counts a series as drawable at all. */
-function seriesEnabled(page: Page, series: string): Promise<boolean> {
-    return page.evaluate((name) => {
-        const root = (window as unknown as {
-            __inspectorRoot: () => ShadowRoot | null | undefined;
-        }).__inspectorRoot();
-        const el = root?.host as unknown as { _isSeriesEnabled: (s: string) => boolean };
-        return el._isSeriesEnabled(name);
-    }, series);
+/**
+ * The series the chart draws, as its hover popup quotes them at noon: a row per
+ * pair and a filled column per half. The SoC pair has no popup row; the SoC
+ * strip in {@link rowsPresent} speaks for it.
+ */
+async function quotedSeries(page: Page): Promise<string[]> {
+    const pairs: Record<string, [actual: string, forecast: string]> = {
+        "Solar production": ["actual", "corrected"],
+        House: ["houseActual", "houseForecast"],
+        Grid: ["gridActual", "gridForecast"],
+        Battery: ["batteryActual", "batteryForecast"],
+    };
+    return (await tooltipRows(page, "12:00")).flatMap((row) => [
+        ...(row.actual ? [pairs[row.label][0]] : []),
+        ...(row.forecast ? [pairs[row.label][1]] : []),
+    ]);
 }
 
 test("a default card keeps every row and every series", async ({ page }) => {
-    await mountCard(page, {});
-    await seedEverySeries(page);
+    await mountCard(page, {}, { day: EVERY_SERIES });
 
     expect(await rowsPresent(page)).toEqual({
         soc: true,
@@ -216,7 +220,7 @@ test("a default card keeps every row and every series", async ({ page }) => {
     expect(labels).toContain("Energy");
     expect(labels).toContain("Battery");
     expect(labels).toContain("Import cost");
-    expect(await seriesEnabled(page, "houseForecast")).toBe(true);
+    expect(await quotedSeries(page)).toContain("houseForecast");
 
     // The colours the solar-only test claims are gone are here to begin with.
     const colors = await chartColors(page);
@@ -225,8 +229,7 @@ test("a default card keeps every row and every series", async ({ page }) => {
 });
 
 test("the solar-only config drops the four rows below the chart", async ({ page }) => {
-    await mountCard(page, SOLAR_ONLY);
-    await seedEverySeries(page);
+    await mountCard(page, SOLAR_ONLY, { day: EVERY_SERIES });
 
     expect(await rowsPresent(page)).toEqual({
         soc: false,
@@ -238,8 +241,7 @@ test("the solar-only config drops the four rows below the chart", async ({ page 
 });
 
 test("the solar-only config leaves no tile for a series it dropped", async ({ page }) => {
-    await mountCard(page, SOLAR_ONLY);
-    await seedEverySeries(page);
+    await mountCard(page, SOLAR_ONLY, { day: EVERY_SERIES });
 
     const labels = await metricLabels(page);
     // Gone, not dimmed: a tile that cannot be un-dimmed reads as toggled off.
@@ -266,24 +268,10 @@ test("the solar-only config leaves no tile for a series it dropped", async ({ pa
 });
 
 test("the solar-only config draws the three solar series and nothing else", async ({ page }) => {
-    await mountCard(page, SOLAR_ONLY);
-    await seedEverySeries(page);
+    await mountCard(page, SOLAR_ONLY, { day: EVERY_SERIES });
 
-    for (const series of ["corrected", "actual"]) {
-        expect(await seriesEnabled(page, series)).toBe(true);
-    }
-    for (const series of [
-        "houseForecast",
-        "houseActual",
-        "gridForecast",
-        "gridActual",
-        "batteryForecast",
-        "batteryActual",
-        "batterySocForecast",
-        "batterySocActual",
-    ]) {
-        expect(await seriesEnabled(page, series)).toBe(false);
-    }
+    expect(await quotedSeries(page)).toEqual(["actual", "corrected"]);
+    expect((await rowsPresent(page)).soc).toBe(false);
 
     // The embed opens with the corrections shown, so the raw line is drawn too.
     const colors = await chartColors(page);
@@ -294,8 +282,7 @@ test("the solar-only config draws the three solar series and nothing else", asyn
 });
 
 test("narrowing chart_series on a mounted card repaints the chart", async ({ page }) => {
-    await mountCard(page, {});
-    await seedEverySeries(page);
+    await mountCard(page, {}, { day: EVERY_SERIES });
     expect(await chartColors(page)).toContain(GRID_COLOR);
     expect((await rowsPresent(page)).soc).toBe(true);
 
@@ -321,7 +308,7 @@ test("narrowing chart_series on a mounted card repaints the chart", async ({ pag
         const root = (window as unknown as {
             __inspectorRoot: () => ShadowRoot | null | undefined;
         }).__inspectorRoot();
-        await (root?.host as any)?.updateComplete;
+        await (root?.host as HTMLElement & { updateComplete: Promise<unknown> } | undefined)?.updateComplete;
     });
 
     const colors = await chartColors(page);
@@ -336,25 +323,17 @@ test("narrowing chart_series on a mounted card repaints the chart", async ({ pag
 test("an empty chart_series reads as unset rather than as an empty chart", async ({ page }) => {
     // The multi-select emits `[]` when the last option is unchecked, and a card
     // with axes and no series at all would not say why.
-    await mountCard(page, { chart_series: [] });
-    await seedEverySeries(page);
+    await mountCard(page, { chart_series: [] }, { day: EVERY_SERIES });
 
-    expect(await seriesEnabled(page, "gridForecast")).toBe(true);
+    expect(await quotedSeries(page)).toContain("gridForecast");
     expect(await chartColors(page)).toContain(SOLAR_COLOR);
     expect(await metricLabels(page)).toContain("Energy");
 });
 
 /** Select a slot, so the detail panel above the daily totals is drawn. */
 async function selectSlot(page: Page, slot: string): Promise<void> {
-    await page.evaluate(async (selected) => {
-        const root = (window as unknown as {
-            __inspectorRoot: () => ShadowRoot | null | undefined;
-        }).__inspectorRoot();
-        const el = root?.host as any;
-        el._slotSelection = { selectedSlots: [selected], focusSlot: selected, anchorSlot: selected };
-        el.requestUpdate();
-        await el.updateComplete;
-    }, slot);
+    const [hours, minutes] = slot.split(":").map(Number);
+    await pickSlot(page, hours * 60 + minutes);
 }
 
 /** Reconfigure a mounted card the way the Lovelace editor does. */
@@ -371,32 +350,15 @@ async function reconfigure(page: Page, config: Record<string, unknown>): Promise
         const root = (window as unknown as {
             __inspectorRoot: () => ShadowRoot | null | undefined;
         }).__inspectorRoot();
-        await (root?.host as any)?.updateComplete;
+        await (root?.host as HTMLElement & { updateComplete: Promise<unknown> } | undefined)?.updateComplete;
     }, config);
 }
 
 test("the slot detail's price tiles follow the price strip, hidden and shown again", async ({ page }) => {
-    await mountCard(page, {});
-    await seedEverySeries(page);
     // The fake backend serves no price rails, so the day gets two here. The
     // tiles read the day view's columns, the same ones the strip draws.
-    await page.evaluate(async () => {
-        const root = (window as unknown as {
-            __inspectorRoot: () => ShadowRoot | null | undefined;
-        }).__inspectorRoot();
-        const el = root?.host as any;
-        const payload = JSON.parse(JSON.stringify(el._payload));
-        const rail = (value: number) => Array.from({ length: 24 }, (_, hour) => ({
-            slot: `${String(hour).padStart(2, "0")}:00`,
-            value,
-        }));
-        payload.series.importPrice = rail(6);
-        payload.series.exportPrice = rail(2);
-        payload.priceUnit = "CZK/kWh";
-        el._payload = payload;
-        el.requestUpdate();
-        await el.updateComplete;
-    });
+    const rail = (value: number) => HOURS.map((slot) => ({ slot, value }));
+    await mountCard(page, {}, { day: everySeries({ importPrice: rail(6), exportPrice: rail(2) }, { priceUnit: "CZK/kWh" }) });
     await selectSlot(page, "12:00");
     const priceTiles = async () => (await metricLabels(page))
         .filter((label) => label === "Import price" || label === "Export price");
@@ -414,21 +376,9 @@ test("the slot detail's price tiles follow the price strip, hidden and shown aga
 });
 
 test("an actual-only pair places no chip for the forecast it dropped", async ({ page }) => {
-    await mountCard(page, { chart_series: ["actual", "houseActual"] });
-    await seedEverySeries(page);
     // A slot the day has no house actual for: both halves of the pair are then
     // absent, and the placeholder must still not speak for the dropped forecast.
-    await page.evaluate(async () => {
-        const root = (window as unknown as {
-            __inspectorRoot: () => ShadowRoot | null | undefined;
-        }).__inspectorRoot();
-        const el = root?.host as any;
-        const payload = JSON.parse(JSON.stringify(el._payload));
-        payload.series.houseActual = [];
-        el._payload = payload;
-        el.requestUpdate();
-        await el.updateComplete;
-    });
+    await mountCard(page, { chart_series: ["actual", "houseActual"] }, { day: everySeries({ houseActual: [] }) });
     await selectSlot(page, "12:00");
 
     const chips = await page.evaluate(() => {
@@ -449,9 +399,9 @@ test("an actual-only pair places no chip for the forecast it dropped", async ({ 
     expect(chips[0].hatched).toBe(false);
 });
 
-/** Seed a house breakdown with one schedulable consumer in every native slot. */
-async function seedHouseBreakdown(page: Page): Promise<void> {
-    const { houseActualBreakdown } = daySeries({
+/** Every series, plus a house breakdown with one schedulable consumer in every native slot. */
+const HOUSE_BREAKDOWN = everySeries({
+    houseActualBreakdown: daySeries({
         houseActualBreakdown: () => ({
             unmeasuredWh: 40,
             appliances: [{
@@ -464,28 +414,15 @@ async function seedHouseBreakdown(page: Page): Promise<void> {
                 controllableIds: ["boiler"],
             }],
         }),
-    });
-    await page.evaluate(async (slots) => {
-        const root = (window as unknown as {
-            __inspectorRoot: () => ShadowRoot | null | undefined;
-        }).__inspectorRoot();
-        const el = root?.host as any;
-        const payload = JSON.parse(JSON.stringify(el._payload));
-        payload.series.houseActualBreakdown = slots;
-        el._payload = payload;
-        el.requestUpdate();
-        await el.updateComplete;
-    }, houseActualBreakdown);
-}
+    }).houseActualBreakdown,
+});
 
 test("a hidden schedule strip keeps the editor the house badges open", async ({ page }) => {
     // The breakdown draws device boxes through the tree-item list, and
     // those carry schedule badges that open the day editor. They follow the
     // house series, not the strip -- so hiding the strip alone must not leave a
     // visible badge with nothing behind it.
-    await mountCard(page, { hide_schedule_strip: true });
-    await seedEverySeries(page);
-    await seedHouseBreakdown(page);
+    await mountCard(page, { hide_schedule_strip: true }, { day: HOUSE_BREAKDOWN });
     await selectSlot(page, "12:00");
 
     // The badge is three shadow roots down, inside the device box the breakdown
@@ -512,9 +449,7 @@ test("a hidden schedule strip keeps the editor the house badges open", async ({ 
 });
 
 test("dropping the house series too takes the editor host with them", async ({ page }) => {
-    await mountCard(page, SOLAR_ONLY);
-    await seedEverySeries(page);
-    await seedHouseBreakdown(page);
+    await mountCard(page, SOLAR_ONLY, { day: HOUSE_BREAKDOWN });
     await selectSlot(page, "12:00");
 
     const rows = await rowsPresent(page);
@@ -524,26 +459,19 @@ test("dropping the house series too takes the editor host with them", async ({ p
 });
 
 /** The hover popup's rows for one slot, as label plus which columns it quotes. */
-function tooltipRows(page: Page, slot: string): Promise<
-    { label: string; actual: boolean; forecast: boolean }[]
-> {
-    return page.evaluate((wanted) => {
-        const root = (window as unknown as {
-            __inspectorRoot: () => ShadowRoot | null | undefined;
-        }).__inspectorRoot();
-        const el = root?.host as any;
-        const chart = root?.querySelector("helman-solar-day-chart") as any;
-        return chart._chartTooltipModel(el._payload, wanted).rows.map((row: any) => ({
-            label: row.label,
-            actual: row.actual !== null,
-            forecast: row.forecast !== null,
-        }));
-    }, slot);
+async function tooltipRows(page: Page, slot: string): Promise<PopupRow[]> {
+    // Today opens on a window rolling past midnight; the whole calendar day is the one the slot is named in.
+    const daylight = page.locator("helman-solar-inspector .icon-button[aria-pressed]");
+    if (await daylight.getAttribute("aria-pressed") === "true") {
+        await daylight.click();
+        await expect.poll(() => dayChart(page).evaluate((chart) => chart.layout?.dayEndMinutes)).toBe(1440);
+    }
+    const [hours, minutes] = slot.split(":").map(Number);
+    return hoverDayChart(page, hours * 60 + minutes);
 }
 
 test("the hover popup quotes only the series the config allows", async ({ page }) => {
-    await mountCard(page, {});
-    await seedEverySeries(page);
+    await mountCard(page, {}, { day: EVERY_SERIES });
     // Present by default, so their absence below is the allowlist's doing.
     expect((await tooltipRows(page, "12:00")).map((row) => row.label))
         .toEqual(expect.arrayContaining(["Solar production", "House", "Grid", "Battery"]));
@@ -558,8 +486,7 @@ test("the hover popup quotes only the series the config allows", async ({ page }
 });
 
 test("an actual-only pair quotes no forecast column in the popup", async ({ page }) => {
-    await mountCard(page, { chart_series: ["actual", "gridActual"] });
-    await seedEverySeries(page);
+    await mountCard(page, { chart_series: ["actual", "gridActual"] }, { day: EVERY_SERIES });
 
     const grid = (await tooltipRows(page, "12:00")).find((row) => row.label === "Grid");
     expect(grid).toBeDefined();
@@ -571,61 +498,32 @@ test("an actual-only pair quotes no forecast column in the popup", async ({ page
 test("an aggregate view keeps the editor its own badges open", async ({ page }) => {
     // `chart_series` governs the day chart alone, so the month view still draws
     // its house breakdown -- and the schedule badges on it.
-    await mountCard(page, SOLAR_ONLY);
-    await seedEverySeries(page);
+    await mountCard(page, SOLAR_ONLY, { day: EVERY_SERIES });
     expect((await rowsPresent(page)).editorHost).toBe(false);
 
-    await page.evaluate(async () => {
-        const root = (window as unknown as {
-            __inspectorRoot: () => ShadowRoot | null | undefined;
-        }).__inspectorRoot();
-        const el = root?.host as any;
-        el._viewMode = "month";
-        el.requestUpdate();
-        await el.updateComplete;
-    });
+    await pressStop(page, "M");
 
-    expect((await rowsPresent(page)).editorHost).toBe(true);
+    await expect.poll(async () => (await rowsPresent(page)).editorHost).toBe(true);
 });
 
-/** The x range the chart is currently cropped to, in minutes of the day. */
-function chartWindow(page: Page): Promise<{ start: number; end: number; daylightOnly: boolean }> {
-    return page.evaluate(() => {
-        const root = (window as unknown as {
-            __inspectorRoot: () => ShadowRoot | null | undefined;
-        }).__inspectorRoot();
-        const el = root?.host as any;
-        return {
-            start: el._layout.dayStartMinutes,
-            end: el._layout.dayEndMinutes,
-            daylightOnly: el._daylightOnly,
-        };
-    });
+/** The x range the chart is currently cropped to, in minutes of the day, and whether the daylight toggle is on. */
+async function chartWindow(page: Page): Promise<{ start: number; end: number; daylightOnly: boolean }> {
+    const { start, end } = await dayChart(page).evaluate((chart) => ({
+        start: chart.layout!.dayStartMinutes,
+        end: chart.layout!.dayEndMinutes,
+    }));
+    const daylightOnly = await page.locator("helman-solar-inspector .icon-button[aria-pressed]").getAttribute("aria-pressed") === "true";
+    return { start, end, daylightOnly };
 }
 
 test("the correction lines crop the day only while they are drawn", async ({ page }) => {
     // A `chart_series` from before the `raw` key went still loads: the entry is
     // ignored, so this card draws no solar series and must not crop to solar
     // hours, which would hide the hours its house series lives in.
-    await mountCard(page, { chart_series: ["raw", "houseActual"] });
-    await seedEverySeries(page);
     // The seed is flat across the day, which is above the daylight threshold
     // everywhere and so crops to nothing; give the layers real solar hours instead.
-    await page.evaluate(async () => {
-        const root = (window as unknown as {
-            __inspectorRoot: () => ShadowRoot | null | undefined;
-        }).__inspectorRoot();
-        const el = root?.host as any;
-        const payload = JSON.parse(JSON.stringify(el._payload));
-        const sunny = Array.from({ length: 24 }, (_, hour) => ({
-            slot: `${String(hour).padStart(2, "0")}:00`,
-            valueWh: hour >= 9 && hour < 15 ? 400 : 0,
-        }));
-        for (const key of ["raw", "profiled", "snowAware"]) payload.series[key] = sunny;
-        el._payload = payload;
-        el.requestUpdate();
-        await el.updateComplete;
-    });
+    const sunny = HOURS.map((slot, hour) => ({ slot, valueWh: hour >= 9 && hour < 15 ? 400 : 0 }));
+    await mountCard(page, { chart_series: ["raw", "houseActual"] }, { day: everySeries({ raw: sunny, profiled: sunny, snowAware: sunny }) });
 
     const hidden = await chartWindow(page);
     expect(hidden.daylightOnly).toBe(true);
@@ -648,27 +546,22 @@ function viewStops(page: Page): Promise<string[]> {
     });
 }
 
-/** Move the loaded day to `offset` days from today, as a reload of it would. */
+/** Open the day `offset` days from today through its pill, and let its read return. */
 async function redateDay(page: Page, offset: number): Promise<void> {
-    await page.evaluate(async (days) => {
-        const root = (window as unknown as {
-            __inspectorRoot: () => ShadowRoot | null | undefined;
-        }).__inspectorRoot();
-        const el = root?.host as any;
-        const payload = JSON.parse(JSON.stringify(el._payload));
-        const today = Date.parse(`${el._todayIso()}T00:00:00Z`);
-        payload.date = new Date(today + days * 86_400_000).toISOString().slice(0, 10);
-        // The day view draws a payload only for the day it has selected.
-        el._selectedDate = payload.date;
-        el._payload = payload;
-        el.requestUpdate();
-        await el.updateComplete;
-    }, offset);
+    const date = dayAt(offset);
+    const pill = page.locator(`helman-solar-day-pills .pill[data-day="${date}"]`);
+    // The row starts at today; the expanded calendar reaches the past.
+    if (await pill.count() === 0) await page.locator("helman-solar-inspector .nav-more").click();
+    await pill.click();
+    // Every read the move started returns, and the chart then draws the day.
+    await expect.poll(async () => {
+        await page.evaluate(() => { while (window.__pendingInspector() > 0) window.__releaseInspector(); });
+        return dayChart(page).evaluate((chart) => chart.date);
+    }).toBe(date);
 }
 
 test("the house embed config draws the house series alone, day view only", async ({ page }) => {
-    await mountCard(page, HOUSE_ONLY);
-    await seedEverySeries(page);
+    await mountCard(page, HOUSE_ONLY, { day: EVERY_SERIES });
 
     expect(await rowsPresent(page)).toMatchObject({
         soc: false,
@@ -676,21 +569,7 @@ test("the house embed config draws the house series alone, day view only", async
         money: false,
         schedule: false,
     });
-    for (const series of ["houseForecast", "houseActual"]) {
-        expect(await seriesEnabled(page, series)).toBe(true);
-    }
-    for (const series of [
-        "corrected",
-        "actual",
-        "gridForecast",
-        "gridActual",
-        "batteryForecast",
-        "batteryActual",
-        "batterySocForecast",
-        "batterySocActual",
-    ]) {
-        expect(await seriesEnabled(page, series)).toBe(false);
-    }
+    expect(await quotedSeries(page)).toEqual(["houseActual", "houseForecast"]);
 
     const labels = await metricLabels(page);
     expect(labels).toContain("House");
@@ -711,9 +590,8 @@ test("the house embed config draws the house series alone, day view only", async
 });
 
 test("a default card keeps the D and M stops and shows no forecast error", async ({ page }) => {
-    await mountCard(page, {});
+    await mountCard(page, {}, { day: EVERY_SERIES });
     await redateDay(page, -1);
-    await seedEverySeries(page);
 
     expect(await viewStops(page)).toEqual(["15", "30", "60", "D", "M"]);
     const labels = await metricLabels(page);
@@ -723,15 +601,12 @@ test("a default card keeps the D and M stops and shows no forecast error", async
 });
 
 test("the house embed shows the forecast error for a past day, not for today", async ({ page }) => {
-    await mountCard(page, HOUSE_ONLY);
-    await seedEverySeries(page);
+    await mountCard(page, HOUSE_ONLY, { day: EVERY_SERIES });
 
     // Today: the forecast covers the whole day and the actual only part of it.
     expect(await metricLabels(page)).not.toContain("Forecast error");
 
-    // Re-seeded after the move: the seeded series are stamped with the day.
     await redateDay(page, -1);
-    await seedEverySeries(page);
     const totals = await page.evaluate(() => {
         const root = (window as unknown as {
             __inspectorRoot: () => ShadowRoot | null | undefined;
@@ -748,26 +623,13 @@ test("the house embed shows the forecast error for a past day, not for today", a
 });
 
 test("the house embed's slot detail carries the forecast error", async ({ page }) => {
-    await mountCard(page, HOUSE_ONLY);
-    await seedEverySeries(page);
     // The shared seed is hourly, so every 30-minute bucket is short a native
     // slot; give the house series the full 15-minute grid this tile asks for.
-    await page.evaluate(async () => {
-        const root = (window as unknown as {
-            __inspectorRoot: () => ShadowRoot | null | undefined;
-        }).__inspectorRoot();
-        const el = root?.host as any;
-        const payload = JSON.parse(JSON.stringify(el._payload));
-        const quarters = (valueWh: number) => Array.from({ length: 96 }, (_, i) => ({
-            slot: `${String(Math.floor(i / 4)).padStart(2, "0")}:${String((i % 4) * 15).padStart(2, "0")}`,
-            valueWh,
-        }));
-        payload.series.houseForecast = quarters(75);
-        payload.series.houseActual = quarters(80);
-        el._payload = payload;
-        el.requestUpdate();
-        await el.updateComplete;
-    });
+    const quarters = (valueWh: number) => Array.from({ length: 96 }, (_, i) => ({
+        slot: `${String(Math.floor(i / 4)).padStart(2, "0")}:${String((i % 4) * 15).padStart(2, "0")}`,
+        valueWh,
+    }));
+    await mountCard(page, HOUSE_ONLY, { day: everySeries({ houseForecast: quarters(75), houseActual: quarters(80) }) });
     await selectSlot(page, "12:00");
 
     // Today's totals carry none, so the one tile is the slot detail's.
@@ -778,15 +640,7 @@ test("the house embed's slot detail carries the forecast error", async ({ page }
 test("the house embed's pills draw actual against predicted house energy", async ({ page }) => {
     await mountCard(page, HOUSE_ONLY);
     // The expanded calendar reaches the past days the measured gauges are for.
-    await page.evaluate(async () => {
-        const root = (window as unknown as {
-            __inspectorRoot: () => ShadowRoot | null | undefined;
-        }).__inspectorRoot();
-        const el = root?.host as any;
-        el._navExpanded = true;
-        el.requestUpdate();
-        await el.updateComplete;
-    });
+    await page.locator("helman-solar-inspector .nav-more").click();
     await page.waitForFunction(() => !!(window as unknown as {
         __inspectorRoot: () => ShadowRoot | null | undefined;
     }).__inspectorRoot()?.querySelector("helman-solar-day-pills")?.shadowRoot
@@ -796,7 +650,7 @@ test("the house embed's pills draw actual against predicted house energy", async
         const root = (window as unknown as {
             __inspectorRoot: () => ShadowRoot | null | undefined;
         }).__inspectorRoot()?.querySelector("helman-solar-day-pills")?.shadowRoot;
-        const today = (root?.host as any).currentDate as string;
+        const today = (root?.host as HelmanSolarDayPills).currentDate;
         const pills = [...(root?.querySelectorAll(".pill[data-day]") ?? [])];
         const past = pills.find((pill) => (pill.getAttribute("data-day") ?? "") < today
             && pill.querySelector(".day-aggregate-gauge.house:not(.unavailable)"));
@@ -821,16 +675,11 @@ test("the house embed's pills draw actual against predicted house energy", async
 
 test("the house embed does not warn about a missing solar profile", async ({ page }) => {
     const noProfileNote = async (config: Record<string, unknown>) => {
-        await mountCard(page, config);
-        await seedEverySeries(page);
-        return page.evaluate(async () => {
+        await mountCard(page, config, { day: { ...EVERY_SERIES, availability: { hasProfile: false } } });
+        return page.evaluate(() => {
             const root = (window as unknown as {
                 __inspectorRoot: () => ShadowRoot | null | undefined;
             }).__inspectorRoot();
-            const el = root?.host as any;
-            el._payload = { ...el._payload, availability: { ...el._payload.availability, hasProfile: false } };
-            el.requestUpdate();
-            await el.updateComplete;
             return [...(root?.querySelectorAll(".note") ?? [])]
                 .some((note) => note.textContent?.includes("No trained profile"));
         });
@@ -842,18 +691,12 @@ test("the house embed does not warn about a missing solar profile", async ({ pag
 
 test("the house embed draws a day that has house data but no solar", async ({ page }) => {
     const noData = async (config: Record<string, unknown>) => {
-        await mountCard(page, config);
-        await seedEverySeries(page);
-        return page.evaluate(async () => {
+        // The solar embed has nothing to draw, so it is ready once it says so.
+        await mountCard(page, config, { day: everySeries({ raw: [], corrected: [], actual: [], invalidated: [] }) }, config === SOLAR_ONLY ? ".note" : ".metrics-section");
+        return page.evaluate(() => {
             const root = (window as unknown as {
                 __inspectorRoot: () => ShadowRoot | null | undefined;
             }).__inspectorRoot();
-            const el = root?.host as any;
-            const payload = JSON.parse(JSON.stringify(el._payload));
-            for (const key of ["raw", "corrected", "actual", "invalidated"]) payload.series[key] = [];
-            el._payload = payload;
-            el.requestUpdate();
-            await el.updateComplete;
             return [...(root?.querySelectorAll(".note") ?? [])]
                 .some((note) => note.textContent?.includes("No data is available"));
         });
@@ -864,30 +707,17 @@ test("the house embed draws a day that has house data but no solar", async ({ pa
 });
 
 test("the house embed's slot detail drops the forecast error over a partial bucket", async ({ page }) => {
-    await mountCard(page, HOUSE_ONLY);
-    await seedEverySeries(page);
     // A bucket missing native house-actual samples still carries a point once
     // aggregated; the coverage record (read off the payload) is what says it is
     // incomplete. The house forecast stays whole, so only the actual gates.
-    await page.evaluate(async () => {
-        const root = (window as unknown as {
-            __inspectorRoot: () => ShadowRoot | null | undefined;
-        }).__inspectorRoot();
-        const el = root?.host as any;
-        const payload = JSON.parse(JSON.stringify(el._payload));
-        const quarters: string[] = [];
-        for (let minutes = 0; minutes < 24 * 60; minutes += 15) {
-            quarters.push(`${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`);
-        }
-        payload.dataGranularityMinutes = 15;
-        payload.series.houseForecast = quarters.map((slot) => ({ slot, valueWh: 300 }));
-        payload.series.houseActual = quarters
-            .filter((slot) => slot !== "12:45")
-            .map((slot) => ({ slot, valueWh: 320 }));
-        el._payload = payload;
-        el.requestUpdate();
-        await el.updateComplete;
-    });
+    const quarters: string[] = [];
+    for (let minutes = 0; minutes < 24 * 60; minutes += 15) {
+        quarters.push(`${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`);
+    }
+    await mountCard(page, HOUSE_ONLY, { day: everySeries({
+        houseForecast: quarters.map((slot) => ({ slot, valueWh: 300 })),
+        houseActual: quarters.filter((slot) => slot !== "12:45").map((slot) => ({ slot, valueWh: 320 })),
+    }, { dataGranularityMinutes: 15 }) });
     await selectSlot(page, "12:30");
 
     expect(await metricLabels(page)).not.toContain("Forecast error");
@@ -895,19 +725,15 @@ test("the house embed's slot detail drops the forecast error over a partial buck
 
 test("the house embed's health banner keeps only the house forecast", async ({ page }) => {
     const bannerLabels = async (config: Record<string, unknown>) => {
-        await mountCard(page, config);
-        return page.evaluate(async () => {
-            const root = (window as unknown as {
-                __inspectorRoot: () => ShadowRoot | null | undefined;
-            }).__inspectorRoot();
-            const el = root?.host as any;
-            const stale = { generatedAt: null, isStale: true, reason: "stale_forecast", hint: null };
-            el._forecast = { ...el._forecast, solar: { staleness: stale }, house_consumption: { staleness: stale } };
-            el.requestUpdate();
-            await el.updateComplete;
-            const banner = root?.querySelector("helman-forecast-health-banner") as any;
-            return (banner?.items ?? []).map((item: { label: string }) => item.label);
-        });
+        const stale = { generatedAt: null, isStale: true, reason: "stale_forecast", hint: null };
+        await mountCard(page, config, { schedule: scheduleSlots({ slotMinutes: 60, start: `${FIXED_TODAY}T00:00:00.000Z`, count: 24 }), forecast: (served) => ({
+            ...served,
+            solar: { ...served.solar, staleness: stale },
+            house_consumption: { ...served.house_consumption, staleness: stale },
+        }) });
+        const sources = page.locator("helman-forecast-health-banner .source");
+        await expect(sources.first()).toBeVisible();
+        return (await sources.allTextContents()).map((text) => text.replace(/:$/, "").trim());
     };
 
     expect(await bannerLabels(SOLAR_ONLY)).toHaveLength(2);
@@ -918,33 +744,21 @@ test("the house embed's health banner keeps only the house forecast", async ({ p
  * An elapsed slot where the actual is itemised and a deferrable appliance ran,
  * while the forecast carries only its recorded scalar -- no composition.
  */
-async function seedDeferrableElapsedSlot(page: Page): Promise<void> {
-    await page.evaluate(async () => {
-        const root = (window as unknown as {
-            __inspectorRoot: () => ShadowRoot | null | undefined;
-        }).__inspectorRoot();
-        const el = root?.host as any;
-        const payload = JSON.parse(JSON.stringify(el._payload));
-        payload.series.houseActualBreakdown = [{
-            slot: "12:00",
-            unmeasuredWh: 220,
-            appliances: [{
-                entityId: "sensor.boiler", label: "Boiler", wh: 100, switchEntityId: null,
-                powerEntityId: null, deferrable: true, controllableIds: [],
-            }],
-        }];
-        payload.series.houseForecastBreakdown = [];
-        el._payload = payload;
-        el.requestUpdate();
-        await el.updateComplete;
-    });
-}
+const DEFERRABLE_ELAPSED_SLOT = everySeries({
+    houseActualBreakdown: [{
+        slot: "12:00",
+        unmeasuredWh: 220,
+        appliances: [{
+            entityId: "sensor.boiler", label: "Boiler", wh: 100, switchEntityId: null,
+            powerEntityId: null, deferrable: true, controllableIds: [],
+        }],
+    }],
+    houseForecastBreakdown: [],
+});
 
 for (const [name, config] of [["house embed", HOUSE_ONLY], ["dashboard card", {}]] as const) {
     test(`the ${name} popup quotes the forecast over a slot where something deferrable ran`, async ({ page }) => {
-        await mountCard(page, config);
-        await seedEverySeries(page);
-        await seedDeferrableElapsedSlot(page);
+        await mountCard(page, config, { day: DEFERRABLE_ELAPSED_SLOT });
 
         const house = (await tooltipRows(page, "12:00")).filter((row) => row.label.startsWith("House"));
         expect(house).toEqual([{ label: "House", actual: true, forecast: true }]);
@@ -952,22 +766,11 @@ for (const [name, config] of [["house embed", HOUSE_ONLY], ["dashboard card", {}
 }
 
 test("the popup quotes an invalidated solar slot as measured", async ({ page }) => {
-    await mountCard(page, {});
-    await seedEverySeries(page);
     // The backend moves a thrown-out slot from `actual` into `invalidated`.
-    await page.evaluate(async () => {
-        const root = (window as unknown as {
-            __inspectorRoot: () => ShadowRoot | null | undefined;
-        }).__inspectorRoot();
-        const el = root?.host as any;
-        const payload = JSON.parse(JSON.stringify(el._payload));
-        const moved = payload.series.actual.filter((p: any) => p.slot === "12:00");
-        payload.series.actual = payload.series.actual.filter((p: any) => p.slot !== "12:00");
-        payload.series.invalidated = moved;
-        el._payload = payload;
-        el.requestUpdate();
-        await el.updateComplete;
-    });
+    await mountCard(page, {}, { day: everySeries({
+        actual: EVERY_SERIES.series.actual.filter((point) => point.slot !== "12:00"),
+        invalidated: EVERY_SERIES.series.actual.filter((point) => point.slot === "12:00"),
+    }) });
 
     const solar = (await tooltipRows(page, "12:00")).find((row) => row.label === "Solar production");
     expect(solar).toEqual({ label: "Solar production", actual: true, forecast: true });
@@ -976,32 +779,19 @@ test("the popup quotes an invalidated solar slot as measured", async ({ page }) 
 
 test("hiding the aggregate views from inside one returns the card to the day view", async ({ page }) => {
     await mountCard(page, {});
-    await page.evaluate(async () => {
-        const root = (window as unknown as {
-            __inspectorRoot: () => ShadowRoot | null | undefined;
-        }).__inspectorRoot();
-        const el = root?.host as any;
-        el._selectViewStop({ mode: "month" });
-        el.requestUpdate();
-        await el.updateComplete;
-    });
+    await pressStop(page, "M");
+    await expect(page.locator("helman-solar-aggregate-chart")).toBeAttached();
 
     await reconfigure(page, { hide_aggregate_views: true });
 
-    const mode = await page.evaluate(() => {
-        const root = (window as unknown as {
-            __inspectorRoot: () => ShadowRoot | null | undefined;
-        }).__inspectorRoot();
-        return (root?.host as any)._viewMode;
-    });
-    expect(mode).toBe("day");
+    // Back in the day view: the day chart is drawn again, and the month chart is gone.
+    await expect(page.locator("helman-solar-day-chart:not([overlay]) .chart-wrap svg")).toBeAttached();
+    await expect(page.locator("helman-solar-aggregate-chart")).toHaveCount(0);
 });
 
 test("the forecast error needs both house series in the allowlist", async ({ page }) => {
-    await mountCard(page, { ...HOUSE_ONLY, chart_series: ["houseActual"] });
-    await seedEverySeries(page);
+    await mountCard(page, { ...HOUSE_ONLY, chart_series: ["houseActual"] }, { day: EVERY_SERIES });
     await redateDay(page, -1);
-    await seedEverySeries(page);
     await selectSlot(page, "12:00");
 
     expect(await metricLabels(page)).not.toContain("Forecast error");
@@ -1023,14 +813,13 @@ for (const [config, shown] of [[{}, false], [{ show_bias_ratio: true }, true]] a
     test(`${JSON.stringify(config)} opens the card with the corrections ${shown ? "shown" : "hidden"}`, async ({ page }) => {
         await mountCard(page, config);
         const chart = inspectorRoot(page).locator("helman-solar-day-chart");
-        expect(await inspectorRoot(page).evaluate((el) => (el as unknown as { _correctionsShown: boolean })._correctionsShown)).toBe(shown);
         await expect(chart.locator("[data-correction-line=raw]")).toHaveCount(shown ? 1 : 0);
         await expect(chart.locator(".impact-strip-wrap")).toHaveCount(shown ? 1 : 0);
     });
 }
 
 /**
- * Give the day a house-actual series with a two-slot hole, and draw it at hour
+ * Mount a day with a house-actual series with a two-slot hole, and draw it at hour
  * width so the 13:00 column is short of two of its four readings. After noon,
  * the fixed clock's hour, so today's window -- which starts an hour before now
  * -- has it on screen.
@@ -1038,23 +827,12 @@ for (const [config, shown] of [[{}, false], [{ show_bias_ratio: true }, true]] a
  * Written rather than filtered: the fake backend serves this series empty, so
  * there is nothing to punch a hole in until there is a series.
  */
-async function punchHoleAtHourWidth(page: Page): Promise<void> {
+async function punchHoleAtHourWidth(page: Page, config: Record<string, unknown>): Promise<void> {
     const { houseActual } = daySeries({
         houseActual: (minutes) => minutes === 795 || minutes === 810 ? null : { valueWh: -200 }, // 13:15, 13:30 missing
     });
-    await page.evaluate(async (points) => {
-        const root = (window as unknown as {
-            __inspectorRoot: () => ShadowRoot | null | undefined;
-        }).__inspectorRoot();
-        const el = root?.host as any;
-        const payload = JSON.parse(JSON.stringify(el._payload));
-        payload.series.houseActual = points;
-        payload.totals.houseActualWh = -18000;
-        el._payload = payload;
-        el._slotMinutes = 60;
-        el.requestUpdate();
-        await el.updateComplete;
-    }, houseActual);
+    await mountCard(page, config, { day: { series: { houseActual }, totals: { houseActualWh: -18000 } } });
+    await pressStop(page, "60");
 }
 
 /**
@@ -1066,8 +844,7 @@ async function punchHoleAtHourWidth(page: Page): Promise<void> {
  */
 for (const [config, dimmed] of [[{}, 1], [{ dim_incomplete_slots: false }, 0]] as const) {
     test(`${JSON.stringify(config)} dims ${dimmed} incomplete column and still marks the total`, async ({ page }) => {
-        await mountCard(page, config);
-        await punchHoleAtHourWidth(page);
+        await punchHoleAtHourWidth(page, config);
         const inspector = inspectorRoot(page);
         await expect(inspector.locator("helman-solar-day-chart .chart-wrap svg g.partial-bucket-mark")).toHaveCount(dimmed);
         await expect(inspector.locator(".metrics-section", { hasText: "Daily totals" }).locator(".incomplete-mark").first()).toBeAttached();

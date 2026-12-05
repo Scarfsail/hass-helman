@@ -1,3 +1,4 @@
+import type { EnergyCard } from "./support/elements";
 import { prepareNodeDetailPage, mountSimpleCard, liveFigures, onDashboard, expectShowMore } from "./support/node-detail-harness";
 import { cardTree, forecastPayload, scheduleSlots } from "./support/payload-builders";
 import type { ForecastPayload, ScheduleActionDTO, SchedulePayload, ScheduleSlotDTO } from "../cards/helman-api";
@@ -274,7 +275,7 @@ for (const first of ["battery", "inverter"] as const) {
         await expect(mode).toHaveText("Normal");
         await expect(content(page).locator("[data-estimate]")).toContainText("4 h");
         const change = (entity: string, state: string) => page.evaluate(({ entity, state }) => {
-            const card = document.querySelector("helman-simple-card") as any;
+            const card = document.querySelector("helman-simple-card") as EnergyCard;
             const hass = (window as any).__currentHass ?? window.__BatteryHass;
             (window as any).__currentHass = { ...hass, states: { ...hass.states, [entity]: { ...hass.states[entity], state } } };
             card.hass = (window as any).__currentHass;
@@ -312,7 +313,7 @@ test("a mode register that changes while the inverter read is in flight reads th
     await openDetail(page);
     await expect(content(page).locator("[data-controlled-through]")).toHaveCount(1);
     const change = (state: string) => page.evaluate((state) => {
-        const card = document.querySelector("helman-simple-card") as any;
+        const card = document.querySelector("helman-simple-card") as EnergyCard;
         const hass = (window as any).__currentHass ?? window.__BatteryHass;
         (window as any).__currentHass = { ...hass, states: { ...hass.states, "select.helman_inverter_mode": { ...hass.states["select.helman_inverter_mode"], state } } };
         card.hass = (window as any).__currentHass;
@@ -346,7 +347,7 @@ test("battery backs off retrying a failed inverter read and offers no mode picke
     await expect(mode).toHaveCount(0);
     for (let i = 0; i < 3; i += 1) {
         await page.evaluate(async (i) => {
-            const card = document.querySelector("helman-simple-card") as any;
+            const card = document.querySelector("helman-simple-card") as EnergyCard;
             card.hass = { ...window.__BatteryHass, states: { ...window.__BatteryHass.states, "sensor.tick": { state: String(i), attributes: {} } } };
             await card.updateComplete;
         }, i);

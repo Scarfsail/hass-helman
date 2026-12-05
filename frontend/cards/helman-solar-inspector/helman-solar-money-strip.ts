@@ -236,6 +236,9 @@ export class HelmanSolarMoneyStrip extends LitElement {
         seam: number;
     } | null = null;
 
+    /** The columns the strip draws; a new array exactly when they were rebuilt. */
+    public get cells(): readonly MoneyCell[] { return this._cells; }
+
     protected willUpdate(): void {
         this._rebuildCellsIfNeeded();
     }

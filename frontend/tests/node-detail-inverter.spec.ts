@@ -1,3 +1,5 @@
+import type { DayEditor, DayEditorHost } from "./support/elements";
+import type { SchedulingEntityDayEditor } from "../cards/shared/schedule/dialogs/scheduling-entity-day-editor";
 import { prepareNodeDetailPage, mountSimpleCard, onDashboard, expectShowMore } from "./support/node-detail-harness";
 import { cardTree, scheduleSlots } from "./support/payload-builders";
 import type { ScheduleActionDTO, SchedulePayload, ScheduleSlotDTO } from "../cards/helman-api";
@@ -330,10 +332,10 @@ const openAdd = async (page: Page) => {
 };
 const editor = (page: Page) => page.locator("scheduling-entity-day-editor");
 const editorState = (page: Page) => page.evaluate(async () => {
-    const host = document.querySelector("helman-simple-card")!.shadowRoot!.querySelector("scheduling-day-editor-host") as any;
+    const host = document.querySelector("helman-simple-card")!.shadowRoot!.querySelector("scheduling-day-editor-host") as DayEditorHost;
     await host.updateComplete;
-    const editor = host.shadowRoot.querySelector("scheduling-entity-day-editor") as any;
-    return { open: editor?.open === true, selected: editor?._selectedLaneKey ?? null, single: editor?.single === true };
+    const editor = host.shadowRoot!.querySelector("scheduling-entity-day-editor") as DayEditor;
+    return { open: editor?.open === true, selected: (editor as SchedulingEntityDayEditor | null)?.snapshotDraftState().selectedLaneKey ?? null, single: editor?.single === true };
 });
 
 test("the Schedule section's + Schedule… opens the editor on the inverter alone and saves a claimed hour", async ({ page }) => {

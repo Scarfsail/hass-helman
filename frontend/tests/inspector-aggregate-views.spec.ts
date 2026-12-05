@@ -1,3 +1,4 @@
+import type { SolarInspector } from "./support/elements";
 import { test, expect, type Page } from "@playwright/test";
 import {
     STOP_MONTH_VIEW,
@@ -74,9 +75,9 @@ test.describe("solar inspector aggregate views", () => {
         // path in the element, because the SoC and money rows below draw their
         // own.
         const bands = await page.evaluate(() => {
-            const chart = (document.querySelector("helman-solar-inspector") as any)
-                .shadowRoot.querySelector("helman-solar-aggregate-chart");
-            return chart.shadowRoot.querySelectorAll("svg path.energy-band").length;
+            const chart = (document.querySelector("helman-solar-inspector") as SolarInspector)
+                .shadowRoot!.querySelector("helman-solar-aggregate-chart");
+            return chart!.shadowRoot!.querySelectorAll("svg path.energy-band").length;
         });
         expect(bands).toBe(7);
 
@@ -214,7 +215,7 @@ test.describe("solar inspector aggregate views", () => {
         await waitForAggregateChart(page);
 
         const present = await page.evaluate(() => {
-            const root = (document.querySelector("helman-solar-inspector") as any).shadowRoot;
+            const root = (document.querySelector("helman-solar-inspector") as SolarInspector).shadowRoot!;
             const has = (selector: string) => !!root.querySelector(selector);
             return {
                 pills: has("helman-solar-day-pills"),
@@ -242,9 +243,9 @@ test.describe("solar inspector aggregate views", () => {
         const keys = await columns(page);
         await clickColumn(page, 2);
         await page.waitForFunction((key) => {
-            const chart = (document.querySelector("helman-solar-inspector") as any)
-                .shadowRoot.querySelector("helman-solar-aggregate-chart");
-            return chart.shadowRoot.querySelector(".bucket-column.selected")
+            const chart = (document.querySelector("helman-solar-inspector") as SolarInspector)
+                .shadowRoot!.querySelector("helman-solar-aggregate-chart");
+            return chart!.shadowRoot!.querySelector(".bucket-column.selected")
                 ?.getAttribute("data-bucket") === key;
         }, keys[2]);
         expect(await selectedColumns(page)).toEqual([keys[2]]);
@@ -256,13 +257,13 @@ test.describe("solar inspector aggregate views", () => {
 
         // A press that missed the columns is what empties the selection.
         await clickGutter(page);
-        await page.waitForFunction(() => !(document.querySelector("helman-solar-inspector") as any)
-            .shadowRoot.querySelector("helman-solar-aggregate-chart")
-            .shadowRoot.querySelector(".bucket-column.selected"));
+        await page.waitForFunction(() => !(document.querySelector("helman-solar-inspector") as SolarInspector)
+            .shadowRoot!.querySelector("helman-solar-aggregate-chart")!
+            .shadowRoot!.querySelector(".bucket-column.selected"));
         expect(await selectedColumns(page)).toEqual([]);
         // And the panel that described it goes with it.
-        expect(await page.evaluate(() => !!(document.querySelector("helman-solar-inspector") as any)
-            .shadowRoot.querySelector(".selection-section"))).toBe(false);
+        expect(await page.evaluate(() => !!(document.querySelector("helman-solar-inspector") as SolarInspector)
+            .shadowRoot!.querySelector(".selection-section"))).toBe(false);
     });
 
     test("a press under a column is not the gutter", async ({ page }) => {
@@ -329,8 +330,8 @@ test.describe("solar inspector aggregate views", () => {
         expect(both["Export gain"]).toBe(`${(12 * 2).toFixed(2)} CZK`);
         // Two adjacent buckets are one run, so the heading is a range spanning
         // both rather than one bucket's own name.
-        const heading = await page.evaluate(() => (document.querySelector("helman-solar-inspector") as any)
-            .shadowRoot.querySelector(".selection-section strong").textContent.trim());
+        const heading = await page.evaluate(() => (document.querySelector("helman-solar-inspector") as SolarInspector)
+            .shadowRoot!.querySelector(".selection-section strong")!.textContent.trim());
         expect(heading).toContain(" – ");
     });
 
@@ -345,8 +346,8 @@ test.describe("solar inspector aggregate views", () => {
 
         await page.waitForFunction((day) => ((window as any).__dayRequests as string[]).includes(day), keys[1]);
         // Back in the day view, on the day that was pointed at.
-        await page.waitForFunction(() => !!(document.querySelector("helman-solar-inspector") as any)
-            .shadowRoot.querySelector("helman-solar-day-pills"));
+        await page.waitForFunction(() => !!(document.querySelector("helman-solar-inspector") as SolarInspector)
+            .shadowRoot!.querySelector("helman-solar-day-pills"));
         expect(await columns(page)).toEqual([]);
     });
 
@@ -367,7 +368,7 @@ test.describe("solar inspector aggregate views", () => {
 
     test("switching back to a minutes stop restores the day view intact", async ({ page }) => {
         const before = await page.evaluate(() => {
-            const root = (document.querySelector("helman-solar-inspector") as any).shadowRoot;
+            const root = (document.querySelector("helman-solar-inspector") as SolarInspector).shadowRoot!;
             return {
                 paths: root.querySelector("helman-solar-day-chart")?.shadowRoot?.querySelectorAll(".chart-wrap svg path").length,
                 requests: ((window as any).__dayRequests as string[]).length,
@@ -377,11 +378,11 @@ test.describe("solar inspector aggregate views", () => {
         await clickStop(page, STOP_MONTH_VIEW);
         await waitForAggregateChart(page);
         await clickStop(page, STOP_SLOT_60);
-        await page.waitForFunction(() => !!(document.querySelector("helman-solar-inspector") as any)
-            .shadowRoot.querySelector("helman-solar-day-pills"));
+        await page.waitForFunction(() => !!(document.querySelector("helman-solar-inspector") as SolarInspector)
+            .shadowRoot!.querySelector("helman-solar-day-pills"));
 
         const after = await page.evaluate(() => {
-            const root = (document.querySelector("helman-solar-inspector") as any).shadowRoot;
+            const root = (document.querySelector("helman-solar-inspector") as SolarInspector).shadowRoot!;
             return {
                 hasChart: !!root.querySelector("helman-solar-day-chart")?.shadowRoot?.querySelector(".chart-wrap svg"),
                 hasAggregate: !!root.querySelector("helman-solar-aggregate-chart"),
@@ -413,7 +414,7 @@ test.describe("solar inspector aggregate views", () => {
         await waitForDayChart(page);
 
         const state = await page.evaluate(() => {
-            const root = (document.querySelector("helman-solar-inspector") as any).shadowRoot;
+            const root = (document.querySelector("helman-solar-inspector") as SolarInspector).shadowRoot!;
             const requests = (window as any).__dayRequests as string[];
             return {
                 hasChart: !!root.querySelector("helman-solar-day-chart")?.shadowRoot?.querySelector(".chart-wrap svg"),
@@ -437,8 +438,8 @@ test.describe("solar inspector aggregate views", () => {
         await clickStop(page, STOP_SLOT_60);
         await waitForDayChart(page);
 
-        expect(await page.evaluate(() => !!(document.querySelector("helman-solar-inspector") as any)
-            .shadowRoot.querySelector("helman-solar-day-chart")?.shadowRoot?.querySelector(".chart-wrap svg"))).toBe(true);
+        expect(await page.evaluate(() => !!(document.querySelector("helman-solar-inspector") as SolarInspector)
+            .shadowRoot!.querySelector("helman-solar-day-chart")?.shadowRoot?.querySelector(".chart-wrap svg"))).toBe(true);
     });
 
     test("a real click on the coloured stack selects the column under it", async ({ page }) => {
@@ -450,10 +451,10 @@ test.describe("solar inspector aggregate views", () => {
         await waitForAggregateChart(page);
 
         const box = await page.evaluate(() => {
-            const chart = (document.querySelector("helman-solar-inspector") as any)
-                .shadowRoot.querySelector("helman-solar-aggregate-chart");
+            const chart = (document.querySelector("helman-solar-inspector") as SolarInspector)
+                .shadowRoot!.querySelector("helman-solar-aggregate-chart");
             // The thickest band, so the click lands well inside painted colour.
-            const thickest = [...chart.shadowRoot.querySelectorAll("svg path.energy-band")]
+            const thickest = [...chart!.shadowRoot!.querySelectorAll("svg path.energy-band")]
                 .map((path: Element) => path.getBoundingClientRect())
                 .filter((rect: DOMRect) => rect.height > 0)
                 .sort((a: DOMRect, b: DOMRect) => b.height - a.height)[0];
@@ -466,9 +467,9 @@ test.describe("solar inspector aggregate views", () => {
         await page.mouse.click(box!.x, box!.y);
 
         expect(await page.evaluate(() => {
-            const chart = (document.querySelector("helman-solar-inspector") as any)
-                .shadowRoot.querySelector("helman-solar-aggregate-chart");
-            return !!chart.shadowRoot.querySelector(".bucket-column.selected");
+            const chart = (document.querySelector("helman-solar-inspector") as SolarInspector)
+                .shadowRoot!.querySelector("helman-solar-aggregate-chart");
+            return !!chart!.shadowRoot!.querySelector(".bucket-column.selected");
         })).toBe(true);
     });
 
@@ -477,17 +478,17 @@ test.describe("solar inspector aggregate views", () => {
         await waitForAggregateChart(page);
 
         await page.evaluate(() => {
-            const chart = (document.querySelector("helman-solar-inspector") as any)
-                .shadowRoot.querySelector("helman-solar-aggregate-chart");
-            (chart.shadowRoot.querySelectorAll(".bucket-column")[0] as SVGElement)
+            const chart = (document.querySelector("helman-solar-inspector") as SolarInspector)
+                .shadowRoot!.querySelector("helman-solar-aggregate-chart");
+            (chart!.shadowRoot!.querySelectorAll(".bucket-column")[0] as SVGElement)
                 .dispatchEvent(new MouseEvent("click", { bubbles: true, composed: true }));
         });
-        await page.waitForFunction(() => !!(document.querySelector("helman-solar-inspector") as any)
-            .shadowRoot.querySelector(".metrics-section strong"));
+        await page.waitForFunction(() => !!(document.querySelector("helman-solar-inspector") as SolarInspector)
+            .shadowRoot!.querySelector(".metrics-section strong"));
 
         const heading = await page.evaluate(() => (
-            document.querySelector("helman-solar-inspector") as any
-        ).shadowRoot.querySelector(".metrics-section strong").textContent.trim());
+            document.querySelector("helman-solar-inspector") as SolarInspector
+        ).shadowRoot!.querySelector(".metrics-section strong")!.textContent.trim());
 
         // A month's totals must not be labelled with the 1st of that month.
         expect(heading).toMatch(/January/i);
@@ -503,13 +504,13 @@ test.describe("solar inspector aggregate views", () => {
         await waitForAggregateChart(page);
 
         const gap = await page.evaluate(() => {
-            const chart = (document.querySelector("helman-solar-inspector") as any)
-                .shadowRoot.querySelector("helman-solar-aggregate-chart");
-            const columns = [...chart.shadowRoot.querySelectorAll(".bucket-column")];
+            const chart = (document.querySelector("helman-solar-inspector") as SolarInspector)
+                .shadowRoot!.querySelector("helman-solar-aggregate-chart");
+            const columns = [...chart!.shadowRoot!.querySelectorAll(".bucket-column")];
             const columnWidth = columns[1].getBoundingClientRect().x
                 - columns[0].getBoundingClientRect().x;
             // The widest band path: its box should fill whole columns, not 80%.
-            const boxes = [...chart.shadowRoot.querySelectorAll("svg path.energy-band")]
+            const boxes = [...chart!.shadowRoot!.querySelectorAll("svg path.energy-band")]
                 .map((path: Element) => path.getBoundingClientRect())
                 .filter((box: DOMRect) => box.width > 0)
                 .sort((a: DOMRect, b: DOMRect) => b.width - a.width);
@@ -527,24 +528,24 @@ test.describe("solar inspector aggregate views", () => {
         await waitForAggregateChart(page);
 
         const point = await page.evaluate(() => {
-            const chart = (document.querySelector("helman-solar-inspector") as any)
-                .shadowRoot.querySelector("helman-solar-aggregate-chart");
-            const box = (chart.shadowRoot.querySelectorAll(".bucket-column")[2] as SVGElement)
+            const chart = (document.querySelector("helman-solar-inspector") as SolarInspector)
+                .shadowRoot!.querySelector("helman-solar-aggregate-chart");
+            const box = (chart!.shadowRoot!.querySelectorAll(".bucket-column")[2] as SVGElement)
                 .getBoundingClientRect();
             return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
         });
 
         await page.mouse.move(point.x, point.y);
-        await page.waitForFunction(() => !!(document.querySelector("helman-solar-inspector") as any)
-            .shadowRoot.querySelector(".hover-tooltip"));
+        await page.waitForFunction(() => !!(document.querySelector("helman-solar-inspector") as SolarInspector)
+            .shadowRoot!.querySelector(".hover-tooltip"));
 
         const popup = await page.evaluate(() => {
-            const root = (document.querySelector("helman-solar-inspector") as any).shadowRoot;
+            const root = (document.querySelector("helman-solar-inspector") as SolarInspector).shadowRoot!;
             const chart = root.querySelector("helman-solar-aggregate-chart");
             return {
                 title: root.querySelector(".hover-tooltip-title")?.textContent?.trim(),
                 labels: [...root.querySelectorAll(".hover-tooltip-label")].length,
-                highlighted: !!chart.shadowRoot.querySelector(".bucket-hover"),
+                highlighted: !!chart!.shadowRoot!.querySelector(".bucket-hover"),
             };
         });
 
@@ -555,8 +556,8 @@ test.describe("solar inspector aggregate views", () => {
 
         // Leaving the chart clears both.
         await page.mouse.move(5, 5);
-        await page.waitForFunction(() => !(document.querySelector("helman-solar-inspector") as any)
-            .shadowRoot.querySelector(".hover-tooltip"));
+        await page.waitForFunction(() => !(document.querySelector("helman-solar-inspector") as SolarInspector)
+            .shadowRoot!.querySelector(".hover-tooltip"));
     });
     /**
      * The popup is placed from the pointer report that opened it, not from
@@ -567,8 +568,8 @@ test.describe("solar inspector aggregate views", () => {
     test("a column popup follows the pointer even after a day-view hover", async ({ page }) => {
         await waitForDayChart(page);
         const chartBox = await page.evaluate(() => {
-            const svg = (document.querySelector("helman-solar-inspector") as any)
-                .shadowRoot.querySelector("helman-solar-day-chart")?.shadowRoot?.querySelector(".chart-wrap svg") as SVGElement;
+            const svg = (document.querySelector("helman-solar-inspector") as SolarInspector)
+                .shadowRoot!.querySelector("helman-solar-day-chart")?.shadowRoot?.querySelector(".chart-wrap svg") as SVGElement;
             const box = svg.getBoundingClientRect();
             return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
         });
@@ -577,19 +578,19 @@ test.describe("solar inspector aggregate views", () => {
         await clickStop(page, STOP_MONTH_VIEW);
         await waitForAggregateChart(page);
         const point = await page.evaluate(() => {
-            const chart = (document.querySelector("helman-solar-inspector") as any)
-                .shadowRoot.querySelector("helman-solar-aggregate-chart");
-            const box = (chart.shadowRoot.querySelectorAll(".bucket-column")[2] as SVGElement)
+            const chart = (document.querySelector("helman-solar-inspector") as SolarInspector)
+                .shadowRoot!.querySelector("helman-solar-aggregate-chart");
+            const box = (chart!.shadowRoot!.querySelectorAll(".bucket-column")[2] as SVGElement)
                 .getBoundingClientRect();
             return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
         });
         await page.mouse.move(point.x, point.y);
-        await page.waitForFunction(() => !!(document.querySelector("helman-solar-inspector") as any)
-            .shadowRoot.querySelector(".hover-tooltip"));
+        await page.waitForFunction(() => !!(document.querySelector("helman-solar-inspector") as SolarInspector)
+            .shadowRoot!.querySelector(".hover-tooltip"));
 
         const placed = await page.evaluate(() => {
-            const popup = (document.querySelector("helman-solar-inspector") as any)
-                .shadowRoot.querySelector(".hover-tooltip") as HTMLElement;
+            const popup = (document.querySelector("helman-solar-inspector") as SolarInspector)
+                .shadowRoot!.querySelector(".hover-tooltip") as HTMLElement;
             const box = popup.getBoundingClientRect();
             return { centre: box.left + box.width / 2, top: box.top, bottom: box.bottom };
         });
@@ -623,10 +624,10 @@ test.describe("solar inspector aggregate views", () => {
         // Both stand on the row's baseline, and the min bar never rises above
         // the max bar it sits inside.
         const geometry = await page.evaluate(() => {
-            const chart = (document.querySelector("helman-solar-inspector") as any)
-                .shadowRoot.querySelector("helman-solar-aggregate-chart");
+            const chart = (document.querySelector("helman-solar-inspector") as SolarInspector)
+                .shadowRoot!.querySelector("helman-solar-aggregate-chart");
             const box = (selector: string) =>
-                chart.shadowRoot.querySelector(selector).getBoundingClientRect();
+                chart!.shadowRoot!.querySelector(selector)!.getBoundingClientRect();
             const max = box("path.soc-band.max");
             const min = box("path.soc-band.min");
             return { sameFloor: Math.abs(max.bottom - min.bottom) < 1, minLower: min.top >= max.top };
@@ -664,10 +665,10 @@ test.describe("solar inspector aggregate views", () => {
         // Cost is drawn upward from the zero line and gain downward, so the two
         // are never told apart by colour alone.
         const sides = await page.evaluate(() => {
-            const chart = (document.querySelector("helman-solar-inspector") as any)
-                .shadowRoot.querySelector("helman-solar-aggregate-chart");
+            const chart = (document.querySelector("helman-solar-inspector") as SolarInspector)
+                .shadowRoot!.querySelector("helman-solar-aggregate-chart");
             const box = (selector: string) =>
-                chart.shadowRoot.querySelector(selector).getBoundingClientRect();
+                chart!.shadowRoot!.querySelector(selector)!.getBoundingClientRect();
             return { cost: box("path.money-band.cost"), gain: box("path.money-band.gain") };
         });
         expect(sides.cost.bottom).toBeLessThanOrEqual(sides.gain.top + 1);
@@ -696,8 +697,8 @@ test.describe("solar inspector aggregate views", () => {
         // A gutter click is what drops it.
         expect((await selectedColumns(page)).length).toBe(1);
         await clickGutter(page);
-        await page.waitForFunction(() => !(document.querySelector("helman-solar-inspector") as any)
-            .shadowRoot.querySelector(".selection-section"));
+        await page.waitForFunction(() => !(document.querySelector("helman-solar-inspector") as SolarInspector)
+            .shadowRoot!.querySelector(".selection-section"));
 
         const days = (await columns(page)).length;
         const totals = await sectionMetrics(page, 0);
@@ -750,19 +751,19 @@ test.describe("solar inspector aggregate views", () => {
         await waitForAggregateChart(page);
 
         const point = await page.evaluate(() => {
-            const chart = (document.querySelector("helman-solar-inspector") as any)
-                .shadowRoot.querySelector("helman-solar-aggregate-chart");
-            const box = (chart.shadowRoot.querySelectorAll(".bucket-column")[2] as SVGElement)
+            const chart = (document.querySelector("helman-solar-inspector") as SolarInspector)
+                .shadowRoot!.querySelector("helman-solar-aggregate-chart");
+            const box = (chart!.shadowRoot!.querySelectorAll(".bucket-column")[2] as SVGElement)
                 .getBoundingClientRect();
             return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
         });
         await page.mouse.move(point.x, point.y);
-        await page.waitForFunction(() => !!(document.querySelector("helman-solar-inspector") as any)
-            .shadowRoot.querySelector(".hover-tooltip"));
+        await page.waitForFunction(() => !!(document.querySelector("helman-solar-inspector") as SolarInspector)
+            .shadowRoot!.querySelector(".hover-tooltip"));
 
         const labels = await page.evaluate(() => [...(
-            document.querySelector("helman-solar-inspector") as any
-        ).shadowRoot.querySelectorAll(".hover-tooltip-label")]
+            document.querySelector("helman-solar-inspector") as SolarInspector
+        ).shadowRoot!.querySelectorAll(".hover-tooltip-label")]
             .map((node: Element) => node.textContent?.trim()));
 
         expect(labels).toContain("SoC range");
@@ -777,24 +778,24 @@ test.describe("solar inspector aggregate views", () => {
         await waitForAggregateChart(page);
 
         const point = await page.evaluate(() => {
-            const chart = (document.querySelector("helman-solar-inspector") as any)
-                .shadowRoot.querySelector("helman-solar-aggregate-chart");
-            const box = (chart.shadowRoot.querySelectorAll(".bucket-column")[2] as SVGElement)
+            const chart = (document.querySelector("helman-solar-inspector") as SolarInspector)
+                .shadowRoot!.querySelector("helman-solar-aggregate-chart");
+            const box = (chart!.shadowRoot!.querySelectorAll(".bucket-column")[2] as SVGElement)
                 .getBoundingClientRect();
             return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
         });
         await page.mouse.move(point.x, point.y);
         await page.waitForFunction(() => {
-            const chart = (document.querySelector("helman-solar-inspector") as any)
-                .shadowRoot.querySelector("helman-solar-aggregate-chart");
-            return chart.shadowRoot.querySelectorAll(".bucket-tint.hovered").length === 2;
+            const chart = (document.querySelector("helman-solar-inspector") as SolarInspector)
+                .shadowRoot!.querySelector("helman-solar-aggregate-chart");
+            return chart!.shadowRoot!.querySelectorAll(".bucket-tint.hovered").length === 2;
         });
 
         const aligned = await page.evaluate(() => {
-            const chart = (document.querySelector("helman-solar-inspector") as any)
-                .shadowRoot.querySelector("helman-solar-aggregate-chart");
-            const hover = chart.shadowRoot.querySelector(".bucket-hover").getBoundingClientRect();
-            return [...chart.shadowRoot.querySelectorAll(".bucket-tint.hovered")]
+            const chart = (document.querySelector("helman-solar-inspector") as SolarInspector)
+                .shadowRoot!.querySelector("helman-solar-aggregate-chart");
+            const hover = chart!.shadowRoot!.querySelector(".bucket-hover")!.getBoundingClientRect();
+            return [...chart!.shadowRoot!.querySelectorAll(".bucket-tint.hovered")]
                 .every((rect: Element) =>
                     Math.abs(rect.getBoundingClientRect().x - hover.x) < 1);
         });
@@ -812,17 +813,17 @@ test.describe("solar inspector aggregate views", () => {
         await waitForAggregateChart(page);
 
         await page.evaluate(() => {
-            const chart = (document.querySelector("helman-solar-inspector") as any)
-                .shadowRoot.querySelector("helman-solar-aggregate-chart");
-            (chart.shadowRoot.querySelectorAll(".bucket-column")[1] as SVGElement)
+            const chart = (document.querySelector("helman-solar-inspector") as SolarInspector)
+                .shadowRoot!.querySelector("helman-solar-aggregate-chart");
+            (chart!.shadowRoot!.querySelectorAll(".bucket-column")[1] as SVGElement)
                 .dispatchEvent(new MouseEvent("click", { bubbles: true, composed: true }));
         });
-        await page.waitForFunction(() => !!(document.querySelector("helman-solar-inspector") as any)
-            .shadowRoot.querySelector(".metrics-section"));
+        await page.waitForFunction(() => !!(document.querySelector("helman-solar-inspector") as SolarInspector)
+            .shadowRoot!.querySelector(".metrics-section"));
 
         const text = await page.evaluate(() => ((
-            document.querySelector("helman-solar-inspector") as any
-        ).shadowRoot.querySelector(".metrics-section").textContent as string)
+            document.querySelector("helman-solar-inspector") as SolarInspector
+        ).shadowRoot!.querySelector(".metrics-section")!.textContent as string)
             .replace(/\s+/g, " "));
 
         // The cost is known; the gain and the net it feeds are not, so they
@@ -840,10 +841,10 @@ test.describe("solar inspector aggregate views", () => {
         await waitForAggregateChart(page);
 
         const tops = await page.evaluate(() => {
-            const chart = (document.querySelector("helman-solar-inspector") as any)
-                .shadowRoot.querySelector("helman-solar-aggregate-chart");
-            const path = chart.shadowRoot.querySelector(".soc-row path");
-            const numbers = (path.getAttribute("d") as string)
+            const chart = (document.querySelector("helman-solar-inspector") as SolarInspector)
+                .shadowRoot!.querySelector("helman-solar-aggregate-chart");
+            const path = chart!.shadowRoot!.querySelector(".soc-row path");
+            const numbers = (path!.getAttribute("d") as string)
                 .match(/-?\d+(\.\d+)?/g)!.map(Number);
             // The top edge is walked first, two vertices per bucket: y of the
             // 100.4 % bucket, then y of the 100 % one beside it.
@@ -863,13 +864,13 @@ test.describe("solar inspector aggregate views", () => {
         await waitForAggregateChart(page);
 
         const present = await page.evaluate(() => {
-            const chart = (document.querySelector("helman-solar-inspector") as any)
-                .shadowRoot.querySelector("helman-solar-aggregate-chart");
+            const chart = (document.querySelector("helman-solar-inspector") as SolarInspector)
+                .shadowRoot!.querySelector("helman-solar-aggregate-chart");
             return {
-                energyBands: chart.shadowRoot.querySelectorAll("path.energy-band").length,
-                soc: !!chart.shadowRoot.querySelector(".soc-row path"),
-                money: !!chart.shadowRoot.querySelector(".money-row path"),
-                columns: chart.shadowRoot.querySelectorAll(".bucket-column").length,
+                energyBands: chart!.shadowRoot!.querySelectorAll("path.energy-band").length,
+                soc: !!chart!.shadowRoot!.querySelector(".soc-row path"),
+                money: !!chart!.shadowRoot!.querySelector(".money-row path"),
+                columns: chart!.shadowRoot!.querySelectorAll(".bucket-column").length,
             };
         });
 
@@ -889,8 +890,8 @@ test.describe("solar inspector aggregate views", () => {
         await waitForAggregateChart(page);
 
         const labels = await page.evaluate(() => {
-            const chart = (document.querySelector("helman-solar-inspector") as any)
-                .shadowRoot.querySelector("helman-solar-aggregate-chart");
+            const chart = (document.querySelector("helman-solar-inspector") as SolarInspector)
+                .shadowRoot!.querySelector("helman-solar-aggregate-chart");
             // Left-gutter tick labels sit left of the plot; value labels are
             // centred on their column, so x alone separates the two.
             const onPlot = (root: Element) => [...root.querySelectorAll("text")]
@@ -898,8 +899,8 @@ test.describe("solar inspector aggregate views", () => {
                 .map((node: Element) => (node.textContent || "").trim())
                 .filter((text: string) => text.length > 0);
             return {
-                soc: onPlot(chart.shadowRoot.querySelector(".soc-row")),
-                money: onPlot(chart.shadowRoot.querySelector(".money-row")),
+                soc: onPlot(chart!.shadowRoot!.querySelector(".soc-row")!),
+                money: onPlot(chart!.shadowRoot!.querySelector(".money-row")!),
             };
         });
 
@@ -917,27 +918,27 @@ test.describe("solar inspector aggregate views", () => {
 
         for (const row of [".soc-row", ".money-row"]) {
             const point = await page.evaluate((selector: string) => {
-                const chart = (document.querySelector("helman-solar-inspector") as any)
-                    .shadowRoot.querySelector("helman-solar-aggregate-chart");
-                const box = (chart.shadowRoot
+                const chart = (document.querySelector("helman-solar-inspector") as SolarInspector)
+                    .shadowRoot!.querySelector("helman-solar-aggregate-chart");
+                const box = (chart!.shadowRoot!
                     .querySelectorAll(`${selector} .bucket-tint`)[2] as SVGElement)
                     .getBoundingClientRect();
                 return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
             }, row);
 
             await page.mouse.move(point.x, point.y);
-            await page.waitForFunction(() => !!(document.querySelector("helman-solar-inspector") as any)
-                .shadowRoot.querySelector(".hover-tooltip"));
+            await page.waitForFunction(() => !!(document.querySelector("helman-solar-inspector") as SolarInspector)
+                .shadowRoot!.querySelector(".hover-tooltip"));
 
             // The popup, and the column marked in every panel including the
             // chart above -- the same answer whichever row was pointed at.
             const state = await page.evaluate(() => {
-                const root = (document.querySelector("helman-solar-inspector") as any).shadowRoot;
+                const root = (document.querySelector("helman-solar-inspector") as SolarInspector).shadowRoot!;
                 const chart = root.querySelector("helman-solar-aggregate-chart");
                 return {
                     title: root.querySelector(".hover-tooltip-title")?.textContent?.trim(),
-                    chartMarked: !!chart.shadowRoot.querySelector(".bucket-hover"),
-                    rowsMarked: chart.shadowRoot.querySelectorAll(".bucket-tint.hovered").length,
+                    chartMarked: !!chart!.shadowRoot!.querySelector(".bucket-hover"),
+                    rowsMarked: chart!.shadowRoot!.querySelectorAll(".bucket-tint.hovered").length,
                 };
             });
             expect(state.title).toBeTruthy();
@@ -945,8 +946,8 @@ test.describe("solar inspector aggregate views", () => {
             expect(state.rowsMarked).toBe(2);
 
             await page.mouse.move(5, 5);
-            await page.waitForFunction(() => !(document.querySelector("helman-solar-inspector") as any)
-                .shadowRoot.querySelector(".hover-tooltip"));
+            await page.waitForFunction(() => !(document.querySelector("helman-solar-inspector") as SolarInspector)
+                .shadowRoot!.querySelector(".hover-tooltip"));
         }
     });
 
@@ -955,18 +956,18 @@ test.describe("solar inspector aggregate views", () => {
         await waitForAggregateChart(page);
 
         await page.evaluate(() => {
-            const chart = (document.querySelector("helman-solar-inspector") as any)
-                .shadowRoot.querySelector("helman-solar-aggregate-chart");
-            (chart.shadowRoot.querySelectorAll(".money-row .bucket-tint")[4] as SVGElement)
+            const chart = (document.querySelector("helman-solar-inspector") as SolarInspector)
+                .shadowRoot!.querySelector("helman-solar-aggregate-chart");
+            (chart!.shadowRoot!.querySelectorAll(".money-row .bucket-tint")[4] as SVGElement)
                 .dispatchEvent(new MouseEvent("click", { bubbles: true, composed: true }));
         });
-        await page.waitForFunction(() => !!(document.querySelector("helman-solar-inspector") as any)
-            .shadowRoot.querySelector(".metrics-section"));
+        await page.waitForFunction(() => !!(document.querySelector("helman-solar-inspector") as SolarInspector)
+            .shadowRoot!.querySelector(".metrics-section"));
 
         const selected = await page.evaluate(() => {
-            const chart = (document.querySelector("helman-solar-inspector") as any)
-                .shadowRoot.querySelector("helman-solar-aggregate-chart");
-            return chart.shadowRoot.querySelector(".bucket-column.selected")
+            const chart = (document.querySelector("helman-solar-inspector") as SolarInspector)
+                .shadowRoot!.querySelector("helman-solar-aggregate-chart");
+            return chart!.shadowRoot!.querySelector(".bucket-column.selected")
                 ?.getAttribute("data-bucket");
         });
         const keys = await columns(page);
@@ -997,10 +998,10 @@ const HOUSE_DEFERRABLE_RGB = "rgb(192, 132, 252)";
 /** Every fill painted by the aggregate chart's stacked bands. */
 async function bandFills(page: Page): Promise<string[]> {
     return page.evaluate(() => {
-        const chart = (document.querySelector("helman-solar-inspector") as any)
-            .shadowRoot.querySelector("helman-solar-aggregate-chart");
+        const chart = (document.querySelector("helman-solar-inspector") as SolarInspector)
+            .shadowRoot!.querySelector("helman-solar-aggregate-chart");
         const painted = new Set<string>();
-        for (const node of chart.shadowRoot.querySelectorAll("svg.aggregate-chart path, svg.aggregate-chart rect")) {
+        for (const node of chart!.shadowRoot!.querySelectorAll("svg.aggregate-chart path, svg.aggregate-chart rect")) {
             painted.add(getComputedStyle(node as SVGElement).fill);
         }
         return [...painted];
@@ -1094,8 +1095,8 @@ test.describe("the house composition at D and M", () => {
 
         // Check that the breakdown bars for the selected bucket include grid share
         const sourceMixes = await page.evaluate(() => {
-            const el = document.querySelector("helman-solar-inspector") as any;
-            const container = el.shadowRoot
+            const el = document.querySelector("helman-solar-inspector") as SolarInspector;
+            const container = el.shadowRoot!
                 .querySelector(".house-breakdown")
                 ?.querySelector("helman-tree-item-list");
             const devices = [...(container?.shadowRoot?.querySelectorAll("helman-tree-item") ?? [])].flatMap((group: any) => [
@@ -1123,8 +1124,8 @@ test.describe("the house composition at D and M", () => {
         await clickGutter(page);
         await clickColumn(page, 3);
         const firstDeviceBar = await page.evaluate(() => {
-            const el = document.querySelector("helman-solar-inspector") as any;
-            const container = el.shadowRoot
+            const el = document.querySelector("helman-solar-inspector") as SolarInspector;
+            const container = el.shadowRoot!
                 .querySelector(".house-breakdown")
                 ?.querySelector("helman-tree-item-list");
             const devices = [...(container?.shadowRoot?.querySelectorAll("helman-tree-item") ?? [])].flatMap((group: any) => [

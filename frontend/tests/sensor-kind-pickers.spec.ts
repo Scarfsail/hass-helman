@@ -1,7 +1,7 @@
 import { configDoc } from "./support/payload-builders";
 import { test, expect, type Page } from "@playwright/test";
 import { SWITCH_CONTROL_DOMAINS } from "../cards/shared/config/devices";
-import { expandSections, mountConfigEditor, openEditorTab } from "./support/config-editor";
+import { editDocumentYaml, expandSections, mountConfigEditor, openEditorTab } from "./support/config-editor";
 
 /**
  * Sensor pickers offer the kind of sensor their field means (#354).
@@ -229,12 +229,9 @@ test("the add-device pickers offer energy sensors and, under a parent, every con
     expect(await addPicker()).toEqual({ includeDomains: ["sensor"], admits: ADMITS.energy });
 
     // A schedulable sibling does not restrict the next child's control kind.
-    await page.evaluate(() => {
-        const editor = document.querySelector("helman-config-editor-panel") as any;
-        editor._applyMutation((draft: any) => {
-            draft.devices.consumers[0].children[0].schedulable = true;
-        });
-    });
+    const devices = structuredClone(CONFIG.devices) as { consumers: Array<{ children: Array<Record<string, unknown>> }> };
+    devices.consumers[0].children[0].schedulable = true;
+    await editDocumentYaml(page, { devices });
     await panel.locator(".add-device").first().dispatchEvent("click");
     expect(await addPicker()).toEqual({
         includeDomains: ["sensor", ...SWITCH_CONTROL_DOMAINS, "cover", "climate"],

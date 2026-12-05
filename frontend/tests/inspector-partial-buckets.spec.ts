@@ -1,6 +1,9 @@
+import type { SolarInspector } from "./support/elements";
 import { test, expect, type Page } from "@playwright/test";
 
 import { loadCardBundle, mountAggregateInspector, clickStop, STOP_SLOT_60 } from "./support/inspector-aggregate-harness";
+import { inspectorElement } from "./support/inspector";
+import type { SeriesKey } from "../cards/helman-solar-inspector/inspector-day-model";
 
 /**
  * #202: an hour that is only partly measured must not read the same as an hour
@@ -8,47 +11,37 @@ import { loadCardBundle, mountAggregateInspector, clickStop, STOP_SLOT_60 } from
  *
  * The harness's day fixture (`inspector-aggregate-harness.ts`) fills the house
  * actual series across the whole day with no holes; this punches a two-slot
- * hole into it at 10:15-10:45 after mount, the same way `slot-selection.spec.ts`
- * edits `el._payload` in place, and checks the three places the mark can show:
+ * hole into it at 10:15-10:45 through the harness's `houseActualGap`, and checks the three places the mark can show:
  * the chart's scrim at 60 minutes, the same hole marked slot by slot at the
  * native 15, and the totals chip.
  */
 
-/** Drop the given "HH:MM" slots from `houseActual`, leaving a hole in the day. */
-async function punchHouseActualHole(page: Page, slots: string[]): Promise<void> {
-    await page.evaluate((wanted) => {
-        const el = document.querySelector("helman-solar-inspector") as any;
-        const payload = JSON.parse(JSON.stringify(el._payload));
-        payload.series.houseActual = payload.series.houseActual.filter(
-            (p: { slot: string }) => !wanted.includes(p.slot),
-        );
-        // The harness's day fixture carries no day totals (they are a backend
-        // figure, not derived from the series here); the totals chip renders
-        // nothing at all -- incomplete mark included -- for a metric with no
-        // value, so this stands one up to test the mark against.
-        payload.totals.houseActualWh = -18000;
-        el._payload = payload;
-        el.requestUpdate();
-    }, slots);
-    await page.waitForFunction(() => !!(document.querySelector("helman-solar-inspector") as any)
-        .updateComplete);
+/** Mount the harness's day with 10:15 and 10:30 missing from the house actual. */
+const mountWithHole = (page: Page) => mountAggregateInspector(page, false, "", undefined, null, false, ["10:15", "10:30"]);
+
+/** Show or hide the house's row in the daily totals, as a reader presses its legend card. */
+async function toggleHouseRow(page: Page): Promise<void> {
+    await page.locator("helman-solar-inspector .metrics-section", { hasText: "Daily totals" })
+        .locator(".metric-card.merged", { has: page.locator(".metric-label", { hasText: "House" }) })
+        .click();
 }
 
-/** Switch the legend's hidden set wholesale, as toggling its cards would. */
-async function setHiddenSeries(page: Page, keys: string[]): Promise<void> {
-    await page.evaluate((hidden) => {
-        const el = document.querySelector("helman-solar-inspector") as any;
-        el._hiddenSeries = new Set(hidden);
-    }, keys);
-    await page.waitForFunction(() => !!(document.querySelector("helman-solar-inspector") as any)
-        .updateComplete);
+/** Every series the day chart can draw. */
+const ALL_SERIES: SeriesKey[] = [
+    "corrected", "actual", "houseForecast", "houseActual", "batterySocForecast", "batterySocActual",
+    "gridForecast", "gridActual", "batteryForecast", "batteryActual",
+];
+
+/** Configure the chart to draw every series but `dropped`, as the card's `chart_series` does. */
+async function dropSeries(page: Page, dropped: SeriesKey): Promise<void> {
+    await inspectorElement(page).evaluate((element, series) => { element.chartSeries = series; }, ALL_SERIES.filter((key) => key !== dropped));
 }
 
 /** The chart's partial-bucket scrim rects, by the bucket-start minute they carry. */
 async function partialBucketMarks(page: Page): Promise<number[]> {
     return page.evaluate(() => {
-        const el = document.querySelector("helman-solar-inspector") as any;
-        return [...el.shadowRoot.querySelector("helman-solar-day-chart")?.shadowRoot?.querySelectorAll(".chart-wrap svg g.partial-bucket-mark")]
+        const el = document.querySelector("helman-solar-inspector") as SolarInspector;
+        return [...el.shadowRoot!.querySelector("helman-solar-day-chart")?.shadowRoot?.querySelectorAll(".chart-wrap svg g.partial-bucket-mark") ?? []]
             .map((rect: Element) => Number(rect.getAttribute("data-bucket-start")));
     });
 }
@@ -56,8 +49,8 @@ async function partialBucketMarks(page: Page): Promise<number[]> {
 /** Whether the daily-totals "house" chip carries the incomplete marker. */
 async function houseChipIncomplete(page: Page): Promise<boolean> {
     return page.evaluate(() => {
-        const el = document.querySelector("helman-solar-inspector") as any;
-        const sections = [...el.shadowRoot.querySelectorAll(".metrics-section")];
+        const el = document.querySelector("helman-solar-inspector") as SolarInspector;
+        const sections = [...el.shadowRoot!.querySelectorAll(".metrics-section")];
         const totals = sections.find((section: Element) =>
             section.querySelector("strong")?.textContent?.includes("Daily totals"));
         for (const card of totals?.querySelectorAll(".metric-card.merged") ?? []) {
@@ -72,8 +65,7 @@ async function houseChipIncomplete(page: Page): Promise<boolean> {
 test.describe("a day with a hole inside one hour", () => {
     test("marks the 10:00 column at 60 minutes and its own slots at 15", async ({ page }) => {
         await loadCardBundle(page);
-        await mountAggregateInspector(page);
-        await punchHouseActualHole(page, ["10:15", "10:30"]);
+        await mountWithHole(page);
 
         // Native 15-minute width: the missing slots mark themselves. The other
         // series still draw in those columns, so leaving them unmarked would
@@ -88,15 +80,14 @@ test.describe("a day with a hole inside one hour", () => {
 
     test("names the short series and says how many of its readings are missing", async ({ page }) => {
         await loadCardBundle(page);
-        await mountAggregateInspector(page);
-        await punchHouseActualHole(page, ["10:15", "10:30"]);
+        await mountWithHole(page);
         await clickStop(page, STOP_SLOT_60);
 
         // The denominator is the point: "2" alone cannot be read as half an
         // hour lost out of an hour rather than a rounding error.
         const title = await page.evaluate(() => {
-            const el = document.querySelector("helman-solar-inspector") as any;
-            return el.shadowRoot.querySelector("helman-solar-day-chart")?.shadowRoot?.querySelector(".chart-wrap svg g.partial-bucket-mark title")
+            const el = document.querySelector("helman-solar-inspector") as SolarInspector;
+            return el.shadowRoot!.querySelector("helman-solar-day-chart")?.shadowRoot?.querySelector(".chart-wrap svg g.partial-bucket-mark title")
                 ?.textContent ?? "";
         });
         expect(title).toContain("2 of 4");
@@ -108,8 +99,7 @@ test.describe("a day with a hole inside one hour", () => {
 
     test("marks the daily-totals house chip, and no other chip", async ({ page }) => {
         await loadCardBundle(page);
-        await mountAggregateInspector(page);
-        await punchHouseActualHole(page, ["10:15", "10:30"]);
+        await mountWithHole(page);
         await clickStop(page, STOP_SLOT_60);
 
         expect(await houseChipIncomplete(page)).toBe(true);
@@ -117,8 +107,8 @@ test.describe("a day with a hole inside one hour", () => {
         // The other series are untouched, so no other row may pick up a mark
         // just because one series on the same card did.
         const marked = await page.evaluate(() => {
-            const el = document.querySelector("helman-solar-inspector") as any;
-            const sections = [...el.shadowRoot.querySelectorAll(".metrics-section")];
+            const el = document.querySelector("helman-solar-inspector") as SolarInspector;
+            const sections = [...el.shadowRoot!.querySelectorAll(".metrics-section")];
             const totals = sections.find((section: Element) =>
                 section.querySelector("strong")?.textContent?.includes("Daily totals"));
             return [...(totals?.querySelectorAll(".metric-card") ?? [])]
@@ -132,17 +122,16 @@ test.describe("a day with a hole inside one hour", () => {
 test.describe("a hole in a series the legend has switched off", () => {
     test("stops marking its column until that series is shown again", async ({ page }) => {
         await loadCardBundle(page);
-        await mountAggregateInspector(page);
-        await punchHouseActualHole(page, ["10:15", "10:30"]);
+        await mountWithHole(page);
         await clickStop(page, STOP_SLOT_60);
         expect(await partialBucketMarks(page)).toEqual([600]);
 
         // Switched off, it has nothing on screen to be short of, so a wash over
         // the column would be a mark for a reason the reader cannot see.
-        await setHiddenSeries(page, ["houseActual"]);
+        await toggleHouseRow(page);
         expect(await partialBucketMarks(page)).toEqual([]);
 
-        await setHiddenSeries(page, []);
+        await toggleHouseRow(page);
         expect(await partialBucketMarks(page)).toEqual([600]);
     });
 });
@@ -157,5 +146,20 @@ test.describe("a complete day", () => {
             expect(await partialBucketMarks(page)).toEqual([]);
         }
         expect(await houseChipIncomplete(page)).toBe(false);
+    });
+});
+
+test.describe("a hole in the actual house series", () => {
+    test("is marked for that series, not for the house forecast beside it", async ({ page }) => {
+        await loadCardBundle(page);
+        await mountWithHole(page);
+        await clickStop(page, STOP_SLOT_60);
+
+        // The legend's House row toggles the pair; the configured series can drop either half alone.
+        await dropSeries(page, "houseForecast");
+        await expect.poll(() => partialBucketMarks(page)).toEqual([600]);
+
+        await dropSeries(page, "houseActual");
+        await expect.poll(() => partialBucketMarks(page)).toEqual([]);
     });
 });

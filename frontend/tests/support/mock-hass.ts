@@ -1,8 +1,8 @@
 import type { Page } from "@playwright/test";
 
 import { FIXED_TODAY, installFixedClock } from "./fixed-clock";
-import { configDoc, configSnapshot, forecastPayload, inspectorDay, scheduleSlots, treePayload } from "./payload-builders";
-import type { ConfigDocument, InspectorPayload } from "../../cards/helman-api";
+import { configDoc, configSnapshot, forecastPayload, inspectorDay, scheduleSlots, treePayload, type InspectorDayOverrides } from "./payload-builders";
+import type { ConfigDocument, ForecastPayload, InspectorPayload, SchedulePayload } from "../../cards/helman-api";
 
 export type MockRequest = { type: string; [key: string]: unknown };
 export type MockReply = unknown | Error | ((request: MockRequest) => unknown | Promise<unknown>);
@@ -297,6 +297,12 @@ export interface FakeHassOptions {
     pillDays: number;
     /** Put the page's timers under the test's control too. See `fixed-clock`. */
     fakeTimers?: boolean;
+    /** Merged over every day the inspector is served, section by section: `series`, `totals`, ... */
+    day?: InspectorDayOverrides;
+    /** The schedule `helman/get_schedule` serves; none of its slots unless given. The card reads the forecast only against slots. */
+    schedule?: SchedulePayload;
+    /** Rewrites the forecast `helman/get_forecast` serves; runs here, not in the page. */
+    forecast?: (served: ForecastPayload) => ForecastPayload;
 }
 
 /**
@@ -312,10 +318,10 @@ export async function installFakeHass(page: Page, options: FakeHassOptions): Pro
     // See `fixed-clock`.
     await installFixedClock(page, { timers: options.fakeTimers === true });
     await installMockHass(page);
-    const schedule = scheduleSlots({ slotMinutes: 60 });
+    const schedule = options.schedule ?? scheduleSlots({ slotMinutes: 60 });
     const fixtureTodayMs = Date.parse(`${FIXED_TODAY}T00:00:00Z`);
     const forecastBase = forecastPayload();
-    const forecast = forecastPayload({
+    const servedForecast = forecastPayload({
         solar: {
             ...forecastBase.solar,
             status: "available",
@@ -337,7 +343,8 @@ export async function installFakeHass(page: Page, options: FakeHassOptions): Pro
             maxDischargePowerW: 5000,
         },
     });
-    await page.evaluate(({ pillDays, schedule, forecast }) => {
+    const forecast = options.forecast?.(servedForecast) ?? servedForecast;
+    await page.evaluate(({ pillDays, schedule, forecast, day }) => {
         const dayMs = 86_400_000;
         const todayMs = Date.parse(`${new Date().toISOString().slice(0, 10)}T00:00:00Z`);
         const isoDay = (offset: number) =>
@@ -354,7 +361,7 @@ export async function installFakeHass(page: Page, options: FakeHassOptions): Pro
         }));
         // A day with real series, so the card draws its chart and totals rather
         // than the "no data" note — the note is indistinguishable from a blank.
-        const inspectorPayload = (date: string) => (window.__inspectorDay({
+        const served = (date: string): InspectorDayOverrides => ({
             date,
             timezone: "UTC",
             status: "ok",
@@ -403,7 +410,18 @@ export async function installFakeHass(page: Page, options: FakeHassOptions): Pro
                 hasProfile: true,
             },
             batterySocBounds: [],
-        }));
+        });
+        const inspectorPayload = (date: string) => {
+            const base = served(date);
+            return window.__inspectorDay({
+                ...base,
+                ...day,
+                range: { ...base.range, ...day.range },
+                series: { ...base.series, ...day.series },
+                totals: { ...base.totals, ...day.totals },
+                availability: { ...base.availability, ...day.availability },
+            });
+        };
 
         // Measured days for every past day in reach of the pill row. A past
         // week's pills then carry real aggregates, which is what gives
@@ -473,5 +491,5 @@ export async function installFakeHass(page: Page, options: FakeHassOptions): Pro
                 },
             }),
         };
-    }, { pillDays: options.pillDays, schedule, forecast });
+    }, { pillDays: options.pillDays, schedule, forecast, day: options.day ?? {} });
 }

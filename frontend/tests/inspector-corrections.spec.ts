@@ -4,7 +4,8 @@ import { FIXED_TODAY, installFixedClock } from "./support/fixed-clock";
 import { installFakeHass } from "./support/mock-hass";
 import { loadBundle } from "./support/card-page";
 import { clickStop, loadCardBundle, mountAggregateInspector as mountAggregateInspector, STOP_MONTH_VIEW } from "./support/inspector-aggregate-harness";
-import { mountInspector } from "./support/inspector";
+import { mountInspector, pickSlot } from "./support/inspector";
+import type { SlotSelectionMode } from "../cards/helman-solar-inspector/slot-selection";
 import { slotLabel } from "./support/payload-builders";
 
 /**
@@ -109,8 +110,8 @@ const change = (tile: Locator, layer: string) => row(tile, layer).locator(".corr
 const chip = (tile: Locator, layer: string) => row(tile, layer).locator(".metric-chip");
 /** Open the corrections by their raw row. */
 const open = (tile: Locator) => row(tile, "raw").click();
-const select = (page: Page, slot: string, mode = "replace") => page.evaluate(([slot, mode]) =>
-    (document.querySelector("helman-solar-inspector") as any)._selectSlot(slot, mode), [slot, mode]);
+const select = (page: Page, slot: string, mode: SlotSelectionMode = "replace") =>
+    pickSlot(page, Number(slot.slice(0, 2)) * 60 + Number(slot.slice(3, 5)), mode);
 const lines = (page: Page) => inspector(page).locator("helman-solar-day-chart:not([overlay]) [data-correction-line]");
 /** The ledger's groups and the value chips in them. */
 const group = (page: Page, key: string) => inspector(page).locator(".metrics-section", { hasText: "Daily totals" }).locator(`.ledger-group[data-group=${key}]`);

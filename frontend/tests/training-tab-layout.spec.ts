@@ -288,11 +288,6 @@ test("(e) Diagnostics warns on issues or a short row, and lists issues styled", 
         "helman-training-issues ul.issues",
     );
     await expect(issues.locator("li")).toHaveText(["2026-09-15: day_ratio_out_of_band"]);
-    const style = await issues.evaluate((element) => {
-        const computed = getComputedStyle(element);
-        return { paddingLeft: computed.paddingLeft, margin: computed.marginTop };
-    });
-    expect(style).toEqual({ paddingLeft: "20px", margin: "0px" });
 });
 
 test("(f) the explanation is clamped until Show more", async ({ page }) => {

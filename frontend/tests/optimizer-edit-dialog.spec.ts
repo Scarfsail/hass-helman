@@ -351,15 +351,18 @@ test.describe("editing the deciding optimizer from the slot diagram", () => {
         await editThreshold(page, "0.5");
         await dialog(page).getByText("Save and reload").click();
         await expect.poll(async () => (await calls(page)).some((call) => call.type === "helman/save_config")).toBe(true);
-        await page.evaluate(() => {
-            const host = document.querySelector("scheduling-explanation-panel")!.shadowRoot!
-                .querySelector("helman-optimizer-edit-dialog") as any;
-            host._dirty = false;
+        // The draft is still unsaved, so without the save's guard each way out would ask to
+        // discard it -- and, agreed to, close. While the save is out, neither asks.
+        const asked: string[] = [];
+        page.on("dialog", (confirmation) => {
+            asked.push(confirmation.message());
+            void confirmation.accept();
         });
         await dialog(page).getByText("Cancel").click({ force: true });
         await expect(dialog(page)).toHaveCount(1);
         expect(await requestHide(page)).toBe(false);
         await expect(dialog(page)).toHaveCount(1);
+        expect(asked).toEqual([]);
         await page.evaluate(() => ((window as any).__releaseSave as () => void)());
     });
     test("an admin is offered the edit button in the diagram head", async ({ page }) => {
@@ -1329,11 +1332,12 @@ test("optimizer editing is frozen while a save is pending", async ({ page }) => 
     expect(await page.evaluate(() => {
         const host = document.querySelector("scheduling-explanation-panel")!.shadowRoot!
             .querySelector("helman-optimizer-edit-dialog") as any;
-        const before = host._view.config;
-        host.shadowRoot.querySelector("helman-optimizer-editor").dispatchEvent(new CustomEvent("optimizer-config-changed", {
+        const editor = host.shadowRoot.querySelector("helman-optimizer-editor");
+        const before = editor.config;
+        editor.dispatchEvent(new CustomEvent("optimizer-config-changed", {
             detail: { config: { ...before, forecast_days: 99 } }, bubbles: true, composed: true,
         }));
-        return host._view.config === before;
+        return host.updateComplete.then(() => editor.config === before);
     })).toBe(true);
     await page.evaluate(() => (window as any).__releaseSave());
     await expect(dialog(page)).toHaveCount(0);

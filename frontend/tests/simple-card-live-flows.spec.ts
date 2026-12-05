@@ -1,3 +1,4 @@
+import type { EnergyCard } from "./support/elements";
 import { installMockHass } from "./support/mock-hass";
 import { cardTree } from "./support/payload-builders";
 import { test, expect, type Page } from "@playwright/test";
@@ -147,7 +148,7 @@ async function mountCard(page: Page, powers: { solar: number; house: number; bat
     await page.addScriptTag({ path: CARD_BUNDLE, type: "module" });
     await page.waitForFunction(() => !!customElements.get("helman-simple-card"));
     await page.evaluate(() => {
-        const card = document.createElement("helman-simple-card") as any;
+        const card = document.createElement("helman-simple-card") as EnergyCard;
         card.setConfig({ type: "custom:helman-simple-card" });
         card.hass = (window as any).__hass;
         document.body.appendChild(card);
@@ -454,7 +455,7 @@ test("grid import and export hooks color their own direction cues", async ({ pag
 test("multiple cards keep their gradient IDs inside their own shadow roots", async ({ page }) => {
     await mountCard(page, { solar: 6500, house: 900, battery: 3200, grid: -2400 });
     const ids = await page.evaluate(async () => {
-        const second = document.createElement("helman-simple-card") as any;
+        const second = document.createElement("helman-simple-card") as EnergyCard;
         second.setConfig({ type: "custom:helman-simple-card" });
         second.hass = (window as any).__hass;
         document.body.appendChild(second);
@@ -531,7 +532,7 @@ test.describe("simple card visual evidence", { tag: "@screens" }, () => {
                 row.appendChild(node);
                 await node.updateComplete;
             }
-            const second = document.createElement("helman-simple-card") as any;
+            const second = document.createElement("helman-simple-card") as EnergyCard;
             second.setConfig({ type: "custom:helman-simple-card" });
             second.hass = (window as any).__hass;
             document.body.appendChild(second);

@@ -1,8 +1,10 @@
+import type { SolarInspector, DayBand } from "./support/elements";
+import type { HelmanSolarDayChart } from "../cards/helman-solar-inspector/helman-solar-day-chart";
 import { test, expect, type Page } from "@playwright/test";
 
 import { FIXED_TODAY, installFixedClock } from "./support/fixed-clock";
 import { loadBundle } from "./support/card-page";
-import { mountInspector } from "./support/inspector";
+import { dayChart, mountInspector } from "./support/inspector";
 import { daySeries, solarBell } from "./support/payload-builders";
 
 /**
@@ -73,10 +75,10 @@ async function mountBand(page: Page, date: string): Promise<void> {
         const wrap = document.createElement("div");
         // The strip sits inside the card, so it is exactly as wide as the chart
         // above it; anything else would compare two different time axes.
-        const chartWrap = (document.querySelector("helman-solar-inspector") as any)
-            .shadowRoot.querySelector("helman-solar-day-chart") as HTMLElement;
+        const chartWrap = (document.querySelector("helman-solar-inspector") as SolarInspector)
+            .shadowRoot!.querySelector("helman-solar-day-chart") as HTMLElement;
         wrap.style.width = `${chartWrap.getBoundingClientRect().width}px`;
-        const band = document.createElement("scheduling-entity-day-band") as any;
+        const band = document.createElement("scheduling-entity-day-band") as DayBand;
         band.localize = (key: string) => key;
         band.day = {
             dayKey: day, label: "today", slots,
@@ -100,7 +102,7 @@ async function mountBand(page: Page, date: string): Promise<void> {
         wrap.appendChild(band);
         document.body.appendChild(wrap);
 
-        const layout = (document.querySelector("helman-solar-inspector") as any)._layout;
+        const layout = (document.querySelector("helman-solar-inspector")!.shadowRoot!.querySelector("helman-solar-day-chart:not([overlay])") as HelmanSolarDayChart).layout!;
         const startPct = (layout.margin.left / layout.width) * 100;
         const endPct = Math.max(0, 100 - startPct - (layout.plotWidth / layout.width) * 100);
         wrap.style.setProperty("--entity-day-band-track-inset-start", `${startPct}%`);
@@ -118,8 +120,8 @@ const NOW_LINE = "line[stroke='var(--primary-color)']";
 /** viewBox x of every now-marker line drawn in the given container of the day chart. */
 async function markerXs(page: Page, selector: string): Promise<number[]> {
     return page.evaluate(({ sel, nowLine }) => {
-        const el = document.querySelector("helman-solar-inspector") as any;
-        const root = el.shadowRoot.querySelector("helman-solar-day-chart").shadowRoot.querySelector(sel) as Element | null;
+        const el = document.querySelector("helman-solar-inspector") as SolarInspector;
+        const root = el.shadowRoot!.querySelector("helman-solar-day-chart")!.shadowRoot!.querySelector(sel) as Element | null;
         if (root === null) return [];
         return Array.from(root.querySelectorAll(nowLine))
             .map((line) => Number(line.getAttribute("x1")));
@@ -129,37 +131,34 @@ async function markerXs(page: Page, selector: string): Promise<number[]> {
 /** Where the axis puts the current minute, straight off the chart's own layout. */
 async function expectedNowX(page: Page): Promise<number> {
     return page.evaluate(() => {
-        const el = document.querySelector("helman-solar-inspector") as any;
+        const el = document.querySelector("helman-solar-inspector") as SolarInspector;
         const now = new Date();
         const minutes = now.getUTCHours() * 60 + now.getUTCMinutes();
-        return Math.round(el._layout.xForMinutes(minutes));
+        return Math.round((el.shadowRoot!.querySelector("helman-solar-day-chart:not([overlay])") as HelmanSolarDayChart).layout!.xForMinutes(minutes));
     });
 }
 
 /**
  * On-page geometry of each marker, with both clocks pinned to one whole hour.
  *
- * Note the coupling: since the filter landed, `helman-solar-inspector` advances
- * `_nowMs` from a 30 s `setInterval` it starts in `connectedCallback` rather than
- * from `hass` churn. Pinning `_nowMs` here therefore holds only until that timer
- * next fires — fine while each measurement completes well inside 30 s of mount,
- * as they all do today, but a test that idles longer between pinning and asserting
- * would see the clock move back under it.
+ * The page's clock is pinned to the hour, and the card reads it as a return to
+ * the tab makes it; the band is handed the same moment.
  */
 async function markerRects(page: Page, hour: number) {
-    return page.evaluate(async ({ h, nowLine }) => {
-        const inspector = document.querySelector("helman-solar-inspector") as any;
+    const today = await page.evaluate(() => new Date().toISOString().slice(0, 10));
+    const fixed = Date.parse(`${today}T${String(hour).padStart(2, "0")}:00:00Z`);
+    await page.clock.setFixedTime(fixed);
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await expect.poll(() => dayChart(page).evaluate((chart) => chart.nowMs)).toBe(fixed);
+    return page.evaluate(async ({ fixed, nowLine }) => {
+        const inspector = document.querySelector("helman-solar-inspector") as SolarInspector;
         const band = (window as any).__band;
-        const fixed = Date.parse(
-            `${new Date().toISOString().slice(0, 10)}T${String(h).padStart(2, "0")}:00:00Z`,
-        );
-        inspector._nowMs = fixed;
         band.nowMs = fixed;
         await inspector.updateComplete;
         await band.updateComplete;
 
         const line = (sel: string) => {
-            const chart = inspector.shadowRoot.querySelector("helman-solar-day-chart").shadowRoot as ShadowRoot;
+            const chart = inspector.shadowRoot!.querySelector("helman-solar-day-chart")!.shadowRoot as ShadowRoot;
             const found = chart.querySelector(`${sel} ${nowLine}`);
             const rect = (found as SVGLineElement).getBoundingClientRect();
             return { center: rect.left + rect.width / 2 };
@@ -171,7 +170,7 @@ async function markerRects(page: Page, hour: number) {
             soc: line(".soc-strip-wrap"),
             band: { center: mr.left + mr.width / 2, width: mr.width },
         };
-    }, { h: hour, nowLine: NOW_LINE });
+    }, { fixed, nowLine: NOW_LINE });
 }
 
 test.describe("solar inspector now marker", () => {
@@ -216,8 +215,8 @@ test.describe("solar inspector now marker", () => {
         await mount(page, todayUtc());
 
         const drawn = await page.evaluate((nowLine: string) => {
-            const el = document.querySelector("helman-solar-inspector") as any;
-            const root = el.shadowRoot.querySelector("helman-solar-day-chart").shadowRoot as ShadowRoot;
+            const el = document.querySelector("helman-solar-inspector") as SolarInspector;
+            const root = el.shadowRoot!.querySelector("helman-solar-day-chart")!.shadowRoot as ShadowRoot;
             const line = root.querySelector(`.chart-wrap ${nowLine}`)!;
             // In the SoC strip, paint order is DOM order: every percentage has
             // to come after the marker for the line to pass behind the digits.

@@ -1,3 +1,4 @@
+import type { ConfigEditorPanel } from "./support/elements";
 import { configDoc } from "./support/payload-builders";
 import { test, expect, type Page } from "@playwright/test";
 import { expandSections, mountConfigEditor, openEditorTab } from "./support/config-editor";
@@ -116,7 +117,7 @@ async function mountEditor(page: Page): Promise<void> {
                 customElements.define("ha-yaml-editor", class extends HTMLElement {});
             }
             window.__sortableConfig = () =>
-                (document.querySelector("helman-config-editor-panel") as unknown as { _config: DraftDocument })._config;
+                (document.querySelector("helman-config-editor-panel") as ConfigEditorPanel).draftConfig as unknown as DraftDocument;
             return { "helman/get_optimizer_schema": schema };
         },
     });

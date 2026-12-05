@@ -1,3 +1,5 @@
+import type { SolarInspector } from "./support/elements";
+import type { HelmanSolarDayChart } from "../cards/helman-solar-inspector/helman-solar-day-chart";
 import { test, expect, type Page } from "@playwright/test";
 import { loadBundle } from "./support/card-page";
 import { mountInspector } from "./support/inspector";
@@ -42,8 +44,8 @@ async function mount(page: Page, granularity: number): Promise<void> {
 /** Each width stop as the reader sees it: its label and whether it is offered. */
 async function widthStops(page: Page): Promise<Array<{ label: string; disabled: boolean }>> {
     return page.evaluate(() => {
-        const el = document.querySelector("helman-solar-inspector") as any;
-        return [...el.shadowRoot.querySelectorAll(".slot-size-button")].map((button: any) => ({
+        const el = document.querySelector("helman-solar-inspector") as SolarInspector;
+        return [...el.shadowRoot!.querySelectorAll(".slot-size-button")].map((button: any) => ({
             label: (button.textContent ?? "").trim(),
             disabled: button.disabled === true,
         }));
@@ -52,8 +54,8 @@ async function widthStops(page: Page): Promise<Array<{ label: string; disabled: 
 
 async function notes(page: Page): Promise<string[]> {
     return page.evaluate(() => {
-        const el = document.querySelector("helman-solar-inspector") as any;
-        return [...el.shadowRoot.querySelectorAll(".note")].map(
+        const el = document.querySelector("helman-solar-inspector") as SolarInspector;
+        return [...el.shadowRoot!.querySelectorAll(".note")].map(
             (note) => note.textContent?.trim() ?? "",
         );
     });
@@ -83,8 +85,8 @@ test.describe("a day drawn from hourly statistics", () => {
         await mount(page, 60);
 
         const active = await page.evaluate(() => {
-            const el = document.querySelector("helman-solar-inspector") as any;
-            return el._slotMinutes;
+            const el = document.querySelector("helman-solar-inspector")!;
+            return (el.shadowRoot!.querySelector("helman-solar-day-chart:not([overlay])") as HelmanSolarDayChart).slotMinutes;
         });
         expect(active).toBe(60);
     });
@@ -100,8 +102,8 @@ test.describe("a day drawn from hourly statistics", () => {
         // silently drop the last hour of every measured series, while the daily
         // totals, which are slot-width independent, still counted it.
         const lastSlot = await page.evaluate(() => {
-            const el = document.querySelector("helman-solar-inspector") as any;
-            const view = el._view;
+            const el = document.querySelector("helman-solar-inspector")!;
+            const view = (el.shadowRoot!.querySelector("helman-solar-day-chart:not([overlay])") as HelmanSolarDayChart).view!;
             const points = view.series.actual;
             return points[points.length - 1]?.slot ?? null;
         });
@@ -115,8 +117,8 @@ test.describe("a day drawn from hourly statistics", () => {
         // `hasActuals` alone keeps the chart on screen; a day with a forecast
         // series would prove nothing about the actuals-only case.
         const bars = await page.evaluate(() => {
-            const el = document.querySelector("helman-solar-inspector") as any;
-            return el.shadowRoot.querySelector("helman-solar-day-chart")?.shadowRoot?.querySelectorAll(".chart-wrap svg rect").length;
+            const el = document.querySelector("helman-solar-inspector") as SolarInspector;
+            return el.shadowRoot!.querySelector("helman-solar-day-chart")?.shadowRoot?.querySelectorAll(".chart-wrap svg rect").length;
         });
         expect(bars).toBeGreaterThan(0);
         expect((await notes(page)).some((text) => text.includes("No data is available"))).toBe(
@@ -136,8 +138,8 @@ test.describe("a day still held in raw states", () => {
         expect((await notes(page)).some((text) => text.includes("hourly statistics"))).toBe(false);
 
         const active = await page.evaluate(() => {
-            const el = document.querySelector("helman-solar-inspector") as any;
-            return el._slotMinutes;
+            const el = document.querySelector("helman-solar-inspector")!;
+            return (el.shadowRoot!.querySelector("helman-solar-day-chart:not([overlay])") as HelmanSolarDayChart).slotMinutes;
         });
         expect(active).toBe(15);
     });
