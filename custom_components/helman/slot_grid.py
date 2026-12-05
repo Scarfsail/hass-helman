@@ -109,6 +109,16 @@ def day_slots(
     return slot_starts(start, start + timedelta(days=1))
 
 
+def wall_time_exists(value: datetime) -> bool:
+    """False for a spring-forward wall time the clock skips.
+
+    Such a time converts to the next real hour's instant, so a reader sweeping
+    by instant would hand that hour's readings to a slot that never happened.
+    """
+    real = dt_util.as_utc(value).astimezone(value.tzinfo)
+    return real.replace(tzinfo=None) == value.replace(tzinfo=None)
+
+
 def slot_to_minutes(slot: str) -> int:
     """Parse a valid HH:MM label, raising ValueError for invalid labels."""
     hour_text, minute_text = slot.split(":")

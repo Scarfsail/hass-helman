@@ -16,6 +16,7 @@ from ..slot_grid import (
     SLOT_LABELS,
     day_slots,
     slot_to_minutes,
+    wall_time_exists,
 )
 from ..slot_grid import (
     floor_to_slot as _current_slot_start,
@@ -408,9 +409,8 @@ def _numeric_history_by_slot(
         # In UTC: the timeline is in instant order, and a same-zone comparison
         # ignores fold, so the repeated fall-back hour would read as one.
         slot_instant = dt_util.as_utc(slot_start)
-        # A spring-forward slot that does not exist maps onto the next real
-        # hour; advancing here would hand that hour's readings to it.
-        exists = slot_instant.astimezone(local_tz).replace(tzinfo=None) == slot_start.replace(tzinfo=None)
+        # A spring-forward slot that does not exist holds the previous reading.
+        exists = wall_time_exists(slot_start)
         while exists and cursor < len(timeline) and dt_util.as_utc(timeline[cursor][0]) <= slot_instant:
             current = timeline[cursor][1]
             cursor += 1
