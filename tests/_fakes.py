@@ -139,7 +139,9 @@ class FakeRecorder:
     before the window opens stamped with the window start, as
     ``include_start_time_state`` does. ``statistics``
     maps a period to statistic ids to rows; an id with no rows in the window is
-    left out, as the real reader does. ``windows`` records every state read.
+    left out, as the real reader does. ``windows`` records every state read,
+    ``state_reads`` the entity ids each one asked for, and ``statistics_calls``
+    every statistics read with its ids.
     """
 
     def __init__(
@@ -150,6 +152,7 @@ class FakeRecorder:
         self.states = {} if states is None else states
         self.statistics = {} if statistics is None else statistics
         self.windows: list[tuple[datetime, datetime]] = []
+        self.state_reads: list[str] = []
         self.statistics_calls: list[dict] = []
 
     async def async_add_executor_job(self, func, *args):
@@ -177,16 +180,25 @@ class FakeRecorder:
 
     def state_changes_during_period(self, _hass, start, end, entity_id, *_args, **_kwargs):
         self.windows.append((start, end))
+        self.state_reads.append(entity_id)
         return {entity_id: self.replay(entity_id, start, end)}
 
     def get_significant_states(self, _hass, start, end, entity_ids, *_args, **_kwargs):
         self.windows.append((start, end))
+        self.state_reads.extend(entity_ids)
         return {entity_id: self.replay(entity_id, start, end) for entity_id in entity_ids}
 
     def statistics_during_period(
         self, _hass, start_time, end_time, statistic_ids, period, _units, _types
     ):
-        self.statistics_calls.append({"start": start_time, "end": end_time, "period": period})
+        self.statistics_calls.append(
+            {
+                "start": start_time,
+                "end": end_time,
+                "period": period,
+                "statistic_ids": set(statistic_ids),
+            }
+        )
         lower, upper = start_time.timestamp(), end_time.timestamp()
         result = {}
         for statistic_id, rows in self.statistics.get(period, {}).items():

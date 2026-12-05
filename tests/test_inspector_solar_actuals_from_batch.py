@@ -215,21 +215,20 @@ class TestTheBatchColumnMatchesTheSecondRead(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(max(from_batch), "11:45")
 
     async def test_a_reading_stamped_on_the_cutoff_lands_in_the_completed_slot(self):
-        """The one place the batch column knows more than the second read did.
+        """A reading exactly on the cutoff closes the last completed slot.
 
-        A single-window read keeps rows stamped strictly before its end, so a
-        reading landing exactly on the cutoff instant fell outside the actuals'
-        own window and the last completed slot recorded nothing. The batch's
-        window is the whole day, so that reading is in hand and the slot records
-        the energy it really measured. The cutoff itself is unchanged -- 12:00
-        is still not drawn -- and the case needs a reading stamped on the
+        Recorder bounds are exclusive, so the single-window read pads its end
+        to keep a reading landing exactly on the cutoff instant; the batch's
+        window is the whole day, so it has that reading too, and both record
+        the energy the slot really measured. The cutoff itself is unchanged --
+        12:00 is still not drawn -- and the case needs a reading stamped on the
         boundary to the millisecond, which is why it is pinned here rather than
         left to be discovered as a difference in the field.
         """
         rows = _rising(TODAY, [("11:45", 5.25), ("12:00", 5.5)])
         separate, from_batch = await _both_ways({METER: rows}, TODAY)
 
-        self.assertEqual(separate["11:45"], 0.0)
+        self.assertEqual(separate["11:45"], 250.0)
         self.assertEqual(from_batch["11:45"], 250.0)
         self.assertNotIn("12:00", from_batch)
 

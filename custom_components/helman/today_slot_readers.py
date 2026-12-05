@@ -236,7 +236,9 @@ class TodaySlotEnergyReader:
             history = state_changes_during_period(
                 self._hass,
                 query_start,
-                utc_end,
+                # Recorder bounds are exclusive: pad the end so a reading exactly
+                # on the window end closes the last slot, as in the full-day read.
+                utc_end + timedelta(microseconds=1),
                 entity_id,
                 no_attributes,
                 False,
@@ -294,9 +296,9 @@ class TodaySlotEnergyReader:
         """The newest boundary whose sample can never change again.
 
         A drop at or before it must have had the full rebound window inside the
-        queried span to be classified, and strictly inside: the recorder's end
-        bound is exclusive, so a rebound landing exactly on ``utc_end`` would be
-        invisible now and visible on the next read.
+        queried span to be classified. The read pads its end past ``utc_end``, so
+        a rebound landing exactly on ``utc_end`` is seen; the comparison stays
+        strict anyway, which at worst freezes a boundary one read later.
         """
         settled = [
             boundary

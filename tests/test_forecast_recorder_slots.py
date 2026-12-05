@@ -6,6 +6,8 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
+from _fakes import FakeHass, FakeRecorder
+
 from custom_components.helman import (
     appliance_runtime_history,
     recorder_slot_energy,
@@ -342,6 +344,46 @@ class ForecastRecorderSlotTests(unittest.TestCase):
         self.assertEqual(fresh.estimates["a"], 1.875)
         self.assertEqual(carried.weights, {"a": 2.0, "b": 0.5})
         self.assertEqual(carried.estimates, {"a": 2.1, "b": 0.6})
+
+
+class CumulativeSlotEnergyWindowEndTests(unittest.IsolatedAsyncioTestCase):
+    """A reading exactly on the window's end closes the last slot, as it does every inner one.
+
+    The recorder returns rows before its end bound only, so the read has to ask
+    for a little more than the window to see the reading that closes it.
+    """
+
+    async def test_an_hourly_meter_on_the_hour_reads_its_last_hour(self) -> None:
+        start = datetime(2026, 3, 20, 6, 0, tzinfo=TZ)
+        # 10, 11, 12, 13 kWh at 06:00, 07:00, 08:00 and 09:00 exactly.
+        states = [
+            SimpleNamespace(
+                state=str(10.0 + hour),
+                attributes={"unit_of_measurement": "kWh"},
+                last_updated=(start + timedelta(hours=hour)).astimezone(UTC),
+            )
+            for hour in range(4)
+        ]
+        recorder = FakeRecorder({"sensor.house_energy": states})
+        hass = FakeHass()
+
+        with patch.multiple(
+            recorder_slot_energy,
+            state_changes_during_period=recorder.state_changes_during_period,
+            get_instance=lambda hass: recorder,
+        ):
+            changes = await recorder_slot_energy.query_cumulative_slot_energy_changes(
+                hass,
+                "sensor.house_energy",
+                local_start=start,
+                local_end=start + timedelta(hours=3),
+                interval_minutes=60,
+            )
+
+        self.assertEqual(
+            changes,
+            {(start + timedelta(hours=hour)).astimezone(UTC): 1.0 for hour in range(3)},
+        )
 
 
 class CumulativeSlotEnergyAttributeJoinTests(unittest.IsolatedAsyncioTestCase):
