@@ -461,6 +461,26 @@ class TestInspectorHouseBatteryPayload(unittest.IsolatedAsyncioTestCase):
             [50.0, 51.0, 52.0, 53.0, 63.0],
         )
 
+    async def test_the_soc_history_skips_the_missing_hour_on_the_spring_forward_night(self):
+        # 01:00-01:45 UTC on 29 Mar 2026 is 03:00-03:45 CEST in Prague; the
+        # 02:xx wall-clock slots do not exist and must not take those readings.
+        morning = datetime(2026, 3, 29, 1, 0, tzinfo=timezone.utc)
+        readings = {
+            morning + timedelta(minutes=15 * index): float(pct)
+            for index, pct in enumerate([50, 51, 52, 53])
+        }
+        with frozen_now(datetime.fromisoformat("2026-03-29T10:00:00+02:00")):
+            payload = await _inspector_payload(
+                _soc_readings=readings, _target_date="2026-03-29"
+            )
+
+        soc = {point["slot"]: point["pct"] for point in payload["series"]["batterySocActual"]}
+        self.assertEqual(
+            [soc[slot] for slot in ("03:00", "03:15", "03:30", "03:45")],
+            [50.0, 51.0, 52.0, 53.0],
+        )
+        self.assertFalse({"02:00", "02:15", "02:30", "02:45"} & soc.keys())
+
     async def test_a_failed_numeric_read_falls_back_and_manufactures_no_zeros(self):
         # SoC and both bounds share one recorder read now, so a read that fails
         # costs all three at once. Each still degrades the way it always did:
