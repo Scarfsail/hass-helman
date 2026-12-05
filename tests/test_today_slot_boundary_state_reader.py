@@ -8,59 +8,24 @@ asked for.
 
 from __future__ import annotations
 
-from homeassistant.util import dt as dt_util
-
 import unittest
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
-from _ha_stubs import stub_module
+from _fakes import FakeRecorder
+from homeassistant.util import dt as dt_util
+
+from custom_components.helman import (
+    battery_actual_history_builder,
+    today_slot_readers,
+)
 
 TZ = ZoneInfo("Europe/Prague")
 UTC = timezone.utc
 DAY = datetime(2026, 5, 10, 0, 0, tzinfo=TZ)
 ENTITY_ID = "sensor.battery_soc"
-
-
-def _install_import_stubs() -> None:
-
-    core_mod = stub_module("homeassistant.core")
-    if not hasattr(core_mod, "HomeAssistant"):
-        core_mod.HomeAssistant = type("HomeAssistant", (), {})
-
-    recorder_mod = stub_module("homeassistant.components.recorder")
-    if not hasattr(recorder_mod, "get_instance"):
-        recorder_mod.get_instance = lambda hass: None
-
-    history_mod = stub_module("homeassistant.components.recorder.history")
-    if not hasattr(history_mod, "state_changes_during_period"):
-        history_mod.state_changes_during_period = lambda *args, **kwargs: {}
-    if not hasattr(history_mod, "get_significant_states"):
-        history_mod.get_significant_states = lambda *args, **kwargs: {}
-
-    util_pkg = stub_module("homeassistant.util")
-    dt_mod = stub_module("homeassistant.util.dt")
-    if not hasattr(dt_mod, "as_local"):
-        dt_mod.as_local = lambda value: value
-    if not hasattr(dt_mod, "as_utc"):
-        dt_mod.as_utc = lambda value: value
-    util_pkg.dt = dt_mod
-
-
-
-
-_install_import_stubs()
-
-from custom_components.helman import (  # noqa: E402
-    battery_actual_history_builder,
-    today_slot_readers,
-)
-
-
-async def _inline_executor_job(func, *args):
-    return func(*args)
 
 
 def _state(local_time: datetime, value: object) -> SimpleNamespace:
@@ -71,46 +36,21 @@ def _state(local_time: datetime, value: object) -> SimpleNamespace:
     )
 
 
-def _replay_window(
-    states: list[SimpleNamespace], start: datetime, end: datetime
-) -> list[SimpleNamespace]:
-    """What the recorder hands back for a window.
-
-    The end bound is exclusive and ``include_start_time_state`` replays the
-    reading in force when the window opens, stamped with the window start --
-    which is what a resumed read leans on for its opening carry.
-    """
-    window = [state for state in states if start < state.last_updated < end]
-    earlier = [state for state in states if state.last_updated < start]
-    if earlier:
-        window.insert(
-            0,
-            SimpleNamespace(
-                state=earlier[-1].state,
-                attributes=earlier[-1].attributes,
-                last_updated=start,
-            ),
-        )
-    return window
-
-
-class _Recorder:
-    """One entity's history, honouring the real window bounds."""
+class _Recorder(FakeRecorder):
+    """One entity's history; counts the rows it returns and can fail its next read."""
 
     def __init__(self, states: list[SimpleNamespace]) -> None:
-        self.states = states
-        self.windows: list[tuple[datetime, datetime]] = []
+        super().__init__({ENTITY_ID: states})
         self.rows_returned = 0
         self.fail_next = False
 
-    def state_changes_during_period(self, _hass, start, end, entity_id, *_args):
+    def state_changes_during_period(self, hass, start, end, entity_id, *args):
         if self.fail_next:
             self.fail_next = False
             raise RuntimeError("database is locked")
-        self.windows.append((start, end))
-        rows = _replay_window(self.states, start, end)
-        self.rows_returned += len(rows)
-        return {entity_id: rows}
+        history = super().state_changes_during_period(hass, start, end, entity_id, *args)
+        self.rows_returned += len(history[entity_id])
+        return history
 
 
 def _make_hass() -> SimpleNamespace:
@@ -152,19 +92,6 @@ class TodaySlotBoundaryStateReaderTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(actual, expected)
             self.assertEqual(actual[dt_util.as_utc(at)], 60)
 
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls._dt_patcher = patch.object(
-            today_slot_readers,
-            "dt_util",
-            dt_util,
-        )
-        cls._dt_patcher.start()
-
-    @classmethod
-    def tearDownClass(cls) -> None:
-        cls._dt_patcher.stop()
-
     def _patches(self, recorder: _Recorder):
         return (
             patch.object(
@@ -175,9 +102,7 @@ class TodaySlotBoundaryStateReaderTests(unittest.IsolatedAsyncioTestCase):
             patch.object(
                 today_slot_readers,
                 "get_instance",
-                lambda hass: SimpleNamespace(
-                    async_add_executor_job=_inline_executor_job
-                ),
+                lambda hass: recorder,
             ),
         )
 
@@ -434,10 +359,10 @@ class TodaySlotBoundaryStateReaderTests(unittest.IsolatedAsyncioTestCase):
         carried = early[boundary]
 
         delayed = _state(DAY + timedelta(hours=11, minutes=47), 90.0)
-        recorder.states.append(delayed)
+        recorder.states[ENTITY_ID].append(delayed)
         warm = await self._read(reader, recorder, DAY + timedelta(hours=12, minutes=15))
         cold, _ = await self._read_cold(
-            recorder.states, DAY + timedelta(hours=12, minutes=15)
+            recorder.states[ENTITY_ID], DAY + timedelta(hours=12, minutes=15)
         )
 
         self.assertEqual(warm, cold)
@@ -469,12 +394,14 @@ class TodaySlotBoundaryStateReaderTests(unittest.IsolatedAsyncioTestCase):
         boundary = dt_util.as_utc(DAY + timedelta(hours=13))
         carried = early[boundary]
 
-        recorder.states.append(_state(DAY + timedelta(hours=13, minutes=59), 99.0))
+        recorder.states[ENTITY_ID].append(
+            _state(DAY + timedelta(hours=13, minutes=59), 99.0)
+        )
         warm = await self._read(
             reader, recorder, DAY + timedelta(hours=15), interval_minutes=60
         )
         cold, _ = await self._read_cold(
-            recorder.states, DAY + timedelta(hours=15), interval_minutes=60
+            recorder.states[ENTITY_ID], DAY + timedelta(hours=15), interval_minutes=60
         )
 
         self.assertEqual(warm, cold)
@@ -575,13 +502,6 @@ class TodaySlotBoundaryStateReaderTests(unittest.IsolatedAsyncioTestCase):
 class DstTests(unittest.IsolatedAsyncioTestCase):
     """A short day and a long one, read incrementally."""
 
-    def setUp(self) -> None:
-        self._dt_patcher = patch.object(
-            today_slot_readers, "dt_util", dt_util
-        )
-        self._dt_patcher.start()
-        self.addCleanup(self._dt_patcher.stop)
-
     async def _walk_day(self, day: datetime, expected_hours: int) -> None:
         day_end = dt_util.as_local(
             dt_util.as_utc(day) + timedelta(hours=expected_hours)
@@ -625,12 +545,6 @@ class SharedReaderAcrossConsumersTests(unittest.IsolatedAsyncioTestCase):
     reader, so the second of them asks the recorder for the tail alone while
     producing the same trajectory.
     """
-
-    def setUp(self) -> None:
-        for module in (today_slot_readers, battery_actual_history_builder):
-            patcher = patch.object(module, "dt_util", dt_util)
-            patcher.start()
-            self.addCleanup(patcher.stop)
 
     async def test_the_second_consumer_reads_only_the_tail(self) -> None:
         reference_time = DAY + timedelta(hours=12, minutes=3)

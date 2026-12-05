@@ -27,50 +27,14 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
-from _ha_stubs import stub_module
+from custom_components.helman.energy_unwrap import unwrap_cumulative_energy_series
+from custom_components.helman.recorder_slot_energy import (
+    energy_changes_at_boundaries,
+)
 
 TZ = ZoneInfo("Europe/Prague")
 UTC = timezone.utc
 DAY = datetime(2026, 8, 21, 0, 0, tzinfo=TZ)
-
-
-def _install_import_stubs() -> None:
-    """Enough of Home Assistant to import the module under test.
-
-    The functions exercised here are pure, so the recorder is never called and
-    the stubs never have to do anything -- they only have to exist for the
-    import to succeed.
-    """
-
-    core_mod = stub_module("homeassistant.core")
-    if not hasattr(core_mod, "HomeAssistant"):
-        core_mod.HomeAssistant = type("HomeAssistant", (), {})
-
-    recorder_mod = stub_module("homeassistant.components.recorder")
-    if not hasattr(recorder_mod, "get_instance"):
-        recorder_mod.get_instance = lambda hass: None
-
-    history_mod = stub_module("homeassistant.components.recorder.history")
-    if not hasattr(history_mod, "state_changes_during_period"):
-        history_mod.state_changes_during_period = lambda *args, **kwargs: {}
-    if not hasattr(history_mod, "get_significant_states"):
-        history_mod.get_significant_states = lambda *args, **kwargs: {}
-
-    util_pkg = stub_module("homeassistant.util")
-    dt_mod = stub_module("homeassistant.util.dt")
-    if not hasattr(dt_mod, "as_local"):
-        dt_mod.as_local = lambda value: value.astimezone(TZ)
-    if not hasattr(dt_mod, "as_utc"):
-        dt_mod.as_utc = lambda value: value.astimezone(UTC)
-    util_pkg.dt = dt_mod
-
-
-_install_import_stubs()
-
-from custom_components.helman.energy_unwrap import unwrap_cumulative_energy_series  # noqa: E402
-from custom_components.helman.recorder_slot_energy import (  # noqa: E402
-    energy_changes_at_boundaries,
-)
 
 
 def _state(local_time: datetime, value_kwh: float) -> SimpleNamespace:

@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from custom_components.helman.tree_builder import TreeIndex
 from custom_components.helman.const import SIGNAL_LIVE_TICK
-from tests._fakes import FakeHass, capture_signal, make_live_tracker
+from _fakes import FakeHass, capture_signal, make_live_tracker
 
 import asyncio
 import importlib

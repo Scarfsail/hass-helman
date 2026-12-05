@@ -29,37 +29,26 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
-from _ha_stubs import stub_ha_dt, stub_module
-
 TZ = timezone(timedelta(hours=2))
 REFERENCE_TIME = datetime(2026, 7, 10, 5, 0, tzinfo=TZ)
 DAY = REFERENCE_TIME.date()
 GOLDEN_PATH = Path(__file__).with_name("fixtures") / "reserve_floor_classifier_golden.json"
 
-
-def _install_import_stubs() -> None:
-
-    util_pkg = stub_module("homeassistant.util")
-    dt_mod = stub_ha_dt(REFERENCE_TIME)
-    util_pkg.dt = dt_mod
-
-
-_install_import_stubs()
-
-import custom_components.helman.automation.pipeline as pipeline_module  # noqa: E402
-from custom_components.helman.automation.config import (  # noqa: E402
+import custom_components.helman.automation.pipeline as pipeline_module
+from custom_components.helman.automation.config import (
     OptimizerInstanceConfig,
 )
-from custom_components.helman.automation.day_context import (  # noqa: E402
+from custom_components.helman.automation.day_context import (
     DayContext,
     ImportBand,
 )
-from custom_components.helman.automation.optimizers.battery_reserve import (  # noqa: E402
+from custom_components.helman.automation.optimizers.battery_reserve import (
     build_battery_reserve_optimizer,
 )
-import reserve_floor_harness as harness_module  # noqa: E402
-from reserve_floor_harness import run_optimizer_loop_pure  # noqa: E402
-from reserve_floor_classifier import (  # noqa: E402
+import reserve_floor_harness as harness_module
+from automation_pipeline_support import _at, _slot_id
+from reserve_floor_harness import run_optimizer_loop_pure
+from reserve_floor_classifier import (
     CLASS_DOWNSTREAM_INTRODUCED,
     CLASS_KNOWN_UNREPAIRABLE,
     CLASS_NONE,
@@ -78,20 +67,20 @@ from reserve_floor_classifier import (  # noqa: E402
     classify_reserve_floor_observation,
     classify_reserve_floor_observations,
 )
-from _fakes import make_optimization_context  # noqa: E402
-from custom_components.helman.automation.snapshot import (  # noqa: E402
+from _fakes import make_optimization_context
+from custom_components.helman.automation.snapshot import (
     OptimizationSnapshot,
 )
-from custom_components.helman.automation.trace import ReserveFloorObservation  # noqa: E402
-from custom_components.helman.appliances.state import AppliancesRuntimeRegistry  # noqa: E402
-from custom_components.helman.scheduling.schedule import (  # noqa: E402
+from custom_components.helman.automation.trace import ReserveFloorObservation
+from custom_components.helman.appliances.state import AppliancesRuntimeRegistry
+from custom_components.helman.scheduling.schedule import (
     ScheduleAction,
     ScheduleDocument,
     SlotAction,
     build_controllable_actions,
     parse_slot_id,
 )
-from automation_config_builders import make_optimizer_config  # noqa: E402
+from automation_config_builders import make_optimizer_config
 
 
 # =============================================================================
@@ -368,14 +357,6 @@ _BANDS = (_CHEAP_BAND, _EXPENSIVE_BAND)
 _BASE_SOC_BY_HOUR = {0: 45, 6: 45, 7: 35, 9: 20, 10: 60, 20: 45}
 # Cheapest cheap slot is 07:00, so a bridge lands there.
 _PRICE_BY_HOUR = {0: 3.0, 6: 3.0, 7: 1.0, 8: 6.0}
-
-
-def _at(hour: int, minute: int = 0) -> datetime:
-    return datetime(2026, 7, 10, hour, minute, tzinfo=TZ)
-
-
-def _slot_id(hour: int, minute: int = 0) -> str:
-    return _at(hour, minute).isoformat(timespec="seconds")
 
 
 def _step_series(by_hour: dict[int, float]) -> list[dict[str, object]]:

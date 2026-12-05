@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, patch
 
 from homeassistant.util import dt as dt_util
 
-from tests._fakes import make_coordinator
+from _fakes import make_coordinator
 
 from custom_components.helman.solar_bias_correction.correction_layers import (
     TodayCorrectionLayers,

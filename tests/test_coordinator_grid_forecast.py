@@ -1,22 +1,15 @@
 from __future__ import annotations
-from tests._fakes import make_coordinator
 
-import importlib
 import unittest
-import pytest
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
+from _fakes import make_coordinator
+from automation_pipeline_support import clock_at_reference_time  # noqa: F401  (autouse)
+from custom_components.helman.forecast import service as coordinator_module
+
 REFERENCE_TIME = datetime.fromisoformat("2026-03-20T21:16:00+01:00")
-
-coordinator_module = importlib.import_module("custom_components.helman.forecast.service")
-
-
-@pytest.fixture(autouse=True)
-def _clock(monkeypatch):
-    from homeassistant.util import dt as dt_util
-    monkeypatch.setattr(dt_util, "now", lambda: REFERENCE_TIME)
 
 
 class CoordinatorGridForecastTests(unittest.IsolatedAsyncioTestCase):

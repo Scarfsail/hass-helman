@@ -3,22 +3,7 @@ from __future__ import annotations
 import unittest
 from datetime import datetime, timedelta, timezone
 
-from _ha_stubs import stub_ha_dt, stub_module
-
-
-TZ = timezone(timedelta(hours=2))
-
-
-def _install_import_stubs() -> None:
-
-    util_pkg = stub_module("homeassistant.util")
-    dt_mod = stub_ha_dt()
-    util_pkg.dt = dt_mod
-
-
-_install_import_stubs()
-
-from custom_components.helman.automation.explain import (  # noqa: E402
+from custom_components.helman.automation.explain import (
     SCOPE_WINDOW,
     STATE_FALSE,
     STATE_NOT_EVALUATED,
@@ -28,13 +13,15 @@ from custom_components.helman.automation.explain import (  # noqa: E402
     ConditionNode,
     GroupExplanation,
 )
-from custom_components.helman.automation.trace import (  # noqa: E402
+from custom_components.helman.automation.trace import (
     NULL_TRACE,
     OptimizerTrace,
     TraceWrite,
 )
-from custom_components.helman.const import SCHEDULE_SLOT_MINUTES  # noqa: E402
-from custom_components.helman.scheduling.schedule import format_slot_id  # noqa: E402
+from custom_components.helman.const import SCHEDULE_SLOT_MINUTES
+from custom_components.helman.scheduling.schedule import format_slot_id
+
+TZ = timezone(timedelta(hours=2))
 
 
 def _slot_ids(count: int, *, start_hour: int = 6) -> list[str]:

@@ -1,39 +1,29 @@
 from __future__ import annotations
 
-from _fakes import FakeHass as SharedFakeHass, loaded_config_entries
-
-from _fakes import FakeConnection
-
-import importlib
 import unittest
-import pytest
 from datetime import datetime
 
 import voluptuous as vol
 
-REFERENCE_TIME = datetime.fromisoformat("2026-03-20T21:07:00+01:00")
-CURRENT_SLOT_ID = "2026-03-20T21:00:00+01:00"
-
-
-@pytest.fixture(autouse=True)
-def _clock(monkeypatch):
-    from homeassistant.util import dt as dt_util
-    monkeypatch.setattr(dt_util, "now", lambda: REFERENCE_TIME)
-
-
-from custom_components.helman.const import DOMAIN  # noqa: E402
-websockets_module = importlib.import_module("custom_components.helman.websockets")
-SET_SCHEDULE_REQUEST_SCHEMA = websockets_module.SET_SCHEDULE_REQUEST_SCHEMA
-ws_get_appliance_projections = websockets_module.ws_get_appliance_projections.__wrapped__
-ws_get_appliances = websockets_module.ws_get_appliances.__wrapped__
-ws_set_schedule = websockets_module.ws_set_schedule.__wrapped__
-ws_set_schedule_execution = websockets_module.ws_set_schedule_execution.__wrapped__
-from custom_components.helman.scheduling.schedule import (  # noqa: E402
+from _fakes import FakeConnection, hass_with_coordinator
+from automation_pipeline_support import clock_at_reference_time  # noqa: F401  (autouse)
+from custom_components.helman.const import DOMAIN
+from custom_components.helman import websockets as websockets_module
+from custom_components.helman.scheduling.schedule import (
     ScheduleActionError,
     appliance_actions,
     build_controllable_actions,
     inverter_action,
 )
+
+REFERENCE_TIME = datetime.fromisoformat("2026-03-20T21:07:00+01:00")
+CURRENT_SLOT_ID = "2026-03-20T21:00:00+01:00"
+
+SET_SCHEDULE_REQUEST_SCHEMA = websockets_module.SET_SCHEDULE_REQUEST_SCHEMA
+ws_get_appliance_projections = websockets_module.ws_get_appliance_projections.__wrapped__
+ws_get_appliances = websockets_module.ws_get_appliances.__wrapped__
+ws_set_schedule = websockets_module.ws_set_schedule.__wrapped__
+ws_set_schedule_execution = websockets_module.ws_set_schedule_execution.__wrapped__
 
 
 SCHEDULE_RESPONSE = {
@@ -80,13 +70,6 @@ class FakeCoordinator:
     async def get_appliance_projections(self) -> dict:
         return self.projections_response
 
-
-
-
-class FakeHass(SharedFakeHass):
-    def __init__(self, coordinator: FakeCoordinator | None) -> None:
-        super().__init__()
-        self.config_entries = loaded_config_entries(coordinator)
 
 
 class ScheduleContractTests(unittest.IsolatedAsyncioTestCase):
@@ -187,7 +170,7 @@ class ScheduleContractTests(unittest.IsolatedAsyncioTestCase):
             ),
         }
 
-        await ws_set_schedule(FakeHass(coordinator), connection, msg)
+        await ws_set_schedule(hass_with_coordinator(coordinator), connection, msg)
 
         self.assertEqual(len(coordinator.schedule_calls), 1)
         self.assertEqual(len(coordinator.schedule_calls[0]["slots"]), 1)
@@ -220,7 +203,7 @@ class ScheduleContractTests(unittest.IsolatedAsyncioTestCase):
             ),
         }
 
-        await ws_set_schedule(FakeHass(coordinator), connection, msg)
+        await ws_set_schedule(hass_with_coordinator(coordinator), connection, msg)
 
         self.assertEqual(coordinator.schedule_calls, [])
         self.assertEqual(connection.results, [])
@@ -257,7 +240,7 @@ class ScheduleContractTests(unittest.IsolatedAsyncioTestCase):
             ),
         }
 
-        await ws_set_schedule(FakeHass(coordinator), connection, msg)
+        await ws_set_schedule(hass_with_coordinator(coordinator), connection, msg)
 
         slot = coordinator.schedule_calls[0]["slots"][0]
         self.assertEqual(
@@ -297,7 +280,7 @@ class ScheduleContractTests(unittest.IsolatedAsyncioTestCase):
             ),
         }
 
-        await ws_set_schedule(FakeHass(coordinator), connection, msg)
+        await ws_set_schedule(hass_with_coordinator(coordinator), connection, msg)
 
         slot = coordinator.schedule_calls[0]["slots"][0]
         self.assertEqual(
@@ -334,7 +317,7 @@ class ScheduleContractTests(unittest.IsolatedAsyncioTestCase):
             ),
         }
 
-        await ws_set_schedule(FakeHass(coordinator), connection, msg)
+        await ws_set_schedule(hass_with_coordinator(coordinator), connection, msg)
 
         slot = coordinator.schedule_calls[0]["slots"][0]
         self.assertEqual(
@@ -380,7 +363,7 @@ class ScheduleContractTests(unittest.IsolatedAsyncioTestCase):
             ),
         }
 
-        await ws_set_schedule(FakeHass(coordinator), connection, msg)
+        await ws_set_schedule(hass_with_coordinator(coordinator), connection, msg)
 
         slot = coordinator.schedule_calls[0]["slots"][0]
         self.assertEqual(coordinator.schedule_calls[0]["set_by"], "user")
@@ -396,7 +379,7 @@ class ScheduleContractTests(unittest.IsolatedAsyncioTestCase):
         connection = FakeConnection()
 
         await ws_set_schedule_execution(
-            FakeHass(coordinator),
+            hass_with_coordinator(coordinator),
             connection,
             {"id": 1, "type": "helman/set_schedule_execution", "enabled": True},
         )
@@ -428,7 +411,7 @@ class ScheduleContractTests(unittest.IsolatedAsyncioTestCase):
             ),
         }
 
-        await ws_set_schedule(FakeHass(coordinator), connection, msg)
+        await ws_set_schedule(hass_with_coordinator(coordinator), connection, msg)
 
         self.assertEqual(connection.results, [])
         self.assertEqual(connection.errors, [(1, "invalid_action", "bad appliance action")])
@@ -438,7 +421,7 @@ class ScheduleContractTests(unittest.IsolatedAsyncioTestCase):
         connection = FakeConnection()
 
         await ws_get_appliances(
-            FakeHass(coordinator),
+            hass_with_coordinator(coordinator),
             connection,
             {"id": 1, "type": "helman/get_appliances"},
         )
@@ -453,7 +436,7 @@ class ScheduleContractTests(unittest.IsolatedAsyncioTestCase):
         connection = FakeConnection()
 
         await ws_get_appliance_projections(
-            FakeHass(coordinator),
+            hass_with_coordinator(coordinator),
             connection,
             {"id": 1, "type": "helman/get_appliance_projections"},
         )

@@ -12,7 +12,6 @@ any single source can be blamed for.
 
 from __future__ import annotations
 
-import importlib
 import unittest
 from datetime import date, datetime
 from types import SimpleNamespace
@@ -21,17 +20,14 @@ from zoneinfo import ZoneInfo
 
 import pytest
 from _fakes import DummyStore as _DummyStore
-from _fakes import FakeInspectorLiveSources, _bias_service_config
+from _fakes import FakeInspectorLiveSources, FakeRecorder, _bias_service_config
 
-service_mod = importlib.import_module(
-    "custom_components.helman.solar_inspector.service"
-)
-models = importlib.import_module(
-    "custom_components.helman.solar_bias_correction.models"
-)
-price_builder = importlib.import_module(
-    "custom_components.helman.grid_price_forecast_builder"
-)
+from custom_components.helman import grid_price_forecast_builder as price_builder
+from custom_components.helman import recorder_statistics_span as span_module
+from custom_components.helman import today_slot_readers
+from custom_components.helman.solar_bias_correction import models
+from custom_components.helman.solar_inspector import service as service_mod
+
 
 @pytest.fixture(autouse=True)
 def _fixed_now(monkeypatch):
@@ -189,35 +185,19 @@ class TestDateScopedBoundarySampler(unittest.IsolatedAsyncioTestCase):
     one read path both rails go through now.
     """
 
-    def setUp(self):
-        self.recorder = importlib.import_module(
-            "custom_components.helman.today_slot_readers"
-        )
-
     async def _sample(self, states, *, local_start, local_end):
-        captured: dict[str, object] = {}
-
-        def _fake_query(hass, start, end, **kwargs):
-            captured["start"] = start
-            captured["end"] = end
-            return {EXPORT_ENTITY: states}
-
-        class _Recorder:
-            @staticmethod
-            async def async_add_executor_job(func):
-                return func()
-
+        recorder = FakeRecorder({EXPORT_ENTITY: states})
         with patch.object(
-            self.recorder, "get_significant_states", _fake_query
-        ), patch.object(self.recorder, "get_instance", lambda hass: _Recorder()):
-            samples = await self.recorder.query_slot_boundary_state_values_for_entities(
+            today_slot_readers, "get_significant_states", recorder.get_significant_states
+        ), patch.object(today_slot_readers, "get_instance", lambda hass: recorder):
+            samples = await today_slot_readers.query_slot_boundary_state_values_for_entities(
                 object(),
                 [EXPORT_ENTITY],
                 local_start=local_start,
                 local_end=local_end,
                 interval_minutes=15,
             )
-        return samples.get(EXPORT_ENTITY, {}), captured
+        return samples.get(EXPORT_ENTITY, {}), recorder.windows
 
     async def test_carries_the_last_state_forward_across_boundaries(self):
         # A price entity writes only when the price changes, so most boundaries
@@ -230,7 +210,7 @@ class TestDateScopedBoundarySampler(unittest.IsolatedAsyncioTestCase):
                 last_updated=datetime(2026, 5, 10, 0, 30, tzinfo=PRAGUE), state="4.0"
             ),
         ]
-        samples, captured = await self._sample(
+        samples, windows = await self._sample(
             states,
             local_start=datetime(2026, 5, 10, 0, 0, tzinfo=PRAGUE),
             local_end=datetime(2026, 5, 10, 1, 0, tzinfo=PRAGUE),
@@ -262,7 +242,7 @@ class TestDateScopedBoundarySampler(unittest.IsolatedAsyncioTestCase):
         )
         # The read is bounded by the caller's window rather than running to now,
         # which is the whole difference from the today-scoped variant.
-        self.assertEqual(captured["end"], datetime(2026, 5, 10, 1, 0, tzinfo=PRAGUE))
+        self.assertEqual(windows[0][1], datetime(2026, 5, 10, 1, 0, tzinfo=PRAGUE))
 
     async def test_a_real_write_in_the_opening_slot_outranks_the_replay(self):
         # The replay is not allowed to swallow the first slot's own write. Home
@@ -352,27 +332,18 @@ class TestDateScopedBoundarySampler(unittest.IsolatedAsyncioTestCase):
 class TestBatchedBoundarySampler(unittest.IsolatedAsyncioTestCase):
     """Both rails share a window, so they share a query."""
 
-    def setUp(self):
-        self.recorder = importlib.import_module(
-            "custom_components.helman.today_slot_readers"
-        )
-
     async def _sample(self, history, entity_ids):
+        recorder = FakeRecorder(history)
         calls: list[dict] = []
 
-        def _fake_query(hass, start, end, **kwargs):
+        def _query(hass, start, end, **kwargs):
             calls.append({"start": start, "end": end, **kwargs})
-            return history
-
-        class _Recorder:
-            @staticmethod
-            async def async_add_executor_job(func):
-                return func()
+            return recorder.get_significant_states(hass, start, end, kwargs["entity_ids"])
 
         with patch.object(
-            self.recorder, "get_significant_states", _fake_query
-        ), patch.object(self.recorder, "get_instance", lambda hass: _Recorder()):
-            samples = await self.recorder.query_slot_boundary_state_values_for_entities(
+            today_slot_readers, "get_significant_states", _query
+        ), patch.object(today_slot_readers, "get_instance", lambda hass: recorder):
+            samples = await today_slot_readers.query_slot_boundary_state_values_for_entities(
                 object(),
                 entity_ids,
                 local_start=datetime(2026, 5, 10, 0, 0, tzinfo=PRAGUE),
@@ -458,11 +429,6 @@ class TestBatchedBoundarySampler(unittest.IsolatedAsyncioTestCase):
 class TestLoadRecordedPriceRails(unittest.IsolatedAsyncioTestCase):
     """The shaping half: what the shared reader resolved, labelled by local slot."""
 
-    def setUp(self):
-        self.span = importlib.import_module(
-            "custom_components.helman.recorder_statistics_span"
-        )
-
     def _make_service(self):
         hass = SimpleNamespace(
             config=SimpleNamespace(time_zone="Europe/Prague"),
@@ -471,7 +437,7 @@ class TestLoadRecordedPriceRails(unittest.IsolatedAsyncioTestCase):
         return service_mod.SolarInspector(hass, _DummyStore(), _make_cfg(), config=_bias_service_config(_make_cfg()),)
 
     def _history(self, by_slot):
-        return self.span.PriceHistory(by_slot=by_slot)
+        return span_module.PriceHistory(by_slot=by_slot)
 
     async def test_labels_resolved_slots_by_local_slot(self):
         service = self._make_service()
@@ -487,7 +453,7 @@ class TestLoadRecordedPriceRails(unittest.IsolatedAsyncioTestCase):
             ),
         }
         reader = AsyncMock(return_value=resolved)
-        with patch.object(self.span, "query_price_history", reader):
+        with patch.object(span_module, "query_price_history", reader):
             imported, exported = await service._load_recorded_price_rails(
                 [IMPORT_ENTITY, EXPORT_ENTITY],
                 date(2026, 5, 10),
@@ -506,7 +472,7 @@ class TestLoadRecordedPriceRails(unittest.IsolatedAsyncioTestCase):
     async def test_an_unconfigured_entity_reads_nothing(self):
         service = self._make_service()
         reader = AsyncMock(return_value={IMPORT_ENTITY: self._history({})})
-        with patch.object(self.span, "query_price_history", reader):
+        with patch.object(span_module, "query_price_history", reader):
             imported, exported = await service._load_recorded_price_rails(
                 [IMPORT_ENTITY, None],
                 date(2026, 5, 10),
@@ -522,7 +488,7 @@ class TestLoadRecordedPriceRails(unittest.IsolatedAsyncioTestCase):
     async def test_two_unconfigured_entities_skip_the_recorder_entirely(self):
         service = self._make_service()
         reader = AsyncMock(return_value={})
-        with patch.object(self.span, "query_price_history", reader):
+        with patch.object(span_module, "query_price_history", reader):
             self.assertEqual(
                 await service._load_recorded_price_rails(
                     [None, None],
@@ -544,49 +510,34 @@ class TestRecordedRailAcrossAnOutage(unittest.IsolatedAsyncioTestCase):
     reader rather than a stubbed one, because the drop happens inside it.
     """
 
-    def setUp(self):
-        self.span = importlib.import_module(
-            "custom_components.helman.recorder_statistics_span"
-        )
-        self.recorder = importlib.import_module(
-            "custom_components.helman.today_slot_readers"
-        )
-
     async def _rail(self, states, *, recording_start):
-        def _fake_query(hass, start, end, **kwargs):
-            return {EXPORT_ENTITY: states}
-
-        class _Recorder:
-            keep_days = 30
-            auto_purge = True
-            recorder_runs_manager = SimpleNamespace(recording_start=recording_start)
-
-            @staticmethod
-            async def async_add_executor_job(func, *args):
-                return func(*args)
+        recorder = FakeRecorder({EXPORT_ENTITY: states})
+        recorder.keep_days = 30
+        recorder.auto_purge = True
+        recorder.recorder_runs_manager = SimpleNamespace(recording_start=recording_start)
 
         service = service_mod.SolarInspector(
             SimpleNamespace(
                 config=SimpleNamespace(time_zone="Europe/Prague"),
                 bus=SimpleNamespace(async_fire=lambda *a, **kw: None),
                 data={},
-                async_add_executor_job=_Recorder.async_add_executor_job,
+                async_add_executor_job=recorder.async_add_executor_job,
             ),
             _DummyStore(),
             _make_cfg(),
          config=_bias_service_config(_make_cfg()),)
         with patch.object(
-            self.recorder, "get_significant_states", _fake_query
+            today_slot_readers, "get_significant_states", recorder.get_significant_states
         ), patch.object(
-            self.recorder, "get_instance", lambda hass: _Recorder()
+            today_slot_readers, "get_instance", lambda hass: recorder
         ), patch.object(
-            self.span, "get_instance", lambda hass: _Recorder()
+            span_module, "get_instance", lambda hass: recorder
         ), patch.object(
-            self.span,
+            span_module,
             "query_oldest_state_date",
             AsyncMock(return_value=date(2026, 5, 9)),
         ), patch.object(
-            self.span,
+            span_module,
             "query_hourly_statistics",
             AsyncMock(return_value=SimpleNamespace(rows={EXPORT_ENTITY: {}})),
         ):

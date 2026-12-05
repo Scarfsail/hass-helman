@@ -1,18 +1,12 @@
 from __future__ import annotations
 
-from _fakes import FakeHass as SharedFakeHass
-
 import json
-import sys
 import types
 import unittest
 from unittest.mock import patch
 from pathlib import Path
 
-from _ha_stubs import stub_module
-
-ROOT = Path(__file__).resolve().parents[1]
-
+from _fakes import FakeHass as SharedFakeHass
 
 from custom_components.helman.const import (
     CARD_URL,
@@ -25,6 +19,8 @@ from custom_components.helman.frontend import (
     async_register_frontend,
 )
 from custom_components.helman.panel import async_register_panel
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 class FakeHttp:
@@ -96,7 +92,6 @@ class FakeHass(SharedFakeHass):
         super().__init__()
         self.config = FakeConfig()
         self.http = FakeHttp()
-        self.data = {}
 
 
 class PanelTests(unittest.IsolatedAsyncioTestCase):

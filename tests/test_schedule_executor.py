@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from _fakes import FakeHass as SharedFakeHass
-
 import asyncio
 import unittest
 from dataclasses import replace
@@ -9,34 +7,19 @@ from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+from homeassistant.components.select import DATA_COMPONENT as SELECT_DATA_COMPONENT
+from homeassistant.helpers import entity_registry as er
 
+from _fakes import FakeHass as SharedFakeHass, FakeState
 
-REFERENCE_TIME = datetime.fromisoformat("2026-03-20T21:07:00+01:00")
-CURRENT_SLOT_ID = "2026-03-20T21:00:00+01:00"
-NEXT_SLOT_ID = "2026-03-20T21:15:00+01:00"
-AFTER_NEXT_SLOT_BOUNDARY = datetime.fromisoformat("2026-03-20T21:16:00+01:00")
-
-
-def _install_import_stubs() -> None:
-
-    import homeassistant.core  # type: ignore  # noqa: F401
-    import homeassistant.helpers.event  # type: ignore  # noqa: F401
-    import homeassistant.util.dt  # type: ignore  # noqa: F401
-
-
-_install_import_stubs()
-
-from homeassistant.components.select import DATA_COMPONENT as SELECT_DATA_COMPONENT  # noqa: E402
-from homeassistant.helpers import entity_registry as er  # noqa: E402
-
-from custom_components.helman.battery_state import BatteryLiveState  # noqa: E402
-from custom_components.helman.appliances.ev_charger import (  # noqa: E402
+from custom_components.helman.battery_state import BatteryLiveState
+from custom_components.helman.appliances.ev_charger import (
     EvChargerApplianceRuntime,
     EvVehicleRuntime,
 )
-from custom_components.helman.appliances.execution import AppliancesExecutor  # noqa: E402
-from custom_components.helman.appliances.state import AppliancesRuntimeRegistry  # noqa: E402
-from custom_components.helman.const import (  # noqa: E402
+from custom_components.helman.appliances.execution import AppliancesExecutor
+from custom_components.helman.appliances.state import AppliancesRuntimeRegistry
+from custom_components.helman.const import (
     INVERTER_MODE_ENTITY_ID,
     INVERTER_MODE_UNIQUE_ID,
     SCHEDULE_ACTION_EMPTY,
@@ -47,13 +30,13 @@ from custom_components.helman.const import (  # noqa: E402
     SCHEDULE_ACTION_STOP_DISCHARGING,
     SCHEDULE_ACTION_STOP_EXPORT,
 )
-from custom_components.helman.scheduling import (  # noqa: E402
+from custom_components.helman.scheduling import (
     schedule_executor as schedule_executor_module,
 )
-from custom_components.helman.scheduling.action_resolution import (  # noqa: E402
+from custom_components.helman.scheduling.action_resolution import (
     resolve_executed_schedule_action,
 )
-from custom_components.helman.scheduling.schedule import (  # noqa: E402
+from custom_components.helman.scheduling.schedule import (
     ScheduleAction,
     ScheduleControlConfig,
     ScheduleDocument,
@@ -62,66 +45,30 @@ from custom_components.helman.scheduling.schedule import (  # noqa: E402
     build_controllable_actions,
     prune_expired_slots,
 )
-from custom_components.helman.scheduling.schedule_executor import (  # noqa: E402
+from custom_components.helman.scheduling.schedule_executor import (
     ScheduleExecutor,
     ScheduleExecutorDependencies,
 )
-from custom_components.helman.scheduling.runtime_status import (  # noqa: E402
+from custom_components.helman.scheduling.runtime_status import (
     ActiveSlotRuntimeStatus,
     ControllableRuntimeStatus,
     ScheduleExecutionStatus,
 )
 
 
-class FakeState:
-    def __init__(self, state: str, *, options: list[str]) -> None:
-        self.state = state
-        self.attributes = {"options": options}
+REFERENCE_TIME = datetime.fromisoformat("2026-03-20T21:07:00+01:00")
+CURRENT_SLOT_ID = "2026-03-20T21:00:00+01:00"
+NEXT_SLOT_ID = "2026-03-20T21:15:00+01:00"
+AFTER_NEXT_SLOT_BOUNDARY = datetime.fromisoformat("2026-03-20T21:16:00+01:00")
 
 
-class FakeStates:
-    def __init__(self, states: dict[str, FakeState]) -> None:
-        self._states = states
-
-    def get(self, entity_id: str) -> FakeState | None:
-        return self._states.get(entity_id)
-
-
-class FakeServices:
-    def __init__(self, states: dict[str, FakeState]) -> None:
-        # A finished pick shows on the entity, as a blocking call leaves it.
-        self._states = states
-        self.calls: list[tuple[str, str, dict, bool]] = []
-        self.error: Exception | None = None
-        # When set, every call parks until the event fires -- a stalled or slow
-        # service. ``entered`` fires once a call is parked.
-        self.release: asyncio.Event | None = None
-        self.entered = asyncio.Event()
-
-    async def async_call(
-        self,
-        domain: str,
-        service: str,
-        data: dict,
-        *,
-        blocking: bool,
-        context=None,
-    ) -> None:
-        if self.error is not None:
-            raise self.error
-        self.calls.append((domain, service, data, blocking))
-        if self.release is not None:
-            self.entered.set()
-            await self.release.wait()
-        if service == "select_option" and data["entity_id"] in self._states:
-            self._states[data["entity_id"]].state = data["option"]
+def _select_state(state: str, *, options: list[str]) -> FakeState:
+    return FakeState(state, attributes={"options": options})
 
 
 class FakeHass(SharedFakeHass):
     def __init__(self, states: dict[str, FakeState]) -> None:
-        super().__init__()
-        self.states = FakeStates(states)
-        self.services = FakeServices(states)
+        super().__init__(states)
         self.created_tasks = 0
         # Helman's own entities by unique id, as the entity registry has them.
         self.registered_entity_ids: dict[str, str] = {}
@@ -222,7 +169,7 @@ def _build_helman_select_executor(
     """Helman's select already on Stop Discharging, the option the slot wants."""
     return _build_executor(
         entity_id=entity_id,
-        state=FakeState(
+        state=_select_state(
             "Stop Discharging",
             options=["Normal", "Stop Charging", "Stop Discharging"],
         ),
@@ -287,7 +234,7 @@ def _build_hand_pick_executor(
     """An executor on a Normal mode entity, with inverter actions by HH:MM."""
     executor, hass, _store = _build_executor(
         entity_id=_MODE_ENTITY_ID,
-        state=FakeState("Normal", options=_build_mode_options()),
+        state=_select_state("Normal", options=_build_mode_options()),
         document=ScheduleDocument(
             execution_enabled=True,
             slots={
@@ -317,7 +264,7 @@ class RuntimeAnnouncementTests(unittest.IsolatedAsyncioTestCase):
         current_soc = [72.0]
         executor, _hass, _store = _build_executor(
             entity_id="select.mode",
-            state=FakeState("Normal", options=_build_mode_options()),
+            state=_select_state("Normal", options=_build_mode_options()),
             document=ScheduleDocument(
                 execution_enabled=True,
                 slots={
@@ -479,7 +426,7 @@ class ScheduleExecutorTests(unittest.IsolatedAsyncioTestCase):
     async def test_reconcile_uses_input_select_service_for_stop_charging(self) -> None:
         executor, hass, _store = _build_executor(
             entity_id="input_select.mode",
-            state=FakeState(
+            state=_select_state(
                 "Normal",
                 options=["Normal", "Stop Charging", "Stop Discharging"],
             ),
@@ -516,7 +463,7 @@ class ScheduleExecutorTests(unittest.IsolatedAsyncioTestCase):
         check = AsyncMock(return_value=False)
         executor, hass, _store = _build_executor(
             entity_id="input_select.mode",
-            state=FakeState(
+            state=_select_state(
                 "Stop Charging",
                 options=["Normal", "Stop Charging", "Stop Discharging"],
             ),
@@ -544,7 +491,7 @@ class ScheduleExecutorTests(unittest.IsolatedAsyncioTestCase):
         check = AsyncMock(return_value=True)
         executor, hass, _store = _build_executor(
             entity_id="input_select.mode",
-            state=FakeState(
+            state=_select_state(
                 "Normal",
                 options=["Normal", "Stop Charging", "Stop Discharging"],
             ),
@@ -569,7 +516,7 @@ class ScheduleExecutorTests(unittest.IsolatedAsyncioTestCase):
         check = AsyncMock(return_value=False)
         executor, hass, _store = _build_executor(
             entity_id="input_select.mode",
-            state=FakeState(
+            state=_select_state(
                 "Normal",
                 options=["Normal", "Stop Charging", "Stop Discharging"],
             ),
@@ -591,7 +538,7 @@ class ScheduleExecutorTests(unittest.IsolatedAsyncioTestCase):
     async def test_reconcile_skips_candidate_inverter_action(self) -> None:
         executor, hass, _store = _build_executor(
             entity_id="input_select.mode",
-            state=FakeState(
+            state=_select_state(
                 "Normal",
                 options=["Normal", "Stop Charging", "Stop Discharging"],
             ),
@@ -620,7 +567,7 @@ class ScheduleExecutorTests(unittest.IsolatedAsyncioTestCase):
     async def test_reconcile_uses_select_service_for_stop_discharging(self) -> None:
         executor, hass, _store = _build_executor(
             entity_id="select.mode",
-            state=FakeState(
+            state=_select_state(
                 "Normal",
                 options=["Normal", "Stop Charging", "Stop Discharging"],
             ),
@@ -656,7 +603,7 @@ class ScheduleExecutorTests(unittest.IsolatedAsyncioTestCase):
     async def test_reconcile_uses_select_service_for_stop_export(self) -> None:
         executor, hass, _store = _build_executor(
             entity_id="select.mode",
-            state=FakeState(
+            state=_select_state(
                 "Normal",
                 options=["Normal", "Stop Charging", "Stop Discharging", "Stop Export"],
             ),
@@ -688,7 +635,7 @@ class ScheduleExecutorTests(unittest.IsolatedAsyncioTestCase):
     async def test_reconcile_leaves_implicit_empty_slot_untouched(self) -> None:
         executor, hass, _store = _build_executor(
             entity_id="input_select.mode",
-            state=FakeState(
+            state=_select_state(
                 "Stop Charging",
                 options=["Normal", "Stop Charging", "Stop Discharging"],
             ),
@@ -726,7 +673,7 @@ class ScheduleExecutorTests(unittest.IsolatedAsyncioTestCase):
     ) -> None:
         executor, hass, _store = _build_executor(
             entity_id="input_select.mode",
-            state=FakeState(
+            state=_select_state(
                 "Stop Charging",
                 options=["Normal", "Stop Charging", "Stop Discharging"],
             ),
@@ -1022,7 +969,7 @@ class ScheduleExecutorTests(unittest.IsolatedAsyncioTestCase):
     async def test_reconcile_skips_idempotent_write(self) -> None:
         executor, hass, _store = _build_executor(
             entity_id="input_select.mode",
-            state=FakeState(
+            state=_select_state(
                 "Stop Charging",
                 options=["Normal", "Stop Charging", "Stop Discharging"],
             ),
@@ -1121,7 +1068,7 @@ class ScheduleExecutorTests(unittest.IsolatedAsyncioTestCase):
     ) -> None:
         executor, hass, _store = _build_executor(
             entity_id="input_select.mode",
-            state=FakeState(
+            state=_select_state(
                 "Normal",
                 options=_build_mode_options(),
             ),
@@ -1166,7 +1113,7 @@ class ScheduleExecutorTests(unittest.IsolatedAsyncioTestCase):
     ) -> None:
         executor, hass, store = _build_executor(
             entity_id="input_select.mode",
-            state=FakeState(
+            state=_select_state(
                 "Charge To Target",
                 options=_build_mode_options(),
             ),
@@ -1214,7 +1161,7 @@ class ScheduleExecutorTests(unittest.IsolatedAsyncioTestCase):
     ) -> None:
         executor, hass, _store = _build_executor(
             entity_id="input_select.mode",
-            state=FakeState(
+            state=_select_state(
                 "Normal",
                 options=_build_mode_options(),
             ),
@@ -1259,7 +1206,7 @@ class ScheduleExecutorTests(unittest.IsolatedAsyncioTestCase):
     ) -> None:
         executor, hass, store = _build_executor(
             entity_id="input_select.mode",
-            state=FakeState(
+            state=_select_state(
                 "Discharge To Target",
                 options=_build_mode_options(),
             ),
@@ -1306,7 +1253,7 @@ class ScheduleExecutorTests(unittest.IsolatedAsyncioTestCase):
     ) -> None:
         executor, _hass, _store = _build_executor(
             entity_id="input_select.mode",
-            state=FakeState(
+            state=_select_state(
                 "Normal",
                 options=_build_mode_options(),
             ),
@@ -1343,7 +1290,7 @@ class ScheduleExecutorTests(unittest.IsolatedAsyncioTestCase):
     ) -> None:
         executor, _hass, _store = _build_executor(
             entity_id="input_select.mode",
-            state=FakeState(
+            state=_select_state(
                 "Normal",
                 options=_build_mode_options(),
             ),
@@ -1386,7 +1333,7 @@ class ScheduleExecutorTests(unittest.IsolatedAsyncioTestCase):
     ) -> None:
         executor, hass, _store = _build_executor(
             entity_id="input_select.mode",
-            state=FakeState(
+            state=_select_state(
                 "Charge To Target",
                 options=["Normal", "Stop Charging", "Stop Discharging"],
             ),
@@ -1427,7 +1374,7 @@ class ScheduleExecutorTests(unittest.IsolatedAsyncioTestCase):
     async def test_reconcile_raises_when_stop_export_option_is_missing(self) -> None:
         executor, _hass, _store = _build_executor(
             entity_id="input_select.mode",
-            state=FakeState(
+            state=_select_state(
                 "Normal",
                 options=["Normal", "Stop Charging", "Stop Discharging", "Stop Export"],
             ),
@@ -1488,7 +1435,7 @@ class ScheduleExecutorTests(unittest.IsolatedAsyncioTestCase):
     async def test_reconcile_records_error_status_when_mode_write_fails(self) -> None:
         executor, hass, _store = _build_executor(
             entity_id="input_select.mode",
-            state=FakeState(
+            state=_select_state(
                 "Normal",
                 options=["Normal", "Stop Charging", "Stop Discharging"],
             ),
@@ -1530,7 +1477,7 @@ class ScheduleExecutorTests(unittest.IsolatedAsyncioTestCase):
     async def test_background_request_logs_failures_instead_of_raising(self) -> None:
         hass = FakeHass(
             {
-                "input_select.mode": FakeState(
+                "input_select.mode": _select_state(
                     "Normal",
                     options=["Normal", "Stop Charging", "Stop Discharging"],
                 )
@@ -1625,7 +1572,7 @@ class ScheduleExecutorConcurrencyTests(unittest.IsolatedAsyncioTestCase):
     def _build(self, **kwargs) -> tuple[ScheduleExecutor, FakeHass, FakeScheduleStore]:
         kwargs.setdefault("entity_id", "input_select.mode")
         kwargs.setdefault(
-            "state", FakeState("Normal", options=_build_mode_options())
+            "state", _select_state("Normal", options=_build_mode_options())
         )
         executor, hass, store = _build_executor(**kwargs)
         self._executor = executor
@@ -1675,7 +1622,7 @@ class ScheduleExecutorConcurrencyTests(unittest.IsolatedAsyncioTestCase):
         self,
     ) -> None:
         executor, hass, store = self._build(
-            state=FakeState("Stop Charging", options=_build_mode_options()),
+            state=_select_state("Stop Charging", options=_build_mode_options()),
             document=ScheduleDocument(
                 execution_enabled=True,
                 slots={
@@ -1793,9 +1740,10 @@ class ScheduleExecutorConcurrencyTests(unittest.IsolatedAsyncioTestCase):
                 },
             ),
             registry=_build_ev_registry(),
-            extra_states={"switch.ev_charge": FakeState("off", options=[])},
+            extra_states={"switch.ev_charge": FakeState("off")},
             now=lambda: REFERENCE_TIME,
         )
+        hass.services.auto_turn_on = False
         polling = asyncio.Event()
         stop_polling = asyncio.Event()
 
@@ -1924,7 +1872,7 @@ class ScheduleExecutorConcurrencyTests(unittest.IsolatedAsyncioTestCase):
                 },
             ),
             registry=_build_ev_registry(),
-            extra_states={"switch.ev_charge": FakeState("off", options=[])},
+            extra_states={"switch.ev_charge": FakeState("off")},
         )
         hass.services.release = asyncio.Event()
 

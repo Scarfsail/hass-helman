@@ -1,59 +1,24 @@
 from __future__ import annotations
 
-from homeassistant.util import dt as dt_util
-
 import unittest
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
-from _ha_stubs import stub_module
+from _fakes import FakeRecorder
+from homeassistant.util import dt as dt_util
 
-TZ = ZoneInfo("Europe/Prague")
-UTC = timezone.utc
-DAY = datetime(2026, 5, 10, 0, 0, tzinfo=TZ)
-ENTITY_ID = "sensor.house_energy"
-
-
-def _install_import_stubs() -> None:
-
-    core_mod = stub_module("homeassistant.core")
-    if not hasattr(core_mod, "HomeAssistant"):
-        core_mod.HomeAssistant = type("HomeAssistant", (), {})
-
-    recorder_mod = stub_module("homeassistant.components.recorder")
-    if not hasattr(recorder_mod, "get_instance"):
-        recorder_mod.get_instance = lambda hass: None
-
-    history_mod = stub_module("homeassistant.components.recorder.history")
-    if not hasattr(history_mod, "state_changes_during_period"):
-        history_mod.state_changes_during_period = lambda *args, **kwargs: {}
-    if not hasattr(history_mod, "get_significant_states"):
-        history_mod.get_significant_states = lambda *args, **kwargs: {}
-
-    util_pkg = stub_module("homeassistant.util")
-    dt_mod = stub_module("homeassistant.util.dt")
-    if not hasattr(dt_mod, "as_local"):
-        dt_mod.as_local = lambda value: value
-    if not hasattr(dt_mod, "as_utc"):
-        dt_mod.as_utc = lambda value: value
-    util_pkg.dt = dt_mod
-
-
-
-
-_install_import_stubs()
-
-from custom_components.helman import (  # noqa: E402
+from custom_components.helman import (
     recorder_slot_energy,
     slot_grid,
     today_slot_readers,
 )
 
-
-async def _inline_executor_job(func, *args):
-    return func(*args)
+TZ = ZoneInfo("Europe/Prague")
+UTC = timezone.utc
+DAY = datetime(2026, 5, 10, 0, 0, tzinfo=TZ)
+ENTITY_ID = "sensor.house_energy"
 
 
 def _state(local_time: datetime, value_kwh: float) -> SimpleNamespace:
@@ -62,42 +27,6 @@ def _state(local_time: datetime, value_kwh: float) -> SimpleNamespace:
         attributes={"unit_of_measurement": "kWh"},
         last_updated=dt_util.as_utc(local_time),
     )
-
-
-def _replay_window(
-    states: list[SimpleNamespace], start: datetime, end: datetime
-) -> list[SimpleNamespace]:
-    """What the recorder hands back for a window.
-
-    The end bound is exclusive, and ``include_start_time_state`` replays the
-    value in force when the window opens, stamped with the window start. Both
-    matter here: the resumed read leans on the first and has to ignore the
-    second.
-    """
-    window = [state for state in states if start <= state.last_updated < end]
-    earlier = [state for state in states if state.last_updated < start]
-    if earlier:
-        window.insert(
-            0,
-            SimpleNamespace(
-                state=earlier[-1].state,
-                attributes=earlier[-1].attributes,
-                last_updated=start,
-            ),
-        )
-    return window
-
-
-class _Recorder:
-    """A recorder holding one entity's day, honouring the real window bounds."""
-
-    def __init__(self, states: list[SimpleNamespace]) -> None:
-        self.states = states
-        self.windows: list[tuple[datetime, datetime]] = []
-
-    def state_changes_during_period(self, _hass, start, end, entity_id, *_args):
-        self.windows.append((start, end))
-        return {entity_id: _replay_window(self.states, start, end)}
 
 
 def _make_hass() -> SimpleNamespace:
@@ -131,38 +60,22 @@ def _climbing_states(
 class TodaySlotEnergyReaderTests(unittest.IsolatedAsyncioTestCase):
     """Reading only the new slots must produce exactly the full-day answer."""
 
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls._dt_patchers = [
-            patch.object(recorder_slot_energy, "dt_util", dt_util),
-            patch.object(today_slot_readers, "dt_util", dt_util),
-            patch.object(slot_grid, "dt_util", dt_util),
-        ]
-        for p in cls._dt_patchers:
-            p.start()
-
-    @classmethod
-    def tearDownClass(cls) -> None:
-        for p in cls._dt_patchers:
-            p.stop()
-
-    def _patches(self, recorder: _Recorder):
-        instance = SimpleNamespace(async_add_executor_job=_inline_executor_job)
+    def _patches(self, recorder: FakeRecorder):
         return (
             patch.multiple(
                 recorder_slot_energy,
                 state_changes_during_period=recorder.state_changes_during_period,
-                get_instance=lambda hass: instance,
+                get_instance=lambda hass: recorder,
             ),
             patch.multiple(
                 today_slot_readers,
                 state_changes_during_period=recorder.state_changes_during_period,
-                get_instance=lambda hass: instance,
+                get_instance=lambda hass: recorder,
             ),
         )
 
     async def _read_incremental(
-        self, reader, recorder: _Recorder, reference_time: datetime
+        self, reader, recorder: FakeRecorder, reference_time: datetime
     ) -> dict[datetime, float]:
         read_patch, instance_patch = self._patches(recorder)
         with read_patch, instance_patch:
@@ -173,7 +86,7 @@ class TodaySlotEnergyReaderTests(unittest.IsolatedAsyncioTestCase):
             )
 
     async def _read_full_day(
-        self, recorder: _Recorder, reference_time: datetime
+        self, recorder: FakeRecorder, reference_time: datetime
     ) -> dict[datetime, float]:
         """The oracle: a whole-day query through the cumulative reader."""
         read_patch, instance_patch = self._patches(recorder)
@@ -238,7 +151,7 @@ class TodaySlotEnergyReaderTests(unittest.IsolatedAsyncioTestCase):
         """The backbone: refresh every quarter hour through a whole day and
         compare each answer with the whole-day read of the same states."""
         states = self._eventful_day()
-        warm_recorder = _Recorder(states)
+        warm_recorder = FakeRecorder({ENTITY_ID: states})
         reader = today_slot_readers.TodaySlotEnergyReader(_make_hass())
 
         reference_time = DAY + timedelta(minutes=15)
@@ -246,7 +159,7 @@ class TodaySlotEnergyReaderTests(unittest.IsolatedAsyncioTestCase):
             incremental = await self._read_incremental(
                 reader, warm_recorder, reference_time
             )
-            full_day = await self._read_full_day(_Recorder(states), reference_time)
+            full_day = await self._read_full_day(FakeRecorder({ENTITY_ID: states}), reference_time)
             self.assertEqual(
                 incremental,
                 full_day,
@@ -256,7 +169,7 @@ class TodaySlotEnergyReaderTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_the_late_evening_refresh_reads_only_the_unsettled_tail(self) -> None:
         states = self._eventful_day()
-        recorder = _Recorder(states)
+        recorder = FakeRecorder({ENTITY_ID: states})
         reader = today_slot_readers.TodaySlotEnergyReader(_make_hass())
 
         reference_time = DAY + timedelta(minutes=15)
@@ -290,7 +203,7 @@ class TodaySlotEnergyReaderTests(unittest.IsolatedAsyncioTestCase):
         zero would read every later slot against the wrong baseline.
         """
         states = self._eventful_day()
-        recorder = _Recorder(states)
+        recorder = FakeRecorder({ENTITY_ID: states})
         reader = today_slot_readers.TodaySlotEnergyReader(_make_hass())
 
         for hours in (1, 2, 3):
@@ -305,7 +218,7 @@ class TodaySlotEnergyReaderTests(unittest.IsolatedAsyncioTestCase):
             reader, recorder, DAY + timedelta(hours=4)
         )
         cold = await self._read_full_day(
-            _Recorder(states), DAY + timedelta(hours=4)
+            FakeRecorder({ENTITY_ID: states}), DAY + timedelta(hours=4)
         )
         self.assertEqual(warm, cold)
         # Every slot but the newest carries the same 0.06 kWh, so nothing was
@@ -341,12 +254,12 @@ class TodaySlotEnergyReaderTests(unittest.IsolatedAsyncioTestCase):
         states.append(_state(DAY + timedelta(hours=23, minutes=39), pre_dip + 0.01))
         states.append(_state(DAY + timedelta(hours=23, minutes=43), pre_dip + 0.02))
 
-        recorder = _Recorder(states)
+        recorder = FakeRecorder({ENTITY_ID: states})
         reader = today_slot_readers.TodaySlotEnergyReader(_make_hass())
         for hours, minutes in ((23, 0), (23, 15), (23, 30), (23, 45)):
             reference_time = DAY + timedelta(hours=hours, minutes=minutes)
             warm = await self._read_incremental(reader, recorder, reference_time)
-            cold = await self._read_full_day(_Recorder(states), reference_time)
+            cold = await self._read_full_day(FakeRecorder({ENTITY_ID: states}), reference_time)
             self.assertEqual(
                 warm, cold, f"diverged at {reference_time.isoformat()}"
             )
@@ -381,12 +294,12 @@ class TodaySlotEnergyReaderTests(unittest.IsolatedAsyncioTestCase):
             increment=0.01,
         )
 
-        recorder = _Recorder(states)
+        recorder = FakeRecorder({ENTITY_ID: states})
         reader = today_slot_readers.TodaySlotEnergyReader(_make_hass())
         for hours, minutes in ((23, 0), (23, 15), (23, 30), (23, 45)):
             reference_time = DAY + timedelta(hours=hours, minutes=minutes)
             warm = await self._read_incremental(reader, recorder, reference_time)
-            cold = await self._read_full_day(_Recorder(states), reference_time)
+            cold = await self._read_full_day(FakeRecorder({ENTITY_ID: states}), reference_time)
             self.assertEqual(
                 warm, cold, f"diverged at {reference_time.isoformat()}"
             )
@@ -405,7 +318,7 @@ class TodaySlotEnergyReaderTests(unittest.IsolatedAsyncioTestCase):
             first_value=0.0,
             increment=0.02,
         )
-        recorder = _Recorder(states)
+        recorder = FakeRecorder({ENTITY_ID: states})
         reader = today_slot_readers.TodaySlotEnergyReader(_make_hass())
 
         await self._read_incremental(reader, recorder, DAY + timedelta(hours=23))
@@ -413,7 +326,7 @@ class TodaySlotEnergyReaderTests(unittest.IsolatedAsyncioTestCase):
             reader, recorder, DAY + timedelta(days=1, hours=1)
         )
         cold = await self._read_full_day(
-            _Recorder(states), DAY + timedelta(days=1, hours=1)
+            FakeRecorder({ENTITY_ID: states}), DAY + timedelta(days=1, hours=1)
         )
 
         self.assertEqual(warm, cold)

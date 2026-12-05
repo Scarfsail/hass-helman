@@ -1,36 +1,26 @@
 from __future__ import annotations
-from tests._fakes import FakeHass, FakeState, FakeStorage, make_coordinator
 
-import importlib
 import unittest
-import pytest
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
+from _fakes import FakeHass, FakeState, FakeStorage, make_coordinator
+from automation_pipeline_support import clock_at_reference_time  # noqa: F401  (autouse)
+from custom_components.helman import coordinator as coordinator_module
+from custom_components.helman.forecast import service as forecast_module
+from custom_components.helman.automation import input_bundle as input_bundle_module
+from custom_components.helman.appliances import config as config_module
+from custom_components.helman.automation import config as automation_config_module
+from custom_components.helman.controllables import config as controllables_config_module
+from custom_components.helman.forecast import assembly
+from custom_components.helman.appliances import execution as execution_module
+from custom_components.helman.scheduling import schedule as schedule_module
+from custom_components.helman.training.appliance_energy import DeviceSubject
+
 REFERENCE_TIME = datetime.fromisoformat("2026-03-20T21:16:00+01:00")
 
-coordinator_module = importlib.import_module("custom_components.helman.coordinator")
-forecast_module = importlib.import_module("custom_components.helman.forecast.service")
-input_bundle_module = importlib.import_module("custom_components.helman.automation.input_bundle")
-config_module = importlib.import_module("custom_components.helman.appliances.config")
-automation_config_module = importlib.import_module("custom_components.helman.automation.config")
-controllables_config_module = importlib.import_module(
-    "custom_components.helman.controllables.config"
-)
-assembly = importlib.import_module("custom_components.helman.forecast.assembly")
-
-
-@pytest.fixture(autouse=True)
-def _clock(monkeypatch):
-    from homeassistant.util import dt as dt_util
-    monkeypatch.setattr(dt_util, "now", lambda: REFERENCE_TIME)
-
-
 HelmanCoordinator = coordinator_module.HelmanCoordinator
-DeviceSubject = importlib.import_module(
-    "custom_components.helman.training.appliance_energy"
-).DeviceSubject
 OptimizerInstanceConfig = automation_config_module.OptimizerInstanceConfig
 AutomationInputBundle = input_bundle_module.AutomationInputBundle
 build_appliances_runtime_registry = config_module.build_appliances_runtime_registry
@@ -769,12 +759,6 @@ class ApplianceActiveByIdTests(unittest.TestCase):
     }
 
     def _read(self, *, current_action=None, manual_run=False, switch="on"):
-        schedule_module = importlib.import_module(
-            "custom_components.helman.scheduling.schedule"
-        )
-        execution_module = importlib.import_module(
-            "custom_components.helman.appliances.execution"
-        )
         slot_id = schedule_module.format_slot_id(
             schedule_module.build_horizon_start(REFERENCE_TIME)
         )

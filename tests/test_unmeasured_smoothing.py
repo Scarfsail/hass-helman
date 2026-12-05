@@ -13,10 +13,9 @@ The live tracker therefore smooths the raw difference before flooring it.
 from __future__ import annotations
 
 from custom_components.helman.tree_builder import TreeIndex
-from tests._fakes import make_live_tracker
+from _fakes import FakeHass, FakeState, make_live_tracker
 
 import unittest
-from types import SimpleNamespace
 
 HOUSE = "sensor.house_power"
 CIRCUIT_A = "sensor.circuit_a_power"
@@ -42,20 +41,15 @@ TREE = {
 }
 
 
-class _FakeStates:
-    def __init__(self, mapping: dict[str, str]) -> None:
-        self.mapping = mapping
-
-    def get(self, entity_id: str):
-        raw = self.mapping.get(entity_id)
-        if raw is None:
-            return None
-        return SimpleNamespace(state=raw)
+def _readings(**watts: str) -> dict[str, FakeState]:
+    """Entity states for ``house``, ``a`` and ``b``; a test may change them in place."""
+    names = {"house": HOUSE, "a": CIRCUIT_A, "b": CIRCUIT_B}
+    return {names[key]: FakeState(value) for key, value in watts.items()}
 
 
-def _make_tracker(states: dict[str, str]):
+def _make_tracker(states: dict[str, FakeState]):
     c = make_live_tracker(
-        SimpleNamespace(states=_FakeStates(states)),
+        FakeHass(states),
         {"data_and_learning": {"recent_power_history": {"samples": 60, "sampling_interval_seconds": 1}}},
     )
     c._tree = TREE
@@ -66,14 +60,14 @@ class UnmeasuredSmoothingTests(unittest.TestCase):
     def test_meter_jitter_no_longer_blanks_the_remainder(self):
         # A 100 W remainder under a house meter that jitters +-150 W: every other
         # raw reading is negative, which used to publish 0.
-        states = {CIRCUIT_A: "3000", CIRCUIT_B: "900"}
+        states = _readings(a="3000", b="900")
         c = _make_tracker(states)
         cycle = [150, -150, 100, -100, 50, -50, 0]
         jitter = [cycle[i % len(cycle)] for i in range(25)]
 
         published: list[float] = []
         for offset in jitter:
-            states[HOUSE] = str(4000 + offset)
+            states[HOUSE] = FakeState(str(4000 + offset))
             published.append(c._compute_derived_powers()[0]["house"])
 
         # Warm-up aside, the row stays on screen and reports the real remainder.
@@ -84,7 +78,7 @@ class UnmeasuredSmoothingTests(unittest.TestCase):
 
     def test_fully_metered_house_still_reports_zero(self):
         # Nothing left over: smoothing must not invent a remainder.
-        states = {HOUSE: "3900", CIRCUIT_A: "3000", CIRCUIT_B: "900"}
+        states = _readings(house="3900", a="3000", b="900")
         c = _make_tracker(states)
         for _ in range(20):
             value = c._compute_derived_powers()[0]["house"]
@@ -93,19 +87,19 @@ class UnmeasuredSmoothingTests(unittest.TestCase):
     def test_sustained_step_is_followed(self):
         # A real change (a 2 kW load nobody meters) must reach the sensor, not be
         # smoothed away: within the window length the value tracks the new level.
-        states = {HOUSE: "3900", CIRCUIT_A: "3000", CIRCUIT_B: "900"}
+        states = _readings(house="3900", a="3000", b="900")
         c = _make_tracker(states)
         for _ in range(20):
             c._compute_derived_powers()
 
-        states[HOUSE] = "5900"
+        states[HOUSE].state = "5900"
         for _ in range(15):  # _UNMEASURED_SMOOTHING_WINDOW_S at a 1 s tick
             value = c._compute_derived_powers()[0]["house"]
         self.assertAlmostEqual(value, 2000.0, delta=1.0)
 
     def test_window_is_reset_when_the_tree_is_rebuilt(self):
         # A rebuild can re-parent a node; its old readings describe other children.
-        states = {HOUSE: "4000", CIRCUIT_A: "3000", CIRCUIT_B: "900"}
+        states = _readings(house="4000", a="3000", b="900")
         c = _make_tracker(states)
         for _ in range(10):
             c._compute_derived_powers()

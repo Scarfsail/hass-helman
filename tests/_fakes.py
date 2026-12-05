@@ -3,9 +3,38 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import patch
+
+import pytest
+
+
+@contextmanager
+def frozen_now(now: datetime) -> Iterator[None]:
+    """Hold Home Assistant's clock (``dt_util.now`` and ``utcnow``) at ``now``.
+
+    For ``unittest`` files; pytest files take the ``freeze_now`` fixture.
+    """
+    from homeassistant.util import dt as dt_util
+
+    def _now(time_zone=None) -> datetime:
+        return now.astimezone(time_zone or dt_util.DEFAULT_TIME_ZONE)
+
+    with patch.object(dt_util, "now", _now), patch.object(
+        dt_util, "utcnow", lambda: now.astimezone(timezone.utc)
+    ):
+        yield
+
+
+@pytest.fixture
+def freeze_now() -> Iterator[Any]:
+    """``freeze_now(now)`` holds the clock at ``now`` for the rest of the test."""
+    with ExitStack() as stack:
+        yield lambda now: stack.enter_context(frozen_now(now))
 
 
 class DummyStore:
@@ -49,10 +78,76 @@ class FakeState:
 
 class FakeStates:
     def __init__(self, states: dict[str, FakeState] | None = None) -> None:
-        self._states = states or {}
+        self._states = {} if states is None else states
 
     def get(self, entity_id: str) -> FakeState | None:
         return self._states.get(entity_id)
+
+
+class FakeRecorder:
+    """The recorder instance and its reads, over in-memory rows.
+
+    ``states`` maps an entity id to its states in time order (``last_updated``).
+    A window read behaves like the real one: rows inside the window, the start
+    inclusive and the end exclusive (open when ``None``), led by the state in force
+    before the window opens stamped with the window start, as
+    ``include_start_time_state`` does. ``statistics``
+    maps a period to statistic ids to rows; an id with no rows in the window is
+    left out, as the real reader does. ``windows`` records every state read.
+    """
+
+    def __init__(
+        self,
+        states: dict[str, list[Any]] | None = None,
+        statistics: dict[str, dict[str, list[dict]]] | None = None,
+    ) -> None:
+        self.states = {} if states is None else states
+        self.statistics = {} if statistics is None else statistics
+        self.windows: list[tuple[datetime, datetime]] = []
+        self.statistics_calls: list[dict] = []
+
+    async def async_add_executor_job(self, func, *args):
+        return func(*args)
+
+    def replay(self, entity_id: str, start: datetime, end: datetime) -> list[Any]:
+        states = self.states.get(entity_id, [])
+        window = [
+            state
+            for state in states
+            if start <= state.last_updated and (end is None or state.last_updated < end)
+        ]
+        earlier = [state for state in states if state.last_updated < start]
+        if earlier:
+            window.insert(
+                0,
+                SimpleNamespace(
+                    state=earlier[-1].state,
+                    attributes=getattr(earlier[-1], "attributes", {}),
+                    last_updated=start,
+                    last_changed=start,
+                ),
+            )
+        return window
+
+    def state_changes_during_period(self, _hass, start, end, entity_id, *_args, **_kwargs):
+        self.windows.append((start, end))
+        return {entity_id: self.replay(entity_id, start, end)}
+
+    def get_significant_states(self, _hass, start, end, entity_ids, *_args, **_kwargs):
+        self.windows.append((start, end))
+        return {entity_id: self.replay(entity_id, start, end) for entity_id in entity_ids}
+
+    def statistics_during_period(
+        self, _hass, start_time, end_time, statistic_ids, period, _units, _types
+    ):
+        self.statistics_calls.append({"start": start_time, "end": end_time, "period": period})
+        lower, upper = start_time.timestamp(), end_time.timestamp()
+        result = {}
+        for statistic_id, rows in self.statistics.get(period, {}).items():
+            inside = [row for row in rows if lower <= row["start"] < upper]
+            if statistic_id in statistic_ids and inside:
+                result[statistic_id] = inside
+        return result
 
 
 class FakeBus:
@@ -64,23 +159,43 @@ class FakeBus:
 
 
 class FakeServices:
-    """Service calls used by schedule execution tests."""
+    """Service calls; a finished call shows on its entity, as a blocking call leaves it.
+
+    ``calls`` records ``(domain, service, data, blocking)``. ``error`` makes every
+    call raise. A set ``release`` parks every call until the event fires -- a
+    stalled or slow service -- and ``entered`` fires once a call is parked.
+    ``auto_turn_on = False`` leaves a switch off after ``turn_on``.
+    """
 
     def __init__(self, hass: FakeHass) -> None:
         self._hass = hass
-        self.calls: list[tuple[str, str, dict]] = []
+        self.calls: list[tuple[str, str, dict, bool]] = []
+        self.error: Exception | None = None
         self.release: asyncio.Event | None = None
         self.entered = asyncio.Event()
+        self.auto_turn_on = True
 
     async def async_call(
         self, domain: str, service: str, data: dict, *, blocking: bool, context=None
     ) -> None:
-        self.calls.append((domain, service, data))
+        if self.error is not None:
+            raise self.error
+        self.calls.append((domain, service, data, blocking))
         if self.release is not None:
             self.entered.set()
             await self.release.wait()
-        if domain == "switch" and service == "turn_on":
-            self._hass.states._states[data["entity_id"]].state = "on"
+        state = self._hass.states.get(data.get("entity_id"))
+        if state is None:
+            return
+        if (domain, service) == ("switch", "turn_on"):
+            if self.auto_turn_on:
+                state.state = "on"
+        elif (domain, service) == ("switch", "turn_off"):
+            state.state = "off"
+        elif (domain, service) == ("climate", "set_hvac_mode"):
+            state.state = data["hvac_mode"]
+        elif service == "select_option":
+            state.state = data["option"]
 
 
 class FakeConfigEntry:
@@ -109,7 +224,11 @@ class FakeConfigEntries:
 class FakeHass:
     def __init__(self, states: dict[str, FakeState] | None = None) -> None:
         self.data: dict = {}
-        self.config = SimpleNamespace(config_dir="/tmp", time_zone="Europe/Prague")
+        self.config = SimpleNamespace(
+            config_dir="/tmp",
+            time_zone="Europe/Prague",
+            path=lambda *parts: "/".join(("/tmp", *parts)),
+        )
         self.states = FakeStates(states)
         self.bus = FakeBus()
         self.services = FakeServices(self)
@@ -120,6 +239,9 @@ class FakeHass:
 
     def async_create_background_task(self, coro, name):
         return asyncio.create_task(coro, name=name)
+
+    async def async_add_executor_job(self, func, *args):
+        return func(*args)
 
     def verify_event_loop_thread(self, what: str) -> None:
         """Lets the real dispatcher send; the tests run on the loop."""

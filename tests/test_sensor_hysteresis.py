@@ -1,19 +1,8 @@
 from __future__ import annotations
 
-import importlib
-import sys
-import types
+from _fakes import FakeHass, FakeState
 
-
-
-def _load_sensor_module():
-    return importlib.import_module("custom_components.helman.sensor")
-
-
-class _FakeHass:
-    def __init__(self) -> None:
-        self.data = {}
-        self.states = type("S", (), {"get": staticmethod(lambda *_: None)})()
+from custom_components.helman import sensor as sensor_module
 
 
 class _FakeEntry:
@@ -22,13 +11,12 @@ class _FakeEntry:
 
 def _install(sensor) -> list[float | None]:
     written: list[float | None] = []
-    sensor.hass = _FakeHass()
+    sensor.hass = FakeHass()
     sensor.async_write_ha_state = lambda: written.append(sensor.native_value)
     return written
 
 
 def test_unmeasured_skips_small_delta() -> None:
-    sensor_module = _load_sensor_module()
     sensor = sensor_module.HelmanUnmeasuredPowerSensor(_FakeEntry(), "node", None)
     written = _install(sensor)
     sensor.update_value(100.0)
@@ -37,7 +25,6 @@ def test_unmeasured_skips_small_delta() -> None:
 
 
 def test_unmeasured_emits_on_large_delta() -> None:
-    sensor_module = _load_sensor_module()
     sensor = sensor_module.HelmanUnmeasuredPowerSensor(_FakeEntry(), "node", None)
     written = _install(sensor)
     sensor.update_value(100.0)
@@ -46,7 +33,6 @@ def test_unmeasured_emits_on_large_delta() -> None:
 
 
 def test_consumption_total_hysteresis() -> None:
-    sensor_module = _load_sensor_module()
     sensor = sensor_module.HelmanConsumptionTotalSensor(_FakeEntry())
     written = _install(sensor)
     sensor.update_value(50.0)
@@ -55,7 +41,6 @@ def test_consumption_total_hysteresis() -> None:
 
 
 def test_production_total_hysteresis() -> None:
-    sensor_module = _load_sensor_module()
     sensor = sensor_module.HelmanProductionTotalSensor(_FakeEntry())
     written = _install(sensor)
     sensor.update_value(800.0)
@@ -63,7 +48,7 @@ def test_production_total_hysteresis() -> None:
     assert written == [800]
 
 
-def _share_sensor(sensor_module):
+def _share_sensor():
     return sensor_module.HelmanSharePowerSensor(
         _FakeEntry(),
         "klima-obyvak",
@@ -72,14 +57,14 @@ def _share_sensor(sensor_module):
 
 
 def test_share_sensor_takes_the_tree_s_entity_id_and_a_translated_name() -> None:
-    sensor = _share_sensor(_load_sensor_module())
+    sensor = _share_sensor()
     assert sensor.entity_id == "sensor.helman_share_power_klima_obyvak"
     assert sensor._attr_unique_id == "abc_share_power_klima-obyvak"
     assert sensor.translation_key == "share_power"
 
 
 def test_share_none_publishes_unavailable_once_then_recovers() -> None:
-    sensor = _share_sensor(_load_sensor_module())
+    sensor = _share_sensor()
     written = _install(sensor)
     sensor.update_value(400.0)
     assert sensor.available
@@ -92,11 +77,7 @@ def test_share_none_publishes_unavailable_once_then_recovers() -> None:
 
 
 def test_unmeasured_none_is_unavailable_even_with_a_readable_parent() -> None:
-    sensor_module = _load_sensor_module()
-    hass = _FakeHass()
-    hass.states = type(
-        "S", (), {"get": staticmethod(lambda *_: types.SimpleNamespace(state="1000", attributes={}))}
-    )()
+    hass = FakeHass({"sensor.parent_power": FakeState("1000")})
     sensor = sensor_module.HelmanUnmeasuredPowerSensor(
         _FakeEntry(), "node", "sensor.parent_power"
     )

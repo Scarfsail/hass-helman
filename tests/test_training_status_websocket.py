@@ -8,35 +8,25 @@ so faking the record would test nothing.
 from __future__ import annotations
 
 import asyncio
-import importlib
 import unittest
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
-from _fakes import FakeConnection as SharedFakeConnection
 from homeassistant.exceptions import Unauthorized
 
-from tests._fakes import loaded_config_entries, make_coordinator
-
-coordinator_module = importlib.import_module("custom_components.helman.coordinator")
-training_ws = importlib.import_module("custom_components.helman.training.websocket")
-websockets_module = importlib.import_module("custom_components.helman.websockets")
-batch_module = importlib.import_module("custom_components.helman.training.batch")
-house_module = importlib.import_module(
-    "custom_components.helman.training.house_consumption"
-)
-appliance_module = importlib.import_module(
-    "custom_components.helman.training.appliance_energy"
-)
-service_module = importlib.import_module(
-    "custom_components.helman.solar_bias_correction.service"
-)
-models = importlib.import_module("custom_components.helman.solar_bias_correction.models")
-storage_module = importlib.import_module("custom_components.helman.storage")
-solar_bias_module = importlib.import_module(
-    "custom_components.helman.training.solar_bias"
-)
-const = importlib.import_module("custom_components.helman.const")
+from _fakes import FakeConnection as SharedFakeConnection
+from _fakes import loaded_config_entries, make_coordinator
+from custom_components.helman import const
+from custom_components.helman import coordinator as coordinator_module
+from custom_components.helman import storage as storage_module
+from custom_components.helman import websockets as websockets_module
+from custom_components.helman.solar_bias_correction import models
+from custom_components.helman.solar_bias_correction import service as service_module
+from custom_components.helman.training import appliance_energy as appliance_module
+from custom_components.helman.training import batch as batch_module
+from custom_components.helman.training import house_consumption as house_module
+from custom_components.helman.training import solar_bias as solar_bias_module
+from custom_components.helman.training import websocket as training_ws
 
 TRAINED_AT = "2026-08-01T03:00:00+02:00"
 HOUSE_FP = "house-fp"
@@ -477,12 +467,8 @@ class TrainingStatusAfterRealRunsTests(unittest.IsolatedAsyncioTestCase):
         async def _samples(*_args, **_kwargs):
             raise RuntimeError("recorder is down")
 
-        original = service_module.load_trainer_samples
-        service_module.load_trainer_samples = _samples
-        try:
+        with patch.object(service_module, "load_trainer_samples", _samples):
             await service.async_train()
-        finally:
-            service_module.load_trainer_samples = original
 
         payload = self._payload(_make_coordinator(bias_service=service))
 

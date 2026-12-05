@@ -21,8 +21,8 @@ from homeassistant.helpers.restore_state import RestoreEntity
 from custom_components.helman import live_power as live_power_module
 from custom_components.helman import sensor as sensor_module
 from custom_components.helman.const import SIGNAL_LIVE_TICK, entry_signal
-from tests._fakes import FakeConfigEntry, FakeHass, capture_signal, make_coordinator
-from tests.test_share_power import (
+from _fakes import FakeConfigEntry, FakeHass, capture_signal, make_coordinator
+from test_share_power import (
     BREAKER_POWER,
     HEATER_POWER,
     HOUSE,

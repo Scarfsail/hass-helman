@@ -1,19 +1,6 @@
 from __future__ import annotations
 
 import unittest
-from datetime import datetime
-
-from _ha_stubs import stub_ha_dt, stub_module
-
-
-def _install_import_stubs() -> None:
-
-    util_pkg = stub_module("homeassistant.util")
-    dt_mod = stub_ha_dt(datetime.fromisoformat("2026-04-05T12:00:00+00:00"))
-    util_pkg.dt = dt_mod
-
-
-_install_import_stubs()
 
 from custom_components.helman.automation.config import (
     AutomationConfig,

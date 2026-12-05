@@ -28,14 +28,14 @@ from custom_components.helman.entity import (
 )
 from custom_components.helman.tree_builder import TreeIndex
 from custom_components.helman.vendors import PROFILES, VendorDevice
-from tests._fakes import (
+from _fakes import (
     FakeConfigEntries,
     FakeConfigEntry,
     FakeHass,
     FakeState,
     make_coordinator,
 )
-from tests.test_entity_identity import SENSOR_IDS, TREE
+from test_entity_identity import SENSOR_IDS, TREE
 
 ENTRY_ID = "helman-entry"
 

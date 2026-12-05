@@ -30,10 +30,12 @@ import unittest
 import unittest.mock
 import pytest
 from datetime import datetime, timedelta, timezone
-from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
+from _fakes import FakeHass, FakeRecorder
 
+from custom_components.helman import grid_export_price_backfill as backfill
+from custom_components.helman import recorder_statistics_span as span_mod
 
 PRAGUE = ZoneInfo("Europe/Prague")
 #: The clock every test runs against.
@@ -61,12 +63,10 @@ class _FakeState:
         self.last_updated = instant
 
 
-async def _run_in_executor(func, *args):
-    return func(*args)
-
-
-async def _async_block_till_done():
+class _Recorder(FakeRecorder):
+    async def async_block_till_done(self):
         FLUSHES.append(sum(len(rows) for _metadata, rows in IMPORTS))
+
 
 def _fake_state_changes_during_period(
         hass,
@@ -124,21 +124,14 @@ class _FakeStore:
         async def async_save(self, document):
             STORED[self.key] = document
 
-import importlib
-backfill = importlib.import_module("custom_components.helman.grid_export_price_backfill")
 
 
 @pytest.fixture(autouse=True)
 def _recorder(monkeypatch):
     from homeassistant.components.recorder import history
-    from custom_components.helman import recorder_statistics_span as span_mod
-    from homeassistant.helpers import storage
     from homeassistant.util import dt as dt_util
 
-    monkeypatch.setattr(backfill, "get_instance", lambda hass: SimpleNamespace(
-        async_add_executor_job=_run_in_executor,
-        async_block_till_done=_async_block_till_done,
-    ))
+    monkeypatch.setattr(backfill, "get_instance", lambda hass: _Recorder())
     monkeypatch.setattr(span_mod, "get_instance", backfill.get_instance)
     monkeypatch.setattr(span_mod, "statistics_during_period", _fake_statistics_during_period)
     monkeypatch.setattr(backfill, "state_changes_during_period", _fake_state_changes_during_period)
@@ -171,13 +164,9 @@ def _reset(states: list[tuple[datetime, object]], *, compiled=None, stored=None)
     FLUSHES.clear()
 
 
-def _hass() -> SimpleNamespace:
-    return SimpleNamespace(data={}, async_add_executor_job=_run_in_executor)
-
-
-async def _run(unit: str | None = "CZK/kWh", hass: SimpleNamespace | None = None) -> None:
+async def _run(unit: str | None = "CZK/kWh", hass: FakeHass | None = None) -> None:
     await backfill.async_backfill_grid_export_price_statistics(
-        hass or _hass(),
+        hass or FakeHass(),
         source_entity_id=SOURCE,
         unit_of_measurement=unit,
         target_entity_id=MIRROR,
@@ -461,11 +450,10 @@ class TestMonthCacheInvalidation(unittest.IsolatedAsyncioTestCase):
     """The span reads keep closed months' rows; the back-fill writes into them."""
 
     async def test_a_run_that_wrote_forgets_the_mirrors_months_and_only_those(self):
-        span = importlib.import_module("custom_components.helman.recorder_statistics_span")
         _reset([(CURRENT_HOUR - timedelta(days=60), "2.0")])
-        hass = _hass()
+        hass = FakeHass()
         other_key = ("sensor.other", datetime(2026, 1, 1, tzinfo=timezone.utc))
-        cache = span._month_rows_cache(hass)
+        cache = span_mod._month_rows_cache(hass)
         cache[other_key] = []
 
         await _run(hass=hass)

@@ -7,11 +7,11 @@ whenever a phase is.
 """
 
 from __future__ import annotations
-from tests._fakes import FakeHass, capture_signal, make_live_tracker
 
 import unittest
 from datetime import datetime
-from types import SimpleNamespace
+
+from _fakes import FakeHass, FakeState, capture_signal, make_live_tracker
 
 from custom_components.helman.const import (
     HOUSE_CONSUMPTION_ENTITY_ID,
@@ -37,18 +37,8 @@ def _telemetry():
     return DeviceTelemetry(profile=profile, entry=None, entities=entities)
 
 
-class _FakeStates:
-    def __init__(self, mapping: dict[str, str]) -> None:
-        self._mapping = mapping
-
-    def get(self, entity_id: str):
-        raw = self._mapping.get(entity_id)
-        return None if raw is None else SimpleNamespace(state=raw)
-
-
 def _make_tracker(states: dict[str, str], *, telemetry=True):
-    hass = FakeHass()
-    hass.states = _FakeStates(states)
+    hass = FakeHass({entity_id: FakeState(raw) for entity_id, raw in states.items()})
     c = make_live_tracker(hass, {})
     c._inverter_telemetry = _telemetry() if telemetry else None
     return c

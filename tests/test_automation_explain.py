@@ -16,21 +16,7 @@ from __future__ import annotations
 import unittest
 from datetime import datetime, timedelta, timezone
 
-from _ha_stubs import stub_ha_dt, stub_module
-
-TZ = timezone(timedelta(hours=2))
-
-
-def _install_import_stubs() -> None:
-
-    util_pkg = stub_module("homeassistant.util")
-    dt_mod = stub_ha_dt()
-    util_pkg.dt = dt_mod
-
-
-_install_import_stubs()
-
-from custom_components.helman.automation.explain import (  # noqa: E402
+from custom_components.helman.automation.explain import (
     ConditionNode,
     ExplanationBook,
     GateNode,
@@ -40,6 +26,7 @@ from custom_components.helman.automation.explain import (  # noqa: E402
     SlotExplanation,
 )
 
+TZ = timezone(timedelta(hours=2))
 RUN_AT = datetime(2026, 7, 31, 20, 15, tzinfo=TZ)
 
 

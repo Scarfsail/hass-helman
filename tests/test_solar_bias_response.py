@@ -1,40 +1,22 @@
 from __future__ import annotations
-from tests._fakes import make_coordinator
 
-import importlib
-import sys
-import types
 import unittest
-from copy import deepcopy
-from datetime import datetime, timedelta
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock, Mock, patch
 
-from _ha_stubs import (
-    stub_ha_dt,
-    stub_module,
-)
+from _fakes import make_coordinator
+
+from custom_components.helman.forecast import service as coordinator_module
+from custom_components.helman.solar_bias_correction import models
+from custom_components.helman.solar_bias_correction import response as response_module
 
 REFERENCE_TIME = datetime.fromisoformat("2026-03-20T21:16:00+01:00")
 
 
 class SolarBiasResponseTests(unittest.TestCase):
-    @staticmethod
-    def _import_response_module():
-        return importlib.import_module(
-            "custom_components.helman.solar_bias_correction.response"
-        )
-
-    @staticmethod
-    def _import_models_module():
-        return importlib.import_module(
-            "custom_components.helman.solar_bias_correction.models"
-        )
-
     def test_payload_reports_an_applied_correction_with_its_explainability(self) -> None:
         """The shape the card reads off ``solar.biasCorrection``."""
-        response_module = self._import_response_module()
-        models = self._import_models_module()
         adjustment_result = models.SolarBiasAdjustmentResult(
             status="applied",
             effective_variant="adjusted",
@@ -77,8 +59,6 @@ class SolarBiasResponseTests(unittest.TestCase):
     def test_payload_surfaces_the_fallback_reason_and_error_when_training_failed(
         self,
     ) -> None:
-        response_module = self._import_response_module()
-        models = self._import_models_module()
         adjustment_result = models.SolarBiasAdjustmentResult(
             status="training_failed",
             effective_variant="raw",
@@ -107,8 +87,6 @@ class SolarBiasResponseTests(unittest.TestCase):
 
     def test_payload_omits_error_when_there_was_none(self) -> None:
         """``error`` is only present when there is one to report."""
-        response_module = self._import_response_module()
-        models = self._import_models_module()
         adjustment_result = models.SolarBiasAdjustmentResult(
             status="applied",
             effective_variant="adjusted",
@@ -131,8 +109,6 @@ class SolarBiasResponseTests(unittest.TestCase):
         self.assertNotIn("error", payload["explainability"])
 
     def test_payload_falls_back_to_zeroes_without_explainability(self) -> None:
-        response_module = self._import_response_module()
-        models = self._import_models_module()
         adjustment_result = models.SolarBiasAdjustmentResult(
             status="unavailable",
             effective_variant="raw",
@@ -164,10 +140,6 @@ class CoordinatorSolarBiasResponseTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(patcher.stop)
 
     async def test_get_forecast_uses_cached_adjusted_solar_points_when_bias_snapshot_exists(self) -> None:
-        coordinator_module = importlib.import_module(
-            "custom_components.helman.forecast.service"
-        )
-
         coordinator = make_coordinator()
         coordinator._hass = SimpleNamespace()
         coordinator._storage = SimpleNamespace(config={})
@@ -306,10 +278,6 @@ class CoordinatorSolarBiasResponseTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["battery_capacity"], battery_response)
 
     async def test_get_forecast_falls_back_to_cached_raw_points_without_bias_snapshot(self) -> None:
-        coordinator_module = importlib.import_module(
-            "custom_components.helman.forecast.service"
-        )
-
         coordinator = make_coordinator()
         coordinator._hass = SimpleNamespace()
         coordinator._storage = SimpleNamespace(config={})

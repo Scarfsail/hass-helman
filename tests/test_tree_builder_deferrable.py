@@ -17,7 +17,7 @@ from datetime import datetime, timedelta, timezone
 
 from custom_components.helman.const import SIGNAL_LIVE_TICK
 from custom_components.helman.tree_builder import HelmanTreeBuilder, TreeIndex  # noqa: E402
-from tests._fakes import (
+from _fakes import (
     DISHWASHER_ENERGY,
     DISHWASHER_KWH,
     DISHWASHER_POWER,

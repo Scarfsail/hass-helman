@@ -2,34 +2,16 @@ from __future__ import annotations
 
 import unittest
 
-
-
-SLOT_ID = "2026-03-20T21:00:00+01:00"
-NEXT_SLOT_ID = "2026-03-20T21:30:00+01:00"
-THIRD_SLOT_ID = "2026-03-20T22:00:00+01:00"
-
-
-def _install_import_stubs() -> None:
-
-    import homeassistant.util.dt  # type: ignore  # noqa: F401
-    import homeassistant.core  # type: ignore  # noqa: F401
-
-
-_install_import_stubs()
-
-from custom_components.helman.const import (  # noqa: E402
+from custom_components.helman.const import (
     SCHEDULE_ACTION_NORMAL,
     SCHEDULE_ACTION_STOP_CHARGING,
     SCHEDULE_SLOT_MINUTES,
 )
-from custom_components.helman.automation.ownership import (  # noqa: E402
+from custom_components.helman.automation.ownership import (
     merge_automation_result,
     strip_automation_owned_actions,
 )
-from custom_components.helman.const import (  # noqa: E402
-    SCHEDULE_ACTION_STOP_CHARGING,
-)
-from custom_components.helman.scheduling.schedule import (  # noqa: E402
+from custom_components.helman.scheduling.schedule import (
     ScheduleAction,
     ScheduleActionError,
     ScheduleDocument,
@@ -43,6 +25,10 @@ from custom_components.helman.scheduling.schedule import (  # noqa: E402
     slot_action_to_dict,
     strip_candidate_actions,
 )
+
+SLOT_ID = "2026-03-20T21:00:00+01:00"
+NEXT_SLOT_ID = "2026-03-20T21:30:00+01:00"
+THIRD_SLOT_ID = "2026-03-20T22:00:00+01:00"
 
 
 def _doc(*, execution_enabled: bool = False, slots: dict | None = None) -> ScheduleDocument:

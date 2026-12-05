@@ -1,42 +1,14 @@
 from __future__ import annotations
 
 import unittest
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from _ha_stubs import stub_module
-
-
-PRAGUE = ZoneInfo("Europe/Prague")
-
-
-def _install_import_stubs() -> None:
-
-    util_pkg = stub_module("homeassistant.util")
-    dt_mod = stub_module("homeassistant.util.dt")
-
-    def _as_local(value: datetime) -> datetime:
-        if value.tzinfo is None:
-            return value.replace(tzinfo=PRAGUE)
-        return value.astimezone(PRAGUE)
-
-    def _as_utc(value: datetime) -> datetime:
-        if value.tzinfo is None:
-            return value.replace(tzinfo=timezone.utc)
-        return value.astimezone(timezone.utc)
-
-    dt_mod.as_local = _as_local
-    dt_mod.as_utc = _as_utc
-    dt_mod.parse_datetime = datetime.fromisoformat
-    util_pkg.dt = dt_mod
-
-
-_install_import_stubs()
-
-from custom_components.helman.automation.day_context import (  # noqa: E402
+from custom_components.helman.automation.day_context import (
     build_day_contexts,
 )
 
+PRAGUE = ZoneInfo("Europe/Prague")
 TODAY = date(2026, 7, 10)
 DAY_START = datetime(2026, 7, 10, 0, 0, tzinfo=PRAGUE)
 

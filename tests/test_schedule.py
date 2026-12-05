@@ -4,16 +4,6 @@ import json
 import unittest
 from datetime import datetime, timedelta
 
-
-
-def _install_import_stubs() -> None:
-
-    import homeassistant.util.dt  # type: ignore  # noqa: F401
-    import homeassistant.core  # type: ignore  # noqa: F401
-
-
-_install_import_stubs()
-
 from custom_components.helman.battery_state import BatterySocBounds
 from custom_components.helman.const import (
     SCHEDULE_ACTION_EMPTY,

@@ -10,52 +10,40 @@ import unittest
 from copy import deepcopy
 from datetime import datetime
 
-from _ha_stubs import stub_ha_dt, stub_module
+from custom_components.helman.appliances._read import ProjectionConfig
+from custom_components.helman.appliances.state import AppliancesRuntimeRegistry
+from custom_components.helman.const import (
+    SCHEDULE_HORIZON_HOURS,
+    SCHEDULE_SLOT_MINUTES,
+)
+from custom_components.helman.automation.conditions import (
+    build_eligibility,
+    build_group_explanations,
+)
+from custom_components.helman.automation.fields import AutomationConfigError
+from custom_components.helman.automation.conditions.types import (
+    ConditionRailsUnavailable,
+    Scope,
+)
+from _fakes import make_optimization_context
+from custom_components.helman.automation.snapshot import (
+    OptimizationSnapshot,
+)
+from custom_components.helman.automation.spec import OPTIMIZER_SPECS
+from custom_components.helman.scheduling.schedule import (
+    ScheduleDocument,
+    iter_horizon_slot_ids,
+    parse_slot_id,
+)
+from automation_config_builders import (
+    make_appliance_member_config,
+    make_optimizer_config,
+)
 
 REFERENCE_TIME = datetime.fromisoformat("2026-03-20T21:07:00+01:00")
 SLOT_0 = "2026-03-20T21:00:00+01:00"
 SLOT_1 = "2026-03-20T21:15:00+01:00"
 SLOT_2 = "2026-03-20T21:30:00+01:00"
-
-
-def _install_import_stubs() -> None:
-
-    util_pkg = stub_module("homeassistant.util")
-    dt_mod = stub_ha_dt()
-    util_pkg.dt = dt_mod
-
-
-_install_import_stubs()
-
-from custom_components.helman.appliances._read import ProjectionConfig  # noqa: E402
-from custom_components.helman.appliances.state import AppliancesRuntimeRegistry  # noqa: E402
-from custom_components.helman.const import (  # noqa: E402
-    SCHEDULE_HORIZON_HOURS,
-    SCHEDULE_SLOT_MINUTES,
-)
-from custom_components.helman.automation.conditions import (  # noqa: E402
-    build_eligibility,
-    build_group_explanations,
-)
-from custom_components.helman.automation.fields import AutomationConfigError  # noqa: E402
-from custom_components.helman.automation.conditions.types import (  # noqa: E402
-    ConditionRailsUnavailable,
-    Scope,
-)
-from _fakes import make_optimization_context  # noqa: E402
-from custom_components.helman.automation.snapshot import (  # noqa: E402
-    OptimizationSnapshot,
-)
-from custom_components.helman.automation.spec import OPTIMIZER_SPECS  # noqa: E402
-from custom_components.helman.scheduling.schedule import (  # noqa: E402
-    ScheduleDocument,
-    iter_horizon_slot_ids,
-    parse_slot_id,
-)
-from automation_config_builders import (  # noqa: E402
-    make_appliance_member_config,
-    make_optimizer_config,
-)
 
 
 def _snapshot(

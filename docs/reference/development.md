@@ -13,16 +13,16 @@ npm --prefix frontend run watch   # dev/watch mode
 
 ### Backend
 
-The backend tests import the real Home Assistant package, so they need an interpreter with `homeassistant` installed (Python ≥3.14.2, matching HA's floor). The suite is run **one file per process** — many test modules install conflicting `sys.modules` stubs at import time, so a single `pytest tests/` invocation would cross-pollute and fail. `scripts/run_tests.sh` handles this for you, and runs the files in parallel (`$(nproc)` at a time by default; set `JOBS=…` to override, `JOBS=1` runs them serially). Results are printed in input order once every file has finished.
+The backend tests import the real Home Assistant package, so they need an interpreter with `homeassistant` installed (Python ≥3.14.2, matching HA's floor). The whole suite runs in one pytest invocation; `-n auto` spreads it over `pytest-xdist` workers, one per CPU. Tests share one interpreter, so a test that patches a module or the clock undoes it (`patch`, `monkeypatch`, or the `frozen_now`/`freeze_now` clock helpers in `tests/_fakes.py`).
 
 ```bash
-scripts/setup_test_venv.sh    # once — creates .venv and installs requirements-test.txt (idempotent)
-scripts/run_tests.sh          # run the whole suite (auto-detects .venv)
-scripts/run_tests.sh tests/test_schedule.py   # run specific files
-JOBS=4 scripts/run_tests.sh   # limit how many files run at once
+scripts/setup_test_venv.sh                        # once — creates .venv and installs requirements-test.txt (idempotent)
+.venv/bin/python -m pytest -n auto tests/         # run the whole suite on xdist workers
+.venv/bin/python -m pytest tests/test_schedule.py # run specific files
+.venv/bin/python -m pytest tests/                 # run the whole suite serially, in one interpreter
 ```
 
-`scripts/run_tests.sh` uses the repo's `.venv` when present; override with `PYTHON=/path/to/python scripts/run_tests.sh`. To run against the Home Assistant dev container instead of a local venv, use `scripts/run_tests_in_container.sh`.
+To run against the Home Assistant dev container (its own Python and Home Assistant `dev`) instead of a local venv, use `scripts/run_tests_in_container.sh`, optionally with specific test files. It copies the integration and the tests into the container, installs `pytest-xdist` there if it is missing, and runs `python -m pytest -n auto`.
 
 ### Frontend
 
@@ -41,4 +41,4 @@ SCREENS=/tmp/shots npm --prefix frontend test -- tests/node-detail-battery.spec.
 
 ### CI
 
-CI (`.github/workflows/release.yml`) runs both suites on every push and pull request: the backend job runs `scripts/run_tests.sh` against `requirements-test.txt` (files in parallel, pip cached), and the frontend job runs `npm --prefix frontend test` with 4 Playwright workers. The release job depends on both passing, so a red test run blocks the release.
+CI (`.github/workflows/release.yml`) runs both suites on every push and pull request: the backend job runs `python -m pytest -n auto tests/` against `requirements-test.txt` (pip cached), and the frontend job runs `npm --prefix frontend test` with 4 Playwright workers. The release job depends on both passing, so a red test run blocks the release.

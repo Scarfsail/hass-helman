@@ -1,46 +1,16 @@
 from __future__ import annotations
 
 import unittest
-from unittest.mock import patch
 from datetime import datetime, timezone
+from unittest.mock import patch
 
-from _ha_stubs import stub_module
-
-TZ = timezone.utc
-
-
-def _install_import_stubs() -> None:
-
-    core_mod = stub_module("homeassistant.core")
-    if not hasattr(core_mod, "HomeAssistant"):
-        core_mod.HomeAssistant = type("HomeAssistant", (), {})
-
-    recorder_mod = stub_module("homeassistant.components.recorder")
-    if not hasattr(recorder_mod, "get_instance"):
-        recorder_mod.get_instance = lambda hass: None
-
-    history_mod = stub_module("homeassistant.components.recorder.history")
-    if not hasattr(history_mod, "get_significant_states"):
-        history_mod.get_significant_states = lambda *args, **kwargs: {}
-    if not hasattr(history_mod, "state_changes_during_period"):
-        history_mod.state_changes_during_period = lambda *args, **kwargs: {}
-
-    util_pkg = stub_module("homeassistant.util")
-    dt_mod = stub_module("homeassistant.util.dt")
-    if not hasattr(dt_mod, "as_local"):
-        dt_mod.as_local = lambda value: value
-    if not hasattr(dt_mod, "as_utc"):
-        dt_mod.as_utc = lambda value: value
-    util_pkg.dt = dt_mod
-
-
-_install_import_stubs()
-
-from custom_components.helman.solar_bias_correction import forecast_history  # noqa: E402
-from custom_components.helman.solar_bias_correction.forecast_slot_history import (  # noqa: E402
+from custom_components.helman.solar_bias_correction import forecast_history
+from custom_components.helman.solar_bias_correction.forecast_slot_history import (
     ForecastSlotWindow,
 )
-from custom_components.helman.solar_bias_correction.models import BiasConfig  # noqa: E402
+from custom_components.helman.solar_bias_correction.models import BiasConfig
+
+TZ = timezone.utc
 
 
 def _cfg(**overrides) -> BiasConfig:

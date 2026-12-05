@@ -1,52 +1,27 @@
 from __future__ import annotations
 
-from homeassistant.util import dt as dt_util
-
-from custom_components.helman.slot_grid import SLOT
-
-import importlib
 import unittest
 from datetime import datetime, timezone
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
-from _ha_stubs import stub_module
+from homeassistant.util import dt as dt_util
+
+from custom_components.helman import (
+    battery_capacity_forecast_builder,
+    battery_forecast_response,
+)
+
+# The builder no longer imports this itself — it only ever asks whether the
+# battery is configured — so the tests take it from where it lives.
+from custom_components.helman.battery_state import BatteryEntityConfig
+from custom_components.helman.scheduling.schedule import ScheduleAction
+from custom_components.helman.slot_grid import SLOT
 
 TZ = ZoneInfo("Europe/Prague")
 UTC = timezone.utc
 REFERENCE_TIME = datetime.fromisoformat("2026-03-20T21:07:00+01:00")
 DST_REFERENCE_TIME = datetime.fromisoformat("2026-03-29T01:50:00+01:00")
-
-
-def _install_import_stubs() -> None:
-
-    core_mod = stub_module("homeassistant.core")
-    if not hasattr(core_mod, "HomeAssistant"):
-        core_mod.HomeAssistant = type("HomeAssistant", (), {})
-
-    recorder_mod = stub_module("homeassistant.components.recorder")
-    if not hasattr(recorder_mod, "get_instance"):
-        recorder_mod.get_instance = lambda hass: None
-
-    history_mod = stub_module("homeassistant.components.recorder.history")
-    if not hasattr(history_mod, "state_changes_during_period"):
-        history_mod.state_changes_during_period = lambda *args, **kwargs: {}
-    if not hasattr(history_mod, "get_significant_states"):
-        history_mod.get_significant_states = lambda *args, **kwargs: {}
-
-    util_pkg = stub_module("homeassistant.util")
-    dt_mod = stub_module("homeassistant.util.dt")
-    if not hasattr(dt_mod, "as_local"):
-        dt_mod.as_local = lambda value: value
-    if not hasattr(dt_mod, "as_utc"):
-        dt_mod.as_utc = lambda value: value
-    if not hasattr(dt_mod, "parse_datetime"):
-        dt_mod.parse_datetime = datetime.fromisoformat
-    if not hasattr(dt_mod, "now"):
-        dt_mod.now = lambda: REFERENCE_TIME
-    util_pkg.dt = dt_mod
-
-
 
 
 def _make_house_forecast(
@@ -108,31 +83,9 @@ class _FakeScheduleOverlay:
         )
 
 
-_install_import_stubs()
-from custom_components.helman import (  # noqa: E402
-    battery_capacity_forecast_builder,
-    battery_forecast_response,
-    slot_grid,
-)
-# The builder no longer imports this itself — it only ever asks whether the
-# battery is configured — so the tests take it from where it lives.
-from custom_components.helman.battery_state import BatteryEntityConfig  # noqa: E402
-from custom_components.helman.scheduling.schedule import ScheduleAction  # noqa: E402
-
-
 class BatteryCapacityForecastBuilderTests(unittest.IsolatedAsyncioTestCase):
     def _make_builder(self):
-        _install_import_stubs()
-        slot_grid_module = importlib.reload(
-            importlib.import_module("custom_components.helman.slot_grid")
-        )
-        module = importlib.reload(
-            importlib.import_module(
-                "custom_components.helman.battery_capacity_forecast_builder"
-            )
-        )
-        module.dt_util = dt_util
-        slot_grid_module.dt_util = dt_util
+        module = battery_capacity_forecast_builder
         return module, module.BatteryCapacityForecastBuilder({})
 
     async def test_build_is_canonical_quarter_hour_and_uses_slot_values(self) -> None:
@@ -171,8 +124,6 @@ class BatteryCapacityForecastBuilderTests(unittest.IsolatedAsyncioTestCase):
                     max_discharge_power_w=10000.0,
                 ),
             ),
-            patch.object(module, "dt_util", dt_util),
-            patch.object(slot_grid, "dt_util", dt_util),
         ):
             payload = builder.build_with_history(
                 live_state=module.BatteryLiveState(
@@ -241,8 +192,6 @@ class BatteryCapacityForecastBuilderTests(unittest.IsolatedAsyncioTestCase):
                     max_discharge_power_w=10000.0,
                 ),
             ),
-            patch.object(module, "dt_util", dt_util),
-            patch.object(slot_grid, "dt_util", dt_util),
         ):
             payload = builder.build_with_history(
                 live_state=module.BatteryLiveState(
@@ -299,8 +248,6 @@ class BatteryCapacityForecastBuilderTests(unittest.IsolatedAsyncioTestCase):
                     max_discharge_power_w=10000.0,
                 ),
             ),
-            patch.object(module, "dt_util", dt_util),
-            patch.object(slot_grid, "dt_util", dt_util),
         ):
             return builder.build_with_history(
                 live_state=module.BatteryLiveState(
@@ -390,8 +337,6 @@ class BatteryCapacityForecastBuilderTests(unittest.IsolatedAsyncioTestCase):
                     max_discharge_power_w=10000.0,
                 ),
             ),
-            patch.object(module, "dt_util", dt_util),
-            patch.object(slot_grid, "dt_util", dt_util),
         ):
             payload = builder.build_with_history(
                 live_state=module.BatteryLiveState(
@@ -451,8 +396,6 @@ class BatteryCapacityForecastBuilderTests(unittest.IsolatedAsyncioTestCase):
                     max_discharge_power_w=10000.0,
                 ),
             ),
-            patch.object(module, "dt_util", dt_util),
-            patch.object(slot_grid, "dt_util", dt_util),
         ):
             payload = builder.build_with_history(
                 live_state=module.BatteryLiveState(
@@ -523,8 +466,6 @@ class BatteryCapacityForecastBuilderTests(unittest.IsolatedAsyncioTestCase):
                     max_discharge_power_w=10000.0,
                 ),
             ),
-            patch.object(module, "dt_util", dt_util),
-            patch.object(slot_grid, "dt_util", dt_util),
         ):
             payload = builder.build_with_history(
                 live_state=module.BatteryLiveState(
@@ -606,8 +547,6 @@ class BatteryCapacityForecastBuilderTests(unittest.IsolatedAsyncioTestCase):
                     max_discharge_power_w=10000.0,
                 ),
             ),
-            patch.object(module, "dt_util", dt_util),
-            patch.object(slot_grid, "dt_util", dt_util),
         ):
             payload = builder.build_with_history(
                 live_state=module.BatteryLiveState(
@@ -678,8 +617,6 @@ class BatteryCapacityForecastBuilderTests(unittest.IsolatedAsyncioTestCase):
                     max_discharge_power_w=10000.0,
                 ),
             ),
-            patch.object(module, "dt_util", dt_util),
-            patch.object(slot_grid, "dt_util", dt_util),
         ):
             payload = builder.build_with_history(
                 live_state=module.BatteryLiveState(
@@ -745,8 +682,6 @@ class BatteryCapacityForecastBuilderTests(unittest.IsolatedAsyncioTestCase):
                     max_discharge_power_w=10000.0,
                 ),
             ),
-            patch.object(module, "dt_util", dt_util),
-            patch.object(slot_grid, "dt_util", dt_util),
         ):
             payload = builder.build_with_history(
                 live_state=module.BatteryLiveState(
@@ -818,8 +753,6 @@ class BatteryCapacityForecastBuilderTests(unittest.IsolatedAsyncioTestCase):
                     max_discharge_power_w=10000.0,
                 ),
             ),
-            patch.object(module, "dt_util", dt_util),
-            patch.object(slot_grid, "dt_util", dt_util),
         ):
             payload = builder.build_with_history(
                 live_state=module.BatteryLiveState(
@@ -899,9 +832,6 @@ class BatteryCapacityForecastBuilderTests(unittest.IsolatedAsyncioTestCase):
                     max_discharge_power_w=10000.0,
                 ),
             ),
-            patch.object(module, "dt_util", dt_util),
-            patch.object(slot_grid, "dt_util", dt_util),
-            patch.object(battery_forecast_response, "dt_util", dt_util),
         ):
             payload = builder.build_with_history(
                 live_state=module.BatteryLiveState(
@@ -979,8 +909,6 @@ class BatteryCapacityForecastBuilderTests(unittest.IsolatedAsyncioTestCase):
                     max_discharge_power_w=10000.0,
                 ),
             ),
-            patch.object(module, "dt_util", dt_util),
-            patch.object(slot_grid, "dt_util", dt_util),
         ):
             payload = builder.build_with_history(
                 live_state=module.BatteryLiveState(
@@ -1050,8 +978,6 @@ class BatteryCapacityForecastBuilderTests(unittest.IsolatedAsyncioTestCase):
                     max_discharge_power_w=10000.0,
                 ),
             ),
-            patch.object(module, "dt_util", dt_util),
-            patch.object(slot_grid, "dt_util", dt_util),
         ):
             payload = builder.build_with_history(
                 live_state=module.BatteryLiveState(
@@ -1125,8 +1051,6 @@ class BatteryCapacityForecastBuilderTests(unittest.IsolatedAsyncioTestCase):
                     max_discharge_power_w=10000.0,
                 ),
             ),
-            patch.object(module, "dt_util", dt_util),
-            patch.object(slot_grid, "dt_util", dt_util),
         ):
             payload = builder.build_with_history(
                 live_state=module.BatteryLiveState(
@@ -1200,8 +1124,6 @@ class BatteryCapacityForecastBuilderTests(unittest.IsolatedAsyncioTestCase):
                     max_discharge_power_w=10000.0,
                 ),
             ),
-            patch.object(module, "dt_util", dt_util),
-            patch.object(slot_grid, "dt_util", dt_util),
         ):
             payload = builder.build_with_history(
                 live_state=module.BatteryLiveState(
@@ -1275,8 +1197,6 @@ class BatteryCapacityForecastBuilderTests(unittest.IsolatedAsyncioTestCase):
                     max_discharge_power_w=10000.0,
                 ),
             ),
-            patch.object(module, "dt_util", dt_util),
-            patch.object(slot_grid, "dt_util", dt_util),
         ):
             payload = builder.build_with_history(
                 live_state=module.BatteryLiveState(
@@ -1346,8 +1266,6 @@ class BatteryCapacityForecastBuilderTests(unittest.IsolatedAsyncioTestCase):
                     max_discharge_power_w=10000.0,
                 ),
             ),
-            patch.object(module, "dt_util", dt_util),
-            patch.object(slot_grid, "dt_util", dt_util),
         ):
             payload = builder.build_with_history(
                 live_state=module.BatteryLiveState(
@@ -1423,8 +1341,6 @@ class BatteryCapacityForecastBuilderTests(unittest.IsolatedAsyncioTestCase):
                     max_discharge_power_w=10000.0,
                 ),
             ),
-            patch.object(module, "dt_util", dt_util),
-            patch.object(slot_grid, "dt_util", dt_util),
         ):
             payload = builder.build_with_history(
                 live_state=module.BatteryLiveState(
@@ -1457,6 +1373,7 @@ class BatteryCapacityForecastBuilderTests(unittest.IsolatedAsyncioTestCase):
 
     def test_solar_slot_map_preserves_canonical_points(self) -> None:
         from datetime import timedelta
+
         from custom_components.helman.forecast_builder import solar_slot_map
 
         base = datetime(2026, 5, 10, 12, 0, tzinfo=TZ)
@@ -1481,14 +1398,7 @@ class ExtractedSimulatorParityTests(unittest.TestCase):
     """
 
     def _module(self):
-        _install_import_stubs()
-        module = importlib.reload(
-            importlib.import_module(
-                "custom_components.helman.battery_capacity_forecast_builder"
-            )
-        )
-        module.dt_util = dt_util
-        return module
+        return battery_capacity_forecast_builder
 
     @staticmethod
     def _live_state(module):

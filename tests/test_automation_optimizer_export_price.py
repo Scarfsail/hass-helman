@@ -4,9 +4,6 @@ import unittest
 from copy import deepcopy
 from datetime import datetime, timedelta
 
-from _ha_stubs import stub_ha_dt, stub_module
-
-
 REFERENCE_TIME = datetime.fromisoformat("2026-03-20T21:07:00+01:00")
 CURRENT_SLOT_ID = "2026-03-20T21:00:00+01:00"
 NEXT_SLOT_ID = "2026-03-20T21:15:00+01:00"
@@ -15,32 +12,24 @@ THIRD_SLOT_ID = "2026-03-20T21:30:00+01:00"
 #: point's coverage ends.
 NEXT_HOUR_ID = "2026-03-20T22:00:00+01:00"
 
-def _install_import_stubs() -> None:
-
-    util_pkg = stub_module("homeassistant.util")
-    dt_mod = stub_ha_dt()
-    util_pkg.dt = dt_mod
-
-
-_install_import_stubs()
-
-from custom_components.helman.automation.config import OptimizerInstanceConfig  # noqa: E402
-from custom_components.helman.const import SCHEDULE_SLOT_MINUTES  # noqa: E402
-from custom_components.helman.automation.optimizers.export_price import (  # noqa: E402
+from custom_components.helman.automation.config import OptimizerInstanceConfig
+from custom_components.helman.const import SCHEDULE_SLOT_MINUTES
+from custom_components.helman.automation.optimizers.export_price import (
     ExportPriceOptimizer,
 )
-from _fakes import make_optimization_context  # noqa: E402
-from custom_components.helman.automation.snapshot import (  # noqa: E402
+from _fakes import make_optimization_context
+from custom_components.helman.automation.snapshot import (
     OptimizationSnapshot,
 )
-from custom_components.helman.scheduling.schedule import (  # noqa: E402
+from custom_components.helman.scheduling.schedule import (
     ScheduleDocument,
     build_horizon_end,
     schedule_document_to_dict,
 )
-from custom_components.helman.appliances.state import AppliancesRuntimeRegistry  # noqa: E402
-from automation_config_builders import make_optimizer_config  # noqa: E402
-from automation_trace_contract import (  # noqa: E402
+from custom_components.helman.appliances.state import AppliancesRuntimeRegistry
+from automation_config_builders import make_optimizer_config
+from automation_pipeline_support import _gate, _node
+from automation_trace_contract import (
     assert_trace_contract,
     explanation_rows,
     run_optimizer_with_trace,
@@ -60,15 +49,6 @@ def _slot_ids(start: str, end: str) -> list[str]:
 
 def _slots_by_id(explanation: dict) -> dict:
     return {slot["slotId"]: slot for slot in explanation["slots"]}
-
-
-def _node(slot, key: str, group_index: int = 0):
-    group = next(group for group in slot["groups"] if group["index"] == group_index)
-    return next(node for node in group["conditions"] if node["key"] == key)
-
-
-def _gate(slot, key: str):
-    return next((gate for gate in slot["gates"] if gate["key"] == key), None)
 
 
 def _make_optimizer_config(

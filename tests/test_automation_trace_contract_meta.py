@@ -2,28 +2,16 @@ from __future__ import annotations
 
 import unittest
 
-from _ha_stubs import stub_ha_dt, stub_module
-
-
-def _install_import_stubs() -> None:
-
-    util_pkg = stub_module("homeassistant.util")
-    dt_mod = stub_ha_dt()
-    util_pkg.dt = dt_mod
-
-
-_install_import_stubs()
-
-from custom_components.helman.automation.explain import (  # noqa: E402
+from custom_components.helman.automation.explain import (
     OptimizerExplanation,
     SlotExplanation,
     VERDICT_EXECUTE,
     VERDICT_SKIP,
 )
-from custom_components.helman.automation.optimizer import (  # noqa: E402
+from custom_components.helman.automation.optimizer import (
     KNOWN_OPTIMIZER_KINDS,
 )
-from automation_trace_contract import (  # noqa: E402
+from automation_trace_contract import (
     CONTRACT_TESTED_KINDS,
     EXPLANATION_KEY,
     assert_trace_payload_contract,

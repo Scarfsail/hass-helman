@@ -10,7 +10,7 @@ from collections import deque
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, call, patch
 
-from tests._fakes import FakeHass, FakeState, make_coordinator, make_live_tracker
+from _fakes import FakeHass, FakeState, make_coordinator, make_live_tracker
 from custom_components.helman import live_power as live_power_module
 from custom_components.helman.vendors import DeviceTelemetry, PROFILES
 

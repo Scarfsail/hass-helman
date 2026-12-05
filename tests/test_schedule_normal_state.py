@@ -2,19 +2,10 @@ from __future__ import annotations
 
 import unittest
 
-
-
-def _install_import_stubs() -> None:
-
-    import homeassistant.core  # type: ignore  # noqa: F401
-
-
-_install_import_stubs()
-
-from custom_components.helman.scheduling.normal_state import (  # noqa: E402
+from custom_components.helman.scheduling.normal_state import (
     build_controllable_entities,
 )
-from custom_components.helman.scheduling.schedule import (  # noqa: E402
+from custom_components.helman.scheduling.schedule import (
     ScheduleControlConfig,
 )
 

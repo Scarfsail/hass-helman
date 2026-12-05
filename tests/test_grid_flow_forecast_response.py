@@ -1,19 +1,13 @@
 from __future__ import annotations
 
-from homeassistant.util import dt as dt_util
-
 import unittest
-from datetime import datetime, timezone
-from unittest.mock import patch
+from datetime import timezone
 from zoneinfo import ZoneInfo
 
-from _ha_stubs import stub_ha_dt, stub_module
+from custom_components.helman import grid_flow_forecast_response
 
 TZ = ZoneInfo("Europe/Prague")
 UTC = timezone.utc
-
-
-from custom_components.helman import grid_flow_forecast_response  # noqa: E402
 
 
 def _make_snapshot(*, schedule_adjusted: bool = True) -> dict:

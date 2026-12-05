@@ -10,7 +10,6 @@ dataset tests' business.
 from __future__ import annotations
 
 import asyncio
-import importlib
 import unittest
 from collections import OrderedDict
 from datetime import date, datetime, timedelta, timezone
@@ -19,16 +18,19 @@ from unittest.mock import AsyncMock, patch
 from zoneinfo import ZoneInfo
 
 import voluptuous as vol
-from _fakes import FakeConnection, _bias_service_config, loaded_config_entries
+from _fakes import (
+    FakeConnection,
+    FakeRecorder,
+    _bias_service_config,
+    loaded_config_entries,
+    make_coordinator,
+)
 
-from tests._fakes import make_coordinator
-
-coordinator_module = importlib.import_module("custom_components.helman.coordinator")
-websockets_module = importlib.import_module("custom_components.helman.websockets")
-span_module = importlib.import_module("custom_components.helman.recorder_statistics_span")
-span_history_module = importlib.import_module("custom_components.helman.span_history")
-model = importlib.import_module("custom_components.helman.span_history_model")
-const = importlib.import_module("custom_components.helman.const")
+from custom_components.helman import const
+from custom_components.helman import recorder_statistics_span as span_module
+from custom_components.helman import span_history as span_history_module
+from custom_components.helman import span_history_model as model
+from custom_components.helman import websockets as websockets_module
 
 PRAGUE = ZoneInfo("Europe/Prague")
 HOUSE_METER = "sensor.house_energy"
@@ -63,8 +65,6 @@ TREE = {
 }
 
 
-
-
 class FakeService:
     def __init__(self, meters: model.SpanMeters = METERS) -> None:
         self.meters = meters
@@ -82,12 +82,15 @@ class FakeService:
         return date(2026, 1, 1)
 
 
-class FakeRecorder:
-    """``statistics_during_period``, serving cumulative ``state`` rows per period."""
+class _Recorder(FakeRecorder):
+    """Cumulative ``state`` statistics rows per period, and their newest row."""
 
     def __init__(self) -> None:
-        self.calls: list[dict] = []
-        self.rows: dict[str, dict[str, list[dict]]] = {"hour": {}, "5minute": {}}
+        super().__init__(statistics={"hour": {}, "5minute": {}})
+
+    async def async_add_executor_job(self, func, *args):
+        await asyncio.sleep(0)
+        return func(*args)
 
     def hourly(self, statistic_id: str, first: datetime, last: datetime) -> None:
         """One kWh per hour from ``first`` to ``last`` (hour starts, inclusive)."""
@@ -98,24 +101,15 @@ class FakeRecorder:
             rows.append({"start": start, "end": start + 3600.0, "state": total})
             cursor += timedelta(hours=1)
             total += 1.0
-        self.rows["hour"][statistic_id] = rows
-
-    def __call__(self, hass, start_time, end_time, statistic_ids, period, units, types_):
-        self.calls.append({"start": start_time, "end": end_time, "period": period})
-        lower, upper = start_time.timestamp(), end_time.timestamp()
-        return {
-            statistic_id: [row for row in rows if lower <= row["start"] < upper]
-            for statistic_id, rows in self.rows.get(period, {}).items()
-            if statistic_id in statistic_ids
-        }
+        self.statistics["hour"][statistic_id] = rows
 
     def last(self, hass, number_of_stats, statistic_id, convert_units, types_):
         """``get_last_statistics``: the newest hourly row, whatever its window."""
-        rows = self.rows["hour"].get(statistic_id) or []
+        rows = self.statistics["hour"].get(statistic_id) or []
         return {statistic_id: rows[-number_of_stats:]} if rows else {}
 
     def tail_calls(self) -> list[dict]:
-        return [call for call in self.calls if call["period"] == "5minute"]
+        return [call for call in self.statistics_calls if call["period"] == "5minute"]
 
 
 async def _executor(func, *args):
@@ -125,7 +119,7 @@ async def _executor(func, *args):
 
 class DeviceReportTestCase(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
-        self.recorder = FakeRecorder()
+        self.recorder = _Recorder()
         self.coordinator = make_coordinator()
         self.coordinator._active_config = _bias_service_config(
             SimpleNamespace(
@@ -152,7 +146,9 @@ class DeviceReportTestCase(unittest.IsolatedAsyncioTestCase):
             const.GRID_EXPORT_PRICE_ENTITY_ID: span_module.PriceHistory(by_slot={}),
         }
         for patcher in (
-            patch.object(span_module, "statistics_during_period", self.recorder),
+            patch.object(
+                span_module, "statistics_during_period", self.recorder.statistics_during_period
+            ),
             patch(
                 "homeassistant.components.recorder.statistics.get_last_statistics",
                 self.recorder.last,
@@ -160,7 +156,7 @@ class DeviceReportTestCase(unittest.IsolatedAsyncioTestCase):
             patch.object(
                 span_module,
                 "get_instance",
-                lambda hass: SimpleNamespace(async_add_executor_job=_executor),
+                lambda hass: self.recorder,
             ),
             patch.object(
                 span_history_module,
@@ -373,7 +369,7 @@ class TestPayload(DeviceReportTestCase):
         now = _local(2026, 9, 16, 9, 0)
         # Home Assistant was down from 22:00 to 01:00: the period's last hour
         # never gets a row, but the recorder has moved past it.
-        rows = self.recorder.rows["hour"]
+        rows = self.recorder.statistics["hour"]
         self.recorder.hourly(HOUSE_METER, _local(2026, 9, 16, 1), _local(2026, 9, 16, 7))
         after = rows[HOUSE_METER]
         self.recorder.hourly(HOUSE_METER, _local(2026, 9, 14, 23), _local(2026, 9, 15, 21))
@@ -404,7 +400,7 @@ class TestDatasetCache(DeviceReportTestCase):
     """The reports on one period are views of one dataset, built once."""
 
     def hourly_calls(self) -> list[dict]:
-        return [call for call in self.recorder.calls if call["period"] == "hour"]
+        return [call for call in self.recorder.statistics_calls if call["period"] == "hour"]
 
     async def test_a_second_report_on_the_same_period_reuses_the_dataset(self):
         now = _local(2026, 9, 15, 14, 0)
@@ -516,13 +512,13 @@ class TestUnavailable(DeviceReportTestCase):
         self.coordinator._cached_tree = {"consumers": []}
         payload = await self.report(self.NOW, "2026-09-01", "2026-09-10")
         self.assertEqual(payload, {"unavailable": "no_house_node"})
-        self.assertEqual(self.recorder.calls, [])
+        self.assertEqual(self.recorder.statistics_calls, [])
 
     async def test_without_a_house_meter(self):
         self.coordinator._active_config["energy_nodes"]["house"]["forecast"]["total_energy_entity_id"] = None
         payload = await self.report(self.NOW, "2026-09-01", "2026-09-10")
         self.assertEqual(payload, {"unavailable": "no_house_meter"})
-        self.assertEqual(self.recorder.calls, [])
+        self.assertEqual(self.recorder.statistics_calls, [])
 
 
 
@@ -565,9 +561,9 @@ class TestNodeHistory(DeviceReportTestCase):
         self.assertEqual(payload["coveredDays"], 1)
         self.assertEqual(payload["navigationRange"], {"minDate": "2026-01-01", "maxDate": "2026-09-15"})
         # The same period as the card's last_30 preset: one dataset for both.
-        reads = len(self.recorder.calls)
+        reads = len(self.recorder.statistics_calls)
         await self.report(self.NOW, "2026-08-17", "2026-09-15")
-        self.assertEqual(len(self.recorder.calls), reads)
+        self.assertEqual(len(self.recorder.statistics_calls), reads)
 
     async def test_with_dates(self):
         self.recorder.hourly(HOUSE_METER, _local(2026, 9, 9, 23), _local(2026, 9, 10, 23))
@@ -606,13 +602,13 @@ class TestNodeHistory(DeviceReportTestCase):
         self.coordinator._cached_tree = {"consumers": []}
         payload = await self.node_history(WASHER)
         self.assertEqual(payload, {"unavailable": "no_house_node"})
-        self.assertEqual(self.recorder.calls, [])
+        self.assertEqual(self.recorder.statistics_calls, [])
 
     async def test_without_a_house_meter(self):
         self.coordinator._active_config["energy_nodes"]["house"]["forecast"]["total_energy_entity_id"] = None
         payload = await self.node_history(WASHER)
         self.assertEqual(payload, {"unavailable": "no_house_meter"})
-        self.assertEqual(self.recorder.calls, [])
+        self.assertEqual(self.recorder.statistics_calls, [])
 
     def test_the_node_id_is_required(self):
         schema = websockets_module.ws_get_node_history._ws_schema

@@ -1,50 +1,13 @@
 from __future__ import annotations
 
-from homeassistant.util import dt as dt_util
-
 import unittest
 from datetime import datetime, timedelta, timezone
-from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
-from _ha_stubs import stub_module
+from custom_components.helman import house_forecast_response
 
 TZ = ZoneInfo("Europe/Prague")
 UTC = timezone.utc
-
-
-def _install_import_stubs() -> None:
-
-    core_mod = stub_module("homeassistant.core")
-    if not hasattr(core_mod, "HomeAssistant"):
-        core_mod.HomeAssistant = type("HomeAssistant", (), {})
-
-    recorder_mod = stub_module("homeassistant.components.recorder")
-    if not hasattr(recorder_mod, "get_instance"):
-        recorder_mod.get_instance = lambda hass: None
-
-    history_mod = stub_module("homeassistant.components.recorder.history")
-    if not hasattr(history_mod, "state_changes_during_period"):
-        history_mod.state_changes_during_period = lambda *args, **kwargs: {}
-    if not hasattr(history_mod, "get_significant_states"):
-        history_mod.get_significant_states = lambda *args, **kwargs: {}
-
-    util_pkg = stub_module("homeassistant.util")
-    dt_mod = stub_module("homeassistant.util.dt")
-    if not hasattr(dt_mod, "as_local"):
-        dt_mod.as_local = lambda value: value
-    if not hasattr(dt_mod, "as_utc"):
-        dt_mod.as_utc = lambda value: value
-    if not hasattr(dt_mod, "parse_datetime"):
-        dt_mod.parse_datetime = datetime.fromisoformat
-    util_pkg.dt = dt_mod
-
-
-
-
-_install_import_stubs()
-
-from custom_components.helman import house_forecast_response  # noqa: E402
 
 
 def _make_house_entry(
@@ -132,19 +95,6 @@ def _make_canonical_snapshot() -> dict:
 
 
 class HouseForecastResponseTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls._house_dt_patcher = patch.object(
-            house_forecast_response,
-            "dt_util",
-            dt_util,
-        )
-        cls._house_dt_patcher.start()
-
-    @classmethod
-    def tearDownClass(cls) -> None:
-        cls._house_dt_patcher.stop()
-
     def test_house_response_excludes_metadata_from_cached_pre_upgrade_snapshot(self) -> None:
         snapshot = _make_canonical_snapshot()
         snapshot["resolution"] = "quarter_hour"

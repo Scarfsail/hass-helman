@@ -155,7 +155,7 @@ def test_schedule_rejects_compact_date_with_invalid_date():
 
 
 def test_registry_holder_refresh_is_visible_to_executor_and_retains_unchanged_registry():
-    from tests._fakes import FakeHass, FakeState, make_coordinator
+    from _fakes import FakeHass, FakeState, make_coordinator
     from custom_components.helman.appliances._read import ProjectionConfig
     from custom_components.helman.appliances.climate_appliance import (
         ClimateApplianceRuntime,

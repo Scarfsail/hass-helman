@@ -17,33 +17,26 @@ fifteen-minute measurement -- and most of what follows is that claim, tested.
 
 from __future__ import annotations
 
-import importlib
 import unittest
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
-from tests._fakes import loaded_config_entries
+from _fakes import hass_with_coordinator
+from homeassistant.components.recorder import history as history_mod
 
-span_mod = importlib.import_module("custom_components.helman.recorder_statistics_span")
-series_mod = importlib.import_module("custom_components.helman.recorder_slot_energy")
-history_mod = importlib.import_module("homeassistant.components.recorder.history")
-actuals_mod = importlib.import_module(
-    "custom_components.helman.solar_bias_correction.actuals"
+from custom_components.helman import recorder_slot_energy as series_mod
+from custom_components.helman import recorder_statistics_span as span_mod
+from custom_components.helman.solar_bias_correction import actuals as actuals_mod
+from custom_components.helman.solar_bias_correction import (
+    forecast_history as forecast_history_mod,
 )
-slot_history_mod = importlib.import_module(
-    "custom_components.helman.solar_bias_correction.forecast_slot_history"
+from custom_components.helman.solar_bias_correction import (
+    forecast_slot_history as slot_history_mod,
 )
-forecast_history_mod = importlib.import_module(
-    "custom_components.helman.solar_bias_correction.forecast_history"
-)
-trainer_mod = importlib.import_module(
-    "custom_components.helman.solar_bias_correction.trainer"
-)
-models_mod = importlib.import_module(
-    "custom_components.helman.solar_bias_correction.models"
-)
+from custom_components.helman.solar_bias_correction import models as models_mod
+from custom_components.helman.solar_bias_correction import trainer as trainer_mod
 
 PRAGUE = ZoneInfo("Europe/Prague")
 #: The clock every test runs against.
@@ -269,16 +262,7 @@ class _FakeState:
 
 
 def _make_hass(config: dict | None = None):
-    async def _executor_job(func, *args):
-        return func(*args)
-
-    return SimpleNamespace(
-        states=SimpleNamespace(get=lambda entity_id: None),
-        config=SimpleNamespace(time_zone="Europe/Prague"),
-        data={},
-        config_entries=loaded_config_entries(SimpleNamespace(config=config or {})),
-        async_add_executor_job=_executor_job,
-    )
+    return hass_with_coordinator(SimpleNamespace(config=config or {}))
 
 
 class _FixedDateTime(datetime):

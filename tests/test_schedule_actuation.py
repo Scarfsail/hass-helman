@@ -1,67 +1,22 @@
 from __future__ import annotations
 
-from _fakes import FakeHass as SharedFakeHass
-
 import asyncio
 import re
 import unittest
 from pathlib import Path
 
+from _fakes import FakeHass
 
-
-ROOT = Path(__file__).resolve().parents[1]
-HELMAN_ROOT = ROOT / "custom_components" / "helman"
-
-
-def _install_import_stubs() -> None:
-
-    import homeassistant.core  # type: ignore  # noqa: F401
-
-
-_install_import_stubs()
-
-from custom_components.helman.scheduling.actuation import (  # noqa: E402
+from custom_components.helman.scheduling.actuation import (
     ScheduleActuator,
     ScheduleExecutionDisabledError,
 )
-from custom_components.helman.scheduling.schedule import (  # noqa: E402
+from custom_components.helman.scheduling.schedule import (
     ScheduleExecutionUnavailableError,
 )
 
-
-class FakeStates:
-    def __init__(self, states: dict[str, object]) -> None:
-        self._states = states
-
-    def get(self, entity_id: str) -> object | None:
-        return self._states.get(entity_id)
-
-
-class FakeServices:
-    def __init__(self) -> None:
-        self.calls: list[tuple[str, str, dict, bool]] = []
-        # When set, every call parks until the event fires -- a stalled service.
-        self.release: asyncio.Event | None = None
-
-    async def async_call(
-        self,
-        domain: str,
-        service: str,
-        data: dict,
-        *,
-        blocking: bool,
-        context=None,
-    ) -> None:
-        self.calls.append((domain, service, data, blocking))
-        if self.release is not None:
-            await self.release.wait()
-
-
-class FakeHass(SharedFakeHass):
-    def __init__(self, states: dict[str, object] | None = None) -> None:
-        super().__init__()
-        self.states = FakeStates(states or {})
-        self.services = FakeServices()
+ROOT = Path(__file__).resolve().parents[1]
+HELMAN_ROOT = ROOT / "custom_components" / "helman"
 
 
 class ScheduleActuatorTests(unittest.IsolatedAsyncioTestCase):

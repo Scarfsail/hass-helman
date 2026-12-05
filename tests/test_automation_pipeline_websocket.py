@@ -3,7 +3,7 @@ from __future__ import annotations
 from homeassistant.exceptions import Unauthorized
 
 from automation_pipeline_support import *
-from _fakes import FakeConfigEntries
+from _fakes import FakeConfigEntries, hass_with_coordinator
 
 
 class ScheduleExplanationWebsocketTests(unittest.IsolatedAsyncioTestCase):
@@ -60,7 +60,7 @@ class ScheduleExplanationWebsocketTests(unittest.IsolatedAsyncioTestCase):
         connection = _FakeConnection(is_admin=True)
 
         ws_get_schedule_explanation(
-            _FakeHass(coordinator), connection, dict(self.MESSAGE)
+            hass_with_coordinator(coordinator), connection, dict(self.MESSAGE)
         )
 
         coordinator.get_schedule_explanation.assert_called_once_with(
@@ -99,7 +99,7 @@ class ScheduleExplanationWebsocketTests(unittest.IsolatedAsyncioTestCase):
         connection = _FakeConnection(is_admin=True)
 
         ws_get_schedule_explanation(
-            _FakeHass(coordinator),
+            hass_with_coordinator(coordinator),
             connection,
             {**self.MESSAGE, "controllable_id": "appliance:nobody"},
         )
@@ -113,7 +113,7 @@ class ScheduleExplanationWebsocketTests(unittest.IsolatedAsyncioTestCase):
 
         with self.assertRaises(Unauthorized):
             ws_get_schedule_explanation(
-                _FakeHass(coordinator), connection, dict(self.MESSAGE)
+                hass_with_coordinator(coordinator), connection, dict(self.MESSAGE)
             )
 
         coordinator.get_schedule_explanation.assert_not_called()

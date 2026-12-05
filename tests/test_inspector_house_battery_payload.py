@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import importlib
 import unittest
 from datetime import date, datetime
 from types import SimpleNamespace
@@ -10,15 +9,9 @@ import pytest
 from _fakes import DummyStore as _DummyStore
 from _fakes import FakeInspectorLiveSources, _bias_service_config
 
-service_mod = importlib.import_module(
-    "custom_components.helman.solar_inspector.service"
-)
-models = importlib.import_module(
-    "custom_components.helman.solar_bias_correction.models"
-)
-SlotEnergyBatch = importlib.import_module(
-    "custom_components.helman.recorder_slot_energy"
-).SlotEnergyBatch
+from custom_components.helman.recorder_slot_energy import SlotEnergyBatch
+from custom_components.helman.solar_bias_correction import models
+from custom_components.helman.solar_inspector import service as service_mod
 
 TARGET_DATE = "2026-05-10"
 
@@ -41,9 +34,8 @@ async def _battery_forecast_provider():
 
 
 @pytest.fixture(autouse=True)
-def _fixed_now(monkeypatch):
-    from homeassistant.util import dt as dt_util
-    monkeypatch.setattr(dt_util, "now", lambda: datetime.fromisoformat("2026-05-11T10:00:00+02:00"))
+def _fixed_now(freeze_now):
+    freeze_now(datetime.fromisoformat("2026-05-11T10:00:00+02:00"))
 
 
 def _make_cfg():
@@ -148,34 +140,27 @@ async def _inspector_payload(
 
     service._load_numeric_history_by_slot_for_entities = _numeric_batch
 
-    old_now = service_mod.dt_util.now
-    try:
-        service_mod.dt_util.now = lambda: datetime.fromisoformat(
-            "2026-05-11T10:00:00+02:00"
-        )
-        with patch.object(
-            service_mod,
-            "load_house_forecast_points_for_day",
-            AsyncMock(return_value=HOUSE_FC_POINTS),
-        ), patch.object(
-            service,
-            "_load_house_actual_for_date",
-            AsyncMock(return_value=HOUSE_ACTUAL_POINTS),
-        ), patch.object(
-            service,
-            "_load_slot_energy_kwh_for_entities",
-            AsyncMock(side_effect=RuntimeError("recorder is busy"))
-            if _meter_batch_fails
-            else AsyncMock(
-                return_value=SlotEnergyBatch(
-                    by_entity=_slot_energy_kwh_by_entity(_consumer_slot_by_entity),
-                    liveness_instants=[],
-                )
-            ),
-        ):
-            return await service.async_get_inspector_day(TARGET_DATE)
-    finally:
-        service_mod.dt_util.now = old_now
+    with patch.object(
+        service_mod,
+        "load_house_forecast_points_for_day",
+        AsyncMock(return_value=HOUSE_FC_POINTS),
+    ), patch.object(
+        service,
+        "_load_house_actual_for_date",
+        AsyncMock(return_value=HOUSE_ACTUAL_POINTS),
+    ), patch.object(
+        service,
+        "_load_slot_energy_kwh_for_entities",
+        AsyncMock(side_effect=RuntimeError("recorder is busy"))
+        if _meter_batch_fails
+        else AsyncMock(
+            return_value=SlotEnergyBatch(
+                by_entity=_slot_energy_kwh_by_entity(_consumer_slot_by_entity),
+                liveness_instants=[],
+            )
+        ),
+    ):
+        return await service.async_get_inspector_day(TARGET_DATE)
 
 
 class TestInspectorHouseBatteryPayload(unittest.IsolatedAsyncioTestCase):

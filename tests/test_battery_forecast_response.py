@@ -1,49 +1,13 @@
 from __future__ import annotations
 
-from homeassistant.util import dt as dt_util
-
 import unittest
-from datetime import datetime, timezone
-from unittest.mock import patch
+from datetime import timezone
 from zoneinfo import ZoneInfo
 
-from _ha_stubs import stub_module
+from custom_components.helman import battery_forecast_response
 
 TZ = ZoneInfo("Europe/Prague")
 UTC = timezone.utc
-
-
-def _install_import_stubs() -> None:
-
-    core_mod = stub_module("homeassistant.core")
-    if not hasattr(core_mod, "HomeAssistant"):
-        core_mod.HomeAssistant = type("HomeAssistant", (), {})
-
-    recorder_mod = stub_module("homeassistant.components.recorder")
-    if not hasattr(recorder_mod, "get_instance"):
-        recorder_mod.get_instance = lambda hass: None
-
-    history_mod = stub_module("homeassistant.components.recorder.history")
-    if not hasattr(history_mod, "state_changes_during_period"):
-        history_mod.state_changes_during_period = lambda *args, **kwargs: {}
-    if not hasattr(history_mod, "get_significant_states"):
-        history_mod.get_significant_states = lambda *args, **kwargs: {}
-
-    util_pkg = stub_module("homeassistant.util")
-    dt_mod = stub_module("homeassistant.util.dt")
-    if not hasattr(dt_mod, "as_local"):
-        dt_mod.as_local = lambda value: value
-    if not hasattr(dt_mod, "as_utc"):
-        dt_mod.as_utc = lambda value: value
-    if not hasattr(dt_mod, "parse_datetime"):
-        dt_mod.parse_datetime = datetime.fromisoformat
-    util_pkg.dt = dt_mod
-
-
-
-
-_install_import_stubs()
-from custom_components.helman import battery_forecast_response, slot_grid  # noqa: E402
 
 
 def _make_series_entry(
@@ -226,26 +190,6 @@ def _make_adjusted_snapshot() -> dict:
 
 
 class BatteryForecastResponseTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls._response_dt_patcher = patch.object(
-            battery_forecast_response,
-            "dt_util",
-            dt_util,
-        )
-        cls._recorder_dt_patcher = patch.object(
-            slot_grid,
-            "dt_util",
-            dt_util,
-        )
-        cls._response_dt_patcher.start()
-        cls._recorder_dt_patcher.start()
-
-    @classmethod
-    def tearDownClass(cls) -> None:
-        cls._response_dt_patcher.stop()
-        cls._recorder_dt_patcher.stop()
-
     def test_quarter_hour_response_keeps_canonical_entries(self) -> None:
         response = battery_forecast_response.build_battery_forecast_response(
             _make_snapshot(),

@@ -1,49 +1,12 @@
 from __future__ import annotations
 
-from homeassistant.util import dt as dt_util
-
 import unittest
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
-from _ha_stubs import stub_module
-
-TZ = ZoneInfo("Europe/Prague")
-UTC = timezone.utc
-
-
-def _install_import_stubs() -> None:
-
-    core_mod = stub_module("homeassistant.core")
-    if not hasattr(core_mod, "HomeAssistant"):
-        core_mod.HomeAssistant = type("HomeAssistant", (), {})
-
-    recorder_mod = stub_module("homeassistant.components.recorder")
-    if not hasattr(recorder_mod, "get_instance"):
-        recorder_mod.get_instance = lambda hass: None
-
-    history_mod = stub_module("homeassistant.components.recorder.history")
-    if not hasattr(history_mod, "state_changes_during_period"):
-        history_mod.state_changes_during_period = lambda *args, **kwargs: {}
-    if not hasattr(history_mod, "get_significant_states"):
-        history_mod.get_significant_states = lambda *args, **kwargs: {}
-
-    util_pkg = stub_module("homeassistant.util")
-    dt_mod = stub_module("homeassistant.util.dt")
-    if not hasattr(dt_mod, "as_local"):
-        dt_mod.as_local = lambda value: value
-    if not hasattr(dt_mod, "as_utc"):
-        dt_mod.as_utc = lambda value: value
-    util_pkg.dt = dt_mod
-
-
-
-
-_install_import_stubs()
-
-from custom_components.helman import (  # noqa: E402
+from custom_components.helman import (
     appliance_runtime_history,
     recorder_slot_energy,
     shared_meter_fit,
@@ -51,22 +14,11 @@ from custom_components.helman import (  # noqa: E402
     today_slot_readers,
 )
 
+TZ = ZoneInfo("Europe/Prague")
+UTC = timezone.utc
+
 
 class ForecastRecorderSlotTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls._dt_patchers = [
-            patch.object(slot_grid, "dt_util", dt_util),
-            patch.object(today_slot_readers, "dt_util", dt_util),
-        ]
-        for p in cls._dt_patchers:
-            p.start()
-
-    @classmethod
-    def tearDownClass(cls) -> None:
-        for p in cls._dt_patchers:
-            p.stop()
-
     def test_get_local_current_slot_start_floors_to_interval(self) -> None:
         self.assertEqual(
             slot_grid.get_local_current_slot_start(
@@ -435,19 +387,6 @@ class CumulativeSlotEnergyAttributeJoinTests(unittest.IsolatedAsyncioTestCase):
     LOCAL_START = datetime(2026, 3, 20, 10, 0, tzinfo=TZ)
     LOCAL_END = datetime(2026, 3, 20, 10, 15, tzinfo=TZ)
 
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls._dt_patcher = patch.object(
-            recorder_slot_energy,
-            "dt_util",
-            dt_util,
-        )
-        cls._dt_patcher.start()
-
-    @classmethod
-    def tearDownClass(cls) -> None:
-        cls._dt_patcher.stop()
-
     async def _query(self, *, live_state, states) -> tuple[dict, bool]:
         recorded_no_attributes: list[bool] = []
 
@@ -546,19 +485,6 @@ class ActiveEnergyEstimateAttributeJoinTests(unittest.IsolatedAsyncioTestCase):
     ENTITY_ID = "climate.living_room"
     ENERGY_ENTITY_ID = "sensor.living_room_energy"
     REFERENCE_TIME = datetime(2026, 3, 20, 12, 0, tzinfo=TZ)
-
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls._dt_patcher = patch.object(
-            shared_meter_fit,
-            "dt_util",
-            dt_util,
-        )
-        cls._dt_patcher.start()
-
-    @classmethod
-    def tearDownClass(cls) -> None:
-        cls._dt_patcher.stop()
 
     ENTITY_STATES = [
         SimpleNamespace(

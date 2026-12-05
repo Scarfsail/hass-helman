@@ -1,4 +1,3 @@
-import importlib
 import json
 import unittest
 from datetime import date, datetime, time
@@ -7,24 +6,24 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from zoneinfo import ZoneInfo
 
+import test_inspector_span_aggregates as span_test
 from _fakes import (
     DummyStore,
     FakeConnection,
     FakeInspectorLiveSources,
     _bias_service_config,
+    frozen_now,
     loaded_config_entries,
 )
 
+from custom_components.helman import recorder_slot_energy as recorder_series_mod
+from custom_components.helman import recorder_statistics_span as span_mod
 from custom_components.helman.solar_bias_correction import models
 from custom_components.helman.solar_bias_correction.websocket import (
     ws_get_solar_bias_day_aggregates,
     ws_get_solar_bias_inspector,
 )
 from custom_components.helman.solar_inspector import service as service_mod
-
-recorder_series_mod = importlib.import_module("custom_components.helman.recorder_slot_energy")
-span_mod = importlib.import_module("custom_components.helman.recorder_statistics_span")
-span_test = importlib.import_module("test_inspector_span_aggregates")
 
 PRAGUE = ZoneInfo("Europe/Prague")
 NOW = datetime(2026, 4, 25, 10, 0, tzinfo=PRAGUE)
@@ -80,82 +79,71 @@ class InspectorGoldenTests(unittest.IsolatedAsyncioTestCase):
             states=SimpleNamespace(get=lambda entity_id: None),
         )
 
-        old_load_archived = getattr(service_mod, "load_archived_forecast_layers", None)
-
         async def _fake_archived(h, d, tz):
             return {"raw": raw_15min}
 
-        service_mod.load_archived_forecast_layers = _fake_archived
+        service = service_mod.SolarInspector(
+            hass,
+            DummyStore(),
+            cfg,
+            live_sources=FakeInspectorLiveSources(
+                canonical_solar_forecast=_canonical_provider,
+            ),
+            config=_bias_service_config(cfg),
+        )
+        service._profile = models.SolarBiasProfile(
+            factors={"08:00": 1.5, "09:00": 0.5},
+            omitted_slots=[],
+        )
+        service._metadata = models.SolarBiasMetadata(
+            trained_at="2026-04-25T03:00:00+02:00",
+            training_config_fingerprint="fp",
+            usable_days=12,
+            dropped_days=[],
+            factor_min=0.5,
+            factor_max=1.5,
+            factor_median=1.0,
+            omitted_slot_count=0,
+            last_outcome="profile_trained",
+            error_reason=None,
+        )
+        service._async_probe_history_floor = AsyncMock(return_value=date(2026, 4, 1))
 
-        try:
-            service = service_mod.SolarInspector(
+        target_d = date.fromisoformat("2026-04-25")
+        service._load_slot_energy_kwh_for_entities = AsyncMock(
+            return_value=recorder_series_mod.SlotEnergyBatch(
+                by_entity={
+                    "sensor.solar_total": {
+                        datetime.combine(target_d, time(8, 0), tzinfo=PRAGUE): 0.09,
+                    }
+                },
+                liveness_instants=[],
+            )
+        )
+
+        coordinator = SimpleNamespace(solar_inspector=service)
+        hass.config_entries = loaded_config_entries(coordinator)
+        conn = FakeConnection()
+
+        with frozen_now(NOW), patch.object(
+            service_mod, "load_archived_forecast_layers", _fake_archived
+        ), patch(
+            "custom_components.helman.solar_bias_correction.house_forecast_history.load_house_forecast_points_for_day",
+            AsyncMock(return_value=[]),
+        ), patch(
+            "custom_components.helman.solar_bias_correction.battery_forecast_history.load_battery_forecast_points_for_day",
+            AsyncMock(return_value=[]),
+        ):
+            await ws_get_solar_bias_inspector.__wrapped__(
                 hass,
-                DummyStore(),
-                cfg,
-                live_sources=FakeInspectorLiveSources(
-                    canonical_solar_forecast=_canonical_provider,
-                ),
-                config=_bias_service_config(cfg),
-            )
-            service._profile = models.SolarBiasProfile(
-                factors={"08:00": 1.5, "09:00": 0.5},
-                omitted_slots=[],
-            )
-            service._metadata = models.SolarBiasMetadata(
-                trained_at="2026-04-25T03:00:00+02:00",
-                training_config_fingerprint="fp",
-                usable_days=12,
-                dropped_days=[],
-                factor_min=0.5,
-                factor_max=1.5,
-                factor_median=1.0,
-                omitted_slot_count=0,
-                last_outcome="profile_trained",
-                error_reason=None,
-            )
-            service._async_probe_history_floor = AsyncMock(return_value=date(2026, 4, 1))
-
-            target_d = date.fromisoformat("2026-04-25")
-            service._load_slot_energy_kwh_for_entities = AsyncMock(
-                return_value=recorder_series_mod.SlotEnergyBatch(
-                    by_entity={
-                        "sensor.solar_total": {
-                            datetime.combine(target_d, time(8, 0), tzinfo=PRAGUE): 0.09,
-                        }
-                    },
-                    liveness_instants=[],
-                )
+                conn,
+                {"id": 1, "type": "helman/solar_bias/inspector", "date": "2026-04-25"},
             )
 
-            coordinator = SimpleNamespace(solar_inspector=service)
-            hass.config_entries = loaded_config_entries(coordinator)
-            conn = FakeConnection()
-
-            old_now = service_mod.dt_util.now
-            service_mod.dt_util.now = lambda: NOW
-            try:
-                with patch(
-                    "custom_components.helman.solar_bias_correction.house_forecast_history.load_house_forecast_points_for_day",
-                    AsyncMock(return_value=[]),
-                ), patch(
-                    "custom_components.helman.solar_bias_correction.battery_forecast_history.load_battery_forecast_points_for_day",
-                    AsyncMock(return_value=[]),
-                ):
-                    await ws_get_solar_bias_inspector.__wrapped__(
-                        hass,
-                        conn,
-                        {"id": 1, "type": "helman/solar_bias/inspector", "date": "2026-04-25"},
-                    )
-            finally:
-                service_mod.dt_util.now = old_now
-
-            self.assertEqual(conn.errors, [])
-            self.assertEqual(len(conn.results), 1)
-            expected = json.loads(GOLDEN_DAY_PATH.read_text())
-            self.assertEqual(conn.results[0][1], expected)
-        finally:
-            if old_load_archived is not None:
-                service_mod.load_archived_forecast_layers = old_load_archived
+        self.assertEqual(conn.errors, [])
+        self.assertEqual(len(conn.results), 1)
+        expected = json.loads(GOLDEN_DAY_PATH.read_text())
+        self.assertEqual(conn.results[0][1], expected)
 
     async def test_ws_inspector_day_aggregates_golden(self) -> None:
         span_test._set_rows(
@@ -202,7 +190,7 @@ class InspectorGoldenTests(unittest.IsolatedAsyncioTestCase):
             span_mod, "get_instance", lambda hass: span_test.RECORDER_STUB
         ), patch.object(
             span_mod, "statistics_during_period", span_test._fake_statistics_during_period
-        ), patch.object(service_mod.dt_util, "now", lambda: NOW):
+        ), frozen_now(NOW):
             hass = service._hass
             coordinator = SimpleNamespace(solar_inspector=service)
             hass.config_entries = loaded_config_entries(coordinator)

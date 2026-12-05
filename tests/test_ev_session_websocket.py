@@ -16,7 +16,7 @@ import pytest
 
 from custom_components.helman import websockets as websockets_module
 from custom_components.helman.vendors import PROFILES, DeviceTelemetry
-from tests._fakes import FakeConnection, FakeState, hass_with_coordinator, make_coordinator
+from _fakes import FakeConnection, FakeState, hass_with_coordinator, make_coordinator
 
 RUN_MODE = "sensor.solax_ev_charger_run_mode"
 METER = "sensor.solax_ev_charger_charge_added_total"

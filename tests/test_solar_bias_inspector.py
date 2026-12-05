@@ -1,15 +1,25 @@
 from __future__ import annotations
 
 import asyncio
-import importlib
 from datetime import date, datetime, time, timezone
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 from _fakes import DummyStore as _DummyStore
-from _fakes import FakeInspectorLiveSources, _bias_service_config
+from _fakes import FakeInspectorLiveSources, _bias_service_config, frozen_now
 
-models = importlib.import_module("custom_components.helman.solar_bias_correction.models")
+from custom_components.helman import recorder_slot_energy as recorder_series_mod
+from custom_components.helman import recorder_statistics_span as span_mod
+from custom_components.helman import span_history
+from custom_components.helman.solar_bias_correction import actuals, models
+from custom_components.helman.solar_bias_correction import service as bias_service_mod
+from custom_components.helman.solar_bias_correction import (
+    statistics_day as statistics_day_mod,
+)
+from custom_components.helman.solar_bias_correction import trainer as trainer_mod
+from custom_components.helman.solar_inspector import day as day_mod
+from custom_components.helman.solar_inspector import service as service_mod
 
 
 def test_inspector_day_serializes_frontend_contract():
@@ -271,17 +281,6 @@ def test_training_explainability_serializes_slot_rows():
     }
 
 
-forecast_history = importlib.import_module(
-    "custom_components.helman.solar_bias_correction.forecast_history"
-)
-actuals = importlib.import_module(
-    "custom_components.helman.solar_bias_correction.actuals"
-)
-recorder_series_mod = importlib.import_module(
-    "custom_components.helman.recorder_slot_energy"
-)
-
-
 def _make_cfg():
     return models.BiasConfig(
         enabled=True,
@@ -324,7 +323,7 @@ def _seed_solar_actuals(service, fake_actuals):
     service._load_slot_energy_kwh_for_entities = _load
 
 
-def test_load_actuals_for_day_uses_existing_slot_actual_reader():
+def test_load_actuals_for_day_uses_existing_slot_actual_reader(monkeypatch):
     captured = {}
 
     async def fake_read_day_slot_actuals(
@@ -334,28 +333,21 @@ def test_load_actuals_for_day_uses_existing_slot_actual_reader():
         captured["liveness_instants"] = liveness_instants
         return {"08:00": 120.0, "08:15": 80.0}
 
-    original = actuals._read_day_slot_actuals
-    actuals._read_day_slot_actuals = fake_read_day_slot_actuals
-    try:
-        result = asyncio.run(
-            actuals.load_actuals_for_day(
-                SimpleNamespace(),
-                _make_cfg(),
-                date.fromisoformat("2026-04-24"),
-                local_now=datetime.fromisoformat("2026-04-25T10:00:00+02:00"),
-            )
+    monkeypatch.setattr(actuals, "_read_day_slot_actuals", fake_read_day_slot_actuals)
+    result = asyncio.run(
+        actuals.load_actuals_for_day(
+            SimpleNamespace(),
+            _make_cfg(),
+            date.fromisoformat("2026-04-24"),
+            local_now=datetime.fromisoformat("2026-04-25T10:00:00+02:00"),
         )
-    finally:
-        actuals._read_day_slot_actuals = original
+    )
 
     assert captured["args"][0] == "sensor.solar_total"
     assert captured["args"][1] == date.fromisoformat("2026-04-24")
     assert result == {"08:00": 120.0, "08:15": 80.0}
 
 
-service_mod = importlib.import_module("custom_components.helman.solar_inspector.service")
-bias_service_mod = importlib.import_module("custom_components.helman.solar_bias_correction.service")
-trainer_mod = importlib.import_module("custom_components.helman.solar_bias_correction.trainer")
 compute_fingerprint = trainer_mod.compute_fingerprint
 
 
@@ -381,6 +373,16 @@ def _recorded_points_of(points: list[dict]):
     return _load
 
 
+@pytest.fixture(autouse=True)
+def _recorded_forecast_layers(monkeypatch):
+    """Each service's forecast sensor archive is the one ``_make_service`` gave its hass."""
+
+    async def _load(hass, target_date, timezone):
+        return await hass.recorded_forecast_layers(hass, target_date, timezone)
+
+    monkeypatch.setattr(service_mod, "load_archived_forecast_layers", _load)
+
+
 def _make_service(canonical_provider=None, recorded=None):
     async def _executor_job(func, *args):
         return func(*args)
@@ -390,8 +392,8 @@ def _make_service(canonical_provider=None, recorded=None):
         bus=SimpleNamespace(async_fire=lambda *args, **kwargs: None),
         # The fit runs on the executor; run it inline so a test sees its result.
         async_add_executor_job=_executor_job,
+        recorded_forecast_layers=_recorded_points_of(recorded or []),
     )
-    service_mod.load_archived_forecast_layers = _recorded_points_of(recorded or [])
     return service_mod.SolarInspector(
         hass,
         _DummyStore(),
@@ -415,7 +417,7 @@ def _canonical_provider(raw_points, corrected_points=None):
     return provider
 
 
-def test_inspector_day_applies_current_profile_and_totals():
+def test_inspector_day_applies_current_profile_and_totals(freeze_now):
     raw_15min = [
         {"timestamp": "2026-04-25T08:00:00+02:00", "value": 25.0},
         {"timestamp": "2026-04-25T08:15:00+02:00", "value": 25.0},
@@ -459,13 +461,9 @@ def test_inspector_day_applies_current_profile_and_totals():
     async def fake_actuals(*args, **kwargs):
         return {"08:00": 90.0}
 
-    old_now = service_mod.dt_util.now
-    try:
-        _seed_solar_actuals(service, fake_actuals)
-        service_mod.dt_util.now = lambda: datetime.fromisoformat("2026-04-25T10:00:00+02:00")
-        payload = asyncio.run(service.async_get_inspector_day("2026-04-25"))
-    finally:
-        service_mod.dt_util.now = old_now
+    _seed_solar_actuals(service, fake_actuals)
+    freeze_now(datetime.fromisoformat("2026-04-25T10:00:00+02:00"))
+    payload = asyncio.run(service.async_get_inspector_day("2026-04-25"))
 
     assert payload["status"] == "applied"
     assert payload["effectiveVariant"] == "adjusted"
@@ -554,14 +552,11 @@ def _inspect(service, archived_layers, day):
         # being taken for one the recorder purged.
         return {"08:00": 50.0}
 
-    old_now = service_mod.dt_util.now
-    try:
-        service_mod.load_archived_forecast_layers = fake_layers
-        _seed_solar_actuals(service, fake_actuals)
-        service_mod.dt_util.now = lambda: datetime.fromisoformat("2026-04-25T10:00:00+02:00")
+    _seed_solar_actuals(service, fake_actuals)
+    with frozen_now(datetime.fromisoformat("2026-04-25T10:00:00+02:00")), patch.object(
+        service_mod, "load_archived_forecast_layers", fake_layers
+    ):
         return asyncio.run(service.async_get_inspector_day(day))
-    finally:
-        service_mod.dt_util.now = old_now
 
 
 def _slots(day, values):
@@ -690,7 +685,7 @@ def test_inspector_today_takes_the_layers_ahead_from_the_snapshot():
     assert payload["layersStored"] is True
 
 
-def test_inspector_day_today_preserves_15min_granularity():
+def test_inspector_day_today_preserves_15min_granularity(freeze_now):
     """Today/future inspector must surface raw/corrected/impact at 15-min, matching factors."""
     raw_15min = [
         {"timestamp": "2026-04-25T16:00:00+02:00", "value": 600.0},
@@ -725,13 +720,9 @@ def test_inspector_day_today_preserves_15min_granularity():
     async def fake_actuals(*args, **kwargs):
         return {}
 
-    old_now = service_mod.dt_util.now
-    try:
-        _seed_solar_actuals(service, fake_actuals)
-        service_mod.dt_util.now = lambda: datetime.fromisoformat("2026-04-25T10:00:00+02:00")
-        payload = asyncio.run(service.async_get_inspector_day("2026-04-25"))
-    finally:
-        service_mod.dt_util.now = old_now
+    _seed_solar_actuals(service, fake_actuals)
+    freeze_now(datetime.fromisoformat("2026-04-25T10:00:00+02:00"))
+    payload = asyncio.run(service.async_get_inspector_day("2026-04-25"))
 
     assert payload["series"]["raw"] == [
         {"slot": "16:00", "valueWh": 600.0},
@@ -754,7 +745,7 @@ def test_inspector_day_today_preserves_15min_granularity():
     assert impact[3]["factor"] == pytest.approx(1.0)
 
 
-def test_inspector_day_impact_factor_is_none_when_raw_is_zero():
+def test_inspector_day_impact_factor_is_none_when_raw_is_zero(freeze_now):
     raw_15min = [
         {"timestamp": "2026-04-25T22:00:00+02:00", "value": 0.0},
         {"timestamp": "2026-04-25T22:15:00+02:00", "value": 0.0},
@@ -780,13 +771,9 @@ def test_inspector_day_impact_factor_is_none_when_raw_is_zero():
     async def fake_actuals(*args, **kwargs):
         return {}
 
-    old_now = service_mod.dt_util.now
-    try:
-        _seed_solar_actuals(service, fake_actuals)
-        service_mod.dt_util.now = lambda: datetime.fromisoformat("2026-04-25T10:00:00+02:00")
-        payload = asyncio.run(service.async_get_inspector_day("2026-04-25"))
-    finally:
-        service_mod.dt_util.now = old_now
+    _seed_solar_actuals(service, fake_actuals)
+    freeze_now(datetime.fromisoformat("2026-04-25T10:00:00+02:00"))
+    payload = asyncio.run(service.async_get_inspector_day("2026-04-25"))
 
     impact = payload["series"]["impact"]
     assert len(impact) == 4
@@ -795,7 +782,7 @@ def test_inspector_day_impact_factor_is_none_when_raw_is_zero():
         assert entry["factor"] is None
 
 
-def test_inspector_day_uses_trained_usable_days_for_previous_range():
+def test_inspector_day_uses_trained_usable_days_for_previous_range(freeze_now, monkeypatch):
     service = _make_service()
     service._cfg.max_training_window_days = 20
     service._metadata = models.SolarBiasMetadata(
@@ -817,22 +804,16 @@ def test_inspector_day_uses_trained_usable_days_for_previous_range():
     async def fake_actuals(*args, **kwargs):
         return {}
 
-    old_forecast = service_mod.load_archived_forecast_layers
-    old_now = service_mod.dt_util.now
-    try:
-        service_mod.load_archived_forecast_layers = fake_forecast_points
-        _seed_solar_actuals(service, fake_actuals)
-        service_mod.dt_util.now = lambda: datetime.fromisoformat("2026-04-25T10:00:00+02:00")
-        payload = asyncio.run(service.async_get_inspector_day("2026-04-25"))
-    finally:
-        service_mod.load_archived_forecast_layers = old_forecast
-        service_mod.dt_util.now = old_now
+    monkeypatch.setattr(service_mod, "load_archived_forecast_layers", fake_forecast_points)
+    _seed_solar_actuals(service, fake_actuals)
+    freeze_now(datetime.fromisoformat("2026-04-25T10:00:00+02:00"))
+    payload = asyncio.run(service.async_get_inspector_day("2026-04-25"))
 
     assert payload["range"]["minDate"] == "2026-04-10"
     assert payload["range"]["canGoPrevious"] is True
 
 
-def test_inspector_day_splices_today_at_the_current_slot():
+def test_inspector_day_splices_today_at_the_current_slot(freeze_now):
     """Elapsed slots from the archive, the rest from the live snapshot.
 
     The source republishes the whole day and revises slots after they run, so
@@ -859,13 +840,9 @@ def test_inspector_day_splices_today_at_the_current_slot():
     async def fake_actuals(*args, **kwargs):
         return {}
 
-    old_now = service_mod.dt_util.now
-    try:
-        _seed_solar_actuals(service, fake_actuals)
-        service_mod.dt_util.now = lambda: datetime.fromisoformat("2026-04-25T10:07:00+02:00")
-        payload = asyncio.run(service.async_get_inspector_day("2026-04-25"))
-    finally:
-        service_mod.dt_util.now = old_now
+    _seed_solar_actuals(service, fake_actuals)
+    freeze_now(datetime.fromisoformat("2026-04-25T10:07:00+02:00"))
+    payload = asyncio.run(service.async_get_inspector_day("2026-04-25"))
 
     # 09:00 and 10:00 have started, so they keep their archived values; 10:15
     # onward has not, so it comes from the snapshot. No slot is repeated and
@@ -878,7 +855,7 @@ def test_inspector_day_splices_today_at_the_current_slot():
     ]
 
 
-def test_inspector_day_leaves_a_hole_where_today_was_never_archived():
+def test_inspector_day_leaves_a_hole_where_today_was_never_archived(freeze_now):
     """Helman started at 10:00, so nothing earlier today was ever recorded.
 
     The snapshot still has those slots, but only as the provider re-reads them
@@ -900,33 +877,25 @@ def test_inspector_day_leaves_a_hole_where_today_was_never_archived():
     async def fake_actuals(*args, **kwargs):
         return {}
 
-    old_now = service_mod.dt_util.now
-    try:
-        _seed_solar_actuals(service, fake_actuals)
-        service_mod.dt_util.now = lambda: datetime.fromisoformat("2026-04-25T10:07:00+02:00")
-        payload = asyncio.run(service.async_get_inspector_day("2026-04-25"))
-    finally:
-        service_mod.dt_util.now = old_now
+    _seed_solar_actuals(service, fake_actuals)
+    freeze_now(datetime.fromisoformat("2026-04-25T10:07:00+02:00"))
+    payload = asyncio.run(service.async_get_inspector_day("2026-04-25"))
 
     assert payload["series"]["raw"] == [
         {"slot": "10:15", "valueWh": 300.0}
     ]
 
 
-def test_inspector_day_without_profile_keeps_corrected_equal_to_raw():
+def test_inspector_day_without_profile_keeps_corrected_equal_to_raw(freeze_now):
     points = [{"timestamp": "2026-04-25T08:00:00+02:00", "value": 100.0}]
     service = _make_service(_canonical_provider(points), points)
 
     async def fake_actuals(*args, **kwargs):
         return {}
 
-    old_now = service_mod.dt_util.now
-    try:
-        _seed_solar_actuals(service, fake_actuals)
-        service_mod.dt_util.now = lambda: datetime.fromisoformat("2026-04-25T10:00:00+02:00")
-        payload = asyncio.run(service.async_get_inspector_day("2026-04-25"))
-    finally:
-        service_mod.dt_util.now = old_now
+    _seed_solar_actuals(service, fake_actuals)
+    freeze_now(datetime.fromisoformat("2026-04-25T10:00:00+02:00"))
+    payload = asyncio.run(service.async_get_inspector_day("2026-04-25"))
 
     assert payload["effectiveVariant"] == "raw"
     assert payload["availability"]["hasProfile"] is False
@@ -934,7 +903,7 @@ def test_inspector_day_without_profile_keeps_corrected_equal_to_raw():
     assert payload["series"]["factors"] == []
 
 
-def test_inspector_day_without_profile_draws_the_snow_cut_the_plan_uses():
+def test_inspector_day_without_profile_draws_the_snow_cut_the_plan_uses(freeze_now):
     points = [{"timestamp": "2026-04-25T08:00:00+02:00", "value": 100.0}]
     snow_cut = [{"timestamp": "2026-04-25T08:00:00+02:00", "value": 10.0}]
     service = _make_service(_canonical_provider(points, snow_cut), points)
@@ -942,20 +911,16 @@ def test_inspector_day_without_profile_draws_the_snow_cut_the_plan_uses():
     async def fake_actuals(*args, **kwargs):
         return {}
 
-    old_now = service_mod.dt_util.now
-    try:
-        _seed_solar_actuals(service, fake_actuals)
-        service_mod.dt_util.now = lambda: datetime.fromisoformat("2026-04-25T07:00:00+02:00")
-        payload = asyncio.run(service.async_get_inspector_day("2026-04-25"))
-    finally:
-        service_mod.dt_util.now = old_now
+    _seed_solar_actuals(service, fake_actuals)
+    freeze_now(datetime.fromisoformat("2026-04-25T07:00:00+02:00"))
+    payload = asyncio.run(service.async_get_inspector_day("2026-04-25"))
 
     assert payload["effectiveVariant"] == "raw"
     assert payload["series"]["raw"] == [{"slot": "08:00", "valueWh": 100.0}]
     assert payload["series"]["corrected"] == [{"slot": "08:00", "valueWh": 10.0}]
 
 
-def test_inspector_day_stale_profile_shows_factors_but_uses_raw_variant():
+def test_inspector_day_stale_profile_shows_factors_but_uses_raw_variant(freeze_now):
     service = _make_service(
         _canonical_provider(
             [{"timestamp": "2026-04-25T08:00:00+02:00", "value": 100.0}]
@@ -982,13 +947,9 @@ def test_inspector_day_stale_profile_shows_factors_but_uses_raw_variant():
     async def fake_actuals(*args, **kwargs):
         return {}
 
-    old_now = service_mod.dt_util.now
-    try:
-        _seed_solar_actuals(service, fake_actuals)
-        service_mod.dt_util.now = lambda: datetime.fromisoformat("2026-04-25T10:00:00+02:00")
-        payload = asyncio.run(service.async_get_inspector_day("2026-04-25"))
-    finally:
-        service_mod.dt_util.now = old_now
+    _seed_solar_actuals(service, fake_actuals)
+    freeze_now(datetime.fromisoformat("2026-04-25T10:00:00+02:00"))
+    payload = asyncio.run(service.async_get_inspector_day("2026-04-25"))
 
     assert payload["status"] == "config_changed_pending_retrain"
     assert payload["effectiveVariant"] == "raw"
@@ -997,7 +958,7 @@ def test_inspector_day_stale_profile_shows_factors_but_uses_raw_variant():
     assert payload["series"]["corrected"] == payload["series"]["raw"]
 
 
-def test_inspector_day_training_failed_preserved_profile_remains_adjusted():
+def test_inspector_day_training_failed_preserved_profile_remains_adjusted(freeze_now):
     points = [{"timestamp": "2026-04-25T08:00:00+02:00", "value": 100.0}]
     service = _make_service(
         _canonical_provider(
@@ -1026,13 +987,9 @@ def test_inspector_day_training_failed_preserved_profile_remains_adjusted():
     async def fake_actuals(*args, **kwargs):
         return {}
 
-    old_now = service_mod.dt_util.now
-    try:
-        _seed_solar_actuals(service, fake_actuals)
-        service_mod.dt_util.now = lambda: datetime.fromisoformat("2026-04-25T10:00:00+02:00")
-        payload = asyncio.run(service.async_get_inspector_day("2026-04-25"))
-    finally:
-        service_mod.dt_util.now = old_now
+    _seed_solar_actuals(service, fake_actuals)
+    freeze_now(datetime.fromisoformat("2026-04-25T10:00:00+02:00"))
+    payload = asyncio.run(service.async_get_inspector_day("2026-04-25"))
 
     assert payload["status"] == "training_failed"
     assert payload["effectiveVariant"] == "adjusted"
@@ -1043,7 +1000,7 @@ def test_inspector_day_training_failed_preserved_profile_remains_adjusted():
     ]
 
 
-def test_inspector_day_routes_invalidated_actual_points_out_of_actual_series():
+def test_inspector_day_routes_invalidated_actual_points_out_of_actual_series(freeze_now, monkeypatch):
     service = _make_service()
     service._profile = models.SolarBiasProfile(
         factors={"08:15": 1.5, "09:15": 0.5},
@@ -1075,16 +1032,10 @@ def test_inspector_day_routes_invalidated_actual_points_out_of_actual_series():
     async def fake_actuals(*args, **kwargs):
         return {"08:00": 40.0, "08:15": 50.0, "09:00": 60.0}
 
-    old_forecast = service_mod.load_archived_forecast_layers
-    old_now = service_mod.dt_util.now
-    try:
-        service_mod.load_archived_forecast_layers = fake_forecast_points
-        _seed_solar_actuals(service, fake_actuals)
-        service_mod.dt_util.now = lambda: datetime.fromisoformat("2026-04-25T10:00:00+02:00")
-        payload = asyncio.run(service.async_get_inspector_day("2026-04-24"))
-    finally:
-        service_mod.load_archived_forecast_layers = old_forecast
-        service_mod.dt_util.now = old_now
+    monkeypatch.setattr(service_mod, "load_archived_forecast_layers", fake_forecast_points)
+    _seed_solar_actuals(service, fake_actuals)
+    freeze_now(datetime.fromisoformat("2026-04-25T10:00:00+02:00"))
+    payload = asyncio.run(service.async_get_inspector_day("2026-04-24"))
 
     assert payload["series"]["actual"] == [
         {"slot": "09:00", "valueWh": 60.0}
@@ -1103,7 +1054,7 @@ def test_inspector_day_routes_invalidated_actual_points_out_of_actual_series():
     )
 
 
-def test_inspector_day_labels_invalidated_points_inside_a_snow_episode():
+def test_inspector_day_labels_invalidated_points_inside_a_snow_episode(freeze_now):
     service = _make_service()
     service._metadata = models.SolarBiasMetadata(
         trained_at="2026-04-25T03:00:00+02:00",
@@ -1130,13 +1081,9 @@ def test_inspector_day_labels_invalidated_points_inside_a_snow_episode():
     async def fake_actuals(*args, **kwargs):
         return {"08:00": 40.0, "08:15": 50.0, "09:00": 60.0}
 
-    old_now = service_mod.dt_util.now
-    try:
-        _seed_solar_actuals(service, fake_actuals)
-        service_mod.dt_util.now = lambda: datetime.fromisoformat("2026-04-25T10:00:00+02:00")
-        payload = asyncio.run(service.async_get_inspector_day("2026-04-24"))
-    finally:
-        service_mod.dt_util.now = old_now
+    _seed_solar_actuals(service, fake_actuals)
+    freeze_now(datetime.fromisoformat("2026-04-25T10:00:00+02:00"))
+    payload = asyncio.run(service.async_get_inspector_day("2026-04-24"))
 
     assert payload["series"]["invalidated"] == [
         {"slot": "08:00", "valueWh": 40.0, "reason": "snow"},
@@ -1144,10 +1091,7 @@ def test_inspector_day_labels_invalidated_points_inside_a_snow_episode():
     ]
 
 
-def test_inspector_day_labels_the_whole_snow_hour_on_an_hour_grain_day():
-    statistics_day_mod = importlib.import_module(
-        "custom_components.helman.solar_bias_correction.statistics_day"
-    )
+def test_inspector_day_labels_the_whole_snow_hour_on_an_hour_grain_day(freeze_now):
     service = _make_service()
     # Training widened the episode from 08:30 to the whole 08:00 hour.
     service._metadata = models.SolarBiasMetadata(
@@ -1178,19 +1122,15 @@ def test_inspector_day_labels_the_whole_snow_hour_on_an_hour_grain_day():
         )
 
     service._load_statistics_day = fake_statistics_day
-    old_now = service_mod.dt_util.now
-    try:
-        service_mod.dt_util.now = lambda: datetime.fromisoformat("2026-04-25T10:00:00+02:00")
-        payload = asyncio.run(service.async_get_inspector_day("2026-04-24"))
-    finally:
-        service_mod.dt_util.now = old_now
+    freeze_now(datetime.fromisoformat("2026-04-25T10:00:00+02:00"))
+    payload = asyncio.run(service.async_get_inspector_day("2026-04-24"))
 
     assert payload["series"]["invalidated"] == [
         {"slot": "08:00", "valueWh": 40.0, "reason": "snow"},
     ]
 
 
-def test_inspector_day_keeps_before_first_forecast_slot_actual_in_actual_series():
+def test_inspector_day_keeps_before_first_forecast_slot_actual_in_actual_series(freeze_now, monkeypatch):
     service = _make_service()
     service._profile = models.SolarBiasProfile(
         factors={"08:00": 1.5, "09:00": 0.5},
@@ -1222,16 +1162,10 @@ def test_inspector_day_keeps_before_first_forecast_slot_actual_in_actual_series(
     async def fake_actuals(*args, **kwargs):
         return {"07:45": 30.0, "08:00": 40.0}
 
-    old_forecast = service_mod.load_archived_forecast_layers
-    old_now = service_mod.dt_util.now
-    try:
-        service_mod.load_archived_forecast_layers = fake_forecast_points
-        _seed_solar_actuals(service, fake_actuals)
-        service_mod.dt_util.now = lambda: datetime.fromisoformat("2026-04-25T10:00:00+02:00")
-        payload = asyncio.run(service.async_get_inspector_day("2026-04-24"))
-    finally:
-        service_mod.load_archived_forecast_layers = old_forecast
-        service_mod.dt_util.now = old_now
+    monkeypatch.setattr(service_mod, "load_archived_forecast_layers", fake_forecast_points)
+    _seed_solar_actuals(service, fake_actuals)
+    freeze_now(datetime.fromisoformat("2026-04-25T10:00:00+02:00"))
+    payload = asyncio.run(service.async_get_inspector_day("2026-04-24"))
 
     assert payload["series"]["actual"] == [
         {"slot": "07:45", "valueWh": 30.0}
@@ -1241,7 +1175,7 @@ def test_inspector_day_keeps_before_first_forecast_slot_actual_in_actual_series(
     ]
 
 
-def test_inspector_day_without_date_invalidations_keeps_invalidated_series_empty():
+def test_inspector_day_without_date_invalidations_keeps_invalidated_series_empty(freeze_now, monkeypatch):
     service = _make_service()
     service._profile = models.SolarBiasProfile(
         factors={"08:00": 1.5, "09:00": 0.5},
@@ -1273,16 +1207,10 @@ def test_inspector_day_without_date_invalidations_keeps_invalidated_series_empty
     async def fake_actuals(*args, **kwargs):
         return {"08:00": 40.0, "08:15": 50.0, "09:00": 60.0}
 
-    old_forecast = service_mod.load_archived_forecast_layers
-    old_now = service_mod.dt_util.now
-    try:
-        service_mod.load_archived_forecast_layers = fake_forecast_points
-        _seed_solar_actuals(service, fake_actuals)
-        service_mod.dt_util.now = lambda: datetime.fromisoformat("2026-04-25T10:00:00+02:00")
-        payload = asyncio.run(service.async_get_inspector_day("2026-04-25"))
-    finally:
-        service_mod.load_archived_forecast_layers = old_forecast
-        service_mod.dt_util.now = old_now
+    monkeypatch.setattr(service_mod, "load_archived_forecast_layers", fake_forecast_points)
+    _seed_solar_actuals(service, fake_actuals)
+    freeze_now(datetime.fromisoformat("2026-04-25T10:00:00+02:00"))
+    payload = asyncio.run(service.async_get_inspector_day("2026-04-25"))
 
     assert payload["series"]["actual"] == [
         {"slot": "08:00", "valueWh": 40.0},
@@ -1292,7 +1220,7 @@ def test_inspector_day_without_date_invalidations_keeps_invalidated_series_empty
     assert payload["series"]["invalidated"] == []
 
 
-def test_inspector_day_does_not_show_invalidated_series_for_today_or_future():
+def test_inspector_day_does_not_show_invalidated_series_for_today_or_future(freeze_now, monkeypatch):
     service = _make_service()
     service._profile = models.SolarBiasProfile(
         factors={"08:00": 1.5, "09:00": 0.5},
@@ -1328,18 +1256,12 @@ def test_inspector_day_does_not_show_invalidated_series_for_today_or_future():
     async def fake_actuals(*args, **kwargs):
         return {"08:00": 40.0, "08:15": 50.0, "09:00": 60.0}
 
-    old_forecast = service_mod.load_archived_forecast_layers
-    old_now = service_mod.dt_util.now
-    try:
-        service_mod.load_archived_forecast_layers = fake_forecast_points
-        _seed_solar_actuals(service, fake_actuals)
-        service_mod.dt_util.now = lambda: datetime.fromisoformat("2026-04-25T10:00:00+02:00")
+    monkeypatch.setattr(service_mod, "load_archived_forecast_layers", fake_forecast_points)
+    _seed_solar_actuals(service, fake_actuals)
+    freeze_now(datetime.fromisoformat("2026-04-25T10:00:00+02:00"))
 
-        today_payload = asyncio.run(service.async_get_inspector_day("2026-04-25"))
-        future_payload = asyncio.run(service.async_get_inspector_day("2026-04-26"))
-    finally:
-        service_mod.load_archived_forecast_layers = old_forecast
-        service_mod.dt_util.now = old_now
+    today_payload = asyncio.run(service.async_get_inspector_day("2026-04-25"))
+    future_payload = asyncio.run(service.async_get_inspector_day("2026-04-26"))
 
     assert today_payload["series"]["invalidated"] == []
     assert today_payload["series"]["actual"] == [
@@ -1351,7 +1273,7 @@ def test_inspector_day_does_not_show_invalidated_series_for_today_or_future():
     assert future_payload["series"]["invalidated"] == []
 
 
-def test_inspector_day_returns_impact_and_leaves_explainability_to_its_own_read():
+def test_inspector_day_returns_impact_and_leaves_explainability_to_its_own_read(freeze_now):
     points = [
         {"timestamp": "2026-04-25T08:00:00+02:00", "value": 100.0},
         {"timestamp": "2026-04-25T09:00:00+02:00", "value": 200.0},
@@ -1400,13 +1322,9 @@ def test_inspector_day_returns_impact_and_leaves_explainability_to_its_own_read(
     async def fake_actuals(*args, **kwargs):
         return {}
 
-    old_now = service_mod.dt_util.now
-    try:
-        _seed_solar_actuals(service, fake_actuals)
-        service_mod.dt_util.now = lambda: datetime.fromisoformat("2026-04-25T10:00:00+02:00")
-        payload = asyncio.run(service.async_get_inspector_day("2026-04-25"))
-    finally:
-        service_mod.dt_util.now = old_now
+    _seed_solar_actuals(service, fake_actuals)
+    freeze_now(datetime.fromisoformat("2026-04-25T10:00:00+02:00"))
+    payload = asyncio.run(service.async_get_inspector_day("2026-04-25"))
 
     assert payload["series"]["impact"] == [
         {
@@ -1429,7 +1347,7 @@ def test_inspector_day_returns_impact_and_leaves_explainability_to_its_own_read(
     assert service.training_explainability_payload()["slots"]["08:00"]["factor"] == 1.5
 
 
-def test_service_saves_training_explainability_after_training():
+def test_service_saves_training_explainability_after_training(freeze_now, monkeypatch):
     cfg = _make_cfg()
     cfg.min_history_days = 1
     store = _DummyStore()
@@ -1465,18 +1383,10 @@ def test_service_saves_training_explainability_after_training():
             slot_actuals_by_date={"2026-04-24": {"12:00": 1200.0}}
         )
 
-    old_samples = bias_service_mod.load_trainer_samples
-    old_actuals_window = bias_service_mod.load_actuals_window
-    old_now = bias_service_mod.dt_util.now
-    try:
-        bias_service_mod.load_trainer_samples = fake_samples
-        bias_service_mod.load_actuals_window = fake_actuals_window
-        bias_service_mod.dt_util.now = lambda: datetime.fromisoformat("2026-04-25T03:00:00+02:00")
-        asyncio.run(bias_service.async_train())
-    finally:
-        bias_service_mod.load_trainer_samples = old_samples
-        bias_service_mod.load_actuals_window = old_actuals_window
-        bias_service_mod.dt_util.now = old_now
+    monkeypatch.setattr(bias_service_mod, "load_trainer_samples", fake_samples)
+    monkeypatch.setattr(bias_service_mod, "load_actuals_window", fake_actuals_window)
+    freeze_now(datetime.fromisoformat("2026-04-25T03:00:00+02:00"))
+    asyncio.run(bias_service.async_train())
 
     saved = store.saved
     assert saved["trainingExplainability"]["aggregationMethod"] == "ratio_of_sums"
@@ -1485,19 +1395,13 @@ def test_service_saves_training_explainability_after_training():
     assert service._explainability.slots["12:00"].rows[0].status == "included"
 
 
-def _install_fake_statistics_reader(reads, by_entity):
+def _fake_statistics_reader(reads, by_entity):
     """Stand in for the one statistics read the span aggregates make.
 
     Records every call so the test can assert what the span cost: the point of
     the endpoint is a single hourly-statistics read for the whole window, at any
     width, rather than a read per meter or per day.
     """
-    import importlib
-
-    span_mod = importlib.import_module(
-        "custom_components.helman.recorder_statistics_span"
-    )
-    original = span_mod.query_hourly_statistics
 
     async def query_hourly_statistics(
         hass, statistic_ids, *, local_start, local_end, tail_start=None
@@ -1525,8 +1429,7 @@ def _install_fake_statistics_reader(reads, by_entity):
             },
         )
 
-    span_mod.query_hourly_statistics = query_hourly_statistics
-    return span_mod, original
+    return query_hourly_statistics
 
 
 def _stat_rows(rows):
@@ -1537,7 +1440,7 @@ def _stat_rows(rows):
     }
 
 
-def test_day_aggregates_fold_hourly_statistics_into_local_days_in_one_read():
+def test_day_aggregates_fold_hourly_statistics_into_local_days_in_one_read(freeze_now, monkeypatch):
     service = _make_service()
     service._config["energy_nodes"]["grid"]["entities"]["today_import"] = (
         "sensor.grid_import"
@@ -1548,7 +1451,7 @@ def test_day_aggregates_fold_hourly_statistics_into_local_days_in_one_read():
     service._config["energy_nodes"]["battery"]["entities"].update(capacity="sensor.battery_soc", remaining_energy="sensor.remaining", min_soc="sensor.min_soc", max_soc="sensor.max_soc")
 
     reads: list[tuple] = []
-    span_mod, original_query = _install_fake_statistics_reader(
+    fake_reader = _fake_statistics_reader(
         reads,
         {
             # Meter readings, not deltas: the hour's energy is the step between
@@ -1583,16 +1486,12 @@ def test_day_aggregates_fold_hourly_statistics_into_local_days_in_one_read():
             ),
         },
     )
+    monkeypatch.setattr(span_history, "query_hourly_statistics", fake_reader)
 
-    old_now = service_mod.dt_util.now
-    try:
-        service_mod.dt_util.now = lambda: datetime.fromisoformat("2026-04-25T10:00:00+02:00")
-        payload = asyncio.run(
-            service.async_get_span_aggregates("2026-04-23", "2026-04-24")
-        )
-    finally:
-        service_mod.dt_util.now = old_now
-        span_mod.query_hourly_statistics = original_query
+    freeze_now(datetime.fromisoformat("2026-04-25T10:00:00+02:00"))
+    payload = asyncio.run(
+        service.async_get_span_aggregates("2026-04-23", "2026-04-24")
+    )
 
     # One read for every meter and every day of the span.
     assert len(reads) == 1
@@ -1644,25 +1543,20 @@ def test_day_aggregates_fold_hourly_statistics_into_local_days_in_one_read():
     ]
 
 
-def test_day_aggregates_stop_at_today_and_cap_the_span():
+def test_day_aggregates_stop_at_today_and_cap_the_span(freeze_now, monkeypatch):
     service = _make_service()
     reads: list[tuple] = []
-    span_mod, original_query = _install_fake_statistics_reader(reads, {})
+    monkeypatch.setattr(span_history, "query_hourly_statistics", _fake_statistics_reader(reads, {}))
 
-    old_now = service_mod.dt_util.now
-    try:
-        service_mod.dt_util.now = lambda: datetime.fromisoformat("2026-04-25T10:00:00+02:00")
-        # A span reaching into the future is cut at today, and one reaching far
-        # back keeps only the most recent buckets the cap allows.
-        payload = asyncio.run(
-            service.async_get_span_aggregates("2020-01-01", "2026-05-30")
-        )
-        future_only = asyncio.run(
-            service.async_get_span_aggregates("2026-04-26", "2026-04-30")
-        )
-    finally:
-        service_mod.dt_util.now = old_now
-        span_mod.query_hourly_statistics = original_query
+    freeze_now(datetime.fromisoformat("2026-04-25T10:00:00+02:00"))
+    # A span reaching into the future is cut at today, and one reaching far
+    # back keeps only the most recent buckets the cap allows.
+    payload = asyncio.run(
+        service.async_get_span_aggregates("2020-01-01", "2026-05-30")
+    )
+    future_only = asyncio.run(
+        service.async_get_span_aggregates("2026-04-26", "2026-04-30")
+    )
 
     days = [day["date"] for day in payload["days"]]
     assert len(days) == service_mod._MAX_AGGREGATE_BUCKETS["day"]
@@ -1671,7 +1565,6 @@ def test_day_aggregates_stop_at_today_and_cap_the_span():
 
 
 def test_inspector_points_from_raw_collapses_duplicate_dst_fallback_slots():
-    day_mod = importlib.import_module("custom_components.helman.solar_inspector.day")
     raw = [
         {"timestamp": "2026-10-25T02:00:00+02:00", "wh": 100.0},
         {"timestamp": "2026-10-25T02:15:00+02:00", "wh": 120.0},
@@ -1689,7 +1582,7 @@ def test_inspector_points_from_raw_collapses_duplicate_dst_fallback_slots():
     assert day_mod._inspector_points(raw) == expected
 
 
-def test_inspector_adjusted_curve_uses_bias_service_rule():
+def test_inspector_adjusted_curve_uses_bias_service_rule(freeze_now):
     """The inspector's 'adjusted' curve uses the bias service's rule (a failed
 
     run after a good profile still shows the adjusted curve).
@@ -1725,40 +1618,36 @@ def test_inspector_adjusted_curve_uses_bias_service_rule():
     async def fake_actuals(*args, **kwargs):
         return {}
 
-    old_now = service_mod.dt_util.now
-    try:
-        _seed_solar_actuals(service, fake_actuals)
-        service_mod.dt_util.now = lambda: datetime.fromisoformat("2026-04-25T07:00:00+02:00")
-        payload = asyncio.run(service.async_get_inspector_day("2026-04-25"))
+    _seed_solar_actuals(service, fake_actuals)
+    freeze_now(datetime.fromisoformat("2026-04-25T07:00:00+02:00"))
+    payload = asyncio.run(service.async_get_inspector_day("2026-04-25"))
 
-        assert payload["status"] == "training_failed"
-        assert payload["effectiveVariant"] == "adjusted"
-        assert payload["availability"]["hasProfile"] is True
-        assert payload["series"]["raw"] == [{"slot": "08:00", "valueWh": 100.0}]
-        assert payload["series"]["corrected"] == [{"slot": "08:00", "valueWh": 200.0}]
+    assert payload["status"] == "training_failed"
+    assert payload["effectiveVariant"] == "adjusted"
+    assert payload["availability"]["hasProfile"] is True
+    assert payload["series"]["raw"] == [{"slot": "08:00", "valueWh": 100.0}]
+    assert payload["series"]["corrected"] == [{"slot": "08:00", "valueWh": 200.0}]
 
-        service._metadata = models.SolarBiasMetadata(
-            trained_at="2026-04-25T03:00:00+02:00",
-            training_config_fingerprint=compute_fingerprint(_make_cfg()),
-            usable_days=1,  # min_history_days is 2 in _make_cfg()
-            dropped_days=[],
-            factor_min=2.0,
-            factor_max=2.0,
-            factor_median=2.0,
-            omitted_slot_count=0,
-            last_outcome="training_failed",
-            error_reason="boom",
-        )
-        # Without a usable profile (and no snow) the forecast service publishes
-        # no correctedPoints.
-        service._live_sources._canonical_solar_forecast = _canonical_provider(points)
-        payload_after_bad_fit = asyncio.run(service.async_get_inspector_day("2026-04-25"))
-        assert payload_after_bad_fit["status"] == "training_failed"
-        assert payload_after_bad_fit["effectiveVariant"] == "raw"
-        assert payload_after_bad_fit["availability"]["hasProfile"] is False
-        assert payload_after_bad_fit["series"]["corrected"] == payload_after_bad_fit["series"]["raw"]
-        assert payload_after_bad_fit["series"]["corrected"] == [{"slot": "08:00", "valueWh": 100.0}]
-    finally:
-        service_mod.dt_util.now = old_now
+    service._metadata = models.SolarBiasMetadata(
+        trained_at="2026-04-25T03:00:00+02:00",
+        training_config_fingerprint=compute_fingerprint(_make_cfg()),
+        usable_days=1,  # min_history_days is 2 in _make_cfg()
+        dropped_days=[],
+        factor_min=2.0,
+        factor_max=2.0,
+        factor_median=2.0,
+        omitted_slot_count=0,
+        last_outcome="training_failed",
+        error_reason="boom",
+    )
+    # Without a usable profile (and no snow) the forecast service publishes
+    # no correctedPoints.
+    service._live_sources._canonical_solar_forecast = _canonical_provider(points)
+    payload_after_bad_fit = asyncio.run(service.async_get_inspector_day("2026-04-25"))
+    assert payload_after_bad_fit["status"] == "training_failed"
+    assert payload_after_bad_fit["effectiveVariant"] == "raw"
+    assert payload_after_bad_fit["availability"]["hasProfile"] is False
+    assert payload_after_bad_fit["series"]["corrected"] == payload_after_bad_fit["series"]["raw"]
+    assert payload_after_bad_fit["series"]["corrected"] == [{"slot": "08:00", "valueWh": 100.0}]
 
 

@@ -16,28 +16,23 @@ recorder records both.
 
 from __future__ import annotations
 
-import sys
 import unittest
 from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
+from _fakes import FakeRecorder
 from homeassistant.util import dt as dt_util
 
-TZ = ZoneInfo("Europe/Prague")
-UTC = timezone.utc
-
-
-from custom_components.helman import appliance_runtime_history  # noqa: E402
-from custom_components.helman.appliance_runtime_history import (  # noqa: E402
+from custom_components.helman import appliance_runtime_history
+from custom_components.helman.appliance_runtime_history import (
     ApplianceRuntimeHistoryReader,
     ApplianceRuntimeRequest,
 )
 
-
-async def _inline_executor_job(func, *args):
-    return func(*args)
+TZ = ZoneInfo("Europe/Prague")
+UTC = timezone.utc
 
 
 def _make_hass() -> SimpleNamespace:
@@ -63,43 +58,28 @@ def _runs(
     return sorted(rows, key=lambda row: row.last_updated)
 
 
-class _Recorder:
-    """Several entities' history, honouring the real window bounds.
+class _Recorder(FakeRecorder):
+    """Several entities' history, with the real window bounds.
 
-    ``get_significant_states`` keeps rows stamped strictly after the start and
-    strictly before the end, and replays the row in force at the window start
-    stamped with the start itself. That last part is what a resumed read leans
-    on for the state carried into its first day.
+    A resumed read leans on the row in force at the window start, replayed
+    stamped with the start, for the state carried into its first day. Each
+    query is recorded with its entity ids, and ``fail_next`` fails the next one.
     """
 
     def __init__(self, states_by_entity: dict[str, list[SimpleNamespace]]) -> None:
-        self.states_by_entity = states_by_entity
+        super().__init__(states_by_entity)
         #: One entry per query: ``(start, end, tuple of entity ids)``.
         self.queries: list[tuple[datetime, datetime, tuple[str, ...]]] = []
         self.rows_returned = 0
         self.fail_next = False
 
-    def get_significant_states(self, _hass, start, end, *, entity_ids, **_kwargs):
+    def get_significant_states(self, hass, start, end, entity_ids, *args, **kwargs):
         if self.fail_next:
             self.fail_next = False
             raise RuntimeError("database is locked")
         self.queries.append((start, end, tuple(entity_ids)))
-        history: dict[str, list[SimpleNamespace]] = {}
-        for entity_id in entity_ids:
-            states = self.states_by_entity.get(entity_id, [])
-            window = [row for row in states if start < row.last_updated < end]
-            earlier = [row for row in states if row.last_updated < start]
-            if earlier:
-                window.insert(
-                    0,
-                    SimpleNamespace(
-                        state=earlier[-1].state,
-                        attributes=earlier[-1].attributes,
-                        last_updated=start,
-                    ),
-                )
-            history[entity_id] = window
-            self.rows_returned += len(window)
+        history = super().get_significant_states(hass, start, end, entity_ids)
+        self.rows_returned += sum(len(rows) for rows in history.values())
         return history
 
     @property
@@ -108,9 +88,6 @@ class _Recorder:
 
 
 class _ReaderHarness(unittest.IsolatedAsyncioTestCase):
-    def setUp(self) -> None:
-        dt_util.set_default_time_zone(TZ)
-
     async def _query(self, reader, recorder, requests, *, at):
         with (
             patch.object(
@@ -121,9 +98,7 @@ class _ReaderHarness(unittest.IsolatedAsyncioTestCase):
             patch.object(
                 appliance_runtime_history,
                 "get_instance",
-                lambda hass: SimpleNamespace(
-                    async_add_executor_job=_inline_executor_job
-                ),
+                lambda hass: recorder,
             ),
         ):
             return await reader.async_query_active_hours_by_local_date(
@@ -518,7 +493,7 @@ class InvalidationTests(_ReaderHarness):
         requests = [_request("pool", "switch.pool", lookback_days=1)]
 
         await self._query(reader, recorder, requests, at=_at(0, 0, 10))
-        recorder.states_by_entity["switch.pool"] = _runs((_at(-1, 22), _at(-1, 23)))
+        recorder.states["switch.pool"] = _runs((_at(-1, 22), _at(-1, 23)))
         late = await self._query(reader, recorder, requests, at=_at(0, 0, 20))
 
         self.assertEqual(late["pool"][date(2026, 5, 9)], 1.0)

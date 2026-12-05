@@ -1,26 +1,18 @@
 from __future__ import annotations
 
-import importlib
 import unittest
 from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
-
-
-
-appliance_energy_module = importlib.import_module(
-    "custom_components.helman.training.appliance_energy"
-)
-recorder_module = importlib.import_module(
-    "custom_components.helman.shared_meter_fit"
-)
-from custom_components.helman.controllables.config import (  # noqa: E402
+from custom_components.helman import shared_meter_fit as recorder_module
+from custom_components.helman.controllables.config import (
     share_energy_entity_id,
     share_power_entity_id,
 )
-from tests._fakes import (  # noqa: E402
+from custom_components.helman.training import appliance_energy as appliance_energy_module
+from _fakes import (
     DISHWASHER_ENERGY,
     DISHWASHER_KWH,
     DISHWASHER_POWER,
@@ -195,16 +187,14 @@ def _power(*readings: tuple[float, int]) -> list[SimpleNamespace]:
 
 class ApplianceEnergyTrainingJobTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
-        self._original_read = recorder_module.read_entity_history
         patcher = patch.object(appliance_energy_module.dt_util, "now", return_value=NOW)
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def tearDown(self) -> None:
-        recorder_module.read_entity_history = self._original_read
-
     def _install(self, recorder: _FakeRecorder) -> _FakeRecorder:
-        recorder_module.read_entity_history = recorder
+        patcher = patch.object(recorder_module, "read_entity_history", recorder)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         return recorder
 
     def _make_job(self, store, subjects, *, on_trained=None, shared_meters=None):
