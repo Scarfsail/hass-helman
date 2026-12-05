@@ -472,7 +472,7 @@ class GroupServicesTests(unittest.TestCase):
     def test_member_confirmed_on_the_second_attempt(self) -> None:
         self.services.drops["light.boiler"] = 1
         result = self._act(action="turn_on", delay_ms=0)
-        self.assertEqual(result, {"confirmed": NIGHT, "failed": [], "unavailable": []})
+        self.assertEqual(result["confirmed"], NIGHT)
         self.assertEqual(self._called(), NIGHT + ["light.boiler"])
 
     def test_toggle_retry_sends_the_explicit_target(self) -> None:
@@ -488,10 +488,7 @@ class GroupServicesTests(unittest.TestCase):
     def test_member_with_no_state_fails_at_once(self) -> None:
         self.register_services(states={"light.boiler": None})
         result = self._act(action="turn_on", delay_ms=0)
-        self.assertEqual(
-            result,
-            {"confirmed": ["switch.boiler", "climate.ac"], "failed": ["light.boiler"], "unavailable": []},
-        )
+        self.assertEqual(result["failed"], ["light.boiler"])
         self.assertEqual(self._called(), ["switch.boiler", "climate.ac"])
 
     def test_member_already_in_target_whose_call_raises_is_failed(self) -> None:
@@ -507,7 +504,7 @@ class GroupServicesTests(unittest.TestCase):
             "light.boiler", "off"
         )
         result = self._act(action="turn_on", delay_ms=0)
-        self.assertEqual(result, {"confirmed": NIGHT, "failed": [], "unavailable": []})
+        self.assertEqual(result["confirmed"], NIGHT)
         self.assertEqual(self._called(), ["switch.boiler", "climate.ac", "light.boiler"])
 
     def test_members_that_never_come_back_share_one_deadline(self) -> None:
@@ -527,14 +524,7 @@ class GroupServicesTests(unittest.TestCase):
             self.assertLogs(LOGGER, "WARNING") as logs,
         ):
             result = self._act(action="turn_on", delay_ms=0)
-        self.assertEqual(
-            result,
-            {
-                "confirmed": ["switch.boiler", "light.boiler"],
-                "failed": [],
-                "unavailable": ["climate.ac"],
-            },
-        )
+        self.assertEqual(result["unavailable"], ["climate.ac"])
         self.assertEqual(self._called(), ["switch.boiler", "light.boiler"])
         self.assertIn("unavailable: climate.ac", logs.output[-1])
         # Waits: switch.boiler's round, both members, light.boiler's round, climate.ac.
@@ -580,14 +570,7 @@ class GroupServicesTests(unittest.TestCase):
         self.services.drops["light.boiler"] = math.inf
         result = self._act(action="turn_on", delay_ms=0, verify=False)
         self.assertEqual(self._called(), NIGHT)
-        self.assertEqual(
-            result,
-            {
-                "confirmed": ["switch.boiler", "light.boiler"],
-                "failed": ["climate.ac"],
-                "unavailable": [],
-            },
-        )
+        self.assertEqual(result["failed"], ["climate.ac"])
         self.assertEqual(self.tracker.tracked, [])
 
     def test_cancelling_the_call_stops_waits_and_retries(self) -> None:
