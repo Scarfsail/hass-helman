@@ -10,6 +10,7 @@ import {
     EMPTY_SELECTED_MINUTES,
     labelClearsSeam,
     renderCellBand,
+    renderStripColumn,
     seamMinutes,
     stripClickDetail,
     stripMinutesForSvgX,
@@ -27,10 +28,6 @@ import type { PriceColumn } from "./inspector-day-model";
 /** The strip's own geometry; it borrows only the x scale from the chart. */
 const PRICE_STRIP = { height: 65, padTop: 8, padBottom: 8 } as const;
 
-/** Ink for a label sitting on a filled bar, per that fill's lightness. */
-const INK_ON_IMPORT = "#ffffff";
-const INK_ON_EXPORT = "#0f172a";
-const INK_ON_NEGATIVE = "#ffffff";
 /** Below this bar height the inner label is written above the bar, not in it. */
 const LABEL_INSIDE_MIN_HEIGHT = 12;
 /** Share of the plot height given to rates below zero, when any day has one. */
@@ -46,11 +43,12 @@ function _fillFor(value: number, side: "import" | "export"): string {
     return side === "import" ? "var(--helman-grid-import)" : "var(--helman-grid-export)";
 }
 
-/** Ink that reads against a given bar's fill, or against the plot for none. */
-function _inkOn(bar: { value: number; side: "import" | "export" } | null): string {
-    if (bar === null) return "var(--secondary-text-color)";
-    if (bar.value < 0) return INK_ON_NEGATIVE;
-    return bar.side === "export" ? INK_ON_EXPORT : INK_ON_IMPORT;
+/**
+ * Ink for a label: the theme's own text colour on a bar, whose fill is light
+ * enough to read it through in both themes, and the quieter one on the plot.
+ */
+function _inkOn(onFill: boolean): string {
+    return onFill ? "var(--primary-text-color)" : "var(--secondary-text-color)";
 }
 
 /**
@@ -294,22 +292,26 @@ export class HelmanSolarPriceStrip extends LitElement {
     }
 
     /**
-     * A cell's rates in drawing order: the one further from zero first.
+     * A cell's rates in drawing order, the one further from zero first, each
+     * with the rate its bar starts from.
      *
-     * Both bars run from the zero line to their own value across the full width
-     * of the cell. The nearer one is drawn second and covers the stretch they
-     * share, so what stays visible of the first is exactly the gap between the
-     * two rates — the spread, in the colour of whichever side is the outer one.
-     * Ordering by distance from zero rather than by value is what keeps that
-     * true once a rate goes negative: two negative rates put the nearer-zero
-     * colour against the axis, and rates of opposite sign never overlap at all,
-     * each keeping its own side of the line.
+     * Drawn as a spread across the full width of the cell: the nearer rate runs
+     * from the zero line to its own value, and the further one from there on to
+     * its own, so what the outer colour covers is exactly the gap between the
+     * two rates, and two translucent fills never blend. Ordering by distance
+     * from zero rather than by value is what keeps that true once a rate goes
+     * negative: two negative rates put the nearer-zero colour against the axis,
+     * and rates of opposite sign each start from zero on their own side of the
+     * line.
      */
-    private _cellBars(cell: PriceCell): { value: number; side: "import" | "export" }[] {
+    private _cellBars(cell: PriceCell): { value: number; from: number; side: "import" | "export" }[] {
         const bars: { value: number; side: "import" | "export" }[] = [];
         if (cell.importValue !== null) bars.push({ value: cell.importValue, side: "import" });
         if (cell.exportValue !== null) bars.push({ value: cell.exportValue, side: "export" });
-        return bars.sort((a, b) => Math.abs(b.value) - Math.abs(a.value));
+        bars.sort((a, b) => Math.abs(b.value) - Math.abs(a.value));
+        const [outer, inner] = bars;
+        const spread = inner !== undefined && outer.value < 0 === inner.value < 0;
+        return bars.map((bar, index) => ({ ...bar, from: index === 0 && spread ? inner.value : 0 }));
     }
 
     /** A cell's full width, less a hairline so neighbours stay distinct. */
@@ -334,21 +336,22 @@ export class HelmanSolarPriceStrip extends LitElement {
         return cells.map((cell) => {
             const { left, width } = this._cellSpan(cell, ctx.xForMinutes);
             const future = cell.startMinutes >= ctx.seam;
-            return this._cellBars(cell).map(({ value, side }) => {
-                const color = _fillFor(value, side);
+            return this._cellBars(cell).map(({ value, from, side }) => {
                 const valueY = ctx.yForValue(value);
-                const top = Math.min(ctx.zeroY, valueY);
-                const barHeight = Math.max(1, Math.abs(valueY - ctx.zeroY));
-                return svg`
-                    <rect
-                        x=${left} y=${top}
-                        width=${width} height=${barHeight}
-                        style="fill: ${color}; stroke: ${color};"
-                        fill-opacity=${future ? 0.4 : 0.9}
-                        stroke-width=${future ? 0.9 : 0}
-                        stroke-dasharray=${future ? "2 2" : ""}
-                    ></rect>
-                `;
+                const fromY = ctx.yForValue(from);
+                // A spread under a pixel is no spread: equal rates draw one bar.
+                if (from !== 0 && Math.abs(valueY - fromY) < 1) return nothing;
+                // A bar from zero is at least a pixel tall, on its own side of zero.
+                const up = value >= 0;
+                return renderStripColumn({
+                    x: left,
+                    width,
+                    top: up ? Math.min(valueY, fromY - 1) : fromY,
+                    bottom: up ? fromY : Math.max(valueY, fromY + 1),
+                    color: _fillFor(value, side),
+                    forecast: future,
+                    edge: up ? "top" : "bottom",
+                });
             });
         });
     }
@@ -417,10 +420,9 @@ export class HelmanSolarPriceStrip extends LitElement {
      * zero still has a number worth reading, and a short bar is exactly when
      * the reader most needs telling how short.
      *
-     * What colour: whichever ink contrasts with the fill it ends up on, which
-     * is its own bar's when it fits inside and the outer bar's when it spills.
-     * The export fill is the lighter of the two by design, so it takes dark ink
-     * and the import fill takes white.
+     * What colour: on a fill, its own bar's or the outer bar's when it spills,
+     * the theme's text colour, which reads through the translucent fills in
+     * both themes; spilled onto the bare plot, the quieter one.
      */
     private _renderPairedLabels(
         cells: PriceCell[],
@@ -440,7 +442,7 @@ export class HelmanSolarPriceStrip extends LitElement {
             const { left, width } = this._cellSpan(cell, ctx.xForMinutes);
             const centre = left + width / 2;
             const bars = this._cellBars(cell);
-            return bars.map(({ value, side }, index) => {
+            return bars.map(({ value }, index) => {
                 const valueY = ctx.yForValue(value);
                 if (index === 0) {
                     const y = value >= 0
@@ -454,15 +456,12 @@ export class HelmanSolarPriceStrip extends LitElement {
                     : (fitsInside ? valueY - 3 : valueY + 9);
                 // Spilling past its own bar lands the label on the outer bar's
                 // fill -- but only when the two share a sign and therefore
-                // overlap. Rates of opposite sign sit on their own sides of
+                // stack. Rates of opposite sign sit on their own sides of
                 // zero, so a spilled label there lands on the plot itself.
                 const outer = bars[0];
                 const shareSign = value < 0 === outer.value < 0;
-                const onFill = fitsInside
-                    ? { value, side }
-                    : (shareSign ? outer : null);
                 return stripValueLabel({
-                    x: centre, y, text: formatMoney(value, ""), ink: _inkOn(onFill), bold: true,
+                    x: centre, y, text: formatMoney(value, ""), ink: _inkOn(fitsInside || shareSign), bold: true,
                 });
             });
         });

@@ -682,7 +682,7 @@ test.describe("the ranking", () => {
         expect(washer.paidColor).toBe("rgb(37, 99, 235)");
         expect(washer.forgoneColor).toBe("rgb(125, 211, 252)");
         // Filled like the inspector's measured bands.
-        expect(washer.forgoneBar).toEqual(["rgb(125, 211, 252)", "0.45"]);
+        expect(washer.forgoneBar).toEqual(["rgb(125, 211, 252)", "0.32"]);
 
         await page.evaluate(() => (window.__rankingRoot()
             ?.querySelector("button[data-show='energy']") as HTMLButtonElement).click());

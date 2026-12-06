@@ -56,10 +56,3 @@ export const CORRECTION_LIGHT_INK = {
   snow:  "#0e7490", // cyan-700
   live:  CHART_COLORS.live,
 } as const;
-
-/**
- * Fill of a measured (actual) band -- low enough that a forecast outline reads
- * through it. Shared by the day chart, the aggregate views and the device
- * reports, so a measured quantity looks the same wherever it is drawn.
- */
-export const ACTUAL_FILL_OPACITY = 0.45;

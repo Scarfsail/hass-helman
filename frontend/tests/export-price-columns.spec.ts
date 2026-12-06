@@ -260,14 +260,19 @@ test.describe("the price strip", () => {
     });
 
     for (const c of [
-        // The mockup's rule: what stays visible of the taller bar is exactly the
-        // spread, in the colour of the side paying it. Import is the outer rate
-        // here, so import paints first and export covers the shared stretch.
-        { title: "the rate further from zero is drawn under the nearer one", importRate: 7.2, exportRate: 5.8, fills: ["import", "export"] },
-        { title: "when export is the higher rate the layering swaps", importRate: 7.2, exportRate: 8.1, fills: ["export", "import"] },
+        // The rule: the outer bar covers exactly the spread, in the colour of
+        // the side paying it, stacked on the nearer rate rather than painted
+        // under it, so two translucent fills never blend. Import is the outer
+        // rate here, so import comes first.
+        { title: "the rate further from zero is drawn as the spread past the nearer one", importRate: 7.2, exportRate: 5.8, fills: ["import", "export"] },
+        { title: "when export is the higher rate the spread swaps colour", importRate: 7.2, exportRate: 8.1, fills: ["export", "import"] },
         // Both draw adverse, so the ordering is what carries the meaning: the
-        // further-from-zero bar underneath, the nearer one against the axis.
-        { title: "two negative rates still layer by distance from zero", importRate: -1, exportRate: -3, fills: ["negative", "negative"] },
+        // nearer one against the axis, the further one past it.
+        { title: "two negative rates still spread by distance from zero", importRate: -1, exportRate: -3, fills: ["negative", "negative"] },
+        // Each on its own side, both starting from the zero line.
+        { title: "rates of opposite sign each run from zero", importRate: 7.3, exportRate: -0.3, fills: ["import", "negative"] },
+        // No spread to show: one bar from zero, and no sliver of the other on it.
+        { title: "equal rates draw one bar, not a spread", importRate: 3, exportRate: 3, fills: ["export"] },
     ]) {
         test(c.title, async ({ page }) => {
             const bars = await barsFor(page, {
@@ -276,7 +281,9 @@ test.describe("the price strip", () => {
             });
 
             expect(bars.map((b) => b.fill)).toEqual(c.fills);
-            expect(bars[0].height).toBeGreaterThan(bars[1].height);
+            // The two meet at one line and never overlap.
+            const [a, b] = [...bars].sort((x, y) => x.y - y.y);
+            if (b) expect(Math.abs(a.y + a.height - b.y)).toBeLessThanOrEqual(1);
         });
     }
 
