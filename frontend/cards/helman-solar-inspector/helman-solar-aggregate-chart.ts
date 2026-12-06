@@ -5,11 +5,21 @@ import { nothing } from "lit-html";
 import type { HomeAssistant } from "../../types/ha";
 import { helmanColorVars } from "../color-vars";
 import { getLocalizeFunction, type LocalizeFunction } from "../localize/localize";
-import { ACTUAL_FILL_OPACITY, CHART_COLORS } from "./chart-colors";
+import { CHART_COLORS } from "./chart-colors";
+import { BAND_FILL_OPACITY, renderEdgePaths } from "../shared/band-look";
 import { slotSelectionModeForEvent, type SlotSelectionMode } from "./slot-selection";
 import { selectLabelledColumns, stripValueLabel } from "../shared/strip-value-labels";
 import { symmetricEnergyAxis } from "./chart-axis";
-import { accumulateBands, clampToSign, stackSlots, type StackBand, type StackLayer, type StackSet } from "./chart-stack";
+import {
+    accumulateBands,
+    bandShares,
+    clampToSign,
+    stackSlots,
+    steppedEdgePaths,
+    type StackBand,
+    type StackLayer,
+    type StackSet,
+} from "./chart-stack";
 import { deferrableShare } from "./slot-aggregation";
 import { SLOT_BAND_STYLE } from "./strip-geometry";
 
@@ -390,6 +400,15 @@ export class HelmanSolarAggregateChart extends LitElement {
         const zeroY = CHART.marginTop + plotHeight / 2;
         const yFor = (kwh: number) => zeroY - (kwh / maxKwh) * (plotHeight / 2);
         const xFor = (index: number) => CHART.marginLeft + index * columnWidth;
+        // Every fill before any edge, so a later band never dims an earlier edge.
+        const sides = [positive, negative].map((side) => {
+            const shares = bandShares(side, indices);
+            return side.map((band, index) => this._renderBand(band, shares[index], indices, xFor, yFor));
+        });
+        const bands = sides.flat();
+        // Edges outermost band first, so where two bands' risers overlap at a
+        // step the inner band's, the one bordering the overlap, lands on top.
+        const edges = sides.flatMap((side) => [...side].reverse().map(({ edge }) => edge));
 
         return html`
             <div class="chart-wrap">
@@ -406,9 +425,8 @@ export class HelmanSolarAggregateChart extends LitElement {
                     ${this._renderAxis(yTicks, yFor, plotWidth)}
                     ${this._renderColumns(rows, xFor, columnWidth)}
                     ${this._renderHoverHighlight(xFor, columnWidth)}
-                    ${[...positive, ...negative].map(
-                        (band) => this._renderBand(band, indices, xFor, yFor),
-                    )}
+                    ${bands.map(({ fill }) => fill)}
+                    ${edges}
                     ${this._renderBucketLabels(rows, xFor, columnWidth)}
                 </svg>
             `}
@@ -490,8 +508,7 @@ export class HelmanSolarAggregateChart extends LitElement {
                                 () => yFor(0),
                                 xFor,
                             )}
-                            fill=${CHART_COLORS.battery} fill-opacity=${ACTUAL_FILL_OPACITY}
-                            stroke=${CHART_COLORS.battery} stroke-width="0.75" stroke-opacity="0.6"
+                            fill=${CHART_COLORS.battery} fill-opacity=${BAND_FILL_OPACITY}
                             pointer-events="none"
                         ></path>
                         <path
@@ -503,10 +520,15 @@ export class HelmanSolarAggregateChart extends LitElement {
                                 xFor,
                             )}
                             fill=${CHART_COLORS.battery} fill-opacity=${SOC_MIN_FILL_OPACITY}
-                            stroke=${CHART_COLORS.battery} stroke-width="0.75" stroke-opacity="0.6"
                             pointer-events="none"
                         ></path>
                     `)}
+                    ${renderEdgePaths(steppedEdgePaths(runs, {
+                        x0: xFor,
+                        x1: (index) => xFor(index + 1),
+                        y: (index) => yFor(bounds(rows[index])!.max),
+                        share: () => 1,
+                    }), { className: "soc-edge", color: CHART_COLORS.battery })}
                     ${this._renderSocLabels(rows, bounds, xFor, columnWidth, yFor)}
                     ${this._renderRowCaption(this._t("bias_correction.inspector.aggregate_soc_row"))}
                 </svg>
@@ -639,18 +661,42 @@ export class HelmanSolarAggregateChart extends LitElement {
             klass: string,
             color: string,
             read: (index: number) => number | null,
-        ) => contiguousRuns(indices, (index) => {
-            const value = read(index);
-            return value !== null && value !== 0;
-        }).map((run) => svg`
-            <path
-                class=${klass}
-                d=${stepAreaPath(run, (index) => yFor(read(index)!), () => zeroY, xFor)}
-                fill=${color} fill-opacity=${ACTUAL_FILL_OPACITY}
-                stroke=${color} stroke-width="0.75" stroke-opacity="0.6"
-                pointer-events="none"
-            ></path>
-        `);
+        ) => {
+            const runs = contiguousRuns(indices, (index) => {
+                const value = read(index);
+                return value !== null && value !== 0;
+            });
+            // The edge runs along the end away from zero, and stops where the
+            // series changes sign, so no riser crosses the zero line.
+            const sameSign = runs.flatMap((run) => run.reduce<number[][]>((parts, index) => {
+                const last = parts[parts.length - 1];
+                if (last && read(last[last.length - 1])! > 0 === read(index)! > 0) last.push(index);
+                else parts.push([index]);
+                return parts;
+            }, []));
+            return {
+                fills: runs.map((run) => svg`
+                    <path
+                        class=${klass}
+                        d=${stepAreaPath(run, (index) => yFor(read(index)!), () => zeroY, xFor)}
+                        fill=${color} fill-opacity=${BAND_FILL_OPACITY}
+                        pointer-events="none"
+                    ></path>
+                `),
+                edge: renderEdgePaths(steppedEdgePaths(sameSign, {
+                    x0: xFor,
+                    x1: (index) => xFor(index + 1),
+                    y: (index) => yFor(read(index)!),
+                    share: () => 1,
+                }), { className: "money-edge", color }),
+            };
+        };
+        // Both series' fills before either edge, so where they overlap the
+        // gain fill never dims the cost edge.
+        const series = [
+            cell("money-band cost", CHART_COLORS.gridImport, cost),
+            cell("money-band gain", CHART_COLORS.gridExport, gain),
+        ];
         return html`
             <div class="chart-wrap">
                 ${svg`
@@ -665,8 +711,8 @@ export class HelmanSolarAggregateChart extends LitElement {
                 >
                     ${this._renderRowGuides(ticks, yFor, plotWidth, formatMoneyTick)}
                     ${this._renderRowColumns(rows, xFor, columnWidth, MONEY_ROW.marginTop, plotHeight)}
-                    ${cell("money-band cost", CHART_COLORS.gridImport, cost)}
-                    ${cell("money-band gain", CHART_COLORS.gridExport, gain)}
+                    ${series.map(({ fills }) => fills)}
+                    ${series.map(({ edge }) => edge)}
                     ${this._renderMoneyLabels(rows, xFor, columnWidth, yFor, zeroY)}
                     ${this._renderRowCaption(caption)}
                 </svg>
@@ -821,6 +867,7 @@ export class HelmanSolarAggregateChart extends LitElement {
      */
     private _renderBand(
         band: StackBand,
+        share: Map<number, number>,
         indices: number[],
         xFor: (index: number) => number,
         yFor: (kwh: number) => number,
@@ -828,7 +875,15 @@ export class HelmanSolarAggregateChart extends LitElement {
         const thickness = (index: number) =>
             (band.top.get(index) ?? 0) - (band.base.get(index) ?? 0);
         const runs = contiguousRuns(indices, (index) => thickness(index) !== 0);
-        return runs.map((run) => {
+        // The lit outer edge, weighed by the band's share of its side, as on
+        // the day chart.
+        const edge = renderEdgePaths(steppedEdgePaths(runs, {
+            x0: xFor,
+            x1: (index) => xFor(index + 1),
+            y: (index) => yFor(band.top.get(index) ?? 0),
+            share: (index) => share.get(index) ?? 0,
+        }), { className: "energy-edge", color: band.layer.color });
+        const fill = runs.map((run) => {
             const d = stepAreaPath(
                 run,
                 (index) => yFor(band.top.get(index) ?? 0),
@@ -843,12 +898,12 @@ export class HelmanSolarAggregateChart extends LitElement {
                 <path
                     class="energy-band"
                     d=${d}
-                    fill=${band.layer.color} fill-opacity=${ACTUAL_FILL_OPACITY}
-                    stroke=${band.layer.color} stroke-width="0.75" stroke-opacity="0.6"
+                    fill=${band.layer.color} fill-opacity=${BAND_FILL_OPACITY}
                     pointer-events="none"
                 ></path>
             `;
         });
+        return { fill, edge };
     }
 
     /**

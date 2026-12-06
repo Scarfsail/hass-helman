@@ -10,6 +10,7 @@ import {
     EMPTY_SELECTED_MINUTES,
     labelClearsSeam,
     renderCellBand,
+    renderStripColumn,
     seamMinutes,
     stripClickDetail,
     stripMinutesForSvgX,
@@ -380,19 +381,18 @@ export class HelmanSolarMoneyStrip extends LitElement {
                 // does -- but the tooltip tells the two apart, which is the
                 // whole reason the null is carried this far.
                 if (value === null || value === 0) return "";
+                // At least a pixel tall, on the bar's own side of the zero line.
                 const valueY = ctx.yForValue(value);
-                const top = Math.min(ctx.zeroY, valueY);
-                const barHeight = Math.max(1, Math.abs(valueY - ctx.zeroY));
-                return svg`
-                    <rect
-                        x=${left} y=${top}
-                        width=${width} height=${barHeight}
-                        style="fill: ${color}; stroke: ${color};"
-                        fill-opacity=${future ? 0.4 : 0.9}
-                        stroke-width=${future ? 0.9 : 0}
-                        stroke-dasharray=${future ? "2 2" : ""}
-                    ></rect>
-                `;
+                const up = value > 0;
+                return renderStripColumn({
+                    x: left,
+                    width,
+                    top: up ? Math.min(valueY, ctx.zeroY - 1) : ctx.zeroY,
+                    bottom: up ? ctx.zeroY : Math.max(valueY, ctx.zeroY + 1),
+                    color,
+                    forecast: future,
+                    edge: up ? "top" : "bottom",
+                });
             });
         });
     }

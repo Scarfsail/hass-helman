@@ -9,7 +9,8 @@ import type {
 } from "../helman-api";
 import { PRICE_NEGATIVE_COLOR } from "../color-utils";
 import { fillTemplate, type LocalizeFunction } from "../localize/localize";
-import { ACTUAL_FILL_OPACITY, CHART_COLORS } from "../helman-solar-inspector/chart-colors";
+import { CHART_COLORS } from "../helman-solar-inspector/chart-colors";
+import { BAND_FILL_OPACITY } from "../shared/band-look";
 import { currencyFromPriceUnit } from "../helman-solar-inspector/money-model";
 
 import {
@@ -269,7 +270,7 @@ export class HelmanDeviceReportRanking extends LitElement {
                 height: 100%;
             }
             /* Measured quantities, filled like the inspector's actual bands. */
-            .seg, .money-seg { opacity: ${ACTUAL_FILL_OPACITY}; }
+            .seg, .money-seg { opacity: ${BAND_FILL_OPACITY}; }
             .seg { height: 100%; }
             .seg.solar { background-color: ${unsafeCSS(SOURCE_COLORS.solar)}; }
             .seg.battery { background-color: ${unsafeCSS(SOURCE_COLORS.battery)}; }
