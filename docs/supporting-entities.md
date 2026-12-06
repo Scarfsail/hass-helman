@@ -64,7 +64,7 @@ Verified on a live sample: `8994 − 6 − 6380 = 2608 W`, matching the real sen
 never goes negative in practice (a day's range: 265 … 18 263 W), as expected for a load.
 
 **Used in helman at** `energy_nodes.house.entities.power` — the House node on `custom:helman-card`,
-its live figure and history bars, and the real-time surplus arithmetic behind "surplus" vs "tight".
+its live figure and power history, and the real-time surplus arithmetic behind "surplus" vs "tight".
 
 ```yaml
 template:

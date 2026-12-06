@@ -120,9 +120,14 @@ export function nodeAccentColor(sourceType: string | null | undefined): string {
     return withAlpha(canonicalSourceColor(sourceType), '60');
 }
 
-/** The opaque palette colour a translucent `nodeAccentColor` (or any `withAlpha` hex) was made from. */
-export function opaqueColor(hex: string): string {
-    return hex.length === 9 ? hex.slice(0, 7) : hex;
+/**
+ * The opaque colour a translucent one was made from: a `nodeAccentColor` (or any
+ * `withAlpha` hex), or an `rgba(..., alpha)` such as the rows' theme-accent fallback.
+ */
+export function opaqueColor(color: string): string {
+    if (color.length === 9) return color.slice(0, 7);
+    const rgba = /^rgba\((.*),\s*[\d.]+\)$/.exec(color);
+    return rgba ? `rgb(${rgba[1]})` : color;
 }
 
 /** Compute the color of the dominant (highest-power) source from the latest history bucket. No blending. */

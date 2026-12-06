@@ -29,6 +29,7 @@ const TAGS = [
   "helman-solar-inspector", "helman-solar-day-pills",
   "helman-solar-schedule-band-strip", "helman-solar-price-strip",
   "scheduling-entity-day-band", "helman-tree-item", "helman-power-history-bars",
+  "helman-power-history-area",
   // Home Assistant's own elements, as the control: if these duplicate too then
   // the retention is the dashboard's, not the cards'.
   "hui-view", "hui-section", "hui-card", "ha-card", "hui-heading-card",

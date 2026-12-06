@@ -1,6 +1,6 @@
 import { html } from "lit";
 import { NEUTRAL_COLOR, nodeAccentColor } from "../../color-utils";
-import type { BucketSourceMix } from "../../shared/power-history-bars";
+import type { BucketSourceMix } from "../../shared/source-mix";
 import { CHART_COLORS } from "../chart-colors";
 import type { SpanAggregateRow } from "../helman-solar-aggregate-chart";
 import { MINUTES_PER_DAY } from "../inspector-day-model";

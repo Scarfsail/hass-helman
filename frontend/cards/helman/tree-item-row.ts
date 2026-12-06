@@ -8,7 +8,7 @@ import { ARROW_IDLE_W } from "./power-flow-arrows";
 import { TreeItem, isItemVisible } from "../shared/data/tree-item";
 import "./tree-item-row";
 import "./tree-item-list";
-import "../shared/power-history-bars";
+import "../shared/power-history-area";
 import { showDeviceDetailEvent } from "./tree-item-icon";
 import "./tree-item-power-display";
 import "./tree-item-info";
@@ -297,10 +297,10 @@ export class HelmanTreeItem extends LitElement {
         const currentPower = this.device.powerValue ?? 0;
         const isOff = currentPower === 0;
 
-        // Both buffers go to the bars by reference: `HistoryEngine._advanceTree`
+        // Both buffers go to the history area by reference: `HistoryEngine._advanceTree`
         // mutates them in place (push / shift / index assignment), so a copy would
         // be a new object on every render while carrying the very same buckets —
-        // "a pointer is not a data change", and the bars would rebuild their paths
+        // "a pointer is not a data change", and the area would rebuild their paths
         // at the rate Home Assistant replaces `hass`. What tells them the buckets
         // actually moved is `historyRevision`, bumped once per tick by the card and
         // passed straight through. See `frontend/cards/README.md`, "Card rendering
@@ -336,13 +336,14 @@ export class HelmanTreeItem extends LitElement {
                     ...(nodeColor ? {'--device-shadow-color': nodeColor} : {}),
                     ...(tintColor ? {'--device-tint': tintColor} : {}),
                 })}>
-                    <helman-power-history-bars
+                    <helman-power-history-area
                         .historyToRender=${historyToRender}
                         .maxHistoryPower=${maxHistoryPower}
                         .historyBarColor=${historyBarColor}
                         .historyRevision=${this.historyRevision}
+                        .historyBucketDuration=${this.historyBucketDuration}
                         .sourceHistory=${device.isSource ? undefined : device.sourcePowerHistory}>
-                    </helman-power-history-bars>
+                    </helman-power-history-area>
                     <div class="deviceInfo" style="display: flex; flex-direction: column;flex-basis: 100%;">
                         <div style="display: flex; flex-direction: row;flex-basis: 100%;align-items: center; ">
                             <helman-tree-item-icon 

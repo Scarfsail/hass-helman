@@ -1,14 +1,14 @@
 import { LitElement, TemplateResult, css, html, svg } from "lit-element";
 import { customElement, property, state } from "lit/decorators.js";
+import type { BucketSourceMix } from "./source-mix";
 
 /**
  * A row of vertical bars: one bar per time bucket, each bar's height scaled
  * against a shared maximum and split into the energy sources that fed it.
  *
- * Deliberately knows nothing about where the buckets came from. The power card
- * feeds it a live rolling buffer of watts; the solar inspector feeds it per-slot
- * historical energy. Both are "a value per bucket plus how it was sourced", so
- * both get the same picture out of it.
+ * Drawn by the device detail's period chart (`node-history-chart.ts`), where each
+ * bar is a real hour or day of energy by source. The live node rows draw their
+ * history as a smooth area instead: `power-history-area.ts`.
  *
  * Drawn as a single `<svg>` with one `<path>` per distinct colour, each path's
  * `d` chaining one axis-aligned rectangle subpath per segment. A flat row of 60
@@ -17,12 +17,6 @@ import { customElement, property, state } from "lit/decorators.js";
  * 100 tall with `preserveAspectRatio="none"`, which reproduces the equal
  * `flex-grow: 1` columns and the percentage heights the flex layout used before.
  */
-
-/** How one source contributed to a single bucket. */
-export type SourceContribution = { power: number; color: string };
-
-/** The per-source split of one bucket, keyed by source id. */
-export type BucketSourceMix = { [sourceId: string]: SourceContribution };
 
 /** One source's slice of a bar, in viewBox units (the bar row is 100 tall). */
 type BarSegment = { height: number; color: string };
@@ -61,19 +55,6 @@ export class HelmanPowerHistoryBars extends LitElement {
     @property({ type: String }) public historyBarColor!: string;
     /** Per-bucket source split, index-aligned with `historyToRender`. Omit for a flat bar. */
     @property({ attribute: false }) public sourceHistory?: (BucketSourceMix | undefined)[];
-    /**
-     * Bumped by the power card once per history tick; see
-     * `helman-card._historyRevision`.
-     *
-     * `HistoryEngine` mutates the rolling buffers in place, so on a live card the
-     * arrays below never change identity and the four properties above cannot say
-     * that the buckets moved. The counter can, and it is the *only* thing that
-     * moves on an idle house — which is what lets the card hand the buffers down
-     * by reference and stop rebuilding these paths on every `hass` replacement.
-     * Feeders that build their buckets fresh (the solar inspector's per-slot rows)
-     * omit it and keep being dirty-checked by identity.
-     */
-    @property({ type: Number }) public historyRevision?: number;
     /** The gap left between neighbouring bars, as a share of a bucket's width; 0 joins them. */
     @property({ type: Number }) public barGap = 0;
 
@@ -85,7 +66,6 @@ export class HelmanPowerHistoryBars extends LitElement {
             && !changedProperties.has('maxHistoryPower')
             && !changedProperties.has('sourceHistory')
             && !changedProperties.has('historyBarColor')
-            && !changedProperties.has('historyRevision')
             && !changedProperties.has('barGap')) {
             return;
         }

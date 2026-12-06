@@ -12,6 +12,7 @@
     "helman-solar-price-strip",
     "helman-forecast-health-banner",
     "helman-power-history-bars",
+    "helman-power-history-area",
     "helman-tree-item",
     "helman-tree-item-list",
     "helman-house-devices-section",

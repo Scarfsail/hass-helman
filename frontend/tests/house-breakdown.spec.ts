@@ -345,13 +345,13 @@ async function clickBoxPower(page: Page, index: number): Promise<void> {
     }, index);
 }
 
-// The bars are painted with nodeAccentColor — the palette value at the alpha the
-// power card draws its own backgrounds at, not the full-strength hue.
-const SOLAR_RGB = "rgba(250, 204, 21, 0.376)"; // nodeAccentColor("solar")
-const GRID_RGB = "rgba(56, 189, 248, 0.376)"; // nodeAccentColor("grid")
-const BATTERY_RGB = "rgba(34, 197, 94, 0.376)"; // nodeAccentColor("battery")
+// The mixes carry nodeAccentColor; the area paints each band in the opaque
+// palette value at a fill opacity of its own, the same for every source.
+const SOLAR_RGB = "rgb(250, 204, 21)"; // canonical solar
+const GRID_RGB = "rgb(56, 189, 248)"; // canonical grid
+const BATTERY_RGB = "rgb(34, 197, 94)"; // canonical battery
 
-/** The distinct segment colours painted across the first composition box's bars. */
+/** The band colours of the first composition box's history, bottom band first. */
 async function barSegmentColours(page: Page): Promise<string[]> {
     await expandBreakdownGroups(page, 0);
     return page.evaluate(() => {
@@ -362,26 +362,12 @@ async function barSegmentColours(page: Page): Promise<string[]> {
         const device = (container!.shadowRoot!.querySelector("helman-tree-item") as any).shadowRoot
             ?.querySelector("helman-tree-item-list")
             ?.shadowRoot?.querySelector("helman-tree-item") as any;
-        const bars = device.shadowRoot
+        const area = device.shadowRoot
             .querySelector(".deviceContent")
-            .querySelector("helman-power-history-bars");
-        // One path per distinct colour, one rectangle subpath per segment. Walk the
-        // subpaths in document order — columns left to right, then bottom to top —
-        // so the colours come out in the order they are first painted, as before.
-        const segments: Array<{ x: number; y: number; colour: string }> = [];
-        for (const path of bars?.shadowRoot?.querySelectorAll("path") ?? []) {
-            const colour = getComputedStyle(path as SVGPathElement).fill;
-            const d = path.getAttribute("d") ?? "";
-            for (const m of d.matchAll(/M(-?[\d.]+) (-?[\d.]+)/g)) {
-                segments.push({ x: parseFloat(m[1]), y: parseFloat(m[2]), colour });
-            }
-        }
-        segments.sort((a, b) => a.x - b.x || b.y - a.y);
-        const seen: string[] = [];
-        for (const s of segments) {
-            if (!seen.includes(s.colour)) seen.push(s.colour);
-        }
-        return seen;
+            .querySelector("helman-power-history-area");
+        // One fill path per source band, drawn from the baseline up.
+        return Array.from(area?.shadowRoot?.querySelectorAll("path.fill") ?? [],
+            (path) => getComputedStyle(path as SVGPathElement).fill);
     });
 }
 
