@@ -193,7 +193,7 @@
         },
         "delay_ms": {
           "name": "Prodleva",
-          "description": "Pauza mezi dvěma po sobě jdoucími entitami v milisekundách."
+          "description": "Odstup mezi starty příkazů dvou po sobě jdoucích entit v milisekundách; 0 odešle všechny příkazy najednou. Příkaz entity nečeká, až doběhne ten předchozí."
         },
         "continue_on_error": {
           "name": "Pokračovat při chybě",
@@ -201,7 +201,7 @@
         },
         "verify": {
           "name": "Ověřit",
-          "description": "Zkontrolovat, že každá entita dosáhla cílového stavu, zopakovat akci u těch, které ho nedosáhly, a až 2 minuty počkat na entity, které jsou nedostupné."
+          "description": "Zkontrolovat, že každá entita dosáhla cílového stavu, a zopakovat akci u těch, které ho nedosáhly. Nedostupné entity se nahlásí, nečeká se na ně."
         },
         "retries": {
           "name": "Opakování",

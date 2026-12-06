@@ -193,7 +193,7 @@
         },
         "delay_ms": {
           "name": "Delay",
-          "description": "Pause between two consecutive entities, in milliseconds."
+          "description": "Gap between the starts of two consecutive entities' commands, in milliseconds; 0 sends every command at once. An entity's command does not wait for the previous one to finish."
         },
         "continue_on_error": {
           "name": "Continue on error",
@@ -201,7 +201,7 @@
         },
         "verify": {
           "name": "Verify",
-          "description": "Check that each entity reached the target state, retry the ones that did not, and wait up to 2 minutes for entities that are unavailable."
+          "description": "Check that each entity reached the target state and retry the ones that did not. Entities that are unavailable are reported, not waited for."
         },
         "retries": {
           "name": "Retries",

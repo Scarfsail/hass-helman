@@ -22,7 +22,7 @@ actions:
       grouping: modes
       group: power_off_night
       action: turn_off       # turn_on | turn_off | toggle
-      delay_ms: 500          # pause between entities (default 500)
+      delay_ms: 500          # gap between the starts of two consecutive entities' commands (default 500)
 ```
 
 ```yaml
