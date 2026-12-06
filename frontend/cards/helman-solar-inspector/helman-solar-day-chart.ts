@@ -7,10 +7,11 @@ import { helmanColorVars } from "../color-vars";
 import { toAveragePower } from "./chart-power";
 import { renderSlotGridlines, type SlotGridTick } from "../shared/slot-gridlines";
 import { hourAnchorOffset, selectLabelledColumns, stripValueLabel } from "../shared/strip-value-labels";
-import { accumulateBands, bandRuns, stackSlots, type StackBand, type StackSet } from "./chart-stack";
+import { accumulateBands, bandRuns, bandShares, stackSlots, steppedEdgePaths, type StackBand, type StackSet } from "./chart-stack";
 import { slotToMinutes, type SocBar } from "./chart-soc";
-import { SOC_COLUMN_OPACITY, SOC_DIRECTION_COLOR } from "../shared/soc-columns";
-import { ACTUAL_FILL_OPACITY, CHART_COLORS } from "./chart-colors";
+import { SOC_DIRECTION_COLOR } from "../shared/soc-columns";
+import { CHART_COLORS } from "./chart-colors";
+import { BAND_FILL_OPACITY, renderEdgePaths } from "../shared/band-look";
 import type { TooltipBody, TooltipRow } from "../shared/hover-tooltip";
 import { breakdownCoversSlots, minutesToSlot, splitHouseByDeferrable, sumWhOverSlots } from "./slot-aggregation.js";
 import {
@@ -21,7 +22,7 @@ import {
 } from "./slot-selection.js";
 import { resolveSelectedImpactSlot, type TrainingExplainability } from "./solar-inspector-model.js";
 import { renderNowMarkerOnDay } from "./now-marker.js";
-import { labelClearsSeam, minutesOfDayOrNull, renderSlotBand, svgXFromEvent, windowGridTicks } from "./strip-geometry";
+import { labelClearsSeam, minutesOfDayOrNull, renderSlotBand, renderStripColumn, svgXFromEvent, windowGridTicks } from "./strip-geometry";
 import {
   EMPTY_DAY_COVERAGE,
   correctionLines,
@@ -619,6 +620,12 @@ export class HelmanSolarDayChart extends LitElement {
    * of the day the actuals never reached, and recedes to bare edges over the
    * measured hours, where it is a claim to compare against rather than the
    * account of what happened.
+   *
+   * A filled band is the node rows' look, kept stepped: a flat fill with no
+   * outline, and a lit outer edge whose brightness follows the band's share of
+   * its side of the stack in that slot. The forecast keeps its hatch and dashes
+   * its edge. Every fill of the stack is painted before any edge, so a later
+   * band never dims an earlier band's edge.
    */
   private _renderStackSet(
     layout: ChartLayout,
@@ -648,34 +655,51 @@ export class HelmanSolarDayChart extends LitElement {
     const area = (run: number[], band: StackBand) => {
       const outer = run.flatMap((slot) => stepEdge(slot, band.top));
       const inner = [...run].reverse().flatMap((slot) => [...stepEdge(slot, band.base)].reverse());
-      // Measured hours read as solid colour; the forecast is hatched, so it is
+      // Measured hours read as a flat fill; the forecast is hatched, so it is
       // legible as a projection even where no actual line sits beside it.
       const fill = forecast ? `url(#${hatchId(band.layer.color)})` : band.layer.color;
-      const fillOpacity = forecast ? FORECAST_BAND_FILL_OPACITY : ACTUAL_FILL_OPACITY;
+      const fillOpacity = forecast ? FORECAST_BAND_FILL_OPACITY : BAND_FILL_OPACITY;
       return svg`
-        <path d=${`${toPath([...outer, ...inner])} Z`} fill=${fill}
-              fill-opacity=${fillOpacity} stroke=${band.layer.color} stroke-width="0.75"
-              stroke-dasharray=${dash} stroke-opacity="0.6"></path>
+        <path class="band-fill" d=${`${toPath([...outer, ...inner])} Z`} fill=${fill}
+              fill-opacity=${fillOpacity}></path>
       `;
     };
+    const edge = (runs: number[][], band: StackBand, share: Map<number, number>) =>
+      renderEdgePaths(steppedEdgePaths(runs, {
+        x0: (slot) => xForMinutes(slot),
+        x1: (slot) => xForMinutes(slot + this.slotMinutes),
+        y: (slot) => yForW(band.top.get(slot)!),
+        share: (slot) => share.get(slot) ?? 0,
+      }), { className: "band-edge", color: band.layer.color, dash });
 
-    return [1, -1].flatMap((sign) => {
-      const layers = sign > 0 ? set.positive : set.negative;
-      return accumulateBands(layers, slots, sign as 1 | -1).flatMap((band) =>
+    const fills: unknown[] = [];
+    const edges: unknown[] = [];
+    for (const sign of [1, -1] as const) {
+      const bands = accumulateBands(sign > 0 ? set.positive : set.negative, slots, sign);
+      const shares = bandShares(bands, slots);
+      const sideEdges: unknown[] = [];
+      bands.forEach((band, index) => {
+        const filledRuns: number[][] = [];
         // Slots where the band is flat carry no information and would stroke
         // over the band beneath them, so each run of real height stands alone.
-        bandRuns(band, slots).flatMap((run) => {
+        for (const run of bandRuns(band, slots)) {
           // `fillFrom` is monotonic across a sorted run, so each side stays
           // contiguous and the two pieces abut at the boundary with no seam.
           const outlined = run.filter((slot) => slot < fillFrom);
           const filled = run.filter((slot) => slot >= fillFrom);
-          return [
-            outlined.length ? outline(outlined, band) : "",
-            filled.length ? area(filled, band) : "",
-          ].filter(Boolean);
-        }),
-      );
-    });
+          if (outlined.length) fills.push(outline(outlined, band));
+          if (filled.length) {
+            fills.push(area(filled, band));
+            filledRuns.push(filled);
+          }
+        }
+        if (filledRuns.length) sideEdges.push(edge(filledRuns, band, shares[index]));
+      });
+      // Outermost band first, so where two bands' risers overlap at a step the
+      // inner band's, the one bordering the overlap, lands on top.
+      edges.push(...sideEdges.reverse());
+    }
+    return [...fills, ...edges];
   }
 
   /**
@@ -817,21 +841,15 @@ export class HelmanSolarDayChart extends LitElement {
         <g clip-path="url(#plot-clip-soc)">
         ${bars.map((bar) => {
           const top = yForPct(bar.pct);
-          const color = SOC_DIRECTION_COLOR[bar.direction];
-          const opacity = bar.forecast
-            ? SOC_COLUMN_OPACITY.forecast
-            : SOC_COLUMN_OPACITY.measured;
-          const x = layout.xForMinutes(bar.minutes) + 0.5;
-          return svg`
-            <rect
-              x=${x} y=${top}
-              width=${Math.max(2, barWidth - 1)} height=${Math.max(1, yForPct(0) - top)}
-              style=${`fill: ${color}; stroke: ${color};`}
-              fill-opacity=${opacity}
-              stroke-width=${bar.forecast ? 0.9 : 0}
-              stroke-dasharray=${bar.forecast ? "2 2" : ""}
-            ></rect>
-          `;
+          return renderStripColumn({
+            x: layout.xForMinutes(bar.minutes) + 0.5,
+            width: Math.max(2, barWidth - 1),
+            top,
+            bottom: top + Math.max(1, yForPct(0) - top),
+            color: SOC_DIRECTION_COLOR[bar.direction],
+            forecast: bar.forecast,
+            edge: "top",
+          });
         })}
         ${this._renderSocForecastLine(payload, bars, layout, yForPct)}
         ${this._renderSocUnusableZones(payload, layout, yForPct)}

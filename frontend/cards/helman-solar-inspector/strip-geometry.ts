@@ -4,6 +4,7 @@ import { slotSelectionModeForEvent, type SlotPickDetail } from "./slot-selection
 import { slotGridTicks, type SlotGridTick } from "../shared/slot-gridlines";
 import { overhangSide } from "./pan-window";
 import { STRIP_LABEL_FONT_SIZE } from "../shared/strip-value-labels";
+import { BAND_FILL_OPACITY, EDGE_WIDTH } from "../shared/band-look";
 
 const MINUTES_PER_DAY = 1440;
 
@@ -200,4 +201,45 @@ export function renderCellBand(
     if (!cell) return nothing;
     const x = xForMinutes(cell.startMinutes);
     return renderSlotBand(x, Math.max(2, xForMinutes(cell.endMinutes) - x), 0, height, kind);
+}
+
+/**
+ * One column of a strip under the inspector's charts (SoC, prices, money), in
+ * the bands' look: a flat fill with no border and a lit edge on its end away
+ * from zero. A forecast column is fainter, with a dashed edge whose dashes
+ * scale with the column, so it still reads as dashed on a 3 px column.
+ *
+ * A column is one quantity rather than a share of a stack, so its edge is
+ * always full strength. `top` and `bottom` are the drawn endpoints, which
+ * lets a price spread start a column away from the zero line.
+ */
+export function renderStripColumn(column: {
+    x: number;
+    width: number;
+    top: number;
+    bottom: number;
+    color: string;
+    forecast: boolean;
+    edge: "top" | "bottom";
+}) {
+    const { x, width, top, bottom, color, forecast } = column;
+    const y = column.edge === "top" ? top : bottom;
+    const dash = Math.min(3, Math.max(1, width / 3));
+    return svg`
+        <rect
+            x=${x} y=${top}
+            width=${width} height=${bottom - top}
+            style="fill: ${color};"
+            fill-opacity=${forecast ? BAND_FILL_OPACITY / 2 : BAND_FILL_OPACITY}
+        ></rect>
+        <line
+            class="strip-edge"
+            x1=${x} y1=${y} x2=${x + width} y2=${y}
+            style="stroke: ${color};"
+            stroke-width=${EDGE_WIDTH}
+            stroke-opacity=${forecast ? 0.8 : 1}
+            stroke-dasharray=${forecast ? `${dash} ${dash}` : nothing}
+            pointer-events="none"
+        ></line>
+    `;
 }

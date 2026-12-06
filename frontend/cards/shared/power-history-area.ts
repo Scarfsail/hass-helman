@@ -2,6 +2,7 @@ import { LitElement, PropertyValues, TemplateResult, css, html, svg } from "lit-
 import { customElement, property, state } from "lit/decorators.js";
 import { opaqueColor } from "../color-utils";
 import type { BucketSourceMix } from "./source-mix";
+import { BAND_FILL_OPACITY, EDGE_LEVELS, EDGE_WIDTH, edgeLevelIndex } from "./band-look";
 
 /**
  * A node row's last few minutes of power as a smooth stacked area: one band per
@@ -30,10 +31,6 @@ import type { BucketSourceMix } from "./source-mix";
 
 /** How much of the row a full bucket fills, so a full-strength edge along the top is not clipped in half. */
 const FULL_HEIGHT = 94;
-/** Fill strength of every band, whatever its source or stack position. */
-const FILL_OPACITY = 0.32;
-/** The edge brightness steps: 12 % + 88 % x share, rounded to five levels. */
-export const EDGE_LEVELS = [0.12, 0.34, 0.56, 0.78, 1] as const;
 /** The band drawn for buckets that carry no source split; no source id starts with a space. */
 const FALLBACK_ID = " fallback";
 
@@ -200,7 +197,7 @@ export function buildAreaBands(
             const to = Math.min(n - 1, Math.max(from, Math.ceil(p.xb) - 1));
             let best = 0;
             for (let i = from; i <= to; i++) best = Math.max(best, share[i]);
-            const level = best > 0 ? Math.round(best * (EDGE_LEVELS.length - 1)) : -1;
+            const level = edgeLevelIndex(best);
             if (level !== runLevel) {
                 if (runLevel >= 0) runs[runLevel].push(run);
                 runLevel = level;
@@ -327,7 +324,7 @@ export class HelmanPowerHistoryArea extends LitElement {
             }
             .edge {
                 fill: none;
-                stroke-width: 1.7px;
+                stroke-width: ${EDGE_WIDTH}px;
                 stroke-linejoin: round;
                 stroke-linecap: round;
                 vector-effect: non-scaling-stroke;
@@ -411,7 +408,7 @@ export class HelmanPowerHistoryArea extends LitElement {
         return html`
             <div class="area ${this.historyRevision !== undefined ? "live" : ""}">
                 <svg viewBox="0 0 ${width} 100" preserveAspectRatio="none">
-                    ${this._bands.map((b) => svg`<path class="fill" d=${b.fill} fill-opacity=${FILL_OPACITY} style="fill: ${b.color};"></path>`)}
+                    ${this._bands.map((b) => svg`<path class="fill" d=${b.fill} fill-opacity=${BAND_FILL_OPACITY} style="fill: ${b.color};"></path>`)}
                     ${this._bands.map((b) => b.edges.map((e) =>
                         svg`<path class="edge" d=${e.d} stroke-opacity=${e.opacity} style="stroke: ${b.color};"></path>`))}
                 </svg>
