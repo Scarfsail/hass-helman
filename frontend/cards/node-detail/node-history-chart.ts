@@ -3,7 +3,7 @@ import { customElement, property } from "lit/decorators.js";
 import type { NodeHistoryDTO, NodeHistorySeriesPointDTO } from "../helman-api";
 import type { LocalizeFunction } from "../localize/localize";
 import { HoverTooltipController, hoverTooltipStyles, tooltipRow, type TooltipBody } from "../shared/hover-tooltip";
-import type { BucketSourceMix } from "../shared/power-history-bars";
+import type { BucketSourceMix } from "../shared/source-mix";
 import { getCachedLocalDateTimeDescriptor } from "../shared/time/day-key";
 import { formatClock } from "../shared/time/slot-time";
 import { helmanColorVars } from "../color-vars";

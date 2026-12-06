@@ -1105,7 +1105,7 @@ test.describe("the house composition at D and M", () => {
                     ?.shadowRoot?.querySelectorAll("helman-tree-item") ?? []),
             ]);
             return devices.map((d: any) => {
-                const bars = d.shadowRoot?.querySelector(".deviceContent")?.querySelector("helman-power-history-bars") as any;
+                const bars = d.shadowRoot?.querySelector(".deviceContent")?.querySelector("helman-power-history-area") as any;
                 return bars?.sourceHistory;
             });
         });
@@ -1133,7 +1133,7 @@ test.describe("the house composition at D and M", () => {
                     ?.querySelector("helman-tree-item-list")
                     ?.shadowRoot?.querySelectorAll("helman-tree-item") ?? []),
             ]);
-            const bars = devices[0]?.shadowRoot?.querySelector(".deviceContent")?.querySelector("helman-power-history-bars") as any;
+            const bars = devices[0]?.shadowRoot?.querySelector(".deviceContent")?.querySelector("helman-power-history-area") as any;
             return {
                 historyToRender: bars?.historyToRender,
                 sourceHistory: bars?.sourceHistory,

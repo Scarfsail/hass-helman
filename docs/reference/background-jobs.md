@@ -20,7 +20,7 @@ If a forecast has not been rebuilt for over an hour, the cards show a warning ba
 
 ## What each job does
 
-1. **Power tick** — Helman's own live-power sampler, independent of Recorder: it reads your power sensors into ring buffers, works out the "Others" remainder for each parent node, and computes the consumption/production totals and source ratios that colour the bars. Pure state reads and arithmetic, no I/O.
+1. **Power tick** — Helman's own live-power sampler, independent of Recorder: it reads your power sensors into ring buffers, works out the "Others" remainder for each parent node, and computes the consumption/production totals and source ratios that colour the flow card's power history. Pure state reads and arithmetic, no I/O.
 2. **Schedule executor reconcile** — the only job that touches hardware. It finds the slot covering now and makes the inverter and each appliance match it, issuing a service call only when the desired state differs from what was last applied. With execution disabled, planning still runs; only this apply step is skipped. The cards then show the plan and the reality side by side: the schedule strips keep showing what Helman would do, while the forecast curves project the unmanaged house — no scheduled inverter action and no scheduled appliance run, because neither will happen while execution is off.
 3. **Pre-execution reality check** — execution conditions ("only when the EV is plugged in") are evaluated at planning time and stamped onto each slot. This re-checks them against live state before anything is applied, and asks for a re-plan if reality has moved.
 4. **Forecast rebuild** — rebuilds the house consumption, solar and automation forecasts and publishes them to the cards and sensors. It reads only today's history from Recorder; every multi-day read belongs to job #6.
@@ -30,7 +30,7 @@ If a forecast has not been rebuilt for over an hour, the cards show a warning ba
 
 ## The knobs that scale the cost
 
-- `data_and_learning.recent_power_history.sampling_interval_seconds` (default 5 s) — how often job #1 samples. Lower means smoother bars and more work; it is the only job on a seconds-level cadence.
+- `data_and_learning.recent_power_history.sampling_interval_seconds` (default 5 s) — how often job #1 samples. Lower means finer history and more work; it is the only job on a seconds-level cadence.
 - `data_and_learning.training_time` (default `03:00`) — when the nightly batch runs. Pick a quiet hour: these jobs read a lot of Recorder history and you do not want them competing with anything.
 - `data_and_learning.house_consumption.training_window_days` (default 56) — how much history the house consumption fit reads. This is the single biggest driver of job #6's cost. It has no effect on the per-quarter-hour work.
 - The number of consumer devices, and an appliance's `consumption.projection.lookback_days` (default 30). The device energy records read up to three Recorder queries per device: its energy meter, its power sensor (if it has one) and its switch/climate entity (if it has one). Each entity is read once, over the longest window any device needs it for. A `history_average` appliance reads over its `lookback_days`; every other device, and every shared meter without such an appliance, over the default 30 days. A power sensor that reports every few seconds is the heaviest of these reads. Like `data_and_learning.house_consumption.training_window_days`, this is a **job #6** cost paid once a night, so it scales the nightly run rather than anything you wait for.

@@ -1,6 +1,6 @@
 import { html } from "lit";
 import { TreeItem } from "../../shared/data/tree-item";
-import type { BucketSourceMix } from "../../shared/power-history-bars";
+import type { BucketSourceMix } from "../../shared/source-mix";
 import { SLOT_MINUTES } from "../chart-stack";
 import type { InspectorPayload } from "../inspector-day-model";
 import {

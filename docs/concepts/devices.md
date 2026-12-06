@@ -24,7 +24,7 @@ You pick only the pieces you have. Bind the device to its **Home Assistant devic
 
 Once a device exists, every feature picks it up without further setup:
 
-- the [flow card](../using/flow-card.md) shows it as a row with live power and history bars;
+- the [flow card](../using/flow-card.md) shows it as a row with live power and its recent power history;
 - it gets its own [node detail](../using/node-details.md) with power, schedule, forecast, usage and cost;
 - the [device reports](../using/device-reports.md) rank it by energy and money and split its energy by source;
 - nightly training learns its typical day, its runs and its power while running;

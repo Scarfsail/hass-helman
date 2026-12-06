@@ -889,7 +889,7 @@ export async function breakdownBoxes(
         return devices.map((device: any) => {
             const content = device.shadowRoot.querySelector(".deviceContent");
             const display = content.querySelector("helman-tree-item-power-display");
-            const bars = content.querySelector("helman-power-history-bars") as any;
+            const bars = content.querySelector("helman-power-history-area") as any;
             return {
                 label: (content.querySelector(".deviceName")?.textContent ?? "").trim(),
                 power: (display?.shadowRoot?.querySelector(".powerValue")?.textContent ?? "")

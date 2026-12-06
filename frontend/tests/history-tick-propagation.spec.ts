@@ -25,9 +25,9 @@ const SOLAR_RGB = "rgb(250, 204, 21)";
 const GRID_RGB = "rgb(56, 189, 248)";
 
 /**
- * Install a page-side helper that reads back the bar colours of every rendered
- * row, keyed by row name. One entry per rectangle subpath, so a row whose newest
- * bucket switched source shows both colours.
+ * Install a page-side helper that reads back the band colours of every rendered
+ * row, keyed by row name, bottom band first. A row whose newest bucket switched
+ * source shows both colours.
  */
 async function installReader(page: Page): Promise<void> {
     await page.evaluate(() => {
@@ -40,15 +40,10 @@ async function installReader(page: Page): Promise<void> {
                 const name = (row.shadowRoot?.querySelector(".deviceName")?.textContent ?? "?")
                     .replace(/[\u25BA\u25BC]\s*$/, "")
                     .trim();
-                const bars = row.shadowRoot?.querySelector("helman-power-history-bars") as any;
-                await bars?.updateComplete;
-                const colours: string[] = [];
-                for (const path of bars?.shadowRoot?.querySelectorAll("path") ?? []) {
-                    const fill = getComputedStyle(path as SVGPathElement).fill;
-                    const d = path.getAttribute("d") ?? "";
-                    for (const _ of d.matchAll(/M(-?[\d.]+) (-?[\d.]+)/g)) colours.push(fill);
-                }
-                out[name] = colours;
+                const area = row.shadowRoot?.querySelector("helman-power-history-area") as any;
+                await area?.updateComplete;
+                out[name] = Array.from(area?.shadowRoot?.querySelectorAll("path.fill") ?? [],
+                    (path) => getComputedStyle(path as SVGPathElement).fill);
             }
             return out;
         };
@@ -120,8 +115,8 @@ test.describe("history tick reaches the rendered bars", () => {
             return { before, after };
         }, { GRID, node: fakeNode("washer", "Washer") });
 
-        expect(colours.before["Washer"]).toEqual([SOLAR_RGB, SOLAR_RGB]);
-        expect(colours.after["Washer"]).toEqual([SOLAR_RGB, SOLAR_RGB, GRID_RGB]);
+        expect(colours.before["Washer"]).toEqual([SOLAR_RGB]);
+        expect(colours.after["Washer"]).toEqual([SOLAR_RGB, GRID_RGB]);
     });
 
     test("a grouped house row repaints on a bumped revision alone", async ({ page }) => {
@@ -160,8 +155,8 @@ test.describe("history tick reaches the rendered bars", () => {
             return { before, after };
         }, { GRID, node: fakeNode("washer", "Washer", { room: "kitchen" }) });
 
-        expect(colours.before["Kitchen (🍳)"]).toEqual([SOLAR_RGB, SOLAR_RGB]);
-        expect(colours.after["Kitchen (🍳)"]).toEqual([SOLAR_RGB, SOLAR_RGB, GRID_RGB]);
+        expect(colours.before["Kitchen (🍳)"]).toEqual([SOLAR_RGB]);
+        expect(colours.after["Kitchen (🍳)"]).toEqual([SOLAR_RGB, GRID_RGB]);
     });
 });
 
@@ -169,7 +164,7 @@ test.describe("history tick reaches the rendered bars", () => {
  * The other half of the same signal: what must *not* happen between two ticks.
  *
  * Because `historyRevision` says when the buckets moved, the rolling buffers can
- * be handed to `helman-power-history-bars` by reference. A `hass` replacement
+ * be handed to `helman-power-history-area` by reference. A `hass` replacement
  * then reaches the row — its icon and its info read live sensors — without the
  * bars seeing a single changed property, so no path is rebuilt. That is finding
  * F2 of #229: 30 accepted `hass` updates used to cost 30 rebuilds of a fixed
@@ -194,7 +189,7 @@ test.describe("an unchanged history costs nothing", () => {
 
             const row = el.shadowRoot.querySelector("helman-tree-item") as any;
             await row.updateComplete;
-            const bars = row.shadowRoot.querySelector("helman-power-history-bars") as any;
+            const bars = row.shadowRoot.querySelector("helman-power-history-area") as any;
             await bars.updateComplete;
 
             let rowUpdates = 0;

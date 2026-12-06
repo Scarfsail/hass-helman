@@ -65,4 +65,4 @@ Learns how every device uses energy: its typical day, its runs (how many, how lo
 
 ## Recent power history
 
-Not a model: Helman's live sampler, which draws the bars on the flow card and averages the battery time-to-full and time-to-empty. By default it takes a reading every 5 seconds and keeps the last 60, so 5 minutes.
+Not a model: Helman's live sampler, which draws the power history behind the rows of the flow card and averages the battery time-to-full and time-to-empty. By default it takes a reading every 5 seconds and keeps the last 60, so 5 minutes.

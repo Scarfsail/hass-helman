@@ -3,7 +3,7 @@ export { slotMinutes, minutesToSlot } from "../shared/time/slot-time";
 import { SLOT_MINUTES } from "./chart-stack";
 import { slotToMinutes, type SocBar, type SocBoundsPoint } from "./chart-soc";
 import { nodeAccentColor } from "../color-utils";
-import type { BucketSourceMix } from "../shared/power-history-bars";
+import type { BucketSourceMix } from "../shared/source-mix";
 import type {
   ApplianceComponent,
   HouseBreakdownPoint,
