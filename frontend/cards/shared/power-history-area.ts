@@ -313,9 +313,16 @@ export class HelmanPowerHistoryArea extends LitElement {
                 -webkit-mask-image: linear-gradient(90deg, transparent, #000 60%);
                 mask-image: linear-gradient(90deg, transparent, #000 60%);
             }
+            /*
+             * One pixel wider than the box, the overhang clipped by the area: Chrome
+             * paints an svg at its box's left edge rounded to a whole pixel but at
+             * its unrounded width, so on a box that does not sit on whole pixels the
+             * drawing stopped up to a pixel short of the right edge. A sliding row
+             * covered that strip; at rest, between two samples, it showed (#841).
+             */
             svg {
                 display: block;
-                width: 100%;
+                width: calc(100% + 1px);
                 height: 100%;
             }
             .edge {

@@ -275,3 +275,47 @@ test.describe("helman-power-history-area motion", () => {
         expect((await shift(page)).transform).toBe("");
     });
 });
+
+test.describe("helman-power-history-area edges", () => {
+    /** One screen row of red channel values from x = 0 to `width`, at height `y`. */
+    async function pixelRow(page: Page, y: number, width: number): Promise<number[]> {
+        const png = await page.screenshot({ clip: { x: 0, y, width, height: 1 } });
+        return page.evaluate(async (src) => {
+            const img = new Image();
+            img.src = src;
+            await img.decode();
+            const canvas = document.createElement("canvas");
+            canvas.width = img.width;
+            canvas.height = 1;
+            const ctx = canvas.getContext("2d")!;
+            ctx.drawImage(img, 0, 0);
+            return Array.from(ctx.getImageData(0, 0, img.width, 1).data.filter((_, i) => i % 4 === 0));
+        }, `data:image/png;base64,${png.toString("base64")}`);
+    }
+
+    // A row box rarely sits on whole pixels. Chrome paints an svg at its box's
+    // rounded left edge but at its unrounded width, so the drawing could stop up
+    // to a pixel short of the box's right edge, a column of empty row that shows
+    // whenever a live row's slide comes to rest (#841).
+    for (const [left, width] of [[10.3, 157.5], [7.37, 163.41], [3.9, 171.7]]) {
+        test(`a full band covers its box to the right edge at x ${left}, width ${width}`, async ({ page }) => {
+            await loadBundle(page, "helman-power-history-area");
+            await page.evaluate(async ([l, w]) => {
+                document.body.style.cssText = "margin: 0; background: #000";
+                // The box, and a plain block of the band's own colour at the same place below it.
+                const box = document.createElement("div");
+                box.style.cssText = `position: absolute; top: 0; height: 20px; left: ${l}px; width: ${w}px`;
+                const el = document.createElement("helman-power-history-area") as any;
+                Object.assign(el, { historyToRender: [1000, 1000, 1000], maxHistoryPower: 1000, historyBarColor: "#ffffff" });
+                box.appendChild(el);
+                const reference = document.createElement("div");
+                reference.style.cssText = `position: absolute; top: 30px; height: 20px; left: ${l}px; width: ${w}px; background: rgba(255, 255, 255, 0.32)`;
+                document.body.append(box, reference);
+                await el.updateComplete;
+            }, [left, width]);
+            const right = Math.ceil(left + width) + 2;
+            // Below the band's top edge, where the band is its plain fill.
+            expect(await pixelRow(page, 15, right)).toEqual(await pixelRow(page, 45, right));
+        });
+    }
+});
