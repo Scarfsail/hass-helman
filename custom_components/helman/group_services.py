@@ -2,7 +2,9 @@
 
 ``helman.get_group_entities`` lists a group's entities; ``helman.group_action``
 turns them on, off or toggles them, and by default checks that each one reached
-the target state, retrying the ones that did not. A group's entities are its direct members'
+the target state, retrying the ones that did not. Each member is sent, checked
+and retried on its own, so a silent or hanging one delays only itself, and one
+that is unavailable is reported, not waited for. A group's entities are its direct members'
 running signals (:func:`.controllables.config.group_member_entities`); a member
 without one is logged and reported, never silently dropped.
 
@@ -51,13 +53,11 @@ _LOGGER = logging.getLogger(__name__)
 SERVICE_GET_GROUP_ENTITIES = "get_group_entities"
 SERVICE_GROUP_ACTION = "group_action"
 GROUP_ACTIONS = ("turn_on", "turn_off", "toggle")
-# How long one round waits for its members to report the target state. The
-# slowest confirmation measured on a Zigbee2MQTT group took 3.5 s.
+# How long one attempt, a member's send and its report of the target state,
+# may take. The slowest confirmation measured on a Zigbee2MQTT group took 3.5 s.
 CONFIRM_TIMEOUT_S = 5
-# How long, from the start of a call, members that are unavailable are waited
-# for. A Zigbee device rejoining after its router lost power took about 90 s.
-UNAVAILABLE_WAIT_S = 120
-_NOT_AVAILABLE = (None, STATE_UNAVAILABLE, STATE_UNKNOWN)
+# States that say nothing about whether the entity is on.
+_NO_STATE = (STATE_UNAVAILABLE, STATE_UNKNOWN)
 
 _GROUP_FIELDS = {
     vol.Required("grouping"): vol.All(cv.string, vol.Length(min=1)),
@@ -131,52 +131,48 @@ def _target_matches(
     if action == "turn_off":
         return state == "off"
     if domain == "climate":
-        return state not in (*_NOT_AVAILABLE, "off")
+        return state not in (None, *_NO_STATE, "off")
     return is_switch_on(state)
 
 
-async def _wait_until(
-    changed: asyncio.Event, done: Callable[[], bool], deadline: float
-) -> None:
-    """Return once ``done()`` holds or the loop clock reaches ``deadline``.
-
-    ``done`` is checked again on every state change that sets ``changed``.
-    """
-    loop = asyncio.get_running_loop()
-    while True:
-        changed.clear()
-        remaining = deadline - loop.time()
-        if done() or remaining <= 0:
-            return
-        try:
-            async with asyncio.timeout(remaining):
-                await changed.wait()
-        except TimeoutError:
-            return
+async def _attempt(
+    send: Callable[[str, str], Awaitable[None]], entity_id: str, service: str
+) -> bool:
+    """Whether ``send(entity_id, service)`` returned; one that raised is logged."""
+    try:
+        await send(entity_id, service)
+    except Exception:
+        _LOGGER.exception(
+            "helman.group_action: %s failed for %s", service, entity_id
+        )
+        return False
+    return True
 
 
 async def _send_and_verify(
     hass: HomeAssistant,
-    send: Callable[[dict[str, str]], Awaitable[list[str]]],
+    send: Callable[[str, str], Awaitable[None]],
     entity_ids: list[str],
     action: str,
     retries: int,
+    delay_seconds: float,
 ) -> dict[str, list[str]]:
-    """Send ``action`` in rounds until each member is confirmed, failed or unavailable.
+    """Send ``action`` to each member on its own until it is confirmed or failed.
 
-    Each round sends to the pending members that are available, then waits up to
-    ``CONFIRM_TIMEOUT_S`` for all of them together; the next round sends only
-    to the misses, until a member has had ``retries + 1`` attempts. A retry of
-    a toggle sends the explicit ``turn_on``/``turn_off`` it aims for, so a
-    late report cannot make it flip the member back. ``send`` takes each
-    member's service and returns the members whose call raised: a failed
-    attempt, not waited for. A member with no state at all fails at once. A
-    member that is unavailable is not sent; it is waited for until
-    ``UNAVAILABLE_WAIT_S`` after the call started, then joins the next round
-    with its full attempt budget. Cancelling the call stops everything.
+    Member *i* of the ones sent gets its first command ``i * delay_seconds``
+    after the call starts, whether or not the earlier calls have returned. An
+    attempt is the member's send plus the wait for its own target state, inside
+    one ``CONFIRM_TIMEOUT_S`` window from that send; a call that hangs is
+    cancelled when the window ends. A window that ends without the target
+    state, or a call that raised, is a miss; the member alone is retried at
+    once, until it has had ``retries + 1`` attempts. A retry of a toggle sends the explicit ``turn_on``/``turn_off``
+    it aims for, so a late report cannot make it flip the member back.
+
+    A member that is unavailable at the start is reported as such and neither
+    sent nor waited for; an ``unknown`` one is sent like any other. A member
+    with no state at all, and a toggle on one that is unavailable or unknown,
+    fail at once. Cancelling the call stops everything.
     """
-    loop = asyncio.get_running_loop()
-    unavailable_deadline = loop.time() + UNAVAILABLE_WAIT_S
 
     def state(entity_id: str) -> str | None:
         current = hass.states.get(entity_id)
@@ -188,62 +184,54 @@ async def _send_and_verify(
         domain = entity_id.split(".", 1)[0]
         return _target_matches(domain, action, before[entity_id], state(entity_id))
 
-    def available(entity_id: str) -> bool:
-        return state(entity_id) not in _NOT_AVAILABLE
-
     # A missing entity cannot come back within the call; a toggle has no
     # target for a member with no state before the call.
     failed = {
         entity_id
         for entity_id in entity_ids
         if before[entity_id] is None
-        or (action == "toggle" and before[entity_id] in _NOT_AVAILABLE)
+        or (action == "toggle" and before[entity_id] in _NO_STATE)
     }
-    pending = [entity_id for entity_id in entity_ids if entity_id not in failed]
+    unavailable = {
+        entity_id
+        for entity_id in entity_ids
+        if entity_id not in failed and before[entity_id] == STATE_UNAVAILABLE
+    }
+    pending = [
+        entity_id
+        for entity_id in entity_ids
+        if entity_id not in failed and entity_id not in unavailable
+    ]
     confirmed: set[str] = set()
-    unavailable: set[str] = set()
-    attempts = dict.fromkeys(pending, 0)
-    changed = asyncio.Event()
+    changed = {entity_id: asyncio.Event() for entity_id in pending}
 
     @callback
-    def _on_state_changed(_event: Event) -> None:
-        changed.set()
+    def _on_state_changed(event: Event) -> None:
+        changed[event.data["entity_id"]].set()
+
+    async def run(index: int, entity_id: str) -> None:
+        if index and delay_seconds:
+            await asyncio.sleep(index * delay_seconds)
+        for attempt in range(retries + 1):
+            service = action if attempt == 0 else _explicit_action(action, before[entity_id])
+            try:
+                async with asyncio.timeout(CONFIRM_TIMEOUT_S):
+                    if not await _attempt(send, entity_id, service):
+                        continue
+                    while not matches(entity_id):
+                        changed[entity_id].clear()
+                        await changed[entity_id].wait()
+            except TimeoutError:
+                continue
+            confirmed.add(entity_id)
+            return
+        failed.add(entity_id)
 
     unsubscribe = async_track_state_change_event(hass, pending, _on_state_changed)
     try:
-        while pending:
-            ready = [entity_id for entity_id in pending if available(entity_id)]
-            if not ready:
-                await _wait_until(
-                    changed, lambda: any(map(available, pending)), unavailable_deadline
-                )
-                if not any(map(available, pending)):
-                    unavailable.update(pending)
-                    break
-                continue
-            raised = await send(
-                {
-                    entity_id: action
-                    if attempts[entity_id] == 0
-                    else _explicit_action(action, before[entity_id])
-                    for entity_id in ready
-                }
-            )
-            sent = [entity_id for entity_id in ready if entity_id not in raised]
-            await _wait_until(
-                changed,
-                lambda: all(map(matches, sent)),
-                loop.time() + CONFIRM_TIMEOUT_S,
-            )
-            for entity_id in ready:
-                attempts[entity_id] += 1
-                if entity_id not in raised and matches(entity_id):
-                    confirmed.add(entity_id)
-                elif attempts[entity_id] > retries:
-                    failed.add(entity_id)
-                else:
-                    continue
-                pending.remove(entity_id)
+        async with asyncio.TaskGroup() as group:
+            for index, entity_id in enumerate(pending):
+                group.create_task(run(index, entity_id))
     finally:
         unsubscribe()
     return {
@@ -340,37 +328,32 @@ async def async_register_group_services(hass: HomeAssistant) -> None:
                 continue
             members.append(entity_id)
 
-        async def send(services: dict[str, str]) -> list[str]:
-            """Call each entity's service, ``delay_ms`` apart; the ones that raised."""
-            raised: list[str] = []
-            for index, (entity_id, service) in enumerate(services.items()):
-                if index and delay_seconds:
-                    await asyncio.sleep(delay_seconds)
-                domain = entity_id.split(".", 1)[0]
-                try:
-                    await actuator.async_call(
-                        domain, service, {"entity_id": entity_id}, context=call.context
-                    )
-                except Exception:
-                    _LOGGER.exception(
-                        "helman.group_action: %s.%s failed for %s",
-                        domain,
-                        service,
-                        entity_id,
-                    )
-                    raised.append(entity_id)
-            return raised
+        async def send(entity_id: str, service: str) -> None:
+            await actuator.async_call(
+                entity_id.split(".", 1)[0],
+                service,
+                {"entity_id": entity_id},
+                context=call.context,
+            )
 
         if call.data["verify"]:
             result = await _send_and_verify(
-                hass, send, members, action, call.data["retries"]
+                hass, send, members, action, call.data["retries"], delay_seconds
             )
         else:
-            # Unchecked, as before verification: a call that did not raise counts.
-            raised = await send(dict.fromkeys(members, action))
+            # Unchecked, as before verification: a call that did not raise
+            # counts. Started as staggered as verified calls, never cut short.
+            async def send_once(index: int, entity_id: str) -> bool:
+                if index and delay_seconds:
+                    await asyncio.sleep(index * delay_seconds)
+                return await _attempt(send, entity_id, action)
+
+            returned = await asyncio.gather(
+                *(send_once(index, entity_id) for index, entity_id in enumerate(members))
+            )
             result = {
-                "confirmed": [e for e in members if e not in raised],
-                "failed": raised,
+                "confirmed": [e for e, ok in zip(members, returned) if ok],
+                "failed": [e for e, ok in zip(members, returned) if not ok],
                 "unavailable": [],
             }
         failed, unavailable = result["failed"], result["unavailable"]

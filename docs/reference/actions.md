@@ -11,9 +11,9 @@ Runs `turn_on`, `turn_off` or `toggle` on every entity of a group, in device-tre
 | `grouping` | yes | Grouping id |
 | `group` | yes | Group id |
 | `action` | yes | `turn_on`, `turn_off` or `toggle` |
-| `delay_ms` | no | Pause between two entities, default 500 |
+| `delay_ms` | no | Gap between the starts of two consecutive entities' commands, in milliseconds, default 500; 0 sends every command at once. A command does not wait for the previous one to finish |
 | `continue_on_error` | no | Default `true`: an entity that fails or does not reach the target state is logged and the rest still run. `false` fails the action at the end, naming those entities |
-| `verify` | no | Default `true`: check the end state, retry the misses and wait for unavailable entities, as described below. `false` sends each entity the action once and does not check it |
+| `verify` | no | Default `true`: check the end state and retry the misses, as described below. Unavailable entities are reported, not waited for. `false` sends each entity the action once and does not check it |
 | `retries` | no | How many more times an entity that did not reach the target state is sent the action, 0 to 10, default 2 |
 
 ```yaml
@@ -26,17 +26,17 @@ data:
 
 ### Verification and retries
 
-Some devices, such as Zigbee2MQTT ones, accept a command and then silently drop it, so a finished call does not mean the device switched. With `verify` on, the action works in rounds:
+Some devices, such as Zigbee2MQTT ones, accept a command and then silently drop it, so a finished call does not mean the device switched. With `verify` on, each entity is sent, checked and retried on its own, so a silent or slow device delays only itself:
 
-1. It sends the action to every entity that is still pending, `delay_ms` apart. An entity already in the target state is sent it too, as a best effort: it counts as confirmed as soon as its call returns, so if the device drops that command it goes unnoticed.
-2. It waits up to 5 seconds for all of them together to report the target state.
-3. The entities that did not get there go into the next round, until each has had `retries` + 1 attempts. Then they are **failed**. A call that raises an error counts as a failed attempt and is retried too, even for an entity that already shows the target state. A retry of `toggle` sends the explicit `turn_on` or `turn_off` it aims for, so a device that reports late is not flipped back.
+1. The entities' commands start `delay_ms` apart, in device-tree order: the second one `delay_ms` after the call starts, the third one twice that, and so on. A command does not wait for the previous one to finish.
+2. An attempt is the entity's command plus its report of the target state, within 5 seconds of that command. A command that has not returned by then is cancelled. An entity already in the target state is sent the command too, as a best effort: it counts as confirmed as soon as its call returns, so if the device drops that command it goes unnoticed.
+3. An attempt that misses the target state, or whose call raises an error, is retried straight away for that entity only, until it has had `retries` + 1 attempts. Then it is **failed**. A call that raises is retried even for an entity that already shows the target state. A retry of `toggle` sends the explicit `turn_on` or `turn_off` it aims for, so a device that reports late is not flipped back.
 
 The target state for `turn_on` is `on`, for a media player also `idle`, `playing`, `paused`, `buffering` or `standby`, and for a climate entity any state other than `off`. For `turn_off` it is `off`. `toggle` aims for the opposite of each entity's state just before the call. An entity that is `unavailable` or `unknown` when a toggle starts has no state to flip, so it is reported as failed and not sent. An entity that does not exist at all, for example after it was renamed or removed, is reported as failed at once, for any action, and not sent or waited for.
 
-An entity that is `unavailable` or `unknown`, for example a Zigbee device still rejoining after its router lost power, is not sent the action. It is waited for, up to 2 minutes from the start of the call for the whole group, and joins the next round with its full number of attempts once it comes back. If it is still unavailable at that point, it is reported as **unavailable**.
+An entity that is `unavailable` when the call starts, for example a Zigbee device still rejoining after its router lost power, is reported as **unavailable** at once. It is not sent the action and not waited for, so one offline device does not hold up the group. If it comes back later, it keeps its old state until the next `group_action` reaches it. An entity that is `unknown`, as an MQTT entity is after a restart until it next reports, is sent the action and checked like any other.
 
-The action returns only when every entity is confirmed, failed or unavailable, so the next step of your automation runs on a settled group. A silent device costs one 5 s wait per round, not one per entity. If anything failed or stayed unavailable, one warning in the Home Assistant log names the entities. Helman creates no notifications; use the response to alert in your own way.
+The action returns only when every entity is confirmed, failed or unavailable, so the next step of your automation runs on a settled group. A silent device costs only its own 5 s windows. If anything failed or stayed unavailable, one warning in the Home Assistant log names the entities. Helman creates no notifications; use the response to alert in your own way.
 
 ### Response
 
@@ -61,7 +61,7 @@ With `verify: false`, `confirmed` lists every entity whose call did not raise an
 
 ### Automations that switch groups by mode
 
-A call can take more than 2 minutes: it waits up to 2 minutes for unavailable entities, and one that comes back just before then still gets its `retries` + 1 rounds of up to 5 seconds each, plus the `delay_ms` pauses and the time the calls themselves take. With the defaults that is about 2¼ minutes. When an automation switches groups by a mode, such as day, night and away, give it `mode: restart`. A new mode then cancels the run in progress, and with it every pending wait and retry, so an older call cannot switch entities back after the new one.
+A call lasts at most (number of entities − 1) × `delay_ms` + (`retries` + 1) × 5 seconds: the last entity's command starts after the stagger, and then gets up to `retries` + 1 windows of 5 seconds. For six entities with the defaults that is about 17.5 seconds; when every entity confirms at once it is about 3 seconds. This holds with `verify` on; with `verify: false` the calls are not cut at 5 seconds, so a hanging integration can make the call last up to the actuator's 30 second service-call timeout. When an automation switches groups by a mode, such as day, night and away, give it `mode: restart`. A new mode then cancels the run in progress, and with it every pending wait and retry, so an older call cannot switch entities back after the new one.
 
 ```yaml
 mode: restart
