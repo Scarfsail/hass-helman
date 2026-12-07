@@ -27,6 +27,9 @@ function opensDetail(item: TreeItem): boolean {
     return !!item.deviceKey || (item.isUnmeasured && item.id === HOUSE_UNMEASURED_ID);
 }
 
+/** PROTOTYPE (#845): the outline's strength at or under the flow floor; it then rises with the same eased ratio as a beam's thickness. */
+const ROW_GLOW_FLOOR = 0.12;
+
 @customElement("helman-tree-item")
 export class HelmanTreeItem extends LitElement {
     @property({ attribute: false }) public hass!: HomeAssistant;
@@ -250,8 +253,8 @@ export class HelmanTreeItem extends LitElement {
         // The distribution row carries the inverter cell: it glows by its outline only.
         const { borderWidth, boxShadow } = flowRowGlow(color, glow.size, !this.centreContent);
         return html`
-            <div class="glow-level" style="opacity: ${glow.level}">
-                <div class="glow" data-beat="glow" data-rate=${glow.rate}
+            <div class="glow-level" style="opacity: ${ROW_GLOW_FLOOR + (1 - ROW_GLOW_FLOOR) * glow.size}">
+                <div class="glow"
                     style="border-width: ${borderWidth}; border-color: ${color}; box-shadow: ${boxShadow}"></div>
             </div>
         `;
@@ -333,7 +336,7 @@ export class HelmanTreeItem extends LitElement {
         const historyBarColor = tintColor ?? 'rgba(var(--rgb-accent-color), 0.13)';
         const deviceContent = html`
                 <div class="border deviceContent ${isOff ? 'is-off' : ''} ${this.centreContent ? 'has-centre' : ''}" style=${styleMap({
-                    ...(nodeColor ? {'--device-shadow-color': nodeColor} : {}),
+                    // PROTOTYPE (#845): no coloured shadow on any node; the proportional glow alone says it is active.
                     ...(tintColor ? {'--device-tint': tintColor} : {}),
                 })}>
                     <helman-power-history-area
