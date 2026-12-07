@@ -21,11 +21,11 @@ import { BAND_FILL_OPACITY, EDGE_LEVELS, EDGE_WIDTH, edgeLevelIndex } from "./ba
  * `vector-effect: non-scaling-stroke`.
  *
  * A live row (one that is handed `historyRevision`) fades its oldest minutes out
- * to the left and scrolls steadily: each new sample shifts the drawing one bucket
- * to the right and glides it back to rest over one sample interval, so the next
- * sample lands as the slide ends. Geometry is still rebuilt once per sample; the
- * glide only rewrites a transform, one pixel step at a time, from one timer
- * shared by every live row. Rows built from fixed past spans (the solar
+ * to the left and moves only when a sample arrives: the drawing starts one bucket
+ * to the right, where the buckets stood before they shifted, and steps back to
+ * rest in one short eased glide, then holds still until the next sample. The
+ * glide is a Web Animations transform, so the compositor runs it and a busy main
+ * thread cannot freeze it mid-move. Rows built from fixed past spans (the solar
  * inspector's house breakdown) get neither.
  */
 
@@ -220,77 +220,8 @@ export function buildAreaBands(
     return bands;
 }
 
-const reducedMotion = (): boolean => matchMedia("(prefers-reduced-motion: reduce)").matches;
-
-/**
- * The slide moves in whole pixel steps, and a row repaints only when its step
- * changes: a 7 px bucket over 5 s is under 2 repaints a second, where a
- * compositor animation redraws at 60 fps (measured at 3-4x the CPU, #841).
- */
-const SLIDE_STEP_PX = 1;
-/**
- * At most 4 steps a second: with fast sampling (1 s buckets) the steps grow to
- * about 2 px, which still reads as a steady scroll at under half the cost of
- * 1 px steps at 10 a second.
- */
-const SLIDE_TICK_MS = 250;
-
-/** A slide in progress: when it started, how long it runs, the last step written. */
-type Slide = { start: number; duration: number; written: number };
-
-/** Every live row's slide in flight, stepped by one shared timer that runs only while there are any. */
-const slides = new Map<SVGSVGElement, Slide>();
-let slideTimer: number | undefined;
-
-/** Each sliding drawing's width in px, reported by a shared observer so no step forces a layout. */
-const widths = new WeakMap<Element, number>();
-/** The drawings the observer watches: each from its first slide until its row disconnects. */
-const observed = new WeakSet<SVGSVGElement>();
-let sizer: ResizeObserver | undefined;
-
-function stepSlides(): void {
-    const now = performance.now();
-    for (const [svgEl, s] of slides) {
-        const left = 1 - (now - s.start) / s.duration;
-        const width = widths.get(svgEl);
-        if (left > 0 && width === undefined) continue;
-        const bucketPx = width! / svgEl.viewBox.baseVal.width;
-        const step = left > 0 ? Math.round((left * bucketPx) / SLIDE_STEP_PX) * SLIDE_STEP_PX : 0;
-        if (step === 0) {
-            svgEl.style.transform = "";
-            slides.delete(svgEl);
-        } else if (step !== s.written) {
-            svgEl.style.transform = `translateX(${step}px)`;
-            s.written = step;
-        }
-    }
-    if (slides.size === 0) {
-        clearInterval(slideTimer);
-        slideTimer = undefined;
-    }
-}
-
-/** Start (or restart) a row's slide one bucket to the right; a new sample replaces one still running. */
-function startSlide(svgEl: SVGSVGElement, duration: number): void {
-    slides.set(svgEl, { start: performance.now(), duration, written: -1 });
-    sizer ??= new ResizeObserver((entries) => {
-        for (const e of entries) widths.set(e.target, e.contentRect.width);
-    });
-    if (!observed.has(svgEl)) {
-        sizer.observe(svgEl);
-        observed.add(svgEl);
-    }
-    svgEl.style.transform = `translateX(${round(100 / svgEl.viewBox.baseVal.width)}%)`;
-    slideTimer ??= window.setInterval(stepSlides, SLIDE_TICK_MS);
-}
-
-function stopSlide(svgEl: SVGSVGElement | null): void {
-    if (!svgEl) return;
-    slides.delete(svgEl);
-    if (observed.delete(svgEl)) sizer?.unobserve(svgEl);
-    widths.delete(svgEl);
-    svgEl.style.transform = "";
-}
+/** How long the step of one bucket on a new sample takes, ms: short enough to read as data arriving, not as real-time motion. */
+const STEP_MS = 400;
 
 @customElement("helman-power-history-area")
 export class HelmanPowerHistoryArea extends LitElement {
@@ -314,8 +245,8 @@ export class HelmanPowerHistoryArea extends LitElement {
              * One pixel wider than the box, the overhang clipped by the area: Chrome
              * paints an svg at its box's left edge rounded to a whole pixel but at
              * its unrounded width, so on a box that does not sit on whole pixels the
-             * drawing stopped up to a pixel short of the right edge. A sliding row
-             * covered that strip; at rest, between two samples, it showed (#841).
+             * drawing stopped up to a pixel short of the right edge. At rest, between
+             * two samples, that strip showed (#841).
              */
             svg {
                 display: block;
@@ -349,12 +280,10 @@ export class HelmanPowerHistoryArea extends LitElement {
      * The counter can, and it is the only thing that moves on an idle house, which
      * is what lets the card hand the buffers down by reference and stop rebuilding
      * these paths on every `hass` replacement. Its presence is also what makes a
-     * row live: a faded past and one slide per sample. Feeders that build their
+     * row live: a faded past and one step per sample. Feeders that build their
      * buckets fresh (the solar inspector's per-slot rows) omit it.
      */
     @property({ type: Number }) public historyRevision?: number;
-    /** Seconds between two samples of a live row: how long each slide runs. */
-    @property({ type: Number }) public historyBucketDuration?: number;
 
     @state() private _bands: AreaBand[] = [];
     @state() private _bucketCount = 0;
@@ -377,29 +306,25 @@ export class HelmanPowerHistoryArea extends LitElement {
 
     updated(changedProperties: PropertyValues<this>): void {
         // The buckets have just moved one to the left, so the drawing starts one
-        // bucket to the right, exactly where the last one stood, and glides back
-        // to rest over one sample interval. The next sample then picks up where
-        // this one stops: a late one leaves a short pause, an early one a jump of
-        // whatever was left of the slide. Not on the first value, which is a mount
-        // rather than a sample, nor while the buffer is still filling (after a
-        // restart), when nothing shifted, nor on a row that is not on the page.
-        if (!changedProperties.has("historyRevision")
-            || changedProperties.get("historyRevision") === undefined
+        // bucket to the right, exactly where the last one stood, and steps back to
+        // rest; a new sample mid-step cancels the step still running and starts its own. Not on the first
+        // value, which is a mount rather than a sample, nor while the buffer is
+        // still filling (after a restart), when nothing shifted, nor under reduced
+        // motion: those jump.
+        if (!changedProperties.has("historyRevision")) return;
+        const svgEl = this.renderRoot.querySelector("svg")!;
+        svgEl.getAnimations().forEach((animation) => animation.cancel());
+        if (changedProperties.get("historyRevision") === undefined
             || this.historyRevision === undefined
             || this._bucketCount === 0
             || !this._shifted
-            || !this.isConnected
-            || !(this.historyBucketDuration! > 0)
-            || reducedMotion()) {
+            || matchMedia("(prefers-reduced-motion: reduce)").matches) {
             return;
         }
-        const svgEl = this.renderRoot.querySelector("svg");
-        if (svgEl) startSlide(svgEl, this.historyBucketDuration! * 1000);
-    }
-
-    disconnectedCallback(): void {
-        super.disconnectedCallback();
-        stopSlide(this.renderRoot.querySelector("svg"));
+        svgEl.animate(
+            [{ transform: `translateX(${round(100 / svgEl.viewBox.baseVal.width)}%)` }, { transform: "none" }],
+            { duration: STEP_MS, easing: "cubic-bezier(.33, 0, .2, 1)" },
+        );
     }
 
     render(): TemplateResult {

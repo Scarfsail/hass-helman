@@ -23,7 +23,9 @@ import { css, unsafeCSS } from "lit";
  * simple card's fade out into their nodes, body, bloom and surges alike.
  *
  * Every edge runs its own tempo and every glow breathes at its own node's
- * rate; nothing shares a beat. What animates never carries data. The level
+ * rate; nothing shares a beat. The helman card's row outlines are the
+ * exception: they hold steady, so they do not compete with the row's chart,
+ * which moves once per sample. What animates never carries data. The level
  * and size sit on static wrappers and geometry painted once; the animated
  * element only moves its transform, or its opacity between a fixed floor and
  * 1, on one keyframe set run at a fixed base duration. Its speed is its
@@ -296,6 +298,11 @@ export function flowGlow(r: number): FlowGlow {
 /** The simple card's halo: how far it reaches past the illustration, px, and its fill. */
 export function flowHalo(color: string, size: number): { extent: number; background: string } {
     return { extent: 2 + 24 * size, background: `radial-gradient(closest-side, ${tint(color, 0.65)}, transparent)` };
+}
+
+/** The helman card's row outline strength, 0.12 – 1: a node at or under the floor still shows it is active. */
+export function flowRowGlowLevel(r: number): number {
+    return 0.12 + 0.88 * flowEase(r);
 }
 
 /** The helman card's row outline; the distribution row draws nothing inside itself. */

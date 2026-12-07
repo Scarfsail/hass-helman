@@ -109,7 +109,6 @@ export class HelmanCard extends LitElement implements LovelaceCard {
         }
         const { sourcesNode, sourcesChildren, consumerNode, consumersChildren, houseNode, houseArrowDevices, houseDevices } = this._computedNodes;
         const historyBuckets = this._uiConfig.history_buckets;
-        const historyBucketDuration = this._uiConfig.history_bucket_duration;
         const dialogParams = this._host.dialogParams;
         const maxPower = this._host.readings?.flowScaleW ?? 0;
         const beats = this._rowBeats(maxPower);
@@ -121,7 +120,6 @@ export class HelmanCard extends LitElement implements LovelaceCard {
                         .hass=${this._hass!}
                         .devices=${sourcesChildren}
                         .historyBuckets=${historyBuckets}
-                        .historyBucketDuration=${historyBucketDuration}
                         .historyRevision=${this._historyRevision}
                         .currentParentPower=${sourcesNode!.powerValue}
                         .parentPowerHistory=${sourcesNode!.powerHistory}
@@ -134,7 +132,6 @@ export class HelmanCard extends LitElement implements LovelaceCard {
                         .hass=${this._hass!}
                         .devices=${consumerNode ? [consumerNode] : []}
                         .historyBuckets=${historyBuckets}
-                        .historyBucketDuration=${historyBucketDuration}
                         .historyRevision=${this._historyRevision}
                         .devices_full_width=${true}
                         .beat=${beats.distribution}
@@ -152,7 +149,6 @@ export class HelmanCard extends LitElement implements LovelaceCard {
                         .hass=${this._hass!}
                         .devices=${consumersChildren}
                         .historyBuckets=${historyBuckets}
-                        .historyBucketDuration=${historyBucketDuration}
                         .historyRevision=${this._historyRevision}
                         .currentParentPower=${consumerNode!.powerValue}
                         .parentPowerHistory=${consumerNode!.powerHistory}
@@ -164,7 +160,6 @@ export class HelmanCard extends LitElement implements LovelaceCard {
                         .hass=${this._hass!}
                         .devices=${houseDevices}
                         .historyBuckets=${historyBuckets}
-                        .historyBucketDuration=${historyBucketDuration}
                         .historyRevision=${this._historyRevision}
                         .currentParentPower=${houseNode!.powerValue}
                         .parentPowerHistory=${houseNode!.powerHistory}

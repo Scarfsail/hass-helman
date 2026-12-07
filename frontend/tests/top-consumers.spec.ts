@@ -39,7 +39,6 @@ async function renderedRowNames(
             ...n,
         }));
         el.historyBuckets = 3;
-        el.historyBucketDuration = 1;
         el.devices_full_width = true;
         el.sortChildrenByPower = true;
         el.show_only_top_children = o.showOnlyTopChildren;

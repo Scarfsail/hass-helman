@@ -12,7 +12,6 @@ export class HelmanHouseDevicesSection extends LitElement {
     @property({ attribute: false }) public hass!: HomeAssistant;
     @property({ attribute: false }) public devices: TreeItem[] = [];
     @property({ type: Number }) public historyBuckets!: number;
-    @property({ type: Number }) public historyBucketDuration!: number;
     /** Bumped by the card once per history tick; see `helman-card._historyRevision`. */
     @property({ type: Number }) public historyRevision?: number;
     @property({ type: Number }) public currentParentPower?: number;
@@ -319,7 +318,6 @@ export class HelmanHouseDevicesSection extends LitElement {
                     .hass=${this.hass}
                     .devices=${devicesToShow}
                     .historyBuckets=${this.historyBuckets}
-                    .historyBucketDuration=${this.historyBucketDuration}
                     .historyRevision=${this.historyRevision}
                     .currentParentPower=${this.currentParentPower}
                     .parentPowerHistory=${this.parentPowerHistory}

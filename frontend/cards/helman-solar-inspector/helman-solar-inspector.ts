@@ -2071,7 +2071,6 @@ export class HelmanSolarInspector extends LitElement {
       ${renderSelectedBucket(panel, this._breakdownGroups, selected, {
         heading: this._formatBucketRange(selected.map((row) => row.date)),
         currency,
-        bucket: this._spanBucket(),
       })}
       ${renderSpanTotals(panel, rows, currency)}
     `;

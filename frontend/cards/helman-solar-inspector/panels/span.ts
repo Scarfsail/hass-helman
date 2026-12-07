@@ -3,7 +3,6 @@ import { NEUTRAL_COLOR, nodeAccentColor } from "../../color-utils";
 import type { BucketSourceMix } from "../../shared/source-mix";
 import { CHART_COLORS } from "../chart-colors";
 import type { SpanAggregateRow } from "../helman-solar-aggregate-chart";
-import { MINUTES_PER_DAY } from "../inspector-day-model";
 import { formatIncompleteNote, formatWh } from "../inspector-format";
 import { sumMoney, type MoneyPoint, type MoneyTotals } from "../money-model";
 import { aggregateBreakdownOverSlots } from "../slot-aggregation.js";
@@ -33,7 +32,7 @@ export function renderSelectedBucket(
   ctx: PanelContext,
   groups: BreakdownGroups,
   selected: readonly SpanAggregateRow[],
-  options: { heading: string; currency: string; bucket: "day" | "month" },
+  options: { heading: string; currency: string },
 ) {
   if (selected.length === 0) return "";
   return html`
@@ -41,7 +40,7 @@ export function renderSelectedBucket(
       <strong>${options.heading}</strong>
       ${renderSpanMetrics(ctx, selected, options.currency, { socRange: true })}
     </div>
-    ${renderBucketHouseBreakdown(ctx, groups, selected, options.bucket)}
+    ${renderBucketHouseBreakdown(ctx, groups, selected)}
   `;
 }
 
@@ -152,7 +151,6 @@ function renderBucketHouseBreakdown(
   ctx: PanelContext,
   groups: BreakdownGroups,
   rows: readonly SpanAggregateRow[],
-  bucket: "day" | "month",
 ) {
   // The selection in draw order, which is the order the bars are read in.
   const keys = rows.map((row) => row.date);
@@ -189,10 +187,6 @@ function renderBucketHouseBreakdown(
     breakdownSeries: series,
     mixes,
     variant: "actual",
-    // A bar is a whole bucket wide. A month is not a fixed number of days, so
-    // this is the nominal width the power card labels its bars with rather
-    // than a claim about any particular month.
-    barSeconds: (bucket === "month" ? 30 : 1) * MINUTES_PER_DAY * 60,
     unmeasuredFor: null,
   });
 }

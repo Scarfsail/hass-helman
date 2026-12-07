@@ -4,7 +4,7 @@ import { CARD_BUNDLE, loadBundle, nextFrame } from "./support/card-page";
 import { installMockHass } from "./support/mock-hass";
 import { cardTree, treeNode, treePayload, uiConfig } from "./support/payload-builders";
 import { HA_DIALOG_STUB } from "./support/ha-dialog-stub";
-import { FLOW_SURGE_LENGTH, flowBeam, flowEase, flowFadeShare, flowGlow, flowGlowPeriodMs, flowGlowSize, flowLevel, flowRatio, flowScaleW, flowSpeed, flowSurgeCount, flowSurgeRate, flowSurges, flowSurgeTravel, flowTail, flowThickness, flowTrailGradient } from "../cards/shared/flow-style";
+import { FLOW_SURGE_LENGTH, flowBeam, flowEase, flowFadeShare, flowGlow, flowGlowPeriodMs, flowGlowSize, flowLevel, flowRatio, flowRowGlowLevel, flowScaleW, flowSpeed, flowSurgeCount, flowSurgeRate, flowSurges, flowSurgeTravel, flowTail, flowThickness, flowTrailGradient } from "../cards/shared/flow-style";
 
 /**
  * The look of a flow (#770, #776, #778, #785): one ratio per flow and per node,
@@ -54,6 +54,12 @@ test.describe("the tables, unit-checked", () => {
     test("the level runs from 0.2 to 1 along the square root", () => {
         expect(RATIOS.map(flowLevel)).toEqual(RATIOS.map((r) => expect.closeTo(0.2 + 0.8 * Math.sqrt(r), 10)));
         expect(flowLevel(0.25)).toBeCloseTo(0.6, 10);
+    });
+
+    test("a helman row's outline strength runs from 0.12 to 1 along the square root", () => {
+        expect(RATIOS.map(flowRowGlowLevel)).toEqual(RATIOS.map((r) => expect.closeTo(0.12 + 0.88 * Math.sqrt(r), 10)));
+        expect(flowRowGlowLevel(0)).toBe(0.12);
+        expect(flowRowGlowLevel(1)).toBe(1);
     });
 
     test("a surge moves at 3 px/s at r = 0 and 60 px/s at the maximum, along the square root", () => {
@@ -997,14 +1003,13 @@ function row(id: string, powerValue: number, extra: Record<string, unknown> = {}
     };
 }
 
-/** One list of rows with `beat`, and each row's glow: its outline colour and shadow, or null. */
+/** One list of rows with `beat`, and each row's glow: its outline colour, shadow, strength and running animations, or null. */
 async function rowGlows(page: Page, devices: object[], beat: object, centreContent?: string) {
     return page.evaluate(async ({ devices, beat, centreContent }) => {
         const el = document.createElement("helman-tree-item-list") as any;
         el.hass = { states: {}, locale: { language: "en" } };
         el.devices = devices;
         el.historyBuckets = 3;
-        el.historyBucketDuration = 1;
         el.historyRevision = 0;
         el.beat = beat;
         el.centreContent = centreContent;
@@ -1014,7 +1019,12 @@ async function rowGlows(page: Page, devices: object[], beat: object, centreConte
         await Promise.all(rows.map((item) => item.updateComplete));
         return rows.map((item) => {
             const glow = item.shadowRoot.querySelector(".glow") as HTMLElement | null;
-            return glow && { border: getComputedStyle(glow).borderTopColor, shadow: getComputedStyle(glow).boxShadow };
+            return glow && {
+                border: getComputedStyle(glow).borderTopColor,
+                shadow: getComputedStyle(glow).boxShadow,
+                level: Number(getComputedStyle(glow.parentElement!).opacity),
+                animations: glow.getAnimations().length,
+            };
         });
     }, { devices, beat, centreContent });
 }
@@ -1034,6 +1044,36 @@ test.describe("the helman card's row glow", () => {
         expect(glows[0]!.border).toBe(SOLAR_RGB);
         expect(glows[0]!.shadow).toContain("inset");
         expect(glows[1]).toBeNull();
+    });
+
+    test("a row's outline holds steady: it runs no animation", async ({ page }) => {
+        const glows = await rowGlows(page, [row("solar", 6400, { isSource: true, sourceType: "solar" })], { role: "emit", maxPower: MAX });
+        expect(glows[0]!.animations).toBe(0);
+    });
+
+    test("a row's outline strength is 0.12 at or under the 200 W floor and rises with its power to 1 at the maximum", async ({ page }) => {
+        const cases = [
+            { power: 1, level: 0.12 },
+            { power: 200, level: 0.12 },
+            // A quarter of the way from the floor to the maximum: half way up, along the square root.
+            { power: 200 + (MAX - 200) / 4, level: 0.56 },
+            { power: MAX, level: 1 },
+        ];
+        const glows = await rowGlows(page, cases.map(({ power }) => row("solar", power, { isSource: true, sourceType: "solar" })),
+            { role: "emit", maxPower: MAX });
+        expect(glows.map((glow) => glow!.level)).toEqual(cases.map(({ level }) => expect.closeTo(level, 5)));
+    });
+
+    test("no row casts a shadow in a node's colour, hovered or not", async ({ page }) => {
+        await rowGlows(page, [
+            row("solar", 6400, { isSource: true, sourceType: "solar" }),
+            row("grid", 2000, { isSource: true, sourceType: "grid" }),
+        ], { role: "emit", maxPower: MAX });
+        const boxes = page.locator("helman-tree-item .deviceContent");
+        const shadows = () => boxes.evaluateAll((els) => els.map((el) => getComputedStyle(el).boxShadow));
+        expect(await shadows()).toEqual(["rgba(0, 0, 0, 0.8) 0px 0px 12px 0px", "rgba(0, 0, 0, 0.8) 0px 0px 12px 0px"]);
+        await boxes.first().hover();
+        await expect.poll(async () => (await shadows())[0]).toBe("rgba(0, 0, 0, 0.8) 0px 4px 14px 0px");
     });
 
     test("a receiving row glows in its dominant source's colour, at full strength like an emitting one", async ({ page }) => {

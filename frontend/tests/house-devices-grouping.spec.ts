@@ -66,7 +66,6 @@ async function mountSection(
             el.hass = { states: {}, language: "en", locale: { language: "en" } };
             el.devices = devices;
             el.historyBuckets = 3;
-            el.historyBucketDuration = 1;
             el.uiConfig = uiConfig;
             Object.assign(el, flags);
             document.body.appendChild(el);

@@ -1,9 +1,9 @@
-import { LitElement, PropertyValues, TemplateResult, css, html, nothing } from "lit-element";
+import { LitElement, TemplateResult, css, html, nothing } from "lit-element";
 import { styleMap } from 'lit/directives/style-map.js';
 import { customElement, property, state } from "lit/decorators.js";
 import type { HomeAssistant } from "../../types/ha";
 import { DEFERRABLE_HOUSE_COLOR, NEUTRAL_LIGHT_COLOR, canonicalSourceColor, computeDominantSourceColorCached, nodeAccentColor, opaqueColor, withAlpha } from "../color-utils";
-import { flowBeatStyles, flowGlow, flowRatio, flowRowGlow, syncFlowRates } from "../shared/flow-style";
+import { flowGlowSize, flowRatio, flowRowGlow, flowRowGlowLevel } from "../shared/flow-style";
 import { ARROW_IDLE_W } from "./power-flow-arrows";
 import { TreeItem, isItemVisible } from "../shared/data/tree-item";
 import "./tree-item-row";
@@ -33,7 +33,6 @@ export class HelmanTreeItem extends LitElement {
     @property({ attribute: false }) public device!: TreeItem;
     @property({ type: Number }) public currentParentPower?: number;
     @property({ type: Number }) public historyBuckets!: number;
-    @property({ type: Number }) public historyBucketDuration!: number;
     /** Bumped by the card once per history tick; see `helman-card._historyRevision`. */
     @property({ type: Number }) public historyRevision?: number;
     @property({ attribute: false }) public parentPowerHistory?: number[];
@@ -69,11 +68,6 @@ export class HelmanTreeItem extends LitElement {
 
     }
 
-    protected updated(changed: PropertyValues): void {
-        super.updated(changed);
-        syncFlowRates(this.renderRoot);
-    }
-
     private _showMoreInfo(entityId: string) {
         const event = new CustomEvent("hass-more-info", {
             bubbles: true,
@@ -105,9 +99,9 @@ export class HelmanTreeItem extends LitElement {
     }
 
     static get styles() {
-        return [flowBeatStyles, css`
+        return css`
             .border{
-                box-shadow: 0 0px 12px var(--device-shadow-color, rgba(0,0,0,0.8));
+                box-shadow: 0 0px 12px rgba(0,0,0,0.8);
                 border-radius: var(--ha-card-border-radius, 12px);
                 border-width: var(--ha-card-border-width, 1px);
                 border-style: solid;
@@ -159,7 +153,7 @@ export class HelmanTreeItem extends LitElement {
             }
 
             .deviceContent:hover {
-                box-shadow: 0 4px 14px var(--device-shadow-color, rgba(0,0,0,0.8));
+                box-shadow: 0 4px 14px rgba(0,0,0,0.8);
                 transform: scale(1.01);
             }
             .deviceName {
@@ -233,25 +227,25 @@ export class HelmanTreeItem extends LitElement {
                 box-sizing: border-box;
                 border-style: solid;
             }
-        `];
+        `;
     }
 
-    /** The outline that breathes at the row's own rate, or nothing while the row has no beat or no power. */
+    /** The steady outline, as strong as the row's power, or nothing while the row has no beat or no power. */
     private _renderGlow(power: number) {
         const beat = this.beat;
         if (!beat || power <= ARROW_IDLE_W) {
             return nothing;
         }
         const emits = beat.role === "emit";
-        const glow = flowGlow(flowRatio(power, beat.maxPower));
+        const r = flowRatio(power, beat.maxPower);
         // The history stores each source in its translucent accent; the outline takes it at full strength, as the beams do.
         const dominant = computeDominantSourceColorCached(this.device);
         const color = emits ? canonicalSourceColor(this.device.sourceType) : dominant ? opaqueColor(dominant) : NEUTRAL_LIGHT_COLOR;
         // The distribution row carries the inverter cell: it glows by its outline only.
-        const { borderWidth, boxShadow } = flowRowGlow(color, glow.size, !this.centreContent);
+        const { borderWidth, boxShadow } = flowRowGlow(color, flowGlowSize(r), !this.centreContent);
         return html`
-            <div class="glow-level" style="opacity: ${glow.level}">
-                <div class="glow" data-beat="glow" data-rate=${glow.rate}
+            <div class="glow-level" style="opacity: ${flowRowGlowLevel(r)}">
+                <div class="glow"
                     style="border-width: ${borderWidth}; border-color: ${color}; box-shadow: ${boxShadow}"></div>
             </div>
         `;
@@ -267,7 +261,6 @@ export class HelmanTreeItem extends LitElement {
                     .currentParentPower=${currentPower}
                     .parentPowerHistory=${historyToRender}
                     .historyBuckets=${this.historyBuckets}
-                    .historyBucketDuration=${this.historyBucketDuration}
                     .historyRevision=${this.historyRevision}
                     .devices_full_width=${device.children_full_width}
                     .sortChildrenByPower=${device.sortChildrenByPower}
@@ -333,7 +326,6 @@ export class HelmanTreeItem extends LitElement {
         const historyBarColor = tintColor ?? 'rgba(var(--rgb-accent-color), 0.13)';
         const deviceContent = html`
                 <div class="border deviceContent ${isOff ? 'is-off' : ''} ${this.centreContent ? 'has-centre' : ''}" style=${styleMap({
-                    ...(nodeColor ? {'--device-shadow-color': nodeColor} : {}),
                     ...(tintColor ? {'--device-tint': tintColor} : {}),
                 })}>
                     <helman-power-history-area
@@ -341,7 +333,6 @@ export class HelmanTreeItem extends LitElement {
                         .maxHistoryPower=${maxHistoryPower}
                         .historyBarColor=${historyBarColor}
                         .historyRevision=${this.historyRevision}
-                        .historyBucketDuration=${this.historyBucketDuration}
                         .sourceHistory=${device.isSource ? undefined : device.sourcePowerHistory}>
                     </helman-power-history-area>
                     <div class="deviceInfo" style="display: flex; flex-direction: column;flex-basis: 100%;">
