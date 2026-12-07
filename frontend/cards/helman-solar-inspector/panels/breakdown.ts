@@ -1,7 +1,6 @@
 import { html } from "lit";
 import { TreeItem } from "../../shared/data/tree-item";
 import type { BucketSourceMix } from "../../shared/source-mix";
-import { SLOT_MINUTES } from "../chart-stack";
 import type { InspectorPayload } from "../inspector-day-model";
 import {
   applianceKey,
@@ -76,7 +75,6 @@ export function renderHouseBreakdown(
     breakdownSeries,
     mixes,
     variant,
-    barSeconds: SLOT_MINUTES * 60,
     // The forecast's remainder is the residual against the house forecast the
     // panel sits under, not the composed base alone. At the native width the
     // two are the same number — every slot the forecast covers now carries a
@@ -113,7 +111,6 @@ export function renderBreakdownPanel(
     breakdownSeries: readonly HouseBreakdownPoint[];
     mixes: Map<string, BucketSourceMix>;
     variant: "actual" | "forecast";
-    barSeconds: number;
     unmeasuredFor: ((itemisedWh: number) => number) | null;
   },
 ) {
@@ -123,7 +120,6 @@ export function renderBreakdownPanel(
     breakdownSeries,
     mixes,
     variant,
-    barSeconds,
     unmeasuredFor,
   } = options;
   const forecast = variant === "forecast";
@@ -242,7 +238,6 @@ export function renderBreakdownPanel(
         .currentParentPower=${total}
         .parentPowerHistory=${houseBars.values}
         .historyBuckets=${barSlots.length}
-        .historyBucketDuration=${barSeconds}
         .devices_full_width=${true}
       ></helman-tree-item-list>
     </div>

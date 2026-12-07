@@ -147,7 +147,6 @@ async function mountRows(page: Page, nodes: FakeNode[]): Promise<void> {
         el.hass = window.__fakeHass;
         el.devices = fakeNodes.map(hydrate);
         el.historyBuckets = 1;
-        el.historyBucketDuration = 1;
         el.devices_full_width = true;
         document.body.appendChild(el);
         await el.updateComplete;

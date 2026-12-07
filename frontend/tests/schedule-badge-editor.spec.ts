@@ -152,7 +152,6 @@ async function mount(page: Page, nodes: FakeNode[], waitForRoster = true): Promi
         boxes.hass = window.__fakeHass;
         boxes.devices = fakeNodes.map(hydrate);
         boxes.historyBuckets = 1;
-        boxes.historyBucketDuration = 1;
         boxes.devices_full_width = true;
 
         wrapper.append(host, boxes);

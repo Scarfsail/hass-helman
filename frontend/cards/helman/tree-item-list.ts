@@ -37,7 +37,6 @@ export class HelmanTreeItemList extends LitElement {
     @property({ type: Number }) public currentParentPower?: number;
     @property({ attribute: false }) public parentPowerHistory?: number[];
     @property({ type: Number }) public historyBuckets!: number;
-    @property({ type: Number }) public historyBucketDuration!: number;
     /** Bumped by the card once per history tick; see `helman-card._historyRevision`. */
     @property({ type: Number }) public historyRevision?: number;
     @property({ type: Boolean }) public devices_full_width?: boolean;
@@ -134,7 +133,6 @@ export class HelmanTreeItemList extends LitElement {
                         .currentParentPower=${this.currentParentPower}
                         .parentMaxPower=${this._parentMaxPower}
                         .historyBuckets=${this.historyBuckets}
-                        .historyBucketDuration=${this.historyBucketDuration}
                         .historyRevision=${this.historyRevision}
                         .openNodeDetailOnIcon=${this.openNodeDetailOnIcon}
                         .centreContent=${this.centreContent}

@@ -95,7 +95,6 @@ test.describe("history tick reaches the rendered bars", () => {
             el.hass = hass;
             el.devices = nodes;
             el.historyBuckets = 3;
-            el.historyBucketDuration = 1;
             el.historyRevision = 0;
             el.devices_full_width = true;
             document.body.appendChild(el);
@@ -129,7 +128,6 @@ test.describe("history tick reaches the rendered bars", () => {
             el.hass = { states: {}, locale: { language: "en" } };
             el.devices = [child];
             el.historyBuckets = 3;
-            el.historyBucketDuration = 1;
             el.historyRevision = 0;
             el.uiConfig = {
                 device_groupings: [{ id: "room", name: "Room", groups: [{ id: "kitchen", name: "Kitchen", short_name: "🍳" }] }],
@@ -181,7 +179,6 @@ test.describe("an unchanged history costs nothing", () => {
             el.hass = { states: {}, locale: { language: "en" } };
             el.devices = [node];
             el.historyBuckets = 3;
-            el.historyBucketDuration = 1;
             el.historyRevision = 0;
             el.devices_full_width = true;
             document.body.appendChild(el);
@@ -248,7 +245,6 @@ test.describe("sorting follows the histories", () => {
             el.hass = { states: {}, locale: { language: "en" } };
             el.devices = nodes;
             el.historyBuckets = 3;
-            el.historyBucketDuration = 1;
             el.historyRevision = 0;
             el.devices_full_width = true;
             el.sortChildrenByPower = true;

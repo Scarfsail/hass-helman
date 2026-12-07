@@ -34,7 +34,6 @@ type Props = {
     historyBarColor: string;
     sourceHistory?: Mix[];
     historyRevision?: number;
-    historyBucketDuration?: number;
 };
 
 /** Mount the element and read back its svgs, fill bands (bottom first) and edges. */
@@ -66,26 +65,35 @@ async function mount(page: Page, props: Props) {
     }, props);
 }
 
+/** A step the drawing runs: its keyframes' transforms and its timing. */
+type Step = { transforms: string[]; duration: number; easing: string };
+
+/** The steps the mounted element's drawing is running now. */
+async function steps(page: Page): Promise<Step[]> {
+    return page.evaluate(() =>
+        ((window as any).__area.shadowRoot.querySelector("svg") as SVGSVGElement).getAnimations().map((a) => {
+            const effect = a.effect as KeyframeEffect;
+            const timing = effect.getTiming();
+            return {
+                transforms: effect.getKeyframes().map((k) => String(k.transform)),
+                duration: Number(timing.duration),
+                easing: String(timing.easing),
+            };
+        }));
+}
+
 /**
- * Bump the mounted element's revision and read the transform its drawing is
- * shifted by. `grow` appends a bucket, as the buffer does while it fills.
+ * Bump the mounted element's revision and read the steps its drawing runs then.
+ * `grow` appends a bucket, as the buffer does while it fills.
  */
-async function bumpRevision(page: Page, revision: number | undefined, grow = false): Promise<string> {
-    return page.evaluate(async ([r, g]) => {
+async function bumpRevision(page: Page, revision: number | undefined, grow = false): Promise<Step[]> {
+    await page.evaluate(async ([r, g]) => {
         const el = (window as any).__area;
         el.historyToRender = g ? [...el.historyToRender, 500] : [...el.historyToRender];
         el.historyRevision = r;
         await el.updateComplete;
-        return el.shadowRoot.querySelector("svg").style.transform;
     }, [revision, grow] as const);
-}
-
-/** The transform the mounted element's drawing is shifted by now, and a bucket's width in px. */
-async function shift(page: Page): Promise<{ transform: string; bucketPx: number }> {
-    return page.evaluate(() => {
-        const svg = (window as any).__area.shadowRoot.querySelector("svg") as SVGSVGElement;
-        return { transform: svg.style.transform, bucketPx: svg.clientWidth / svg.viewBox.baseVal.width };
-    });
+    return steps(page);
 }
 
 const flat = (mix: Mix, n = 3): Mix[] => Array.from({ length: n }, () => mix);
@@ -198,82 +206,75 @@ test.describe("helman-power-history-area", () => {
 });
 
 test.describe("helman-power-history-area motion", () => {
-    // A live row scrolls steadily: each sample shifts the drawing one bucket to
-    // the right (a third of three buckets) and glides it back to rest over one
-    // sample interval, on the page's own clock.
-    const motion: Array<{ title: string; revision?: number; reducedMotion?: "reduce"; faded: boolean; slides: boolean }> = [
-        { title: "a live row fades its past and scrolls one bucket per sample interval", revision: 0, faded: true, slides: true },
-        { title: "a live row under reduced motion jumps", revision: 0, reducedMotion: "reduce", faded: true, slides: false },
-        { title: "a fixed-span row (no revision) neither fades nor scrolls", faded: false, slides: false },
+    // A live row moves only when a sample arrives: the drawing starts one bucket
+    // to the right (a quarter of four buckets) and steps back to rest in one
+    // short eased glide, then holds still.
+    const STEP = { transforms: ["translateX(25%)", "none"], duration: 400, easing: "cubic-bezier(0.33, 0, 0.2, 1)" };
+    const motion: Array<{ title: string; revision?: number; reducedMotion?: "reduce"; grow?: boolean; faded: boolean; steps: Step[] }> = [
+        { title: "a live row fades its past and steps one bucket per sample", revision: 0, faded: true, steps: [STEP] },
+        { title: "a live row under reduced motion jumps", revision: 0, reducedMotion: "reduce", faded: true, steps: [] },
+        { title: "a live row whose buffer is still filling jumps", revision: 0, grow: true, faded: true, steps: [] },
+        { title: "a fixed-span row (no revision) neither fades nor steps", faded: false, steps: [] },
     ];
     for (const m of motion) {
         test(m.title, async ({ page }) => {
-            // Time stands still between the steps below, so the slide moves only by runFor.
-            await page.clock.install({ time: 0 });
-            await page.clock.pauseAt(1000);
             await loadBundle(page, "helman-power-history-area");
             if (m.reducedMotion) await page.emulateMedia({ reducedMotion: m.reducedMotion });
             await mount(page, {
-                historyToRender: [400, 800, 600],
+                historyToRender: [400, 800, 600, 500],
                 maxHistoryPower: 1000,
                 historyBarColor: FALLBACK,
-                sourceHistory: flat({ solar: { power: 400, color: SOLAR } }),
+                sourceHistory: flat({ solar: { power: 400, color: SOLAR } }, 4),
                 historyRevision: m.revision,
-                historyBucketDuration: 5,
             });
             const mask = await page.evaluate(() =>
                 getComputedStyle((window as any).__area.shadowRoot.querySelector(".area")).maskImage);
             expect(mask !== "none").toBe(m.faded);
             // Mounting is not a sample: nothing moves until the first revision does.
-            expect((await shift(page)).transform).toBe("");
-
-            const revisions = m.revision === undefined ? [undefined, undefined] : [m.revision + 1, m.revision + 2];
-            const start = m.slides ? "translateX(33.333%)" : "";
-            expect(await bumpRevision(page, revisions[0])).toBe(start);
-            // Halfway through the interval, half a bucket to go, in whole pixel steps.
-            await page.clock.runFor(2500);
-            const half = await shift(page);
-            expect(half.transform).toBe(m.slides ? `translateX(${Math.round(half.bucketPx / 2)}px)` : "");
-            // An early sample restarts the slide from a whole bucket rather than queueing behind it.
-            expect(await bumpRevision(page, revisions[1])).toBe(start);
-            await page.clock.runFor(5000);
-            expect((await shift(page)).transform).toBe("");
+            expect(await steps(page)).toEqual([]);
+            expect(await bumpRevision(page, m.revision === undefined ? undefined : m.revision + 1, m.grow)).toEqual(m.steps);
         });
     }
 
-    /** Mount a live row on a paused clock. */
-    async function mountLive(page: Page): Promise<void> {
-        await page.clock.install({ time: 0 });
-        await page.clock.pauseAt(1000);
-        await loadBundle(page, "helman-power-history-area");
-        await mount(page, {
-            historyToRender: [400, 800, 600],
-            maxHistoryPower: 1000,
-            historyBarColor: FALLBACK,
-            historyRevision: 0,
-            historyBucketDuration: 5,
+    // Each step is paused the moment its revision starts it, so no step can end
+    // before the next revision is checked against it.
+    const midStep: Array<{ title: string; reducedMotion?: "reduce"; steps: Step[] }> = [
+        { title: "a sample mid-step replaces the step still running, which then comes to rest", steps: [STEP] },
+        { title: "a sample mid-step under reduced motion cancels the step still running and jumps", reducedMotion: "reduce", steps: [] },
+    ];
+    for (const c of midStep) {
+        test(c.title, async ({ page }) => {
+            await loadBundle(page, "helman-power-history-area");
+            await mount(page, { historyToRender: [400, 800, 600, 500], maxHistoryPower: 1000, historyBarColor: FALLBACK, historyRevision: 0 });
+            await page.evaluate(async () => {
+                const el = (window as any).__area;
+                el.historyToRender = [...el.historyToRender];
+                el.historyRevision = 1;
+                await el.updateComplete;
+                const [first] = (el.shadowRoot.querySelector("svg") as SVGSVGElement).getAnimations();
+                first.pause();
+                (window as any).__first = first;
+            });
+            if (c.reducedMotion) await page.emulateMedia({ reducedMotion: c.reducedMotion });
+            const second = await page.evaluate(async () => {
+                const el = (window as any).__area;
+                el.historyToRender = [...el.historyToRender];
+                el.historyRevision = 2;
+                await el.updateComplete;
+                const animations = (el.shadowRoot.querySelector("svg") as SVGSVGElement).getAnimations();
+                animations.forEach((a) => a.pause());
+                return { first: (window as any).__first.playState, running: animations.length };
+            });
+            expect(second).toEqual({ first: "idle", running: c.steps.length });
+            expect(await steps(page)).toEqual(c.steps);
+            const rest = await page.evaluate(async () => {
+                const svg = (window as any).__area.shadowRoot.querySelector("svg") as SVGSVGElement;
+                await Promise.all(svg.getAnimations().map((a) => { a.play(); return a.finished; }));
+                return { running: svg.getAnimations().length, transform: getComputedStyle(svg).transform };
+            });
+            expect(rest).toEqual({ running: 0, transform: "none" });
         });
     }
-
-    test("a live row does not slide while its buffer is still filling", async ({ page }) => {
-        await mountLive(page);
-        // A new bucket appended rather than shifted in: nothing moved, so nothing slides.
-        expect(await bumpRevision(page, 1, true)).toBe("");
-        // Once the count holds, the buckets shift and the slide is back (one of four).
-        expect(await bumpRevision(page, 2)).toBe("translateX(25%)");
-    });
-
-    test("a row disconnected mid-slide comes to rest and stays there", async ({ page }) => {
-        await mountLive(page);
-        await bumpRevision(page, 1);
-        await page.clock.runFor(2500);
-        expect((await shift(page)).transform).not.toBe("");
-
-        await page.evaluate(() => (window as any).__area.remove());
-        expect((await shift(page)).transform).toBe("");
-        await page.clock.runFor(2500);
-        expect((await shift(page)).transform).toBe("");
-    });
 });
 
 test.describe("helman-power-history-area edges", () => {
@@ -296,7 +297,7 @@ test.describe("helman-power-history-area edges", () => {
     // A row box rarely sits on whole pixels. Chrome paints an svg at its box's
     // rounded left edge but at its unrounded width, so the drawing could stop up
     // to a pixel short of the box's right edge, a column of empty row that shows
-    // whenever a live row's slide comes to rest (#841).
+    // whenever a live row is at rest between two samples (#841).
     for (const [left, width] of [[10.3, 157.5], [7.37, 163.41], [3.9, 171.7]]) {
         test(`a full band covers its box to the right edge at x ${left}, width ${width}`, async ({ page }) => {
             await loadBundle(page, "helman-power-history-area");

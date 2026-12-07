@@ -75,7 +75,6 @@ async function mountSection(page: Page, devices: unknown[] = DEVICES): Promise<v
             el.hass = { states: {}, language: "en", locale: { language: "en" } };
             el.devices = devices;
             el.historyBuckets = 2;
-            el.historyBucketDuration = 1;
             el.uiConfig = { device_groupings: groupings };
             document.body.appendChild(el);
             await el.updateComplete;
