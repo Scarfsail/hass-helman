@@ -50,6 +50,7 @@ The **Devices** tab is the tree of everything in the house that uses energy. Sta
 - Mark a device **schedulable** when Helman may plan and switch it (a pool pump, a heater, an EV charger). Its consumption then leaves the house *baseline* forecast and becomes planned demand.
 - Leave the rest **passive**. Helman measures them and nothing more.
 - Put sub-meters under the meter they hang on (sockets under a breaker), so nothing is counted twice.
+- Optionally save, then **Export to Energy dashboard** so Energy's individual devices match Helman's, or turn on **Keep the Energy dashboard in sync** to do that on every save.
 
 [Devices](../devices/index.md) explains the tree, appliance kinds and the EV charger.
 

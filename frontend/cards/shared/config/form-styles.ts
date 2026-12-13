@@ -531,6 +531,16 @@ export const configFormStyles = css`
         background: rgba(3, 169, 244, 0.08);
     }
 
+    .energy-import-preview li,
+    .energy-export-preview li {
+        overflow-wrap: anywhere;
+    }
+
+    .message.warning {
+        border-color: var(--warning-color, #ffa600);
+        background: rgba(255, 166, 0, 0.08);
+    }
+
     /* Collapsible sections and the list furniture inside them. Lifted from
        the config panel when the device card became an element the card
        bundle mounts too: the device form is drawn with them. */
@@ -617,14 +627,14 @@ export const configFormStyles = css`
         display: block;
     }
 
-    .toggle-field .field-label-row ha-formfield {
+    .toggle-field .field-label-row .toggle-label {
         flex: 1;
         min-width: 0;
     }
 
-    .toggle-field ha-formfield {
-        display: block;
+    .toggle-field .toggle-label {
         width: 100%;
+        box-sizing: border-box;
         padding: 12px 14px;
         border-radius: 12px;
         border: 1px solid var(--divider-color);

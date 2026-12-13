@@ -8,7 +8,7 @@ import { defineOnce } from "../define-once";
 import { loadHaForm, loadHaSortable } from "../load-ha-elements";
 import { DataChangedController } from "../data/data-changed";
 import { cloneJson, setValueAtPath } from "../config/config-document";
-import { ConfigSession } from "../config/config-session";
+import { ConfigSession, savedMessage } from "../config/config-session";
 import { renderBooleanField } from "../config/form-fields";
 import { describeError } from "../describe-error";
 import { showToast } from "../fire-event";
@@ -468,11 +468,7 @@ export class HelmanOptimizerEditDialog extends LitElement {
                 // makes the integration's entities briefly unavailable, which
                 // is worth knowing about, and the dialog is no longer there to
                 // say it -- so it goes to Home Assistant's own toast.
-                showToast(this, this._translate(
-                    response.reloadStarted
-                        ? "editor.messages.config_saved_reload_started"
-                        : "editor.messages.config_saved",
-                ));
+                showToast(this, savedMessage(response, this._translate).text);
                 // Saving is finishing, so the dialog closes. Leaving it open on
                 // a green message made Cancel the way out of a save that had
                 // already succeeded, which reads as though it might undo it.

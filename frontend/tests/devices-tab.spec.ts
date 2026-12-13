@@ -2,7 +2,7 @@ import type { ConfigEditorPanel } from "./support/elements";
 import type { JsonObject } from "../cards/shared/config/types";
 import { configDoc } from "./support/payload-builders";
 import { test, expect, type Page } from "@playwright/test";
-import { editorSettled, mountConfigEditor, openEditorTab, openSectionCard } from "./support/config-editor";
+import { editDocumentYaml, editorSettled, mountConfigEditor, openEditorTab, openSectionCard } from "./support/config-editor";
 import { mockRequests } from "./support/mock-hass";
 
 /**
@@ -1771,4 +1771,109 @@ test("suggestions on a cover device only fill cover control, never conflicting w
     await expect.poll(async () => (await config(page))[0].controls).toEqual({ cover: { entity_id: "cover.awning_gate" } });
     expect((await config(page))[0].controls.switch).toBeUndefined();
     expect((await config(page))[0].consumption.power_entity_id).toBe("sensor.awning_power");
+});
+
+
+/** What `helman/preview_energy_export` answers: nothing to change, unless overridden. */
+function exportResponse(overrides: Record<string, unknown> = {}) {
+    return {
+        rows: [],
+        added: [],
+        removed: [],
+        changed: [],
+        unchanged: [],
+        orderChanged: false,
+        skipped: [],
+        fingerprint: "fp-1",
+        ...overrides,
+    };
+}
+
+const ENERGY_BREAKER_ROW = {
+    stat_consumption: "sensor.jistic_klimatizace_energy",
+    stat_rate: "sensor.jistic_klimatizace_power",
+    name: "AC breaker",
+};
+
+test("the Energy export preview lists each change and Apply sends its fingerprint", async ({ page }) => {
+    await mountEditor(page, [BREAKER]);
+    await openDevices(page);
+    // The sync switch beside it draws its own label.
+    await expect(
+        page.locator("helman-config-editor-panel .toggle-label", { has: page.locator(".energy-dashboard-sync") }),
+    ).toHaveText("Keep the Energy dashboard in sync");
+    await deviceResponse(page, "helman/preview_energy_export", exportResponse({
+        added: [ENERGY_BREAKER_ROW],
+        removed: [{ stat_consumption: "sensor.pool_energy", name: "Pool" }],
+        changed: [{
+            before: { stat_consumption: "sensor.helman_share_energy_klima_obyvak", name: "Old" },
+            after: { stat_consumption: "sensor.helman_share_energy_klima_obyvak", name: "Obývák" },
+        }],
+        skipped: [{ deviceId: "garage-ev", name: "Garage EV", reason: "no_energy_entity" }],
+    }));
+    await page.locator(".export-energy").click();
+    const preview = page.locator(".energy-export-preview");
+    for (const text of [
+        "Add: AC breaker — sensor.jistic_klimatizace_energy, sensor.jistic_klimatizace_power",
+        "Remove: Pool — sensor.pool_energy",
+        "Change: Obývák — name: Old → Obývák",
+        "Skipped: Garage EV — no energy entity to export",
+    ]) {
+        await expect(preview).toContainText(text);
+    }
+    await deviceResponse(page, "helman/apply_energy_export", { written: true });
+    await page.locator(".apply-energy-export").click();
+    await expect(page.locator("helman-config-editor-panel .message.success")).toHaveText("Energy dashboard devices updated.");
+    await expect(preview).toHaveCount(0);
+    expect(await page.evaluate(() => (window as any).__deviceRequest)).toMatchObject({
+        type: "helman/apply_energy_export",
+        fingerprint: "fp-1",
+    });
+});
+
+for (const { name, overrides, text, enabled } of [
+    { name: "an order-only change", overrides: { orderChanged: true, unchanged: [ENERGY_BREAKER_ROW] }, text: "Order changes to match Helman's device tree.", enabled: true },
+    { name: "no change", overrides: { unchanged: [ENERGY_BREAKER_ROW] }, text: "The Energy dashboard already matches.", enabled: false },
+]) {
+    test(`the Energy export preview of ${name} ${enabled ? "can" : "cannot"} be applied`, async ({ page }) => {
+        await mountEditor(page, [BREAKER]);
+        await openDevices(page);
+        await deviceResponse(page, "helman/preview_energy_export", exportResponse(overrides));
+        await page.locator(".export-energy").click();
+        await expect(page.locator(".energy-export-preview")).toContainText(text);
+        await expect(page.locator(".apply-energy-export")).toBeEnabled({ enabled });
+    });
+}
+
+test("the Energy export waits for unsaved device changes, not for unrelated ones", async ({ page }) => {
+    await mountEditor(page, [BREAKER]);
+    await openDevices(page);
+    await deviceResponse(page, "helman/preview_energy_export", exportResponse({ orderChanged: true }));
+    await page.locator(".export-energy").click();
+    await expect(page.locator(".energy-export-preview")).toBeVisible();
+
+    await editDocumentYaml(page, { forecast_days: 3 });
+    await expect(page.locator(".export-energy")).toBeEnabled();
+    // An edit after the preview opened leaves it behind.
+    await expect(page.locator(".energy-export-preview")).toHaveCount(0);
+
+    await editDocumentYaml(page, { devices: { consumers: [{ ...BREAKER, name: "Renamed" }] } });
+    await expect(page.locator(".export-energy")).toBeDisabled();
+    await expect(page.locator(".export-energy-hint")).toHaveText("Save first: the export uses the saved devices.");
+});
+
+test("a save whose Energy sync failed says so as a warning", async ({ page }) => {
+    await mountEditor(page, [BREAKER]);
+    await openDevices(page);
+    await deviceResponse(page, "helman/save_config", {
+        success: true,
+        validation: { valid: true, errors: [], warnings: [] },
+        reloadStarted: true,
+        energySynced: false,
+        energySyncError: "Energy dashboard sync failed",
+    });
+    await page.locator("helman-config-editor-panel").getByRole("button", { name: "Save and reload" }).click();
+    await expect(page.locator("helman-config-editor-panel .message.warning")).toHaveText(
+        "Config saved, but the Energy dashboard was not updated: Energy dashboard sync failed",
+    );
 });

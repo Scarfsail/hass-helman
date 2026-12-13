@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 from dataclasses import asdict
 from .config import (
@@ -17,10 +17,25 @@ from ..config_validation import validate_config_document
 
 
 def preview_energy_import(
-    config: dict[str, Any], preferences: Mapping[str, Any] | None
+    config: dict[str, Any],
+    preferences: Mapping[str, Any] | None,
+    *,
+    resolve: Callable[[dict[str, Any]], dict[str, Any]] = lambda config: config,
+    is_helman_entity: Callable[[str], bool] = lambda _entity_id: False,
 ) -> dict[str, Any]:
+    """The import of ``preferences`` into the draft ``config``, for review.
+
+    ``resolve`` applies the hardware profiles: meters are matched and the
+    proposal validated as the config runs, while the proposed devices stay the
+    unresolved draft's, so no profile-owned field is ever written.
+    """
+    resolved = resolve(config)
     result = import_energy_preferences(
-        read_consumers(config) or [], preferences, manual=True
+        read_consumers(config) or [],
+        preferences,
+        manual=True,
+        resolved_devices=read_consumers(resolved) or [],
+        is_helman_entity=is_helman_entity,
     )
     proposed = {
         **config,
@@ -81,7 +96,7 @@ def preview_energy_import(
         "nestingChanges": moves,
         "skippedRows": skipped,
         "warnings": warnings,
-        "validation": _new_errors_only(config, proposed),
+        "validation": _new_errors_only(resolved, resolve(proposed)),
     }
 
 

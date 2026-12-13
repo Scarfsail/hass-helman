@@ -1,5 +1,5 @@
 import { callHelman } from "../cards/shared/data/helman-commands";
-import { ConfigSession } from "../cards/shared/config/config-session";
+import { ConfigSession, savedMessage } from "../cards/shared/config/config-session";
 import { LitElement, html, nothing } from "lit";
 import { property, state } from "lit/decorators.js";
 import type { PropertyValues, TemplateResult } from "lit";
@@ -223,6 +223,24 @@ export class HelmanConfigEditorPanel
 
   get dirty(): boolean {
     return this._dirty;
+  }
+
+  /**
+   * Whether `devices` in the draft differs from the saved config, counting a
+   * YAML edit over it that does not parse yet: what an Energy export reads is
+   * the saved config, so it waits for these to be saved.
+   */
+  get devicesUnsaved(): boolean {
+    const scopes: ScopeId[] = [
+      DOCUMENT_SCOPE_ID,
+      TAB_SCOPE_IDS.devices,
+      ...Object.values(SECTION_SCOPE_IDS.devices),
+    ];
+    return (
+      canonicalJson(this._config?.devices ?? null) !== canonicalJson(this._savedConfig?.devices ?? null) ||
+      scopes.some((scopeId) => Boolean(this._scopeYamlErrors[scopeId])) ||
+      this._devicesTab.list.hasYamlErrors()
+    );
   }
 
   get validation(): ValidationReport | null {
@@ -1237,12 +1255,7 @@ export class HelmanConfigEditorPanel
           ? this._automationTab.normalizeApplianceOptimizerTargets(this._config)
           : false;
         this._dirty = this._dirty || normalized;
-        this._message = {
-          kind: "success",
-          text: response.reloadStarted
-            ? this._t("editor.messages.config_saved_reload_started")
-            : this._t("editor.messages.config_saved"),
-        };
+        this._message = savedMessage(response, (key, values) => this._t(key, values));
         return;
       }
 

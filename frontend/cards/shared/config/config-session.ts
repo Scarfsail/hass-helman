@@ -1,13 +1,34 @@
 import type { HomeAssistant } from "../../../types/ha";
 import { callHelman } from "../data/helman-commands";
 import { asJsonObject } from "./config-document";
-import type { JsonObject, SaveConfigResponse } from "./types";
+import type { JsonObject, SaveConfigResponse, StatusMessage } from "./types";
 
 export type SaveOutcome =
     | { kind: "saved"; doc: JsonObject; revision: string; response: SaveConfigResponse }
     | { kind: "conflict"; doc: JsonObject; revision: string; response: SaveConfigResponse }
     | { kind: "invalid"; response: SaveConfigResponse }
     | { kind: "error"; error?: unknown; response?: SaveConfigResponse; doc?: JsonObject; revision?: string };
+
+/**
+ * What a successful save says: its reload, or a warning when the Energy
+ * dashboard sync after it failed. Every save path shows this, since every
+ * save runs that sync.
+ */
+export function savedMessage(
+    response: SaveConfigResponse,
+    t: (key: string, values?: Record<string, string>) => string,
+): StatusMessage {
+    if (response.energySyncError) {
+        return {
+            kind: "warning",
+            text: t("editor.messages.config_saved_energy_sync_failed", { error: response.energySyncError }),
+        };
+    }
+    return {
+        kind: "success",
+        text: t(response.reloadStarted ? "editor.messages.config_saved_reload_started" : "editor.messages.config_saved"),
+    };
+}
 
 /** The document and revision agreed with by one config editor or dialog. */
 export class ConfigSession {

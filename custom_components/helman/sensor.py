@@ -449,8 +449,12 @@ class HelmanShareEnergySensor(_HelmanLiveSensor, RestoreSensor):
             entry, device_id
         )
         self._default_source_entity_id = share_power_entity_id(device_id)
-        self._attr_unique_id = f"{entry.entry_id}_share_energy_{device_id}"
+        self._attr_unique_id = self.unique_id_for(entry, device_id)
         self._total: float | None = None
+
+    @staticmethod
+    def unique_id_for(entry: ConfigEntry, device_id: str) -> str:
+        return f"{entry.entry_id}_share_energy_{device_id}"
 
     @property
     def available(self) -> bool:

@@ -40,6 +40,7 @@
       "cancel": "Zrušit",
       "apply_suggestions": "Použít návrhy",
       "import_energy": "Importovat z panelu Energie",
+      "export_energy": "Exportovat do panelu Energie",
       "apply": "Použít"
     },
     "status": {
@@ -181,6 +182,7 @@
       "house_power_entity": "Entita výkonu domu",
       "power_sensor_label": "Popisek senzoru výkonu",
       "power_switch_label": "Popisek přepínače výkonu",
+      "energy_dashboard_sync": "Udržovat panel Energie v souladu",
       "forecast_total_energy_entity": "Entita celkové energie pro predikci",
       "weather_entity": "Entita počasí",
       "house_consumption_min_history_days": "Minimální počet dní trénovacího okna",
@@ -426,10 +428,13 @@
       "validate_config_failed": "Nepodařilo se validovat konfiguraci v backendu.",
       "import_energy_failed": "Nepodařilo se načíst náhled importu z panelu Energie.",
       "import_energy_invalid_devices": "Nejdřív opravte hodnotu devices: musí to být objekt se zařízeními pod devices.consumers.",
+      "export_energy_failed": "Export do panelu Energie se nezdařil.",
+      "export_energy_done": "Zařízení v panelu Energie aktualizována.",
       "suggestions_failed": "Nepodařilo se načíst návrhy entit.",
       "config_saved_reload_started": "Konfigurace byla uložena. Restart Helman byl spuštěn.",
       "config_saved": "Konfigurace byla uložena.",
       "config_saved_reload_failed": "Konfigurace byla uložena, ale restart Helman selhal.",
+      "config_saved_energy_sync_failed": "Konfigurace byla uložena, ale panel Energie nebyl aktualizován: {error}",
       "save_rejected": "Uložení bylo odmítnuto, protože backendová validace našla chyby.",
       "save_failed": "Nepodařilo se uložit konfiguraci Helman.",
       "load_ha_form_failed": "Nepodařilo se načíst formulářové komponenty Home Assistantu.",
@@ -535,6 +540,7 @@
       "aria_label": "Nápověda k poli",
       "close": "Zavřít",
       "power_sensor_name_cleaner_regex": "Volitelný regulární výraz (Python) odstraněný z názvu entity všude, kde se podle ní pojmenovává zařízení bez vlastního názvu: karta Helman, inspektor, plánovatelné spotřebiče i tento editor ukazují stejný vyčištěný název. Hodí se pro odstranění společných předpon nebo přípon z názvů entit.",
+      "energy_dashboard_sync": "Po každém úspěšném uložení Helman přepíše jednotlivá zařízení v panelu Energie svými zařízeními: stejná sada, vnoření i názvy. Počítá se každé uložení, i z dialogu zařízení nebo optimalizátoru nebo z ovládání na kartě. Nastavení sítě, solárů, baterie, vody a plynu se nikdy nemění. Řádky, které nejsou zařízeními Helmanu, se odstraní a prázdný seznam zařízení vyprázdní i seznam v panelu Energie. Dokud se hardwarový profil plně nevyřeší, nic se nezapíše a uložení zobrazí varování.",
       "training_time": "Čas dne (HH:MM v místním čase), kdy Helman spouští noční dávku trénování — korekci zkreslení solární prognózy a profil spotřeby domu — obvykle během hodin s nízkou aktivitou. Tyto úlohy čtou velké množství historie z rekordéru, takže klidná hodina je udrží mimo cestu ostatním.",
       "house_power_entity": "Senzor okamžité spotřeby domu (W). Vyžadován pro živé sledování spotřeby na dashboardu. Bez něj nejsou data o spotřebě domu k dispozici.",
       "house_forecast_total_energy_entity": "Kumulativní (stále rostoucí) senzor energie, který sleduje celkovou spotřebu elektřiny domu v kWh. Helman dotazuje jeho dlouhodobou historii z HA Recorderu pro trénování modelu předpovědi spotřeby. Bez něj je předpověď spotřeby domu zcela vypnuta.",
@@ -704,6 +710,20 @@
       "warnings": {
         "schedulable": "Panel Energie uvádí {meter} uvnitř elektroměru plánovatelného zařízení {device}, takže se započítávají obě. Opravíte to tak, že je umístíte pod pasivní zařízení, které vlastní vnější elektroměr.",
         "power_required": "{meter} nelze přesunout pod {device} bez senzoru výkonu, protože {device} má podřízená zařízení bez vlastního elektroměru."
+      }
+    },
+    "export": {
+      "preview": "Náhled exportu do Energie",
+      "overwrite_note": "Použití hned přepíše jednotlivá zařízení v panelu Energie uloženými zařízeními. Síť, soláry a baterie zůstanou beze změny.",
+      "add": "Přidat",
+      "remove": "Odebrat",
+      "change": "Změnit",
+      "order_changed": "Pořadí se změní podle stromu zařízení Helmanu.",
+      "skipped": "Přeskočeno",
+      "no_changes": "Panel Energie už odpovídá.",
+      "save_first": "Nejprve uložte: export používá uložená zařízení.",
+      "skip_reasons": {
+        "no_energy_entity": "nemá entitu energie k exportu"
       }
     },
     "suggestions": {

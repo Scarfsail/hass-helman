@@ -13,7 +13,7 @@ import { EntityInspectionController } from "../config/entity-inspection-controll
 import { formatError, stringValue } from "../config/form-fields";
 import { configFormStyles } from "../config/form-styles";
 import { resolvedDraft } from "../config/resolved-draft";
-import { ConfigSession } from "../config/config-session";
+import { ConfigSession, savedMessage } from "../config/config-session";
 import type {
     JsonObject,
     PathSegment,
@@ -415,11 +415,7 @@ export class HelmanDeviceEditDialog extends LitElement {
                 this._dirty = false;
             }
             if (response?.success) {
-                showToast(this, this._translate(
-                    response.reloadStarted
-                        ? "editor.messages.config_saved_reload_started"
-                        : "editor.messages.config_saved",
-                ));
+                showToast(this, savedMessage(response, this._translate).text);
                 this._close();
                 return;
             }

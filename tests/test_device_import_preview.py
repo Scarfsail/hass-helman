@@ -2,6 +2,8 @@
 from copy import deepcopy
 from unittest.mock import patch
 
+import pytest
+
 from custom_components.helman.controllables import import_preview
 from custom_components.helman.controllables.import_preview import preview_energy_import
 from custom_components.helman.config_validation import validate_config_document
@@ -174,18 +176,54 @@ def test_existing_nested_device_can_move_without_duplicating_it():
     assert result["validation"]["valid"], result["validation"]
 
 
-def test_move_without_power_is_left_to_editor_if_shared_live_split_needs_it():
+def _parent_with_meterless_child():
     parent = device(
         "parent",
         "sensor.parent",
         children=[{"id": "lamp", "controls": {"switch": {"entity_id": "switch.lamp"}}}],
     )
     parent["consumption"]["power_entity_id"] = "sensor.parent_power"
+    return parent
+
+
+def test_move_without_power_is_left_to_editor_if_shared_live_split_needs_it():
+    parent = _parent_with_meterless_child()
     child = device("child", "sensor.child")
     result = preview([parent, child], row("sensor.child", "sensor.parent"))
     assert result["devices"] == [parent, child]
     assert result["warnings"][0]["reason"] == "power_required"
     assert result["validation"]["valid"], result["validation"]
+
+
+@pytest.mark.parametrize("helman_meter", [False, True], ids=["meter", "helman meter"])
+def test_a_row_filling_the_power_moves_the_device_beside_meterless_children(helman_meter):
+    # The power the row brings satisfies the live split; a device owning a
+    # Helman-platform meter is matched like any other.
+    parent = _parent_with_meterless_child()
+    result = preview_energy_import(
+        {"devices": {"consumers": [parent, device("child", "sensor.child")]}},
+        {"device_consumption": [row("sensor.child", "sensor.parent", "sensor.child_power")]},
+        is_helman_entity=lambda entity_id: helman_meter,
+    )
+    assert result["warnings"] == []
+    [moved] = result["devices"]
+    assert moved["children"][1] == {
+        "id": "child",
+        "consumption": {
+            "energy_entity_id": "sensor.child",
+            "power_entity_id": "sensor.child_power",
+        },
+    }
+    assert result["validation"]["valid"], result["validation"]
+
+
+def test_an_unowned_helman_entity_row_is_not_imported():
+    result = preview_energy_import(
+        {"devices": {"consumers": []}},
+        {"device_consumption": [row("sensor.renamed_share_energy")]},
+        is_helman_entity=lambda entity_id: True,
+    )
+    assert result["devices"] == [] and result["additions"] == []
 
 
 def test_existing_overlap_freezes_power_fills_for_both_meters():

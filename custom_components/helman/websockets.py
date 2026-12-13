@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 import voluptuous as vol
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.components.websocket_api import async_register_command
 from homeassistant.util import dt as dt_util
 from .const import (
@@ -35,6 +36,7 @@ from .scheduling.schedule import ScheduleError, slot_from_dict
 from .training.websocket import ws_get_training_status, ws_train_now
 from .storage import HelmanStorage, config_revision
 from .vendors import describe_vendors, resolve_vendor_config
+from .controllables.energy_export import read_energy_dashboard_sync
 
 if TYPE_CHECKING:
     from homeassistant.core import Event
@@ -91,6 +93,8 @@ def async_register_websocket_commands(hass: HomeAssistant) -> None:
     async_register_command(hass, ws_get_config)
     async_register_command(hass, ws_suggest_device_entities)
     async_register_command(hass, ws_preview_energy_import)
+    async_register_command(hass, ws_preview_energy_export)
+    async_register_command(hass, ws_apply_energy_export)
     async_register_command(hass, ws_validate_config)
     async_register_command(hass, ws_get_vendors)
     async_register_command(hass, ws_save_config)
@@ -355,9 +359,66 @@ async def ws_preview_energy_import(
     from .controllables.import_preview import preview_energy_import
 
     manager = await energy_data.async_get_manager(hass)
+    registry = er.async_get(hass)
+
+    def is_helman_entity(entity_id: str) -> bool:
+        entry = registry.async_get(entity_id)
+        return entry is not None and entry.platform == DOMAIN
+
     connection.send_result(
-        msg["id"], preview_energy_import(msg["config"], manager.data)
+        msg["id"],
+        preview_energy_import(
+            msg["config"],
+            manager.data,
+            resolve=lambda config: resolve_vendor_config(hass, config)[0],
+            is_helman_entity=is_helman_entity,
+        ),
     )
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "helman/preview_energy_export",
+})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_preview_energy_export(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict
+) -> None:
+    """What exporting the saved devices would change in Energy's device list."""
+    from .controllables.energy_export import async_preview_energy_export
+
+    stor: HelmanStorage | None = hass.data.get(DOMAIN, {}).get("storage")
+    if not stor:
+        connection.send_error(msg["id"], "not_loaded", "Helman storage not available")
+        return
+    connection.send_result(msg["id"], await async_preview_energy_export(hass, stor))
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "helman/apply_energy_export",
+    vol.Required("fingerprint"): str,
+})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_apply_energy_export(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict
+) -> None:
+    """Write the previewed export, refused when Energy or Helman moved since."""
+    from .controllables.energy_export import async_export_to_energy
+
+    stor: HelmanStorage | None = hass.data.get(DOMAIN, {}).get("storage")
+    if not stor:
+        connection.send_error(msg["id"], "not_loaded", "Helman storage not available")
+        return
+    result = await async_export_to_energy(hass, stor, fingerprint=msg["fingerprint"])
+    if result.outcome == "stale":
+        connection.send_error(
+            msg["id"],
+            "stale_preview",
+            "Energy or Helman's devices changed since the preview; preview again",
+        )
+        return
+    connection.send_result(msg["id"], {"written": result.outcome == "written"})
 
 
 @websocket_api.websocket_command({
@@ -482,6 +543,12 @@ async def ws_save_config(
     except Exception as err:
         reload_error = str(err)
 
+    energy_synced, energy_sync_error = False, None
+    if reload_succeeded and read_energy_dashboard_sync(stored["config"]):
+        energy_synced, energy_sync_error = await _async_sync_energy(
+            hass, stor, stored["revision"]
+        )
+
     connection.send_result(
         msg["id"],
         {
@@ -490,9 +557,38 @@ async def ws_save_config(
             "reloadStarted": reload_started,
             "reloadSucceeded": reload_succeeded,
             "reloadError": reload_error,
+            "energySynced": energy_synced,
+            "energySyncError": energy_sync_error,
             **stored,
         },
     )
+
+
+async def _async_sync_energy(
+    hass: HomeAssistant, stor: HelmanStorage, revision: str
+) -> tuple[bool, str | None]:
+    """Export one Save's devices to Energy: ``(energySynced, energySyncError)``.
+
+    Never raises: a sync failure must not fail the Save it follows. A later
+    Save having replaced this one's config is not an error; that Save syncs.
+    """
+    from .controllables.energy_export import async_export_to_energy
+
+    try:
+        result = await async_export_to_energy(
+            hass, stor, revision=revision, skip_on_resolution_issues=True
+        )
+    except Exception as err:  # noqa: BLE001 - reported, never fails the Save
+        _LOGGER.exception("Energy dashboard sync failed")
+        return False, (
+            f"Energy dashboard sync failed and may be partially applied: {err}"
+        )
+    if result.outcome == "held_back":
+        return False, (
+            "Energy dashboard not synced while a hardware profile does not "
+            f"fully resolve: {result.detail}"
+        )
+    return result.outcome in ("written", "unchanged"), None
 
 
 @websocket_api.websocket_command({

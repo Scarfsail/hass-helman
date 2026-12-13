@@ -9,7 +9,7 @@ come from and what to do with what could not be imported.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Any
@@ -52,7 +52,12 @@ class EnergyImport:
 
 
 def import_energy_preferences(
-    devices: list[Any], preferences: Mapping[str, Any] | None, *, manual: bool = False
+    devices: list[Any],
+    preferences: Mapping[str, Any] | None,
+    *,
+    manual: bool = False,
+    resolved_devices: list[Any] | None = None,
+    is_helman_entity: Callable[[str], bool] = lambda _entity_id: False,
 ) -> EnergyImport:
     """``devices`` with every Energy ``device_consumption`` row imported.
 
@@ -71,14 +76,31 @@ def import_energy_preferences(
     Manual previews additionally move existing nested devices beneath existing
     passive parents. Existing schedulable overlaps are warnings and leave both
     devices untouched. ``devices`` itself is not modified.
+
+    ``resolved_devices`` is ``devices`` with the hardware profiles applied:
+    meters and power entities are read from it, so a profile-backed device
+    matches its exported meter, while every change lands on ``devices``. A
+    device carrying a ``profile`` is never written to. A row of one of
+    Helman's own entities (``is_helman_entity``) is skipped like a
+    share-energy sensor's, however it was renamed.
     """
     imported = deepcopy(list(devices))
+    views: dict[int, Mapping[str, Any]] = {}
+    if resolved_devices is not None:
+        for (device, _), (resolved, _) in zip(
+            iter_devices(_tree(imported)), iter_devices(_tree(resolved_devices))
+        ):
+            views[id(device)] = resolved
+
+    def view(device: Mapping[str, Any]) -> Mapping[str, Any]:
+        return views.get(id(device), device)
+
     owners: dict[str, dict[str, Any]] = {}
     taken_ids = {CONTROLLABLE_ID_INVERTER}
-    for device, _parent in iter_devices({"devices": {"consumers": imported}}):
+    for device, _parent in iter_devices(_tree(imported)):
         if (device_id := peek_controllable_id(device)) is not None:
             taken_ids.add(device_id)
-        if (meter := own_meter(device)) is not None:
+        if (meter := own_meter(view(device))) is not None:
             owners.setdefault(meter, device)
 
     # Manual import exposes existing overlaps without changing either side.
@@ -115,19 +137,22 @@ def import_energy_preferences(
         if ":" in meter:
             external.append(meter)
             continue
-        if meter.startswith(SHARE_ENERGY_ENTITY_PREFIX):
+        owner = owners.get(meter)
+        if owner is None and (
+            meter.startswith(SHARE_ENERGY_ENTITY_PREFIX) or is_helman_entity(meter)
+        ):
             # Helman's own estimate of a meterless child, already a device.
             continue
         power = _entity_id(row.get("stat_rate"))
-        owner = owners.get(meter)
         if owner is not None:
             if (
                 power is not None
                 and id(owner) not in frozen
-                and not owner["consumption"].get("power_entity_id")
+                and "profile" not in owner
+                and not _power(view(owner))
             ):
                 owner["consumption"] = {
-                    **owner["consumption"],
+                    **(owner.get("consumption") or {}),
                     "power_entity_id": power,
                 }
             if (parent_meter := _entity_id(row.get("included_in_stat"))) is not None:
@@ -147,7 +172,7 @@ def import_energy_preferences(
     conflicts: list[EnergyImportConflict] = []
     placed: set[int] = set()
     for device, parent_meter in new_devices:
-        blocked = _blocking_container(device, included_in, owners)
+        blocked = _blocking_container(device, included_in, owners, view)
         if blocked is not None:
             blocker, reason = blocked
             conflicts.append(
@@ -175,7 +200,7 @@ def import_energy_preferences(
         if manual and id(owner) in overlap_blockers:
             warnings.append(
                 EnergyImportConflict(
-                    owner["consumption"]["energy_entity_id"],
+                    own_meter(view(owner)),
                     peek_controllable_id(overlap_blockers[id(owner)]),
                 )
             )
@@ -200,12 +225,13 @@ def import_energy_preferences(
             continue
         if (
             manual
-            and not owner["consumption"].get("power_entity_id")
-            and any(own_meter(child) is None for child in device_children(parent))
+            # The row may just have filled the owner's power above.
+            and not (_power(owner) or _power(view(owner)))
+            and any(own_meter(view(child)) is None for child in device_children(parent))
         ):
             warnings.append(
                 EnergyImportConflict(
-                    owner["consumption"]["energy_entity_id"],
+                    own_meter(view(owner)),
                     peek_controllable_id(parent),
                     "power_required",
                 )
@@ -239,6 +265,7 @@ def _blocking_container(
     device: Mapping[str, Any],
     included_in: Mapping[int, str | None],
     owners: Mapping[str, Mapping[str, Any]],
+    view: Callable[[Mapping[str, Any]], Mapping[str, Any]],
 ) -> tuple[Mapping[str, Any], str] | None:
     """The existing device that cannot take ``device``'s branch, and why.
 
@@ -258,7 +285,7 @@ def _blocking_container(
             return parent, "schedulable"
         if id(parent) not in included_in:
             if "power_entity_id" not in device["consumption"] and any(
-                own_meter(child) is None for child in device_children(parent)
+                own_meter(view(child)) is None for child in device_children(parent)
             ):
                 return parent, "power_required"
             return None
@@ -282,6 +309,15 @@ def _nested_in(
         parent_meter = included_in.get(id(device))
         device = owners.get(parent_meter) if parent_meter is not None else None
     return False
+
+
+def _tree(devices: list[Any]) -> dict[str, Any]:
+    return {"devices": {"consumers": devices}}
+
+
+def _power(device: Mapping[str, Any]) -> Any:
+    consumption = device.get("consumption")
+    return consumption.get("power_entity_id") if isinstance(consumption, Mapping) else None
 
 
 def _device_consumption(preferences: Mapping[str, Any] | None) -> list[Mapping[str, Any]]:

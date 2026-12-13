@@ -6,6 +6,7 @@ from .const import (
     BATTERY_DEFAULT_MAX_POWER_W,
     DAY_CONTEXT_DEFAULT_DEFICIT_BELOW_RATIO,
     DAY_CONTEXT_DEFAULT_SURPLUS_ABOVE_RATIO,
+    ENERGY_DASHBOARD_SYNC_DEFAULT,
     GRID_DEFAULT_MAX_POWER_W,
     HOUSE_FORECAST_DEFAULT_MIN_HISTORY_DAYS,
     HOUSE_FORECAST_DEFAULT_TRAINING_WINDOW_DAYS,
@@ -136,4 +137,6 @@ CONFIG_FIELD_DEFAULTS: dict[str, object] = {
     "automation.day_context.surplus_above_ratio": (
         DAY_CONTEXT_DEFAULT_SURPLUS_ABOVE_RATIO
     ),
+    # controllables/energy_export.py: read_energy_dashboard_sync
+    "devices.energy_dashboard_sync": ENERGY_DASHBOARD_SYNC_DEFAULT,
 }
