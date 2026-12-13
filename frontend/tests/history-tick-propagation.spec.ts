@@ -42,8 +42,15 @@ async function installReader(page: Page): Promise<void> {
                     .trim();
                 const area = row.shadowRoot?.querySelector("helman-power-history-area") as any;
                 await area?.updateComplete;
+                // A live row paints each band with its own fade gradient: read the
+                // band colour off the gradient's stop rather than the url() paint.
+                const colour = (paint: string) => {
+                    const id = /url\("?#([^")]+)"?\)/.exec(paint)?.[1];
+                    const stop = id ? area.shadowRoot.getElementById(id)?.querySelector("stop") : null;
+                    return stop ? getComputedStyle(stop).stopColor : paint;
+                };
                 out[name] = Array.from(area?.shadowRoot?.querySelectorAll("path.fill") ?? [],
-                    (path) => getComputedStyle(path as SVGPathElement).fill);
+                    (path) => colour(getComputedStyle(path as SVGPathElement).fill));
             }
             return out;
         };

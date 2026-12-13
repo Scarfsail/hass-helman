@@ -1,4 +1,4 @@
-import { LitElement, PropertyValues, TemplateResult, css, html, svg } from "lit-element";
+import { LitElement, PropertyValues, TemplateResult, css, html, nothing, svg } from "lit-element";
 import { customElement, property, state } from "lit/decorators.js";
 import { opaqueColor } from "../color-utils";
 import type { BucketSourceMix } from "./source-mix";
@@ -21,12 +21,11 @@ import { BAND_FILL_OPACITY, EDGE_LEVELS, EDGE_WIDTH, edgeLevelIndex } from "./ba
  * `vector-effect: non-scaling-stroke`.
  *
  * A live row (one that is handed `historyRevision`) fades its oldest minutes out
- * to the left and moves only when a sample arrives: the drawing starts one bucket
- * to the right, where the buckets stood before they shifted, and steps back to
- * rest in one short eased glide, then holds still until the next sample. The
- * glide is a Web Animations transform, so the compositor runs it and a busy main
- * thread cannot freeze it mid-move. Rows built from fixed past spans (the solar
- * inspector's house breakdown) get neither.
+ * to the left by a gradient paint per band, not a CSS mask, so no row needs an
+ * offscreen layer of its own, and jumps one bucket when a sample arrives, holding
+ * still in between: no animation, which left corrupted tiles on a low-end tablet
+ * GPU (#849). Rows built from fixed past spans (the solar inspector's house
+ * breakdown) keep their flat colour and no fade.
  */
 
 /** How much of the row a full bucket fills, so a full-strength edge along the top is not clipped in half. */
@@ -220,9 +219,6 @@ export function buildAreaBands(
     return bands;
 }
 
-/** How long the step of one bucket on a new sample takes, ms: short enough to read as data arriving, not as real-time motion. */
-const STEP_MS = 400;
-
 @customElement("helman-power-history-area")
 export class HelmanPowerHistoryArea extends LitElement {
     static get styles() {
@@ -236,10 +232,6 @@ export class HelmanPowerHistoryArea extends LitElement {
                 pointer-events: none;
                 overflow: hidden;
                 z-index: 1;
-            }
-            .area.live {
-                -webkit-mask-image: linear-gradient(90deg, transparent, #000 60%);
-                mask-image: linear-gradient(90deg, transparent, #000 60%);
             }
             /*
              * One pixel wider than the box, the overhang clipped by the area: Chrome
@@ -280,15 +272,14 @@ export class HelmanPowerHistoryArea extends LitElement {
      * The counter can, and it is the only thing that moves on an idle house, which
      * is what lets the card hand the buffers down by reference and stop rebuilding
      * these paths on every `hass` replacement. Its presence is also what makes a
-     * row live: a faded past and one step per sample. Feeders that build their
-     * buckets fresh (the solar inspector's per-slot rows) omit it.
+     * row live: a past faded by a gradient paint, and one bucket's jump per
+     * sample. Feeders that build their buckets fresh (the solar inspector's
+     * per-slot rows) omit it.
      */
     @property({ type: Number }) public historyRevision?: number;
 
     @state() private _bands: AreaBand[] = [];
     @state() private _bucketCount = 0;
-    /** Whether the last rebuild kept the bucket count, i.e. the buckets shifted rather than the buffer grew. */
-    private _shifted = false;
 
     willUpdate(changedProperties: PropertyValues<this>): void {
         if (!changedProperties.has("historyToRender")
@@ -299,43 +290,29 @@ export class HelmanPowerHistoryArea extends LitElement {
             return;
         }
         const hist = this.historyToRender ?? [];
-        this._shifted = hist.length === this._bucketCount;
         this._bucketCount = hist.length;
         this._bands = buildAreaBands(hist, this.maxHistoryPower, this.sourceHistory, this.historyBarColor);
-    }
-
-    updated(changedProperties: PropertyValues<this>): void {
-        // The buckets have just moved one to the left, so the drawing starts one
-        // bucket to the right, exactly where the last one stood, and steps back to
-        // rest; a new sample mid-step cancels the step still running and starts its own. Not on the first
-        // value, which is a mount rather than a sample, nor while the buffer is
-        // still filling (after a restart), when nothing shifted, nor under reduced
-        // motion: those jump.
-        if (!changedProperties.has("historyRevision")) return;
-        const svgEl = this.renderRoot.querySelector("svg")!;
-        svgEl.getAnimations().forEach((animation) => animation.cancel());
-        if (changedProperties.get("historyRevision") === undefined
-            || this.historyRevision === undefined
-            || this._bucketCount === 0
-            || !this._shifted
-            || matchMedia("(prefers-reduced-motion: reduce)").matches) {
-            return;
-        }
-        svgEl.animate(
-            [{ transform: `translateX(${round(100 / svgEl.viewBox.baseVal.width)}%)` }, { transform: "none" }],
-            { duration: STEP_MS, easing: "cubic-bezier(.33, 0, .2, 1)" },
-        );
     }
 
     render(): TemplateResult {
         // A zero-width viewBox is degenerate, and there is nothing to draw anyway.
         const width = Math.max(1, this._bucketCount);
+        // A live row fades its oldest 60 % out to the left: each band's fill and
+        // edges are painted with its own gradient, opacity 0 to 1, which the
+        // fill and stroke opacities multiply.
+        const live = this.historyRevision !== undefined;
+        const paint = (b: AreaBand, i: number): string => (live ? `url(#fade-${i})` : b.color);
         return html`
-            <div class="area ${this.historyRevision !== undefined ? "live" : ""}">
+            <div class="area">
                 <svg viewBox="0 0 ${width} 100" preserveAspectRatio="none">
-                    ${this._bands.map((b) => svg`<path class="fill" d=${b.fill} fill-opacity=${BAND_FILL_OPACITY} style="fill: ${b.color};"></path>`)}
-                    ${this._bands.map((b) => b.edges.map((e) =>
-                        svg`<path class="edge" d=${e.d} stroke-opacity=${e.opacity} style="stroke: ${b.color};"></path>`))}
+                    ${live ? svg`<defs>${this._bands.map((b, i) => svg`
+                        <linearGradient id="fade-${i}" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2=${width * 0.6} y2="0">
+                            <stop offset="0" style="stop-color: ${b.color}; stop-opacity: 0"></stop>
+                            <stop offset="1" style="stop-color: ${b.color}; stop-opacity: 1"></stop>
+                        </linearGradient>`)}</defs>` : nothing}
+                    ${this._bands.map((b, i) => svg`<path class="fill" d=${b.fill} fill-opacity=${BAND_FILL_OPACITY} style="fill: ${paint(b, i)};"></path>`)}
+                    ${this._bands.map((b, i) => b.edges.map((e) =>
+                        svg`<path class="edge" d=${e.d} stroke-opacity=${e.opacity} style="stroke: ${paint(b, i)};"></path>`))}
                 </svg>
             </div>
         `;
