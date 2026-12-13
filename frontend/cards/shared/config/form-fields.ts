@@ -289,14 +289,17 @@ export function renderBooleanField(
         `;
     }
 
+    // The label is ha-switch's own slotted text, not an ha-formfield: HA no
+    // longer registers that element, so its label never drew. The switch
+    // wraps the text in its own <label>, which names it and toggles on click.
     const toggle = html`
-        <ha-formfield .label=${host.t(labelKey)}>
+        <div class="toggle-label">
             <ha-switch
                 class=${opts.switchClass ?? nothing}
                 .checked=${checked}
                 @change=${handleChange}
-            ></ha-switch>
-        </ha-formfield>
+            >${host.t(labelKey)}</ha-switch>
+        </div>
     `;
 
     if (opts.variant === "formfield") {

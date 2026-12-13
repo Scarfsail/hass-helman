@@ -138,10 +138,8 @@ test("a checkbox and a select stand on the backend default while unset", async (
                 Array.from(root?.querySelectorAll(".field") ?? []).find(
                     (field) => field.querySelector("label")?.textContent?.trim() === label,
                 );
-            // The switch is an ha-formfield/ha-switch pair, labelled by a
-            // property rather than by a <label> of its own.
-            const toggle = Array.from(root?.querySelectorAll("ha-formfield") ?? []).find(
-                (formfield) => (formfield as HTMLElement & { label?: string }).label === labels.enabled,
+            const toggle = Array.from(root?.querySelectorAll(".toggle-label") ?? []).find(
+                (toggleLabel) => toggleLabel.textContent?.trim() === labels.enabled,
             );
             return {
                 checked:
@@ -163,8 +161,8 @@ test("the live day ratio fields show their backend defaults", async ({ page }) =
     expect(await readField(page, LIVE_MAX_LABEL)).toEqual({ value: "", placeholder: "2" });
     const checked = await page.evaluate((label) => {
         const root = document.querySelector("helman-config-editor-panel")?.shadowRoot;
-        const toggle = Array.from(root?.querySelectorAll("ha-formfield") ?? []).find(
-            (formfield) => (formfield as HTMLElement & { label?: string }).label === label,
+        const toggle = Array.from(root?.querySelectorAll(".toggle-label") ?? []).find(
+            (toggleLabel) => toggleLabel.textContent?.trim() === label,
         );
         return (toggle?.querySelector("ha-switch") as (HTMLElement & { checked?: boolean }) | null)?.checked ?? null;
     }, LIVE_ENABLED_LABEL);

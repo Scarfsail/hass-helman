@@ -26,6 +26,22 @@ House (house meter)
 
 **Import from Energy dashboard** builds a first tree from the individual devices configured in Home Assistant's Energy dashboard.
 
+### Export to the Energy dashboard
+
+Once the tree is in Helman, the Energy dashboard's **individual devices** can follow it instead of being kept by hand. **Export to Energy dashboard** (next to the import) previews what would change and writes only when you press **Apply**:
+
+- Energy's device list becomes exactly Helman's devices: the same set, the same nesting (`included_in_stat`), the same names the card shows, in tree order.
+- A child without its own meter is exported through the share sensors Helman publishes for it (`sensor.helman_share_energy_…`, `sensor.helman_share_power_…`), nested under its parent's meter.
+- It is an **overwrite**: an Energy row that is not a Helman device, an external statistic included, is removed. The preview lists every addition, removal, change, order change and skipped device.
+- Only the device list is written. Grid, solar, battery, water, gas and costs are never touched.
+- The export reads the **saved** config, so it is disabled with a "Save first" hint while the Devices draft has unsaved changes. If Energy or Helman changes after the preview, **Apply** is refused; preview again.
+
+Turn on **Keep the Energy dashboard in sync** (`devices.energy_dashboard_sync`, off by default) to export after every successful save. Every save counts, including one from the device or optimizer dialog or a card control, and turning the setting on syncs at once. It writes only when Energy differs. An empty device tree clears Energy's device list. A failed sync never fails the save: the config is saved and the editor shows a warning. While a device's hardware profile does not fully resolve (its integration is down, so a meter is missing), the sync writes nothing and the save warns, so an outage cannot delete Energy rows; a manual export still works and its preview shows the removals. A gap in the inverter's profile does not hold the sync back, since it adds no Energy device rows.
+
+Export and import round-trip: importing right after an export adds nothing, because Helman recognises its own share sensors (renamed ones too) and matches a hardware profile's meters to their device.
+
+After a child is added, Energy may briefly flag its new share-energy sensor as having no statistics, until the first hour is compiled.
+
 A device without a **name** is named after its power, energy or control entity. For an integration that doesn't name its entities after their device, Helman uses the entity's own name (your rename, else its original name), not the device name Home Assistant puts in front of it.
 
 ## Passive or schedulable

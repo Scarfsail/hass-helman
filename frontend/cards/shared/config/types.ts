@@ -34,10 +34,14 @@ export interface SaveConfigResponse {
   reloadStarted?: boolean;
   reloadSucceeded?: boolean;
   reloadError?: string | null;
+  /** Whether Energy's device list now matches Helman's, after a Save with `devices.energy_dashboard_sync`. */
+  energySynced?: boolean;
+  /** Why that sync did not happen or failed; the config is saved either way. */
+  energySyncError?: string | null;
 }
 
 export interface StatusMessage {
-  kind: "success" | "error" | "info";
+  kind: "success" | "error" | "info" | "warning";
   text: string;
 }
 

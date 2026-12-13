@@ -192,6 +192,8 @@ export interface HelmanCommands {
     "helman/get_condition_trace": { req: { optimizer_id: string; group_index: number }; res: ConditionTracePayload | null };
     "helman/suggest_device_entities": { req: { anchor_entity_ids: string[]; config: object }; res: Api.DeviceSuggestions };
     "helman/preview_energy_import": { req: { config: object }; res: Api.EnergyImportPreview };
+    "helman/preview_energy_export": { req: Record<string, never>; res: Api.EnergyExportPreview };
+    "helman/apply_energy_export": { req: { fingerprint: string }; res: { written: boolean } };
     "helman/solar_bias/day_aggregates": { req: { start_date: string; end_date: string; bucket?: "day" | "month"; house_breakdown?: boolean; house_forecast?: boolean }; res: DayAggregatesPayload };
     "helman/solar_bias/inspector": { req: { date: string }; res: Api.InspectorPayload };
     "helman/solar_bias/explainability": { req: Record<string, never>; res: TrainingExplainability | null };

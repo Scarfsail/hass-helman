@@ -262,3 +262,6 @@ SNOW_COVER_DEFAULT_CLEARING_PER_SUN_HOUR = 0.25
 SNOW_COVER_SENSOR_ENTITY_ID = "sensor.helman_solar_snow_cover"
 SNOW_COVER_SET_BUTTON_ENTITY_ID = "button.helman_solar_snow_set"
 SNOW_COVER_CLEAR_BUTTON_ENTITY_ID = "button.helman_solar_snow_clear"
+
+#: `devices.energy_dashboard_sync`: off, so a Save never writes Energy unasked.
+ENERGY_DASHBOARD_SYNC_DEFAULT = False

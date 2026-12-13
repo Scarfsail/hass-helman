@@ -1522,6 +1522,27 @@ export interface EnergyImportPreview {
   validation: ValidationReport;
 }
 
+/** One row of the Energy dashboard's individual devices (`device_consumption`). */
+export interface EnergyDeviceRow {
+  stat_consumption: string;
+  stat_rate?: string;
+  name?: string;
+  included_in_stat?: string;
+}
+
+/** What exporting the saved devices to the Energy dashboard would change. */
+export interface EnergyExportPreview {
+  rows: EnergyDeviceRow[];
+  added: EnergyDeviceRow[];
+  /** Energy's rows that are not Helman devices, as Energy holds them. */
+  removed: Partial<EnergyDeviceRow>[];
+  changed: { before: EnergyDeviceRow; after: EnergyDeviceRow }[];
+  unchanged: EnergyDeviceRow[];
+  orderChanged: boolean;
+  skipped: { deviceId: string | null; name: string; reason: string }[];
+  fingerprint: string;
+}
+
 export type GetDayAggregatesRequest = HelmanCommands["helman/solar_bias/day_aggregates"]["req"];
 
 export async function fetchDayAggregates(

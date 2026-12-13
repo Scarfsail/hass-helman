@@ -14,7 +14,7 @@ The config itself is documented in the editor: every field has a **?** with its 
 | Section | Editor tab |
 | --- | --- |
 | `energy_nodes` (`inverter`, `solar`, `battery`, `grid`, `house`) | Energy nodes |
-| `devices` (`consumers`, `groupings`, naming settings) | Devices |
+| `devices` (`consumers`, `groupings`, naming settings, `energy_dashboard_sync`) | Devices |
 | `automation` (`enabled`, `system_optimizers`, `appliance_optimizers`) | Automation |
 | `data_and_learning` (`training_time`, `solar_bias`, `house_consumption`, `recent_power_history`) | Data and learning |
 

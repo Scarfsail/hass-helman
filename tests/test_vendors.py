@@ -114,6 +114,9 @@ def registry_entry(
         config_entry_id=entry_id,
         disabled_by=disabled_by,
         device_id=device_id,
+        has_entity_name=False,
+        name=None,
+        original_name=None,
     )
 
 
@@ -180,7 +183,12 @@ def registry(entries, devices=None):
     with (
         patch(
             "homeassistant.helpers.entity_registry.async_get",
-            return_value=NS(async_get_entity_id=async_get_entity_id),
+            return_value=NS(
+                async_get_entity_id=async_get_entity_id,
+                async_get=lambda entity_id: next(
+                    (e for e in entries if e.entity_id == entity_id), None
+                ),
+            ),
         ),
         patch(
             "homeassistant.helpers.entity_registry.async_entries_for_config_entry",

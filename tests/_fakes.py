@@ -287,8 +287,16 @@ class FakeConfigEntry:
 
 
 class FakeConfigEntries:
+    """Config entries; ``async_reload`` reloads nothing and reports ``reload_result``."""
+
     def __init__(self, entries: list[Any] | None = None) -> None:
         self.entries = list(entries or [])
+        self.reload_result = True
+        self.reload_calls: list[str] = []
+
+    async def async_reload(self, entry_id: str) -> bool:
+        self.reload_calls.append(entry_id)
+        return self.reload_result
 
     def async_entries(self, domain: str | None = None) -> list[Any]:
         return [e for e in self.entries if domain is None or e.domain == domain]
@@ -1059,6 +1067,10 @@ class FakeStorage:
         self.solar_forecast_snapshot = solar_forecast_snapshot
         self.saved_schedule_documents: list[dict] = []
         self.saved_snapshots: list[tuple[dict, dict]] = []
+
+    async def async_save(self, config: dict, *, validation_config: dict | None = None) -> None:
+        """What ``helman/save_config`` stores."""
+        self.config = config
 
     async def async_save_schedule_document(self, schedule_document: dict) -> None:
         self.schedule_document = schedule_document

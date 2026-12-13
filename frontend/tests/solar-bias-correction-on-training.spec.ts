@@ -168,7 +168,7 @@ test("bias correction edited on Data and learning saves under data_and_learning.
 
     // The panel's own switch, not the live day ratio's in its nested scope.
     const enabled = solarBias.locator(":scope > .section-content > .field-grid > .toggle-field", {
-        has: page.locator("ha-formfield"),
+        has: page.locator(".toggle-label"),
     });
     await expect(enabled).toHaveCount(1);
     // On a tab named Data and learning the switch says it gates applying too.

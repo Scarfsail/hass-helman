@@ -109,6 +109,7 @@ _RELOCATED_DEVICE_KEYS = {
 _DEVICES_SECTION_KEYS = (
     "consumers",
     "groupings",
+    "energy_dashboard_sync",
     "name_cleaner_regex",
     "power_sensor_label",
     "power_switch_label",
@@ -1175,6 +1176,12 @@ def _validate_controllables_config(
         _validate_optional_string(
             report, section, f"devices.{key}", raw_section.get(key)
         )
+    _validate_optional_bool(
+        report,
+        section,
+        "devices.energy_dashboard_sync",
+        raw_section.get("energy_dashboard_sync"),
+    )
 
     known_groups = _validate_groupings(read_groupings(config), report)
 

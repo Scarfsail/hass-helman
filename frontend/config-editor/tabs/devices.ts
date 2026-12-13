@@ -14,6 +14,7 @@ import { callHelman } from "../../cards/shared/data/helman-commands";
 import { SECTION_SCOPE_IDS } from "../config-editor-scopes";
 import {
   formatError,
+  renderBooleanField,
   renderOptionalTextField,
   renderSvgIcon,
   stringValue,
@@ -53,7 +54,8 @@ import {
   deviceIdentityTargets,
   deviceName,
 } from "../../cards/shared/devices/helman-device-editor";
-import type { EnergyImportPreview } from "../../cards/helman-api";
+import type { EnergyDeviceRow, EnergyExportPreview, EnergyImportPreview } from "../../cards/helman-api";
+import { configDefaultValue } from "../../cards/shared/config/config-defaults";
 import type {
   JsonObject,
   PathSegment,
@@ -115,6 +117,30 @@ export class DevicesTabController implements ReactiveController {
   }
 
   public readonly energyImportRequest = new LatestRequest<object>();
+
+  /** The Energy export preview, for the saved config, valid while the draft is the one it opened on. */
+  private _energyExport: { preview: EnergyExportPreview; draft: JsonObject } | null = null;
+  get energyExport(): { preview: EnergyExportPreview; draft: JsonObject } | null {
+    return this._energyExport;
+  }
+  set energyExport(value: { preview: EnergyExportPreview; draft: JsonObject } | null) {
+    if (this._energyExport === value) return;
+    this._energyExport = value;
+    this.host.requestUpdate();
+  }
+
+  /** A preview or an Apply of the Energy export is in flight. */
+  private _exportBusy = false;
+  get exportBusy(): boolean {
+    return this._exportBusy;
+  }
+  set exportBusy(value: boolean) {
+    if (this._exportBusy === value) return;
+    this._exportBusy = value;
+    this.host.requestUpdate();
+  }
+
+  public readonly energyExportRequest = new LatestRequest<object>();
 
   readonly list: DeviceListController;
 
@@ -185,6 +211,48 @@ export class DevicesTabController implements ReactiveController {
         this.importLoading = false;
         this.host.requestUpdate();
       }
+    }
+  }
+
+  /** Preview what exporting the saved devices would change in the Energy dashboard. */
+  async previewEnergyExport(): Promise<void> {
+    const hass = this.host.hass;
+    const draft = this.host.config;
+    if (!hass || !draft || this.host.devicesUnsaved) return;
+    const request = this.energyExportRequest.begin({ draft, hass });
+    if (request === null) return;
+    this.energyExport = null;
+    this.deviceActionMessage = "";
+    this.exportBusy = true;
+    try {
+      const preview = await callHelman(hass, "helman/preview_energy_export", {});
+      if (this.host.config === draft && this.energyExportRequest.isCurrent(request))
+        this.energyExport = { preview, draft };
+    } catch (error) {
+      if (this.host.config === draft && this.energyExportRequest.isCurrent(request))
+        this.deviceActionMessage = formatError(error, this.host._t("editor.messages.export_energy_failed"));
+    } finally {
+      if (this.energyExportRequest.isCurrent(request)) this.exportBusy = false;
+    }
+  }
+
+  /** Write the previewed rows; the backend refuses them if Energy or Helman moved since. */
+  async applyEnergyExport(): Promise<void> {
+    const hass = this.host.hass;
+    const current = this.energyExport;
+    if (!hass || !current || this.exportBusy || current.draft !== this.host.config || this.host.devicesUnsaved)
+      return;
+    this.energyExportRequest.reset();
+    this.exportBusy = true;
+    this.deviceActionMessage = "";
+    try {
+      await callHelman(hass, "helman/apply_energy_export", { fingerprint: current.preview.fingerprint });
+      this.host.setMessage({ kind: "success", text: this.host._t("editor.messages.export_energy_done") });
+    } catch (error) {
+      this.deviceActionMessage = formatError(error, this.host._t("editor.messages.export_energy_failed"));
+    } finally {
+      this.energyExport = null;
+      this.exportBusy = false;
     }
   }
 
@@ -331,6 +399,67 @@ export function renderEnergyImport(
     >
       ${host._t("editor.actions.cancel")}
     </button>
+    </div>
+  </div>`;
+}
+
+/** An Energy row as the preview lists it: its name, meter, power and parent meter. */
+function describeEnergyRow(row: Partial<EnergyDeviceRow>): string {
+  const parts = [row.stat_consumption, row.stat_rate].filter(Boolean).join(", ");
+  const parent = row.included_in_stat ? ` → ${row.included_in_stat}` : "";
+  return row.name ? `${row.name} — ${parts}${parent}` : `${parts}${parent}`;
+}
+
+const ENERGY_ROW_FIELDS = ["name", "stat_rate", "included_in_stat"] as const;
+
+export function renderEnergyExport(
+  host: HelmanConfigEditorPanel,
+  controller: DevicesTabController,
+): TemplateResult | typeof nothing {
+  if (!controller.energyExport || controller.energyExport.draft !== host.config || host.devicesUnsaved)
+    return nothing;
+  const { preview } = controller.energyExport;
+  const hasChanges =
+    preview.added.length + preview.removed.length + preview.changed.length > 0 || preview.orderChanged;
+  return html`<div class="list-card energy-export-preview">
+    <strong>${host._t("editor.export.preview")}</strong>
+    <p>${host._t("editor.export.overwrite_note")}</p>
+    <ul>
+      ${preview.added.map((row) => html`<li>${host._t("editor.export.add")}: ${describeEnergyRow(row)}</li>`)}
+      ${preview.removed.map((row) => html`<li>${host._t("editor.export.remove")}: ${describeEnergyRow(row)}</li>`)}
+      ${preview.changed.map(
+        ({ before, after }) => html`<li>
+          ${host._t("editor.export.change")}: ${after.name ?? after.stat_consumption} —
+          ${ENERGY_ROW_FIELDS.filter((field) => before[field] !== after[field])
+            .map((field) => `${field}: ${before[field] ?? "—"} → ${after[field] ?? "—"}`)
+            .join("; ")}
+        </li>`,
+      )}
+      ${preview.orderChanged ? html`<li>${host._t("editor.export.order_changed")}</li>` : nothing}
+      ${preview.skipped.map(
+        (item) => html`<li>${host._t("editor.export.skipped")}: ${item.name || item.deviceId} — ${host._t(`editor.export.skip_reasons.${item.reason}`)}</li>`,
+      )}
+    </ul>
+    ${!hasChanges ? html`<p>${host._t("editor.export.no_changes")}</p>` : nothing}
+    <div class="inline-actions">
+      <button
+        class="add-button primary apply-energy-export"
+        type="button"
+        ?disabled=${!hasChanges || controller.exportBusy}
+        @click=${() => controller.applyEnergyExport()}
+      >
+        ${host._t("editor.actions.apply")}
+      </button>
+      <button
+        class="add-button cancel-energy-export"
+        type="button"
+        @click=${() => {
+          controller.energyExportRequest.reset();
+          controller.energyExport = null;
+        }}
+      >
+        ${host._t("editor.actions.cancel")}
+      </button>
     </div>
   </div>`;
 }
@@ -696,18 +825,38 @@ export function renderDevicesTab(
           ["devices", "consumers"],
           null,
           html`<button
-            class="add-button import-energy"
-            type="button"
-            ?disabled=${controller.importLoading}
-            @click=${() => controller.previewEnergyImport()}
-          >
-            ${host._t("editor.actions.import_energy")}
-          </button>`,
+              class="add-button import-energy"
+              type="button"
+              ?disabled=${controller.importLoading}
+              @click=${() => controller.previewEnergyImport()}
+            >
+              ${host._t("editor.actions.import_energy")}
+            </button>
+            <button
+              class="add-button export-energy"
+              type="button"
+              ?disabled=${controller.exportBusy || host.devicesUnsaved}
+              title=${host.devicesUnsaved ? host._t("editor.export.save_first") : nothing}
+              @click=${() => controller.previewEnergyExport()}
+            >
+              ${host._t("editor.actions.export_energy")}
+            </button>`,
+        )}
+        ${host.devicesUnsaved
+          ? html`<p class="inline-note export-energy-hint">${host._t("editor.export.save_first")}</p>`
+          : nothing}
+        ${renderBooleanField(
+          host,
+          ["devices", "energy_dashboard_sync"],
+          "editor.fields.energy_dashboard_sync",
+          configDefaultValue(host.configDefaults, ["devices", "energy_dashboard_sync"]) === true,
+          { helpKey: "editor.help.energy_dashboard_sync", switchClass: "energy-dashboard-sync" },
         )}
         ${controller.deviceActionMessage
           ? html`<div class="message error">${controller.deviceActionMessage}</div>`
           : nothing}
         ${renderEnergyImport(host, controller)}
+        ${renderEnergyExport(host, controller)}
       `,
       { initialOpen: false },
     )}

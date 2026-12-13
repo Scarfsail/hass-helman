@@ -5,7 +5,7 @@ import { DataChangedController } from "../shared/data/data-changed";
 import { describeError } from "../shared/describe-error";
 import { showToast } from "../shared/fire-event";
 import { cloneJson } from "../shared/config/config-document";
-import { ConfigSession } from "../shared/config/config-session";
+import { ConfigSession, savedMessage } from "../shared/config/config-session";
 import type { JsonObject } from "../shared/config/types";
 
 /**
@@ -83,9 +83,7 @@ export class AdminConfigController implements ReactiveController {
                     this.config = outcome.doc;
                     // Saved, but the integration's reload may still have failed.
                     showToast(this._host, outcome.response.success
-                        ? editor(outcome.response.reloadStarted
-                            ? "editor.messages.config_saved_reload_started"
-                            : "editor.messages.config_saved")
+                        ? savedMessage(outcome.response, editor).text
                         : outcome.response.reloadError ?? editor("editor.messages.config_saved_reload_failed"));
                     break;
                 case "conflict":
