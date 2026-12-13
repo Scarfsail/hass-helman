@@ -65,37 +65,6 @@ async function mount(page: Page, props: Props) {
     }, props);
 }
 
-/** A step the drawing runs: its keyframes' transforms and its timing. */
-type Step = { transforms: string[]; duration: number; easing: string };
-
-/** The steps the mounted element's drawing is running now. */
-async function steps(page: Page): Promise<Step[]> {
-    return page.evaluate(() =>
-        ((window as any).__area.shadowRoot.querySelector("svg") as SVGSVGElement).getAnimations().map((a) => {
-            const effect = a.effect as KeyframeEffect;
-            const timing = effect.getTiming();
-            return {
-                transforms: effect.getKeyframes().map((k) => String(k.transform)),
-                duration: Number(timing.duration),
-                easing: String(timing.easing),
-            };
-        }));
-}
-
-/**
- * Bump the mounted element's revision and read the steps its drawing runs then.
- * `grow` appends a bucket, as the buffer does while it fills.
- */
-async function bumpRevision(page: Page, revision: number | undefined, grow = false): Promise<Step[]> {
-    await page.evaluate(async ([r, g]) => {
-        const el = (window as any).__area;
-        el.historyToRender = g ? [...el.historyToRender, 500] : [...el.historyToRender];
-        el.historyRevision = r;
-        await el.updateComplete;
-    }, [revision, grow] as const);
-    return steps(page);
-}
-
 const flat = (mix: Mix, n = 3): Mix[] => Array.from({ length: n }, () => mix);
 
 test.describe("helman-power-history-area", () => {
@@ -205,74 +174,58 @@ test.describe("helman-power-history-area", () => {
 
 });
 
-test.describe("helman-power-history-area motion", () => {
-    // A live row moves only when a sample arrives: the drawing starts one bucket
-    // to the right (a quarter of four buckets) and steps back to rest in one
-    // short eased glide, then holds still.
-    const STEP = { transforms: ["translateX(25%)", "none"], duration: 400, easing: "cubic-bezier(0.33, 0, 0.2, 1)" };
-    const motion: Array<{ title: string; revision?: number; reducedMotion?: "reduce"; grow?: boolean; faded: boolean; steps: Step[] }> = [
-        { title: "a live row fades its past and steps one bucket per sample", revision: 0, faded: true, steps: [STEP] },
-        { title: "a live row under reduced motion jumps", revision: 0, reducedMotion: "reduce", faded: true, steps: [] },
-        { title: "a live row whose buffer is still filling jumps", revision: 0, grow: true, faded: true, steps: [] },
-        { title: "a fixed-span row (no revision) neither fades nor steps", faded: false, steps: [] },
+test.describe("helman-power-history-area fade", () => {
+    // A live row fades its oldest minutes out by a gradient paint per band, not a
+    // CSS mask, and jumps one bucket per sample with no animation (#849). A
+    // fixed-span row (no revision) keeps the flat colour.
+    const rows: Array<{ title: string; revision?: number; faded: boolean }> = [
+        { title: "a live row paints each band with its own fade and jumps on a sample", revision: 0, faded: true },
+        { title: "a fixed-span row (no revision) paints the flat colour and does not move", faded: false },
     ];
-    for (const m of motion) {
-        test(m.title, async ({ page }) => {
+    for (const r of rows) {
+        test(r.title, async ({ page }) => {
             await loadBundle(page, "helman-power-history-area");
-            if (m.reducedMotion) await page.emulateMedia({ reducedMotion: m.reducedMotion });
             await mount(page, {
-                historyToRender: [400, 800, 600, 500],
+                historyToRender: [400, 400, 400, 400],
                 maxHistoryPower: 1000,
                 historyBarColor: FALLBACK,
-                sourceHistory: flat({ solar: { power: 400, color: SOLAR } }, 4),
-                historyRevision: m.revision,
+                sourceHistory: flat({ solar: { power: 200, color: SOLAR }, grid: { power: 200, color: GRID } }, 4),
+                historyRevision: r.revision,
             });
-            const mask = await page.evaluate(() =>
-                getComputedStyle((window as any).__area.shadowRoot.querySelector(".area")).maskImage);
-            expect(mask !== "none").toBe(m.faded);
-            // Mounting is not a sample: nothing moves until the first revision does.
-            expect(await steps(page)).toEqual([]);
-            expect(await bumpRevision(page, m.revision === undefined ? undefined : m.revision + 1, m.grow)).toEqual(m.steps);
-        });
-    }
-
-    // Each step is paused the moment its revision starts it, so no step can end
-    // before the next revision is checked against it.
-    const midStep: Array<{ title: string; reducedMotion?: "reduce"; steps: Step[] }> = [
-        { title: "a sample mid-step replaces the step still running, which then comes to rest", steps: [STEP] },
-        { title: "a sample mid-step under reduced motion cancels the step still running and jumps", reducedMotion: "reduce", steps: [] },
-    ];
-    for (const c of midStep) {
-        test(c.title, async ({ page }) => {
-            await loadBundle(page, "helman-power-history-area");
-            await mount(page, { historyToRender: [400, 800, 600, 500], maxHistoryPower: 1000, historyBarColor: FALLBACK, historyRevision: 0 });
-            await page.evaluate(async () => {
+            const out = await page.evaluate(async (revision) => {
                 const el = (window as any).__area;
                 el.historyToRender = [...el.historyToRender];
-                el.historyRevision = 1;
+                el.historyRevision = revision;
                 await el.updateComplete;
-                const [first] = (el.shadowRoot.querySelector("svg") as SVGSVGElement).getAnimations();
-                first.pause();
-                (window as any).__first = first;
-            });
-            if (c.reducedMotion) await page.emulateMedia({ reducedMotion: c.reducedMotion });
-            const second = await page.evaluate(async () => {
-                const el = (window as any).__area;
-                el.historyToRender = [...el.historyToRender];
-                el.historyRevision = 2;
-                await el.updateComplete;
-                const animations = (el.shadowRoot.querySelector("svg") as SVGSVGElement).getAnimations();
-                animations.forEach((a) => a.pause());
-                return { first: (window as any).__first.playState, running: animations.length };
-            });
-            expect(second).toEqual({ first: "idle", running: c.steps.length });
-            expect(await steps(page)).toEqual(c.steps);
-            const rest = await page.evaluate(async () => {
-                const svg = (window as any).__area.shadowRoot.querySelector("svg") as SVGSVGElement;
-                await Promise.all(svg.getAnimations().map((a) => { a.play(); return a.finished; }));
-                return { running: svg.getAnimations().length, transform: getComputedStyle(svg).transform };
-            });
-            expect(rest).toEqual({ running: 0, transform: "none" });
+                const root = el.shadowRoot as ShadowRoot;
+                const svg = root.querySelector("svg")!;
+                /** A path's paint: the gradient it points at, or its flat colour. */
+                const paint = (value: string) => {
+                    const id = /url\("?#([^")]+)"?\)/.exec(value)?.[1];
+                    if (!id) return value;
+                    const g = root.getElementById(id)!;
+                    return {
+                        x2: Number(g.getAttribute("x2")),
+                        stops: Array.from(g.querySelectorAll("stop"), (s) => ({
+                            colour: getComputedStyle(s).stopColor,
+                            opacity: Number(getComputedStyle(s).stopOpacity),
+                        })),
+                    };
+                };
+                return {
+                    fills: Array.from(root.querySelectorAll("path.fill"), (p) => paint(getComputedStyle(p).fill)),
+                    edges: Array.from(root.querySelectorAll("path.edge"), (p) => paint(getComputedStyle(p).stroke)),
+                    animations: svg.getAnimations().length,
+                    mask: getComputedStyle(root.querySelector(".area")!).maskImage,
+                };
+            }, r.revision === undefined ? undefined : r.revision + 1);
+            // Four buckets: the fade runs over the oldest 60 %, 2.4 buckets.
+            const fade = (colour: string) => ({ x2: 2.4, stops: [{ colour, opacity: 0 }, { colour, opacity: 1 }] });
+            const band = (colour: string) => (r.faded ? fade(colour) : colour);
+            expect(out.fills).toEqual([band(SOLAR_RGB), band(GRID_RGB)]);
+            expect(out.edges).toEqual([band(SOLAR_RGB), band(GRID_RGB)]);
+            expect(out.animations).toBe(0);
+            expect(out.mask).toBe("none");
         });
     }
 });
