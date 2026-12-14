@@ -187,7 +187,7 @@ async function showAllDevices(page: Page, deviceId: string, checked: boolean): P
         ({ deviceId, checked }) => {
             const root = document.querySelector("helman-config-editor-panel")!.shadowRoot!;
             const card = root.querySelector(`details.device-card[data-device-id="${deviceId}"]`)!;
-            const toggle = card.querySelector(":scope > .appliance-body .ha-device-show-all") as HTMLElement & {
+            const toggle = card.querySelector(":scope > .appliance-body .ha-device-show-all ha-switch") as HTMLElement & {
                 checked: boolean;
             };
             toggle.checked = checked;
@@ -282,6 +282,9 @@ test("show entities from all devices lifts the device filter, keeps the name, an
         "sensor.helper_energy",
     ]);
     expect((await haDeviceNames(page)).breaker).toBe("Breaker box");
+    await expect(
+        page.locator('helman-config-editor-panel details.device-card[data-device-id="breaker"] details.more-row[data-row="ha_device"] .more-row-summary'),
+    ).toHaveText("Breaker box · all devices");
     expect(await page.evaluate(() => (window as any).__edits)).toBe(edits);
 
     await showAllDevices(page, "breaker", false);

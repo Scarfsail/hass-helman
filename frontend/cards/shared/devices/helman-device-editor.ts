@@ -1,4 +1,3 @@
-import { formatPower } from "../format";
 import type { HomeAssistant } from "../../../types/ha";
 import { LitElement, css, html, nothing, type PropertyValues, type TemplateResult } from "lit";
 import { property, state } from "lit/decorators.js";
@@ -8,6 +7,7 @@ import {
     appendListItem,
     asJsonArray,
     asJsonObject,
+    canonicalJson,
     cloneJson,
     createEcoGearEntry,
     createGearKey,
@@ -50,7 +50,7 @@ import {
 } from "../config/entity-group";
 import {
     renameObjectKeyError,
-    renderBooleanField,
+    renderChoiceField,
     renderHelpDialog,
     renderHelpIcon,
     renderLabelRow,
@@ -124,17 +124,11 @@ const APPLIANCE_ICON_SELECTOR = {
 
 const CHEVRON = "M8.59,16.58L13.17,12L8.59,7.41L10,6L16,12L10,18L8.59,16.58Z";
 
-/** A device card's sections, each named by its `editor.sections.*` key. */
-type SectionKey =
-    | "identity"
-    | "groups"
-    | "measurements"
-    | "controls"
-    | "projection"
-    | "use_modes"
-    | "eco_gears"
-    | "vehicles"
-    | "children";
+/**
+ * A device's folded "More settings" rows, in the order they are listed. The
+ * fields every device is set up with are open above them.
+ */
+type RowKey = "profile" | "parent" | "groups" | "ha_device" | "share" | "use_modes" | "eco_gears";
 
 /**
  * What the editor emits when the reader changes something: the value now at
@@ -179,37 +173,34 @@ export function deviceIssues(
 }
 
 /**
- * The section of a device's card that holds the field an issue points at.
- *
- * `devicePath` is the card's own device; an issue under one of its children
- * belongs to the Children section, so a broken child opens its parent's.
+ * The folded row of a device's card that holds the field an issue points at,
+ * or `null` for a field that is always open -- and for an issue under one of
+ * its children, which their own cards on the tree show.
  */
-function sectionOfIssue(devicePath: readonly PathSegment[], issuePath: string): SectionKey {
+function rowOfIssue(devicePath: readonly PathSegment[], issuePath: string): RowKey | null {
     const rest = issuePath.slice(validationPath(devicePath).length).replace(/^\./, "");
     const under = (prefix: string) =>
         rest === prefix || rest.startsWith(`${prefix}.`) || rest.startsWith(`${prefix}[`);
-    if (under("children")) return "children";
-    if (under("consumption.projection")) return "projection";
-    if (under("consumption")) return "measurements";
+    if (under("profile")) return "profile";
+    if (under("parent")) return "parent";
+    if (under("groups") || under("phase")) return "groups";
+    if (under("consumption.children_tolerance_percent")) return "share";
     if (under("controls.use_mode.values")) return "use_modes";
     if (under("controls.eco_gear.values")) return "eco_gears";
-    // An EV charger's power limit is edited among its controls.
-    if (under("controls") || under("schedulable") || under("limits")) return "controls";
-    if (under("vehicles")) return "vehicles";
-    if (under("groups") || under("phase")) return "groups";
-    return "identity";
+    return null;
 }
 
 /**
  * The issues a report raises on a device, keyed `path code`, and the sections
  * holding the ones `seen` does not: a section that gains an issue opens, and
- * one whose issues are all old stays as the reader left it.
+ * one whose issues are all old stays as the reader left it. `sectionOf`
+ * answers `null` for an issue no section holds.
  */
 export function newIssueSections<K extends string>(
     validation: ValidationReport | null,
     path: readonly PathSegment[],
     seen: ReadonlySet<string>,
-    sectionOf: (issuePath: string) => K,
+    sectionOf: (issuePath: string) => K | null,
 ): { flagged: Set<string>; fresh: K[] } {
     const own = validationPath(path);
     const issues = [...(validation?.errors ?? []), ...(validation?.warnings ?? [])].filter(
@@ -218,7 +209,10 @@ export function newIssueSections<K extends string>(
     const keyOf = (issue: ValidationIssue) => `${issue.path} ${issue.code}`;
     return {
         flagged: new Set(issues.map(keyOf)),
-        fresh: issues.filter((issue) => !seen.has(keyOf(issue))).map((issue) => sectionOf(issue.path)),
+        fresh: issues
+            .filter((issue) => !seen.has(keyOf(issue)))
+            .map((issue) => sectionOf(issue.path))
+            .filter((section): section is K => section !== null),
     };
 }
 
@@ -409,14 +403,209 @@ export const deviceEditorStyles = css`
         gap: 8px;
     }
 
-    .device-id {
-        font-family: var(--code-font-family, monospace);
+    .device-subtitle {
+        display: inline-flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px;
+    }
+
+    /*
+     * An open device: two columns that shrink with the card, one on a narrow
+     * screen or dialog. A field that needs the whole row spans both.
+     */
+    .device-form {
+        display: grid;
+        gap: 16px;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .device-form > * {
+        min-width: 0;
+    }
+
+    .device-form > .span-2 {
+        grid-column: 1 / -1;
+    }
+
+    .device-form > .row-start {
+        grid-column-start: 1;
+    }
+
+    @media (max-width: 600px) {
+        .device-form {
+            grid-template-columns: minmax(0, 1fr);
+        }
+    }
+
+    .device-form .inline-note {
+        margin: 0;
+    }
+
+    .device-subsection {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: 12px;
+    }
+
+    .device-subheading {
+        padding-top: 14px;
+        border-top: 1px solid var(--divider-color);
+        color: var(--secondary-text-color);
+        font-size: 0.9rem;
+    }
+
+    /* A "More settings" row: its title, what it is set to, and a chevron; it opens in place. */
+    details.more-row {
+        border: 1px solid var(--divider-color);
+        border-radius: 12px;
+    }
+
+    details.more-row > summary {
+        list-style: none;
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        min-height: 40px;
+        padding: 8px 14px;
+        cursor: pointer;
+        user-select: none;
+    }
+
+    details.more-row > summary::-webkit-details-marker {
+        display: none;
+    }
+
+    .more-row-title {
+        flex-shrink: 0;
+    }
+
+    .more-row-summary {
+        flex: 1;
+        min-width: 0;
+        text-align: right;
+        color: var(--secondary-text-color);
+        font-size: 0.86rem;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    .more-row-chevron {
+        flex-shrink: 0;
+        width: 18px;
+        height: 18px;
+        fill: var(--secondary-text-color);
+        transition: transform 0.2s ease;
+    }
+
+    details.more-row[open] > summary .more-row-chevron {
+        transform: rotate(90deg);
+    }
+
+    .more-row-body {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: 14px;
+        padding: 2px 14px 14px;
+    }
+
+    .add-child .section-footer {
+        margin-top: 0;
+    }
+
+    /*
+     * Child devices hang off their parent on tree lines, below its card. Each
+     * item draws the elbow into its own header, and every one but the last the
+     * line down to the next.
+     */
+    .device-node {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: 8px;
+    }
+
+    /* A hidden device keeps its place in the sortable list, so the list's
+       indices stay the document's; display: grid would win over [hidden]. */
+    .device-node[hidden] {
+        display: none;
+    }
+
+    .device-children {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: 8px;
+        margin-left: 22px;
+        padding-left: 24px;
+    }
+
+    .device-children[inert] {
+        opacity: 0.6;
+    }
+
+    .device-children > ha-sortable > .list-stack {
+        gap: 8px;
+    }
+
+    .device-children > ha-sortable > .list-stack > .device-node,
+    .device-children > .add-child {
+        position: relative;
+    }
+
+    .device-children > ha-sortable > .list-stack > .device-node::before,
+    .device-children > .add-child::before {
+        content: "";
+        position: absolute;
+        left: -24px;
+        top: -8px;
+        width: 18px;
+        height: 41px;
+        border-left: 1px solid var(--divider-color);
+        border-bottom: 1px solid var(--divider-color);
+        border-bottom-left-radius: 8px;
+        pointer-events: none;
+    }
+
+    .device-children > ha-sortable > .list-stack > .device-node::after {
+        content: "";
+        position: absolute;
+        left: -24px;
+        top: 0;
+        bottom: -8px;
+        border-left: 1px solid var(--divider-color);
+        pointer-events: none;
+    }
+
+    .device-children:not(:has(> .add-child)) > ha-sortable > .list-stack > .device-node:last-child::after {
+        display: none;
+    }
+
+    /* The last leaf of a parent's tree: a dashed row that adds a child. */
+    .add-child-leaf {
+        justify-self: start;
+        padding: 10px 14px;
+        border: 1px dashed var(--divider-color);
+        border-radius: 12px;
+        background: transparent;
+        color: var(--primary-text-color);
+        font: inherit;
+        cursor: pointer;
+    }
+
+    .add-child-leaf:hover {
+        border-color: var(--primary-color);
     }
 `;
 
 /**
  * One device's card, as an element: the config panel's Devices tab is a tree
- * of these, and the device edit dialog mounts the opened device and its children.
+ * of these, and the device edit dialog mounts the opened device above its
+ * children's.
+ *
+ * Open, it shows what every device is set up with -- name, icon, kind,
+ * meters, Schedulable, the kind's controls and the consumption estimate -- in
+ * two columns, and folds what is set once into "More settings" rows that say
+ * what they are set to and open in place. Explanations sit behind the ?.
  *
  * The same move `helman-optimizer-editor` made for automations. The form used
  * to be private methods of the config panel, which the card bundle cannot
@@ -427,18 +616,18 @@ export const deviceEditorStyles = css`
  *
  * No shadow root: the card is part of the panel's document the way it always
  * was. The panel's entities-only view hides and shows fields with `:has()`
- * rules that have to see into the card, the entity inspection collector finds
- * groups by walking its host's tree, and a card's children are cards of the
- * same kind nested inside it. A shadow root per card would cut all three.
+ * rules that have to see into the card, and the entity inspection collector
+ * finds groups by walking its host's tree. A shadow root per card would cut both.
  *
  * ### What it leaves to the host
  *
  * Like the optimizer editor, it edits a clone and reports it, and it owns no
  * part of the document outside what it is editing. The summary's drag handle,
- * YAML toggle and remove (`listActions`), the children list (`renderChildren`)
- * and the YAML editor that replaces the form (`renderYaml`) are the host's.
- * Both surfaces share their list state; the dialog omits list actions and YAML
- * on the opened device itself.
+ * YAML toggle and remove (`listActions`), the add-child picker
+ * (`renderAddChild`) and the YAML editor that replaces the form
+ * (`renderYaml`) are the host's, and so are the device's children, which the
+ * host draws below the card on tree lines. Both surfaces share their list
+ * state; the dialog omits list actions and YAML on the opened device itself.
  */
 export class HelmanDeviceEditor extends LitElement implements HardwareProfileHost {
     /** The whole config document. Not mutated -- edits are reported, not applied. */
@@ -487,9 +676,13 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
     @property({ attribute: false })
     listActions?: (path: PathSegment[]) => TemplateResult;
 
-    /** The Children section's content, below the form; `nothing` leaves the section out. */
+    /**
+     * The host's "Add child device", at the bottom of the open card of a
+     * device that can hold children and has none yet. One with children has
+     * it as the last leaf of its tree instead.
+     */
     @property({ attribute: false })
-    renderChildren?: (device: JsonObject, path: PathSegment[]) => TemplateResult | typeof nothing;
+    renderAddChild?: (device: JsonObject, path: PathSegment[]) => TemplateResult;
 
     /** The YAML editor while the host has this device in YAML mode, else `null`. */
     @property({ attribute: false })
@@ -510,23 +703,23 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
     @state() private _showAllDevicesFor: string | null = null;
 
     /**
-     * The sections the reader has open. All start closed; a section that gains
-     * a validation issue is opened, and only the reader closes one.
+     * The "More settings" rows the reader has open. All start closed; a row
+     * that gains a validation issue is opened, and only the reader closes one.
      */
-    @state() private _openSections = new Set<SectionKey>();
+    @state() private _openRows = new Set<RowKey>();
 
     /**
      * The issues the last validation report raised on this device, as
-     * `path code`, so only a section that gains a new one opens.
+     * `path code`, so only a row that gains a new one opens.
      */
     private _flaggedIssues = new Set<string>();
 
     /**
      * The device the two sets above belong to. The panel's device lists
      * are unkeyed, so a remove or a reorder hands this element another device,
-     * which starts with its sections closed like any freshly opened one.
+     * which starts with its rows closed like any freshly opened one.
      */
-    private _sectionsFor: string | null = null;
+    private _rowsFor: string | null = null;
 
     protected createRenderRoot(): HTMLElement {
         return this;
@@ -534,9 +727,9 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
 
     protected willUpdate(changed: PropertyValues<this>): void {
         const id = stringValue(asJsonObject(this.getValue(this.path))?.id);
-        if (id !== this._sectionsFor) {
-            this._sectionsFor = id;
-            this._openSections = new Set();
+        if (id !== this._rowsFor) {
+            this._rowsFor = id;
+            this._openRows = new Set();
             this._flaggedIssues = new Set();
         }
         if (changed.has("validation") || changed.has("config")) {
@@ -544,34 +737,40 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
                 this.validation,
                 this.path,
                 this._flaggedIssues,
-                (issuePath) => sectionOfIssue(this.path, issuePath),
+                (issuePath) => rowOfIssue(this.path, issuePath),
             );
-            if (fresh.length) this._openSections = new Set([...this._openSections, ...fresh]);
+            if (fresh.length) this._openRows = new Set([...this._openRows, ...fresh]);
             this._flaggedIssues = flagged;
         }
     }
 
-    /** One of the card's sections, open while the reader keeps it open. */
-    private _renderSection(
-        key: SectionKey,
-        content: TemplateResult,
-        chips: { key: string; text: string }[] = [],
-    ): TemplateResult {
-        return renderTrackedSection(
-            this.t(`editor.sections.${key}`),
-            key,
-            content,
-            chips,
-            this._openSections,
-            (next) => (this._openSections = next),
-        );
-    }
-
-    /** A count chip, or none for an empty list. */
-    private _countChips(count: number): { key: string; text: string }[] {
-        return count > 0
-            ? [{ key: "count", text: this.t("editor.section_badges.count", { count }) }]
-            : [];
+    /**
+     * One "More settings" row: its title, a line saying what it is set to,
+     * and its fields, which open in place. Open while the reader keeps it open.
+     */
+    private _renderRow(key: RowKey, title: string, summary: string, content: TemplateResult): TemplateResult {
+        return html`
+            <details
+                class="more-row"
+                data-row=${key}
+                ?open=${this._openRows.has(key)}
+                @toggle=${(event: Event) => {
+                    const open = (event.currentTarget as HTMLDetailsElement).open;
+                    if (this._openRows.has(key) === open) return;
+                    const next = new Set(this._openRows);
+                    if (open) next.add(key);
+                    else next.delete(key);
+                    this._openRows = next;
+                }}
+            >
+                <summary>
+                    <span class="more-row-title">${title}</span>
+                    <span class="more-row-summary">${summary}</span>
+                    ${renderSvgIcon(CHEVRON, "more-row-chevron")}
+                </summary>
+                <div class="more-row-body">${content}</div>
+            </details>
+        `;
     }
 
     render(): TemplateResult | typeof nothing {
@@ -600,6 +799,13 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
         const showAll = this._showAllDevicesFor === id;
         const scope = haDevice && !showAll ? anchors : null;
 
+        const subtitle = [
+            id || this.t("editor.values.missing_id"),
+            this.t(`editor.values.kind_${kind}`),
+            ...(profile ? [profile.label] : []),
+        ].join(" · ");
+        const historyAverage = schedulable && kind !== "ev_charger" && this._projectionStrategy() === "history_average";
+
         return html`
             <details
                 class="list-card device-card ${yaml ? "scope-yaml" : ""}"
@@ -613,7 +819,10 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
                             ${icon ? html`<ha-icon class="device-icon" .icon=${icon}></ha-icon>` : nothing}
                             <div class="card-title">
                                 <strong>${deviceName(this, this.inspections, device, path)}</strong>
-                                <span class="card-subtitle">${id || this.t("editor.values.missing_id")}</span>
+                                <span class="card-subtitle device-subtitle">
+                                    <span>${subtitle}</span>
+                                    ${renderHelpIcon(this, "editor.fields.device_id", "editor.help.device_id")}
+                                </span>
                             </div>
                         </div>
                         <div class="device-badges">
@@ -628,102 +837,68 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
                         ${this._renameError
                             ? html`<div class="message error">${this._renameError}</div>`
                             : nothing}
-                        ${this._renderSection(
-                            "identity",
-                            html`<div class="field-grid">
-                                ${renderHardwareProfileFields(
-                                    this,
-                                    this.vendors,
-                                    path,
-                                    kind,
-                                    ownMeter(findDeviceByKey(this.savedConfig, id, "id")?.device ?? {}),
-                                )}
-                                ${renderOptionalTextField(
-                                    this,
-                                    [...path, "name"],
-                                    "editor.fields.device_name",
-                                    "editor.helpers.device_name",
-                                    undefined,
-                                    devicePlaceholder(this.inspections, path, "name") || id,
-                                )}
-                                ${this._renderIconField(
-                                    [...path, "icon"],
-                                    "editor.fields.device_icon",
-                                    "editor.helpers.device_icon",
-                                    devicePlaceholder(this.inspections, path, "icon"),
-                                )}
-                                <div class="field">
-                                    <div class="field-label-row">
-                                        <label>${this.t("editor.fields.device_id")}</label>
-                                        ${renderHelpIcon(this, "editor.fields.device_id", "editor.help.device_id")}
-                                    </div>
-                                    <input class="device-id" .value=${id} readonly />
-                                </div>
-                                ${this._renderDeviceKindField(profile?.deviceKind ?? kind, profiled)}
-                                ${this._renderDeviceParentField()}
-                                ${haDevice || showAll ? this._renderHaDeviceField(haDevice, id) : nothing}
-                            </div>
-                            ${renderProfileEntities(this, this.vendors, path, kind)}`,
-                            [
-                                { key: "kind", text: this.t(`editor.values.kind_${kind}`) },
-                                ...(profile ? [{ key: "profile", text: profile.label }] : []),
-                            ],
-                        )}
-                        ${this._renderGroupsSection(device)}
-                        ${this._renderSection(
-                            "measurements",
-                            html`<div class="field-grid">
-                                ${this._renderEntityGroup(
-                                    [...path, "consumption", "energy_entity_id"],
-                                    "editor.fields.consumption_energy_entity",
-                                    {
-                                        includeDomains: ["sensor"],
-                                        sensorKind: "energy",
-                                        entityFilter: this._scopeFilter(scope, [...path, "consumption", "energy_entity_id"]),
-                                        helperKey: meterless
-                                            ? "editor.helpers.consumption_energy_entity_child"
-                                            : "editor.helpers.consumption_energy_entity",
-                                        helpKey: "editor.help.consumption_energy_entity",
-                                        // Only a child may draw from its parent's meter.
-                                        required: parent === null,
-                                    },
-                                )}
-                                ${this._renderEntityGroup(
-                                    [...path, "consumption", "power_entity_id"],
-                                    "editor.fields.consumption_power_entity",
-                                    {
-                                        includeDomains: ["sensor"],
-                                        sensorKind: "power",
-                                        entityFilter: this._scopeFilter(scope, [...path, "consumption", "power_entity_id"]),
-                                        helperKey: "editor.helpers.consumption_power_entity",
-                                    },
-                                )}
-                                ${this._renderChildrenToleranceField(resolved)}
-                            </div>
+                        <div class="device-form">
+                            ${renderOptionalTextField(
+                                this,
+                                [...path, "name"],
+                                "editor.fields.device_name",
+                                undefined,
+                                "editor.helpers.device_name",
+                                devicePlaceholder(this.inspections, path, "name") || id,
+                            )}
+                            ${this._renderIconField(
+                                [...path, "icon"],
+                                "editor.fields.device_icon",
+                                "editor.helpers.device_icon",
+                                devicePlaceholder(this.inspections, path, "icon"),
+                            )}
+                            ${this._renderDeviceKindField(profile?.deviceKind ?? kind, profiled)}
+                            ${this._renderEntityGroup(
+                                [...path, "consumption", "energy_entity_id"],
+                                "editor.fields.consumption_energy_entity",
+                                {
+                                    includeDomains: ["sensor"],
+                                    sensorKind: "energy",
+                                    entityFilter: this._scopeFilter(scope, [...path, "consumption", "energy_entity_id"]),
+                                    helperKey: meterless
+                                        ? "editor.helpers.consumption_energy_entity_child"
+                                        : "editor.helpers.consumption_energy_entity",
+                                    helpKey: "editor.help.consumption_energy_entity",
+                                    // Only a child may draw from its parent's meter.
+                                    required: parent === null,
+                                },
+                            )}
+                            ${this._renderEntityGroup(
+                                [...path, "consumption", "power_entity_id"],
+                                "editor.fields.consumption_power_entity",
+                                {
+                                    includeDomains: ["sensor"],
+                                    sensorKind: "power",
+                                    entityFilter: this._scopeFilter(scope, [...path, "consumption", "power_entity_id"]),
+                                    helperKey: "editor.helpers.consumption_power_entity",
+                                },
+                            )}
                             ${this.energyEstimate && deviceEnergyFigure(this.energyEstimate.record, this.energyEstimate.schedulable) &&
-                            !(schedulable && kind !== "ev_charger" && this._projectionStrategy() === "history_average")
+                            !historyAverage
                                 ? this._renderEnergyEstimateLine()
-                                : nothing}`,
-                            [
-                                ...(meterless
-                                    ? [{ key: "parent_meter", text: this.t("editor.section_badges.parent_meter") }]
-                                    : []),
-                                ...this._deviceChips(resolved, ["energy", "power"]),
-                            ],
-                        )}
-                        ${this._renderSection(
-                            "controls",
-                            html`<div class="field-grid">
-                                ${this._renderSchedulableField(resolved, parent)}
-                                ${this._renderDeviceControls(kind, schedulable || meterless, scope)}
-                            </div>`,
-                            this._deviceChips(resolved, ["switch", "schedulable"]),
-                        )}
-                        ${schedulable && kind !== "ev_charger"
-                            ? this._renderProjectionSection(kind)
+                                : nothing}
+                            ${this._renderSchedulableField(resolved)}
+                            ${this._renderDeviceControls(kind, schedulable || meterless, scope)}
+                            ${schedulable && kind !== "ev_charger" ? this._renderProjectionFields(kind) : nothing}
+                        </div>
+                        ${kind === "ev_charger" ? this._renderVehicles() : nothing}
+                        <div class="device-subsection more-settings">
+                            <div class="device-subheading">${this.t("editor.more_settings.title")}</div>
+                            ${this._renderProfileRow(device, kind, id)}
+                            ${this._renderParentRow()}
+                            ${this._renderGroupsRow(device)}
+                            ${haDevice || showAll ? this._renderHaDeviceRow(haDevice, id) : nothing}
+                            ${this._renderShareRow(resolved)}
+                            ${kind === "ev_charger" ? this._renderEvChargerRows(resolved) : nothing}
+                        </div>
+                        ${this.renderAddChild && canHaveChildren(resolved) && deviceChildren(device).length === 0
+                            ? html`<div class="add-child">${this.renderAddChild(device, path)}</div>`
                             : nothing}
-                        ${kind === "ev_charger" ? this._renderEvChargerSections(resolved) : nothing}
-                        ${this._renderChildrenSection(resolved)}
                     `}
                 </div>
             </details>
@@ -742,13 +917,6 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
         );
     }
 
-    /** The overview row's badges among `keys`, as a section's chips. */
-    private _deviceChips(device: JsonObject, keys: string[]): { key: string; text: string }[] {
-        return deviceBadgeKeys(device)
-            .filter((key) => keys.includes(key))
-            .map((key) => ({ key, text: this.t(`editor.device_badges.${key}`) }));
-    }
-
     /**
      * The device at `path` in the resolved draft, where a profile's meter and
      * values are filled in -- see `resolvedDraft`.
@@ -756,13 +924,6 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
     private _resolvedDevice(path: PathSegment[]): JsonObject | null {
         const resolved = resolvedDraft(this.config, this.vendors);
         return (resolved && asJsonObject(getValueAtPath(resolved, path))) ?? null;
-    }
-
-    /** The host's children list, in a section of the card; none where the host has none. */
-    private _renderChildrenSection(device: JsonObject): TemplateResult | typeof nothing {
-        const children = this.renderChildren?.(device, this.path) ?? nothing;
-        if (children === nothing) return nothing;
-        return this._renderSection("children", children, this._countChips(deviceChildren(device).length));
     }
 
     private _renderEntityGroup(
@@ -797,30 +958,32 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
      * the switch is on -- an entity picked from another device unresolves it,
      * and the switch must stay reachable to turn narrowing back on.
      */
-    private _renderHaDeviceField(haDevice: string | null, id: string): TemplateResult {
+    private _renderHaDeviceRow(haDevice: string | null, id: string): TemplateResult {
         const entry = haDevice ? this.hass?.devices?.[haDevice] : undefined;
         const name = entry?.name_by_user || entry?.name || haDevice || "";
-        return html`
-            <div class="field toggle-field ha-device-field">
-                <label>${this.t("editor.fields.ha_device")}</label>
-                <input class="ha-device-name" .value=${name} readonly />
-                ${renderBooleanField(
-                    this,
-                    [],
-                    "editor.fields.ha_device_show_all",
-                    false,
-                    {
-                        variant: "formfield",
-                        switchClass: "ha-device-show-all",
-                        explicitValue: this._showAllDevicesFor === id,
+        const showAll = this._showAllDevicesFor === id;
+        const summary = [name, this.t(showAll ? "editor.more_settings.all_devices" : "editor.more_settings.only_its_entities")]
+            .filter(Boolean)
+            .join(" · ");
+        return this._renderRow(
+            "ha_device",
+            this.t("editor.fields.ha_device"),
+            summary,
+            html`<div class="device-form">
+                <div class="field ha-device-field span-2">
+                    ${renderLabelRow(this, "editor.fields.ha_device", "editor.helpers.ha_device")}
+                    <input class="ha-device-name" .value=${name} readonly />
+                </div>
+                <div class="field ha-device-show-all span-2">
+                    ${renderToggleRow(this, "editor.fields.ha_device_show_all", {
+                        checked: showAll,
                         onChange: (checked) => {
                             this._showAllDevicesFor = checked ? id : null;
                         },
-                    },
-                )}
-                <div class="helper">${this.t("editor.helpers.ha_device")}</div>
-            </div>
-        `;
+                    })}
+                </div>
+            </div>`,
+        );
     }
 
     private _renderIconField(
@@ -858,7 +1021,7 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
      * add, change or remove the group. Only for consumers: a system device is
      * never grouped nor wired to a house phase.
      */
-    private _renderGroupsSection(device: JsonObject): TemplateResult | typeof nothing {
+    private _renderGroupsRow(device: JsonObject): TemplateResult | typeof nothing {
         const path = this.path;
         if (path[1] !== "consumers") return nothing;
         const groupings = (asJsonArray(asJsonObject(this.config?.devices)?.groupings) ?? []).flatMap((value) => {
@@ -876,12 +1039,22 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
         });
         const assigned = rows.filter((row) => row.current);
         const assignable = phaseAssignableDevices(this.config);
-        // A stale phase on a device that cannot carry one is no badge: save drops it.
+        // A stale phase on a device that cannot carry one is not shown: save drops it.
         const phase = assignable.has(device) ? stringValue(device.phase) : "";
-        return this._renderSection(
+        const inherited = assignable.has(device) ? null : this._phaseSource(device, assignable);
+        const shownPhase = inherited ? ownPhase(inherited.device) : phase;
+        const summary = [
+            shownPhase ? this._phaseLabel(shownPhase) : this.t("editor.device_phases.unassigned"),
+            assigned.length
+                ? assigned.map((row) => stringValue(row.group?.name) || row.current).join(", ")
+                : this.t("editor.more_settings.no_groups"),
+        ].join(" · ");
+        return this._renderRow(
             "groups",
-            html`<div class="field-grid">
-                ${assignable.has(device) ? this._renderPhaseField(phase) : this._renderInheritedPhase(device, assignable)}
+            this.t("editor.sections.groups"),
+            summary,
+            html`<div class="device-form">
+                ${assignable.has(device) ? this._renderPhaseField(phase) : this._renderInheritedPhase(inherited)}
                 ${rows.map(
                     ({ grouping, groupingId, groups, current, group }) => html`
                         <div class="field">
@@ -914,10 +1087,6 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
                     `,
                 )}
             </div>`,
-            [
-                ...(phase ? [{ key: "phase", text: this._phaseLabel(phase) }] : []),
-                ...assigned.map((row) => ({ key: "group", text: stringValue(row.group?.name) || row.current })),
-            ],
         );
     }
 
@@ -930,7 +1099,7 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
         const path = this.path;
         return html`
             <div class="field">
-                <label>${this.t("editor.fields.device_phase")}</label>
+                ${renderLabelRow(this, "editor.fields.device_phase", "editor.helpers.device_phase")}
                 <select
                     class="device-phase"
                     .value=${live(phase)}
@@ -947,7 +1116,6 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
                         ? html`<option value=${phase} selected>${phase}</option>`
                         : nothing}
                 </select>
-                <div class="helper">${this.t("editor.helpers.device_phase")}</div>
             </div>
         `;
     }
@@ -957,16 +1125,12 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
      * unassigned device: the phase of its nearest phase-assignable ancestor,
      * read-only, and which device that is.
      */
-    private _renderInheritedPhase(device: JsonObject, assignable: Set<JsonObject>): TemplateResult | typeof nothing {
-        const entries = new Map(iterDevices(this.config).map((entry) => [entry.device, entry]));
-        let source = entries.get(device)?.parent;
-        while (source && !assignable.has(source)) source = entries.get(source)?.parent;
-        const entry = source ? entries.get(source) : undefined;
+    private _renderInheritedPhase(entry: { device: JsonObject; path: PathSegment[] } | null): TemplateResult | typeof nothing {
         if (!entry) return nothing;
         const phase = ownPhase(entry.device);
         return html`
             <div class="field">
-                <label>${this.t("editor.fields.device_phase")}</label>
+                ${renderLabelRow(this, "editor.fields.device_phase", "editor.helpers.device_phase_inherited")}
                 <input
                     class="device-phase-inherited"
                     .value=${this.t("editor.values.device_phase_inherited", {
@@ -975,42 +1139,44 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
                     })}
                     readonly
                 />
-                <div class="helper">${this.t("editor.helpers.device_phase_inherited")}</div>
             </div>
         `;
+    }
+
+    /** The nearest phase-assignable ancestor of a device whose phase is not its own to choose. */
+    private _phaseSource(
+        device: JsonObject,
+        assignable: Set<JsonObject>,
+    ): { device: JsonObject; path: PathSegment[] } | null {
+        const entries = new Map(iterDevices(this.config).map((entry) => [entry.device, entry]));
+        let source = entries.get(device)?.parent;
+        while (source && !assignable.has(source)) source = entries.get(source)?.parent;
+        return (source && entries.get(source)) || null;
     }
 
     private _phaseLabel(phase: string): string {
         return isDevicePhase(phase) ? this.t(`editor.device_phases.${phase}`) : phase;
     }
 
-    /** The device's kind; a hardware profile fixes it, so under one it is locked. */
+    /**
+     * The device's kind; a hardware profile fixes it, so under one it is
+     * locked. Another kind has other controls, so a change drops them.
+     */
     private _renderDeviceKindField(kind: string, locked: boolean): TemplateResult {
         const path = this.path;
-        return html`
-            <div class="field">
-                <label>${this.t("editor.fields.kind")}</label>
-                <select
-                    class="device-kind"
-                    ?disabled=${locked}
-                    @change=${(event: Event) =>
-                        this._mutate(path, (draft) => {
-                            const nextKind = (event.currentTarget as HTMLSelectElement).value;
-                            if (nextKind !== kind) unsetValueAtPath(draft, [...path, "controls"]);
-                            setValueAtPath(draft, [...path, "kind"], nextKind);
-                            seedDeviceProjection(draft, path);
-                        })}
-                >
-                    ${EDITABLE_DEVICE_KINDS.map(
-                        (option) => html`
-                            <option value=${option} ?selected=${option === kind}>
-                                ${this.t(`editor.values.kind_${option}`)}
-                            </option>
-                        `,
-                    )}
-                </select>
-            </div>
-        `;
+        return renderChoiceField(
+            this,
+            "editor.fields.kind",
+            EDITABLE_DEVICE_KINDS.map((option) => ({ value: option, label: this.t(`editor.values.kind_${option}`) })),
+            kind,
+            (nextKind) =>
+                this._mutate(path, (draft) => {
+                    unsetValueAtPath(draft, [...path, "controls"]);
+                    setValueAtPath(draft, [...path, "kind"], nextKind);
+                    seedDeviceProjection(draft, path);
+                }),
+            { disabled: locked, className: "device-kind span-2" },
+        );
     }
 
     /**
@@ -1020,7 +1186,7 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
      * schedulable), never the device itself or anything under it, plus the
      * current parent whatever it is, so the select never misstates it.
      */
-    private _renderDeviceParentField(): TemplateResult {
+    private _renderParentRow(): TemplateResult {
         const path = this.path;
         const key = entityGroupKey(path);
         const parentKey = this.parent ? entityGroupKey(path.slice(0, -2)) : "";
@@ -1031,9 +1197,12 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
             if (candidateKey === key || candidateKey.startsWith(`${key}.`)) return false;
             return candidateKey === parentKey || canHaveChildren(entry.device);
         });
-        return html`
-            <div class="field">
-                <label>${this.t("editor.fields.parent")}</label>
+        const summary = this.parent
+            ? deviceName(this, this.inspections, this.parent, path.slice(0, -2))
+            : this.t("editor.values.top_level");
+        return this._renderRow("parent", this.t("editor.more_settings.parent"), summary, html`<div class="device-form">
+            <div class="field span-2">
+                ${renderLabelRow(this, "editor.fields.parent", "editor.helpers.parent")}
                 <select
                     class="device-parent"
                     @change=${(event: Event) =>
@@ -1051,9 +1220,8 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
                         `;
                     })}
                 </select>
-                <div class="helper">${this.t("editor.helpers.parent")}</div>
             </div>
-        `;
+        </div>`);
     }
 
     /**
@@ -1091,22 +1259,20 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
      * schedulable (a schedulable device is a leaf), so there it is disabled --
      * unless it is on, which only a hand edit can do, and then it may be turned off.
      */
-    private _renderSchedulableField(device: JsonObject, parent: JsonObject | null): TemplateResult {
+    private _renderSchedulableField(device: JsonObject): TemplateResult {
         const checked = isSchedulable(device);
         const hasChildren = deviceChildren(device).length > 0;
-        const note = hasChildren
-            ? this.t("editor.helpers.schedulable_has_children")
-            : "";
         return html`
-            <div class="field schedulable-field">
+            <div class="field schedulable-field span-2">
                 ${renderToggleRow(this, "editor.fields.schedulable", {
                     checked,
                     disabled: hasChildren && !checked,
-                    description: this.t("editor.helpers.schedulable"),
+                    description: this.t(
+                        hasChildren ? "editor.helpers.schedulable_has_children" : "editor.helpers.schedulable",
+                    ),
                     helpKey: "editor.help.schedulable",
                     onChange: (next) => this._setSchedulable(next),
                 })}
-                ${note ? html`<div class="helper schedulable-note">${note}</div>` : nothing}
             </div>
         `;
     }
@@ -1120,33 +1286,40 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
      * to show. Turning the switch off writes the tolerance, which the field
      * below it then edits; turning it on removes the key.
      */
-    private _renderChildrenToleranceField(device: JsonObject): TemplateResult | typeof nothing {
+    private _renderShareRow(device: JsonObject): TemplateResult | typeof nothing {
         const consumption = asJsonObject(device.consumption) ?? {};
         if (!meterlessChildren(device).length || !stringValue(consumption.power_entity_id).trim()) {
             return nothing;
         }
         const path: PathSegment[] = [...this.path, "consumption", "children_tolerance_percent"];
         const distributeAll = consumption.children_tolerance_percent === undefined;
-        return html`
-            <div class="field children-distribute-field">
-                ${renderToggleRow(this, "editor.fields.children_distribute_all", {
-                    checked: distributeAll,
-                    description: this.t("editor.helpers.children_distribute_all"),
-                    helpKey: "editor.help.children_distribute_all",
-                    onChange: (next) => this.setValue(path, next ? undefined : SEEDED_CHILDREN_TOLERANCE_PERCENT),
-                })}
-            </div>
-            ${distributeAll
-                ? nothing
-                : renderRequiredNumberField(
-                      this,
-                      path,
-                      "editor.fields.children_tolerance_percent",
-                      undefined,
-                      "any",
-                      "editor.help.children_tolerance_percent",
-                  )}
-        `;
+        return this._renderRow(
+            "share",
+            this.t("editor.more_settings.share"),
+            distributeAll
+                ? this.t("editor.more_settings.share_all")
+                : this.t("editor.more_settings.share_tolerance", { value: stringValue(consumption.children_tolerance_percent) }),
+            html`<div class="device-form">
+                <div class="field children-distribute-field span-2">
+                    ${renderToggleRow(this, "editor.fields.children_distribute_all", {
+                        checked: distributeAll,
+                        helpKey: "editor.help.children_distribute_all",
+                        helperKey: "editor.helpers.children_distribute_all",
+                        onChange: (next) => this.setValue(path, next ? undefined : SEEDED_CHILDREN_TOLERANCE_PERCENT),
+                    })}
+                </div>
+                ${distributeAll
+                    ? nothing
+                    : renderRequiredNumberField(
+                          this,
+                          path,
+                          "editor.fields.children_tolerance_percent",
+                          undefined,
+                          "any",
+                          "editor.help.children_tolerance_percent",
+                      )}
+            </div>`,
+        );
     }
 
     private _setSchedulable(value: boolean): void {
@@ -1186,6 +1359,7 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
                     "editor.fields.charge_switch_entity",
                     { includeDomains: ["switch"], entityFilter: this._scopeFilter(scope, anchor("charge")), helpKey: "editor.help.ev_charge_switch_entity", required },
                 )}
+                ${renderRequiredNumberField(this, [...path, "limits", "max_charging_power_kw"], "editor.fields.max_charging_power_kw", undefined, "any", "editor.help.ev_max_charging_power_kw")}
                 ${this._renderEntityGroup(
                     [...controlsPath, "use_mode", "entity_id"],
                     "editor.fields.use_mode_entity",
@@ -1196,35 +1370,26 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
                     "editor.fields.eco_gear_entity",
                     { includeDomains: ["input_select", "select"], helpKey: "editor.help.ev_eco_gear_entity", required },
                 )}
-                ${renderRequiredNumberField(this, [...path, "limits", "max_charging_power_kw"], "editor.fields.max_charging_power_kw", undefined, "any", "editor.help.ev_max_charging_power_kw")}
             `;
         }
         const isCover = !!this.getValue([...controlsPath, "cover"]);
         return html`
-            <div class="field">
-                <label>${this.t("editor.fields.control_type")}</label>
-                <select
-                    class="device-control-type"
-                    @change=${(event: Event) =>
-                        this._mutate(path, (draft) => {
-                            const nextType = (event.currentTarget as HTMLSelectElement).value;
-                            if (nextType === "cover") {
-                                unsetValueAtPath(draft, [...controlsPath, "switch"]);
-                                setValueAtPath(draft, [...controlsPath, "cover"], {});
-                            } else {
-                                unsetValueAtPath(draft, [...controlsPath, "cover"]);
-                                setValueAtPath(draft, [...controlsPath, "switch"], {});
-                            }
-                        })}
-                >
-                    <option value="switch" ?selected=${!isCover}>
-                        ${this.t("editor.values.control_type_switch")}
-                    </option>
-                    <option value="cover" ?selected=${isCover}>
-                        ${this.t("editor.values.control_type_cover")}
-                    </option>
-                </select>
-            </div>
+            ${renderChoiceField(
+                this,
+                "editor.fields.control_type",
+                [
+                    { value: "switch", label: this.t("editor.values.control_type_switch") },
+                    { value: "cover", label: this.t("editor.values.control_type_cover") },
+                ],
+                isCover ? "cover" : "switch",
+                (nextType) =>
+                    this._mutate(path, (draft) => {
+                        const other = nextType === "cover" ? "switch" : "cover";
+                        unsetValueAtPath(draft, [...controlsPath, other]);
+                        setValueAtPath(draft, [...controlsPath, nextType], {});
+                    }),
+                { className: "device-control-type" },
+            )}
             ${isCover
                 ? this._renderEntityGroup(
                     anchor("cover"),
@@ -1240,21 +1405,23 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
     }
 
     /**
-     * The EV charger's own lists: use modes, eco gears and vehicles. `device`
-     * is the resolved one, so a list a hardware profile fills is listed,
-     * read-only.
+     * The EV charger's use modes and eco gears, folded. `device` is the
+     * resolved one, so a list a hardware profile fills is listed, read-only.
      */
-    private _renderEvChargerSections(device: JsonObject): TemplateResult {
+    private _renderEvChargerRows(device: JsonObject): TemplateResult {
         const path = this.path;
         const controls = asJsonObject(device.controls) ?? {};
         const useModes = objectEntries(asJsonObject(controls.use_mode)?.values);
         const ecoGears = objectEntries(asJsonObject(controls.eco_gear)?.values);
         const useModesOwned = deviceProvision(this.vendors, device, path, [...path, "controls", "use_mode", "values"]) !== null;
         const ecoGearsOwned = deviceProvision(this.vendors, device, path, [...path, "controls", "eco_gear", "values"]) !== null;
-        const vehicles = asJsonArray(this.getValue([...path, "vehicles"])) ?? [];
+        const ids = (entries: [string, unknown][]) =>
+            entries.map(([key]) => key).join(", ") || this.t("editor.more_settings.none");
         return html`
-            ${this._renderSection(
+            ${this._renderRow(
                 "use_modes",
+                this.t("editor.sections.use_modes"),
+                ids(useModes),
                 html`<div class="list-stack">
                     ${useModes.map(([modeKey, modeConfig]) => this._renderUseMode(modeKey, modeConfig, useModesOwned))}
                 </div>
@@ -1263,10 +1430,11 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
                     : html`<div class="section-footer">
                           <button type="button" class="add-button" @click=${() => this._addUseMode()}>${this.t("editor.actions.add_use_mode")}</button>
                       </div>`}`,
-                this._countChips(useModes.length),
             )}
-            ${this._renderSection(
+            ${this._renderRow(
                 "eco_gears",
+                this.t("editor.sections.eco_gears"),
+                ids(ecoGears),
                 html`<div class="list-stack">
                     ${ecoGears.map(([gearKey, gearConfig]) => this._renderEcoGear(gearKey, gearConfig, ecoGearsOwned))}
                 </div>
@@ -1275,11 +1443,18 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
                     : html`<div class="section-footer">
                           <button type="button" class="add-button" @click=${() => this._addEcoGear()}>${this.t("editor.actions.add_eco_gear")}</button>
                       </div>`}`,
-                this._countChips(ecoGears.length),
             )}
-            ${this._renderSection(
-                "vehicles",
-                html`${renderSortableList({
+        `;
+    }
+
+    /** An EV charger's vehicles, open: each car is set up on its own. */
+    private _renderVehicles(): TemplateResult {
+        const path = this.path;
+        const vehicles = asJsonArray(this.getValue([...path, "vehicles"])) ?? [];
+        return html`
+            <div class="device-subsection vehicles">
+                <div class="device-subheading">${this.t("editor.sections.vehicles")}</div>
+                ${renderSortableList({
                     items: vehicles,
                     containerClass: "list-stack",
                     renderItem: (vehicle, vehicleIndex) => this._renderVehicle(vehicle, vehicleIndex),
@@ -1290,84 +1465,91 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
                 })}
                 <div class="section-footer">
                     <button type="button" class="add-button" @click=${() => this._addVehicle()}>${this.t("editor.actions.add_vehicle")}</button>
-                </div>`,
-                this._countChips(vehicles.length),
-            )}
+                </div>
+            </div>
         `;
     }
 
     /**
-     * A schedulable device's demand projection. Its energy is carved from
+     * A device's hardware profile, folded: what it is and what it binds to,
+     * or Custom. Shared with the inverter, which shows the same fields.
+     */
+    private _renderProfileRow(device: JsonObject, kind: string, id: string): TemplateResult {
+        const path = this.path;
+        const stored = asJsonObject(device.profile);
+        const profile = deviceProfile(this.vendors, device, kind);
+        const boundId = stringValue(stored?.device_id) || stringValue(stored?.entry_id);
+        const bound =
+            profile?.candidates?.find((candidate) => candidate.deviceId === boundId)?.name ??
+            profile?.entries?.find((entry) => entry.entryId === boundId)?.title ??
+            boundId;
+        const summary = profile
+            ? [profile.label, bound].filter(Boolean).join(" · ")
+            : device.profile !== undefined
+              ? stringValue(stored?.id) || canonicalJson(device.profile)
+              : this.t("editor.values.profile_custom");
+        return this._renderRow(
+            "profile",
+            this.t("editor.fields.hardware_profile"),
+            summary,
+            html`<div class="device-form">
+                    ${renderHardwareProfileFields(
+                        this,
+                        this.vendors,
+                        path,
+                        kind,
+                        ownMeter(findDeviceByKey(this.savedConfig, id, "id")?.device ?? {}),
+                    )}
+                </div>
+                ${renderProfileEntities(this, this.vendors, path, kind)}`,
+        );
+    }
+
+    /**
+     * A schedulable device's consumption estimate. Its energy is carved from
      * the house baseline when `schedulable` is set.
      */
-    private _renderProjectionSection(kind: string): TemplateResult {
-        const path = this.path;
-        const projectionPath: PathSegment[] = [...path, "consumption", "projection"];
+    private _renderProjectionFields(kind: string): TemplateResult {
+        const projectionPath: PathSegment[] = [...this.path, "consumption", "projection"];
         const strategy = this._projectionStrategy();
-        const hourly = this.getValue([...projectionPath, "hourly_energy_kwh"]);
-        const strategyLabel = GENERIC_PROJECTION_STRATEGIES.find((option) => option.value === strategy)?.labelKey;
-        return this._renderSection(
-            "projection",
-            html`
-                <p class="inline-note">
-                    ${this.t(
+        return html`
+            ${renderChoiceField(
+                this,
+                "editor.fields.projection_strategy",
+                GENERIC_PROJECTION_STRATEGIES.map((option) => ({ value: option.value, label: this.t(option.labelKey) })),
+                strategy,
+                (next) => this._setProjectionStrategy(next),
+                {
+                    helpKey: "editor.help.appliance_projection_strategy",
+                    extraKey:
                         kind === "climate"
                             ? "editor.notes.climate_appliance_projection"
                             : "editor.notes.generic_appliance_projection",
-                    )}
-                </p>
-                <div class="field-grid">
-                    <div class="field">
-                        <div class="field-label-row">
-                            <label>${this.t("editor.fields.projection_strategy")}</label>
-                            ${renderHelpIcon(this, "editor.fields.projection_strategy", "editor.help.appliance_projection_strategy")}
-                        </div>
-                        <select
-                            class="projection-strategy"
-                            @change=${(event: Event) =>
-                                this._setProjectionStrategy((event.currentTarget as HTMLSelectElement).value)}
-                        >
-                            ${GENERIC_PROJECTION_STRATEGIES.map(
-                                (option) => html`
-                                    <option value=${option.value} ?selected=${option.value === strategy}>
-                                        ${this.t(option.labelKey)}
-                                    </option>
-                                `,
-                            )}
-                        </select>
-                    </div>
-                    ${renderRequiredNumberField(
-                        this,
-                        [...projectionPath, "hourly_energy_kwh"],
-                        strategy === "history_average"
-                            ? "editor.fields.fallback_hourly_energy_kwh"
-                            : "editor.fields.hourly_energy_kwh",
-                        undefined,
-                        "any",
-                        "editor.help.appliance_hourly_energy_kwh",
-                    )}
-                    ${strategy === "history_average"
-                        ? renderRequiredNumberField(
-                              this,
-                              [...projectionPath, "lookback_days"],
-                              "editor.fields.history_lookback_days",
-                              undefined,
-                              "1",
-                              "editor.help.appliance_history_lookback_days",
-                          )
-                        : nothing}
-                </div>
-                ${strategy === "history_average"
-                    ? this._renderEnergyEstimateLine()
-                    : nothing}
-            `,
-            [
-                { key: "strategy", text: strategyLabel ? this.t(strategyLabel) : strategy },
-                ...(typeof hourly === "number" && Number.isFinite(hourly)
-                    ? [{ key: "hourly_energy_kwh", text: this.t("editor.section_badges.hourly_energy", { value: formatPower(hourly * 1000).display }) }]
-                    : []),
-            ],
-        );
+                    className: "projection-strategy row-start",
+                },
+            )}
+            ${renderRequiredNumberField(
+                this,
+                [...projectionPath, "hourly_energy_kwh"],
+                strategy === "history_average"
+                    ? "editor.fields.fallback_hourly_energy_kwh"
+                    : "editor.fields.hourly_energy_kwh",
+                undefined,
+                "any",
+                "editor.help.appliance_hourly_energy_kwh",
+            )}
+            ${strategy === "history_average"
+                ? renderRequiredNumberField(
+                      this,
+                      [...projectionPath, "lookback_days"],
+                      "editor.fields.history_lookback_days",
+                      undefined,
+                      "1",
+                      "editor.help.appliance_history_lookback_days",
+                  )
+                : nothing}
+            ${strategy === "history_average" ? this._renderEnergyEstimateLine() : nothing}
+        `;
     }
 
     private _setProjectionStrategy(strategy: string): void {
@@ -1399,9 +1581,9 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
     }
 
     /**
-     * The learned figure, read-only: under its Projection settings for a
-     * `history_average` device, under its Measurements for any other device
-     * with a record.
+     * The learned figure, read-only: with the consumption estimate for a
+     * `history_average` device, under the meters for any other device with
+     * a record.
      *
      * Rendered by the same helper, from the same resolver, as the Training
      * tab's appliance table, so the two agree.
@@ -1410,7 +1592,7 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
         const estimate = this.energyEstimate;
         if (!estimate) return nothing;
         const text = (key: string) => this.t(`device_energy.${key}`);
-        return html`<p class="inline-note appliance-energy-estimate">
+        return html`<p class="inline-note appliance-energy-estimate span-2">
             ${deviceEnergyLabel(text, estimate)}: ${renderDeviceEnergyValue(text, estimate)}
         </p>`;
     }
@@ -1438,7 +1620,7 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
                               </button>
                           </div>`}
                 </div>
-                <div class="field-grid">
+                <div class="device-form">
                     <div class="field">
                         <label>${this.t("editor.fields.mode_id")}</label>
                         <input
@@ -1502,7 +1684,7 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
                               </button>
                           </div>`}
                 </div>
-                <div class="field-grid">
+                <div class="device-form">
                     <div class="field">
                         <label>${this.t("editor.fields.gear_id")}</label>
                         <input
@@ -1553,7 +1735,7 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
                         })}
                     </div>
                 </div>
-                <div class="field-grid">
+                <div class="device-form">
                     ${renderRequiredTextField(this, [...basePath, "id"], "editor.fields.vehicle_id", undefined, "editor.help.vehicle_id")}
                     ${renderRequiredTextField(this, [...basePath, "name"], "editor.fields.vehicle_name")}
                     ${this._renderEntityGroup(

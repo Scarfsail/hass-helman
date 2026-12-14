@@ -180,7 +180,7 @@ function learnedCell(page: Page, name: string) {
         .nth(1);
 }
 
-/** The read-only estimate line in a device card's Projection or Measurements settings. */
+/** The read-only estimate line in a device card, by its meters or its consumption estimate. */
 function estimateLine(page: Page, name: string) {
     return page
         .locator("details.list-card", {
@@ -345,17 +345,7 @@ test("each device's settings show the same value as its table row", async ({ pag
     await expect(estimateLine(page, "Pool")).toHaveCount(0);
 });
 
-test("the Projection badge speaks auto-scaled power", async ({ page }) => {
-    await mountEditor(page);
-    await openEditorTab(page, "Devices");
-
-    const card = page.locator("details.list-card", {
-        has: page.locator(":scope > summary strong", { hasText: /^Heater$/ }),
-    });
-    await expect(card.getByText("2.0 kW while switched on", { exact: true })).toHaveCount(1);
-});
-
-test("the strategy select opens on the configured strategy and names the kWh field by it", async ({
+test("the consumption estimate opens on the configured strategy and names the kWh field by it", async ({
     page,
 }) => {
     await mountEditor(page);
@@ -366,10 +356,8 @@ test("the strategy select opens on the configured strategy and names the kWh fie
             has: page.locator(":scope > summary strong", { hasText: new RegExp(`^${name}$`) }),
         });
 
-    // The select is committed before its options exist on first render, so
-    // a `.value` binding fell back to the first option ("fixed").
-    await expect(card("Dishwasher").locator("select.projection-strategy")).toHaveValue("history_average");
-    await expect(card("Pool").locator("select.projection-strategy")).toHaveValue("fixed");
+    await expect(card("Dishwasher").locator('.projection-strategy button[aria-pressed="true"]')).toHaveText("History average");
+    await expect(card("Pool").locator('.projection-strategy button[aria-pressed="true"]')).toHaveText("Fixed");
 
     await expect(card("Dishwasher").locator("label", { hasText: "Fallback hourly energy kWh" })).toHaveCount(1);
     await expect(card("Pool").locator("label", { hasText: "Average hourly energy kWh" })).toHaveCount(1);

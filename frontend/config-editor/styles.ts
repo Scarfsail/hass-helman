@@ -234,13 +234,32 @@ export const entitiesOnlyStyles = css`
    */
   .entities-only .field,
   .entities-only .field-grid:not(:has(helman-entity-group)),
+  .entities-only .device-form:not(:has(helman-entity-group)),
   .entities-only .list-stack:not(:has(helman-entity-group, .scope-yaml)),
   .entities-only .list-card:not(.scope-yaml):not(:has(helman-entity-group, .scope-yaml)),
   .entities-only details.section-card:not(.scope-yaml):not(:has(helman-entity-group, .scope-yaml)),
+  .entities-only details.more-row:not(:has(helman-entity-group)),
+  .entities-only .device-subsection:not(:has(helman-entity-group)),
+  .entities-only .device-node:not(:has(helman-entity-group, .scope-yaml)),
+  .entities-only .device-subheading,
+  .entities-only .add-child,
   .entities-only .inline-note,
   .entities-only helman-info-callout,
   .entities-only .section-footer,
   .entities-only .mode-toggle {
+    display: none;
+  }
+
+  /*
+   * A device's children are on the tree below its card, not inside it. A
+   * parent whose own card holds no group stays, as its summary only, so the
+   * groups below it still read as its children.
+   */
+  .entities-only .device-node:has(helman-entity-group, .scope-yaml) > helman-device-editor > details.list-card.device-card {
+    display: block;
+  }
+
+  .entities-only details.device-card:not(.scope-yaml):not(:has(helman-entity-group)) > .appliance-body {
     display: none;
   }
 
@@ -584,13 +603,6 @@ export const devicesTabStyles = css`
     color: var(--primary-text-color);
     padding: 8px 12px;
     max-width: 320px;
-  }
-
-  /* The Devices tab. A hidden card keeps its place in the sortable list, so
-     the list's indices stay the document's; the card styles set a display,
-     which would otherwise win over the hidden attribute. */
-  details.device-card[hidden] {
-    display: none;
   }
 
   .device-filter {

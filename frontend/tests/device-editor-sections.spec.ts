@@ -4,17 +4,17 @@ import { configDoc } from "./support/payload-builders";
 import { test, expect, type Locator, type Page } from "@playwright/test";
 
 import { HA_DIALOG_STUB } from "./support/ha-dialog-stub";
-import { mountConfigEditor, openEditorTab, openSectionCard } from "./support/config-editor";
+import { deviceCard, mountConfigEditor, openDeviceRow, openEditorTab, openSectionCard } from "./support/config-editor";
 import { loadBundle } from "./support/card-page";
 
 /**
- * A device card's sections (#389).
+ * An open device's layout (#855).
  *
- * Every section of a device starts collapsed, in the config panel's Devices
- * tab and in the card's device edit dialog, and its summary carries chips
- * that say what is inside. A section holding a validation issue opens by
- * itself; fixing the issue never closes it, and one the reader closes stays
- * closed until a new issue appears in it.
+ * What every device is set up with is open, in one field look, without
+ * section boxes; what is set once is folded into "More settings" rows that
+ * say what they are set to and open in place. A row holding a validation
+ * issue opens by itself; fixing the issue never closes it, and one the reader
+ * closes stays closed until a new issue appears in it.
  *
  * The fixture: a generic heater with both meters, a schedulable boiler on
  * history average, an AC breaker whose climate children draw from its meter,
@@ -130,25 +130,32 @@ async function mountEditor(
     await openSectionCard(page, "Consumers");
 }
 
-/** A card's own sections, in order: label, whether open, and the summary's chips. */
-const sections = (root: Locator, id: string) =>
-    root
-        .locator(`details.device-card[data-device-id="${id}"] > .appliance-body > details.section-card`)
-        .evaluateAll((all) =>
-            all.map((details) => ({
-                label: details.querySelector(":scope > summary .section-summary-label")?.textContent?.trim(),
-                open: (details as HTMLDetailsElement).open,
-                chips: Array.from(details.querySelectorAll(":scope > summary .device-badge")).map((chip) =>
-                    chip.textContent?.trim(),
-                ),
-            })),
+/** The labels of a card's open fields, in order, entity pickers included. */
+const openFields = (card: Locator) =>
+    card.locator(":scope > .appliance-body > .device-form > .field, :scope > .appliance-body > .device-form > helman-entity-group")
+        .evaluateAll((fields) =>
+            fields.map((field) => {
+                const root = field.shadowRoot ?? field;
+                return (root.querySelector(".field-label-row label, :scope > label, .toggle-row-title span")?.textContent ?? "").trim();
+            }),
         );
 
-/** The labels of a card's open sections. */
-const openSections = async (root: Locator, id: string) =>
-    (await sections(root, id)).filter((section) => section.open).map((section) => section.label);
+/** A card's "More settings" rows, in order: key, title, summary and whether open. */
+const rows = (card: Locator) =>
+    card.locator(":scope > .appliance-body > .more-settings > details.more-row").evaluateAll((all) =>
+        all.map((details) => ({
+            row: (details as HTMLElement).dataset.row,
+            title: details.querySelector(":scope > summary .more-row-title")?.textContent?.trim(),
+            summary: details.querySelector(":scope > summary .more-row-summary")?.textContent?.trim(),
+            open: (details as HTMLDetailsElement).open,
+        })),
+    );
+
+/** The keys of a card's open rows. */
+const openRows = async (card: Locator) => (await rows(card)).filter((row) => row.open).map((row) => row.row);
 
 const panel = (page: Page) => page.locator("helman-config-editor-panel");
+const card = (page: Page, id: string) => deviceCard(panel(page), id);
 
 async function validate(page: Page, report: unknown): Promise<void> {
     await page.evaluate((next) => (window.__validation = next), report);
@@ -157,171 +164,172 @@ async function validate(page: Page, report: unknown): Promise<void> {
 
 const issue = (path: string, message: string) => ({ section: "devices", path, code: "x", message });
 
-test("every section of a device starts collapsed, with chips summarizing it", async ({ page }) => {
+test("an open device shows each kind's everyday fields, with no section boxes and no helper text", async ({ page }) => {
     await mountEditor(page, [HEATER, BOILER, BREAKER, WALLBOX]);
     await expect(panel(page).locator("details.device-card")).toHaveCount(6);
 
-    expect(await sections(panel(page), "heater")).toEqual([
-        { label: "Identity", open: false, chips: ["Generic"] },
-        { label: "Groups and phase", open: false, chips: [] },
-        { label: "Measurements", open: false, chips: ["Energy", "Power"] },
-        { label: "Controls", open: false, chips: ["Switch"] },
-        { label: "Children", open: false, chips: [] },
+    const common = ["Name", "Icon", "Kind", "Energy meter entity", "Power entity", "Schedulable"];
+    expect(await openFields(card(page, "heater"))).toEqual([...common, "Control type", "Switch, light, fan or media player entity"]);
+    expect(await openFields(card(page, "boiler"))).toEqual([
+        ...common,
+        "Control type",
+        "Switch, light, fan or media player entity",
+        "Consumption estimate",
+        "Fallback hourly energy kWh",
+        "History lookback days",
     ]);
-    expect(await sections(panel(page), "boiler")).toEqual([
-        { label: "Identity", open: false, chips: ["Generic"] },
-        { label: "Groups and phase", open: false, chips: [] },
-        { label: "Measurements", open: false, chips: ["Energy"] },
-        { label: "Controls", open: false, chips: ["Switch", "Schedulable"] },
-        { label: "Projection", open: false, chips: ["History average", "2.0 kW while switched on"] },
+    expect(await openFields(card(page, "klima_obyvak"))).toEqual([
+        ...common,
+        "Climate entity",
+        "Consumption estimate",
+        "Average hourly energy kWh",
     ]);
-    expect(await sections(panel(page), "breaker")).toEqual([
-        { label: "Identity", open: false, chips: ["Generic"] },
-        { label: "Groups and phase", open: false, chips: [] },
-        { label: "Measurements", open: false, chips: ["Energy", "Power"] },
-        { label: "Controls", open: false, chips: [] },
-        { label: "Children", open: false, chips: ["2"] },
+    expect(await openFields(card(page, "wallbox"))).toEqual([
+        ...common,
+        "Charge switch entity",
+        "Max charging power kW",
+        "Use mode entity",
+        "Eco gear entity",
     ]);
-    expect(await sections(panel(page), "klima_obyvak")).toEqual([
-        { label: "Identity", open: false, chips: ["Climate"] },
-        { label: "Groups and phase", open: false, chips: [] },
-        { label: "Measurements", open: false, chips: ["Parent meter"] },
-        { label: "Controls", open: false, chips: ["Switch", "Schedulable"] },
-        { label: "Projection", open: false, chips: ["Fixed", "500 W while switched on"] },
-    ]);
-    expect(await sections(panel(page), "wallbox")).toEqual([
-        { label: "Identity", open: false, chips: ["EV charger"] },
-        { label: "Groups and phase", open: false, chips: [] },
-        { label: "Measurements", open: false, chips: ["Energy"] },
-        { label: "Controls", open: false, chips: ["Switch", "Schedulable"] },
-        { label: "Use modes", open: false, chips: ["2"] },
-        { label: "Eco gears", open: false, chips: ["1"] },
-        { label: "Vehicles", open: false, chips: ["1"] },
-    ]);
+    await expect(card(page, "wallbox").locator(":scope > .appliance-body > .vehicles .nested-card")).toHaveCount(1);
+
+    await expect(panel(page).locator("details.device-card details.section-card")).toHaveCount(0);
+    await expect(panel(page).locator("details.device-card .helper")).toHaveCount(0);
 });
 
-test("a reader's toggle survives a re-render", async ({ page }) => {
-    await mountEditor(page, [HEATER]);
-    await panel(page)
-        .locator('details.device-card[data-device-id="heater"]')
-        .evaluate((card) => ((card as HTMLDetailsElement).open = true));
-    const identity = panel(page).locator(
-        'details.device-card[data-device-id="heater"] > .appliance-body > details.section-card',
-        { has: page.locator(":scope > summary .section-summary-label", { hasText: "Identity" }) },
-    );
-    await identity.evaluate((details) => ((details as HTMLDetailsElement).open = true));
-    await expect.poll(() => openSections(panel(page), "heater")).toEqual(["Identity"]);
+test("the header names the id and kind, and the profile when one is set", async ({ page }) => {
+    await mountEditor(page, [HEATER, { ...WALLBOX, profile: { id: "solax_ev_charger" } }]);
+    await expect(card(page, "heater").locator(".device-subtitle > span")).toHaveText("heater · Generic");
+    // The profile list is the backend's; with none known the id stays unnamed.
+    await expect(card(page, "wallbox").locator(".device-subtitle > span")).toHaveText("wallbox · EV charger");
+    // The Id's ? sits on the header, and opens help without folding the card.
+    await card(page, "heater").locator(".device-subtitle .help-btn").click();
+    await expect(panel(page).locator(".help-dialog")).toContainText("Id");
+    await expect(card(page, "heater")).not.toHaveAttribute("open", "");
+    await expect(panel(page).locator("input.device-id")).toHaveCount(0);
+});
 
-    const name = identity.locator(".field input").first();
+test("More settings folds what is set once, each row saying what it is set to", async ({ page }) => {
+    await mountEditor(page, [HEATER, BREAKER, WALLBOX]);
+    const custom = { row: "profile", title: "Hardware profile", summary: "Custom", open: false };
+    const topLevel = { row: "parent", title: "Parent device", summary: "None (top level)", open: false };
+    const ungrouped = { row: "groups", title: "Groups and phase", summary: "Unassigned · no groups", open: false };
+
+    expect(await rows(card(page, "heater"))).toEqual([custom, topLevel, ungrouped]);
+    expect(await rows(card(page, "breaker"))).toEqual([
+        custom,
+        topLevel,
+        ungrouped,
+        { row: "share", title: "Share of the meter", summary: "Children get all energy", open: false },
+    ]);
+    expect(await rows(card(page, "klima_obyvak"))).toEqual([
+        custom,
+        { ...topLevel, summary: "AC breaker" },
+        ungrouped,
+    ]);
+    expect(await rows(card(page, "wallbox"))).toEqual([
+        custom,
+        topLevel,
+        ungrouped,
+        { row: "use_modes", title: "Use modes", summary: "fast, solar", open: false },
+        { row: "eco_gears", title: "Eco gears", summary: "6A", open: false },
+    ]);
+
+    // A row opens in place, onto its fields.
+    const share = await openDeviceRow(card(page, "breaker"), "share");
+    await share.locator(".children-distribute-field .toggle-row").click();
+    await expect(share.locator(":scope > summary .more-row-summary")).toHaveText("Tolerance 20 %");
+});
+
+test("on a narrow screen a long row summary ellipsises, its chevron inside the card", async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 800 });
+    const modes = Object.fromEntries(
+        ["fast charging", "solar surplus only", "scheduled overnight", "minimum guaranteed"].map((mode) => [mode, { behavior: "surplus_aware" }]),
+    );
+    await mountEditor(page, [{ ...WALLBOX, controls: { ...WALLBOX.controls, use_mode: { entity_id: "select.wallbox_mode", values: modes } } }]);
+    const wallbox = card(page, "wallbox");
+    const summary = wallbox.locator('details.more-row[data-row="use_modes"] > summary');
+    const [cardBox, chevronBox] = await Promise.all([wallbox.boundingBox(), summary.locator(".more-row-chevron").boundingBox()]);
+    expect(chevronBox!.x + chevronBox!.width).toBeLessThanOrEqual(cardBox!.x + cardBox!.width);
+    expect(await summary.locator(".more-row-summary").evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
+});
+
+test("a reader's open row survives a re-render", async ({ page }) => {
+    await mountEditor(page, [HEATER]);
+    await openDeviceRow(card(page, "heater"), "parent");
+    await expect.poll(() => openRows(card(page, "heater"))).toEqual(["parent"]);
+
+    const name = card(page, "heater").locator(".device-form .field input").first();
     await name.fill("Radiator");
     await name.dispatchEvent("change");
     await expect.poll(() => page.evaluate(() => window.__sectionsEditorConfig().devices.consumers[0].name)).toBe("Radiator");
-    expect(await openSections(panel(page), "heater")).toEqual(["Identity"]);
+    expect(await openRows(card(page, "heater"))).toEqual(["parent"]);
 });
 
-test("a reorder does not hand a device another device's open sections", async ({ page }) => {
+test("a reorder does not hand a device another device's open rows", async ({ page }) => {
     await mountEditor(page, [HEATER, BOILER]);
-    const heater = panel(page).locator('details.device-card[data-device-id="heater"]');
-    await heater
-        .locator(":scope > .appliance-body > details.section-card", {
-            has: page.locator(":scope > summary .section-summary-label", { hasText: "Controls" }),
-        })
-        .evaluate((details) => ((details as HTMLDetailsElement).open = true));
-    await expect.poll(() => openSections(panel(page), "heater")).toEqual(["Controls"]);
+    await openDeviceRow(card(page, "heater"), "groups");
+    await expect.poll(() => openRows(card(page, "heater"))).toEqual(["groups"]);
 
-    await heater.evaluate((card) => {
-        card.closest("ha-sortable")!.dispatchEvent(new CustomEvent("item-moved", {
+    await card(page, "heater").evaluate((details) => {
+        details.closest("ha-sortable")!.dispatchEvent(new CustomEvent("item-moved", {
             detail: { oldIndex: 0, newIndex: 1 }, bubbles: true, composed: true,
         }));
     });
     await expect.poll(() => page.evaluate(() => window.__sectionsEditorConfig().devices.consumers[0].id)).toBe("boiler");
-    expect(await openSections(panel(page), "boiler")).toEqual([]);
+    expect(await openRows(card(page, "boiler"))).toEqual([]);
 });
 
-test("a missing meter opens Measurements alone, and fixing it leaves it open", async ({ page }) => {
-    const fridge = { id: "fridge", name: "Fridge" };
-    await mountEditor(page, [fridge]);
-    expect(await openSections(panel(page), "fridge")).toEqual([]);
+test("an issue opens the row holding its field, and one on an open field opens none", async ({ page }) => {
+    await mountEditor(page, [HEATER, BREAKER]);
+    const cases: [string, string[]][] = [
+        ["devices.consumers[0].consumption.energy_entity_id", []],
+        ["devices.consumers[0].profile.device_id", ["profile"]],
+        ["devices.consumers[0].phase", ["profile", "groups"]],
+    ];
+    const seen = [];
+    for (const [path, open] of cases) {
+        seen.push(issue(path, path));
+        await validate(page, { valid: false, errors: [...seen], warnings: [] });
+        await expect.poll(() => openRows(card(page, "heater"))).toEqual(open);
+    }
 
+    // A broken child is on the tree: its own card says so, its parent opens nothing.
     await validate(page, {
         valid: false,
-        errors: [issue("devices.consumers[0].consumption.energy_entity_id", "fridge needs a meter")],
+        errors: [issue("devices.consumers[1].children[1].controls.climate", "loznice needs a climate entity")],
         warnings: [],
     });
-    await expect.poll(() => openSections(panel(page), "fridge")).toEqual(["Measurements"]);
-
-    await panel(page)
-        .locator('details.device-card[data-device-id="fridge"] helman-entity-group')
-        .evaluateAll((groups) => {
-            const group = groups.find((element) =>
-                (element as HTMLElement & { path: string[] }).path.includes("energy_entity_id"),
-            );
-            group?.shadowRoot?.querySelector("ha-entity-picker")?.dispatchEvent(
-                new CustomEvent("value-changed", {
-                    detail: { value: "sensor.fridge_energy" },
-                    bubbles: true,
-                    composed: true,
-                }),
-            );
-        });
-    await expect
-        .poll(() => page.evaluate(() => window.__sectionsEditorConfig().devices.consumers[0].consumption))
-        .toEqual({ energy_entity_id: "sensor.fridge_energy" });
-    await validate(page, VALID);
-    await expect(panel(page).locator(".device-issues")).toHaveCount(0);
-    expect(await openSections(panel(page), "fridge")).toEqual(["Measurements"]);
+    await expect(card(page, "klima_loznice").locator(".device-issues")).toContainText("loznice needs a climate entity");
+    expect(await openRows(card(page, "breaker"))).toEqual([]);
+    expect(await openRows(card(page, "klima_loznice"))).toEqual([]);
 });
 
-test("a section closed by hand stays closed until a new issue appears in it", async ({ page }) => {
-    await mountEditor(page, [HEATER]);
-    const measurements = issue("devices.consumers[0].consumption.power_entity_id", "power is odd");
-    const controls = issue("devices.consumers[0].controls.switch", "switch is odd");
+test("a row closed by hand stays closed until a new issue appears in it", async ({ page }) => {
+    await mountEditor(page, [BREAKER]);
+    const tolerance = issue("devices.consumers[0].consumption.children_tolerance_percent", "tolerance is odd");
+    const groups = issue("devices.consumers[0].groups.boxes", "group is odd");
+    const breaker = card(page, "breaker");
 
-    await validate(page, { valid: false, errors: [], warnings: [measurements] });
-    await expect.poll(() => openSections(panel(page), "heater")).toEqual(["Measurements"]);
+    await validate(page, { valid: false, errors: [], warnings: [tolerance] });
+    await expect.poll(() => openRows(breaker)).toEqual(["share"]);
 
-    await panel(page)
-        .locator('details.device-card[data-device-id="heater"] > .appliance-body > details.section-card[open]')
-        .evaluate((details) => ((details as HTMLDetailsElement).open = false));
-    await expect.poll(() => openSections(panel(page), "heater")).toEqual([]);
+    await breaker.locator('details.more-row[data-row="share"]').evaluate((details) => ((details as HTMLDetailsElement).open = false));
+    await expect.poll(() => openRows(breaker)).toEqual([]);
 
-    // The same issue again: nothing new, so the section stays closed.
-    await validate(page, { valid: false, errors: [], warnings: [measurements] });
-    await validate(page, { valid: false, errors: [controls], warnings: [measurements] });
-    await expect.poll(() => openSections(panel(page), "heater")).toEqual(["Controls"]);
+    // The same issue again: nothing new, so the row stays closed.
+    await validate(page, { valid: false, errors: [], warnings: [tolerance] });
+    await validate(page, { valid: false, errors: [groups], warnings: [tolerance] });
+    await expect.poll(() => openRows(breaker)).toEqual(["groups"]);
 
     // Gone and back: a new issue in it opens it again.
     await validate(page, VALID);
-    await validate(page, { valid: false, errors: [], warnings: [measurements] });
-    await expect.poll(() => openSections(panel(page), "heater")).toEqual(["Measurements", "Controls"]);
-
-    // Closed again, then a second issue joins the one that persists: it opens.
-    await panel(page)
-        .locator('details.device-card[data-device-id="heater"] > .appliance-body > details.section-card[open]')
-        .first()
-        .evaluate((details) => ((details as HTMLDetailsElement).open = false));
-    await expect.poll(() => openSections(panel(page), "heater")).toEqual(["Controls"]);
-    const energy = issue("devices.consumers[0].consumption.energy_entity_id", "energy is odd");
-    await validate(page, { valid: false, errors: [energy], warnings: [measurements] });
-    await expect.poll(() => openSections(panel(page), "heater")).toEqual(["Measurements", "Controls"]);
+    await validate(page, { valid: false, errors: [], warnings: [tolerance] });
+    await expect.poll(() => openRows(breaker)).toEqual(["groups", "share"]);
 });
 
-test("a broken child opens its parent's Children section", async ({ page }) => {
-    await mountEditor(page, [BREAKER]);
-
-    await validate(page, {
-        valid: false,
-        errors: [issue("devices.consumers[0].children[1].controls.climate", "loznice needs a climate entity")],
-        warnings: [],
-    });
-    await expect.poll(() => openSections(panel(page), "breaker")).toEqual(["Children"]);
-    expect(await openSections(panel(page), "klima_loznice")).toEqual(["Controls"]);
-    expect(await openSections(panel(page), "klima_obyvak")).toEqual([]);
-});
-
-test("the device edit dialog shows every root section collapsed, including Children", async ({ page }) => {
+test("the device edit dialog opens its device with every row folded, its children below it", async ({ page }) => {
     const config = configDoc({
-
         devices: { consumers: [BREAKER] },
         automation: { enabled: true, appliance_optimizers: [], system_optimizers: [] },
     });
@@ -353,14 +361,43 @@ test("the device edit dialog shows every root section collapsed, including Child
 
     await page.locator("node-detail-dialog ha-button[data-settings]").click();
     const dialog = page.locator("helman-device-edit-dialog");
-    await expect(dialog.locator('details.device-card[data-device-id="breaker"]')).toHaveAttribute("open", "");
-    await expect.poll(() => sections(dialog, "breaker")).toEqual([
-        { label: "Identity", open: false, chips: ["Generic"] },
-        { label: "Groups and phase", open: false, chips: [] },
-        { label: "Measurements", open: false, chips: ["Energy", "Power"] },
-        { label: "Controls", open: false, chips: [] },
-        { label: "Children", open: false, chips: ["2"] },
+    const breaker = deviceCard(dialog, "breaker");
+    await expect(breaker).toHaveAttribute("open", "");
+    await expect.poll(() => rows(breaker).then((all) => all.map(({ row, open }) => ({ row, open })))).toEqual([
+        { row: "profile", open: false },
+        { row: "parent", open: false },
+        { row: "groups", open: false },
+        { row: "share", open: false },
     ]);
+    await expect(dialog.locator(".device-node > .device-children details.device-card")).toHaveCount(2);
+});
+
+test("kind, control and strategy are buttons, and pressing the chosen one changes nothing", async ({ page }) => {
+    await mountEditor(page, [{ ...HEATER, schedulable: true, consumption: { ...HEATER.consumption, projection: { strategy: "fixed", hourly_energy_kwh: 1 } } }]);
+    const heater = card(page, "heater");
+    await heater.evaluate((details) => ((details as HTMLDetailsElement).open = true));
+    const pressed = (field: string) => heater.locator(`.${field} button[aria-pressed="true"]`);
+    const device = () => page.evaluate(() => window.__sectionsEditorConfig().devices.consumers[0]);
+    await expect(pressed("device-kind")).toHaveText("Generic");
+    await expect(pressed("device-control-type")).toHaveText("Switch");
+    await expect(pressed("projection-strategy")).toHaveText("Fixed");
+
+    // The chosen button again: the control keeps its entity.
+    await pressed("device-control-type").click();
+    await pressed("device-kind").click();
+    expect((await device()).controls).toEqual({ switch: { entity_id: "switch.heater" } });
+
+    await heater.locator(".device-control-type button", { hasText: "Cover" }).click();
+    await expect.poll(async () => (await device()).controls).toEqual({ cover: {} });
+    await heater.locator(".device-control-type button", { hasText: "Switch" }).click();
+    await expect.poll(async () => (await device()).controls).toEqual({ switch: {} });
+
+    await heater.locator(".projection-strategy button", { hasText: "History average" }).click();
+    await expect.poll(async () => (await device()).consumption.projection).toEqual({ strategy: "history_average", hourly_energy_kwh: 1, lookback_days: 30 });
+
+    await heater.locator(".device-kind button", { hasText: "Climate" }).click();
+    await expect.poll(async () => (await device()).kind).toBe("climate");
+    expect((await device()).controls).toBeUndefined();
 });
 
 /** The inverter sits first on the Energy nodes tab, straight in its section. */
@@ -428,39 +465,4 @@ test("an inverter issue opens its section, and a closed one reopens only for a n
     const profile = { ...mode, path: "energy_nodes.inverter.profile", code: "y" };
     await validate(page, { valid: false, errors: [mode, option, profile], warnings: [] });
     await expect.poll(open).toEqual(["Identity", "Action options"]);
-});
-
-test("a profile issue opens a device's Identity, where the picker is", async ({ page }) => {
-    await mountEditor(page, [HEATER]);
-    await validate(page, {
-        valid: false,
-        errors: [issue("devices.consumers[0].profile", "heater profile is odd")],
-        warnings: [],
-    });
-    await expect.poll(() => openSections(panel(page), "heater")).toEqual(["Identity"]);
-});
-
-test("changing control type between switch and cover removes the incompatible field", async ({ page }) => {
-    await mountEditor(page, [HEATER]);
-    await panel(page)
-        .locator('details.device-card[data-device-id="heater"]')
-        .evaluate((details) => ((details as HTMLDetailsElement).open = true));
-    await panel(page)
-        .locator('details.device-card[data-device-id="heater"] details.section-card')
-        .evaluateAll((sections) => {
-            for (const s of sections) {
-                if (s.textContent?.includes("Controls")) (s as HTMLDetailsElement).open = true;
-            }
-        });
-    const controlTypeSelect = panel(page).locator('details.device-card[data-device-id="heater"] select.device-control-type');
-    await expect(controlTypeSelect).toHaveValue("switch");
-    expect(await page.evaluate(() => window.__sectionsEditorConfig().devices.consumers[0].controls.switch)).toBeDefined();
-
-    await controlTypeSelect.selectOption("cover");
-    await expect.poll(() => page.evaluate(() => window.__sectionsEditorConfig().devices.consumers[0].controls.switch)).toBeUndefined();
-    expect(await page.evaluate(() => window.__sectionsEditorConfig().devices.consumers[0].controls.cover)).toBeDefined();
-
-    await controlTypeSelect.selectOption("switch");
-    await expect.poll(() => page.evaluate(() => window.__sectionsEditorConfig().devices.consumers[0].controls.cover)).toBeUndefined();
-    expect(await page.evaluate(() => window.__sectionsEditorConfig().devices.consumers[0].controls.switch)).toBeDefined();
 });

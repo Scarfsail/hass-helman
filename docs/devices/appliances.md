@@ -14,7 +14,7 @@ The modes offered for a climate appliance are the ones its entity supports. Unsu
 
 ## How much it draws
 
-To place an appliance and to project the battery, Helman needs its **energy per hour while on**:
+To place an appliance and to project the battery, Helman needs its **energy per hour while on**, set as the device's **Consumption estimate**:
 
 - **Fixed**: you enter the kWh per hour, for example 0.75 for a 750 W pump.
 - **History average**: Helman learns it every night from the device's meter and the hours its switch or climate entity was on, over the **lookback** (30 days by default). Until it has enough history it uses your fixed value as a fallback.

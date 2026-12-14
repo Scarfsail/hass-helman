@@ -253,7 +253,7 @@ export function renderProvidedField(
 }
 
 /**
- * A device's hardware profile, as fields of the host's Identity `field-grid`:
+ * A device's hardware profile, as fields of the host's grid:
  * the picker, what the profile binds to, and a meter change it makes.
  * {@link renderProfileEntities} lists what it fills in, below the grid.
  *
@@ -289,7 +289,12 @@ export function renderHardwareProfileFields(
         <div class="field">
             <div class="field-label-row">
                 <label>${host.t("editor.fields.hardware_profile")}</label>
-                ${renderHelpIcon(host, "editor.fields.hardware_profile", "editor.help.hardware_profile")}
+                ${renderHelpIcon(
+                    host,
+                    "editor.fields.hardware_profile",
+                    "editor.help.hardware_profile",
+                    "editor.notes.hardware_profile",
+                )}
             </div>
             <select
                 data-field="hardware-profile"
@@ -311,7 +316,6 @@ export function renderHardwareProfileFields(
                     `,
                 )}
             </select>
-            <div class="helper">${host.t("editor.notes.hardware_profile")}</div>
         </div>
         ${profile ? renderBinding(host, profile, device, path) : nothing}
         ${profile && storedMeter && meter && meter !== storedMeter

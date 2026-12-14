@@ -110,6 +110,56 @@ export const fieldStyles = css`
     .picker-box:focus-within {
         border-color: var(--primary-color);
     }
+
+    /* A few values as buttons in one box: see renderChoiceField. As tall as
+       the boxes beside it. */
+    .choice-buttons {
+        display: inline-flex;
+        justify-self: start;
+        max-width: 100%;
+        min-height: 58px;
+        box-sizing: border-box;
+        border-radius: 12px;
+        border: 1px solid var(--divider-color);
+        background: var(--secondary-background-color);
+        overflow: hidden;
+    }
+
+    .choice-buttons button {
+        flex: 0 1 auto;
+        min-width: 0;
+        padding: 0 16px;
+        border: none;
+        border-left: 1px solid var(--divider-color);
+        background: transparent;
+        color: var(--primary-text-color);
+        font: inherit;
+        cursor: pointer;
+    }
+
+    .choice-buttons button:first-child {
+        border-left: none;
+    }
+
+    .choice-buttons button:hover:not(:disabled) {
+        background: rgba(127, 127, 127, 0.08);
+    }
+
+    .choice-buttons button[aria-pressed="true"] {
+        background: rgba(3, 169, 244, 0.16);
+        color: var(--primary-color);
+        font-weight: 600;
+    }
+
+    .choice-buttons button:disabled {
+        cursor: default;
+        color: var(--secondary-text-color);
+    }
+
+    .choice-buttons button:focus-visible {
+        outline: 2px solid var(--primary-color);
+        outline-offset: -2px;
+    }
 `;
 
 export const configFormStyles = css`

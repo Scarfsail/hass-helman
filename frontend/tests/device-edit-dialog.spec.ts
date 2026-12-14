@@ -3,6 +3,7 @@ import { test, expect, type Page } from "@playwright/test";
 
 import { HA_DIALOG_STUB } from "./support/ha-dialog-stub";
 import { loadBundle } from "./support/card-page";
+import { openDeviceRow } from "./support/config-editor";
 import { installFixedClock } from "./support/fixed-clock";
 
 /**
@@ -165,17 +166,13 @@ function cardIds(page: Page) {
         cards.map((card) => (card as HTMLElement).dataset.deviceId));
 }
 
-/** Open one of the form's sections, which all start collapsed. */
-async function openSection(page: Page, label: string): Promise<void> {
-    await dialog(page)
-        .locator("details.device-card").first().locator(":scope > .appliance-body > details.section-card", {
-            has: page.locator(":scope > summary .section-summary-label", { hasText: label }),
-        })
-        .evaluate((details) => ((details as HTMLDetailsElement).open = true));
+/** Open one of the opened device's "More settings" rows, which all start folded. */
+async function openRow(page: Page, row: string): Promise<void> {
+    await openDeviceRow(dialog(page).locator("details.device-card").first(), row);
 }
 
 function nameInput(page: Page) {
-    return dialog(page).locator("details.device-card .field-grid .field input").first();
+    return dialog(page).locator("details.device-card .device-form .field input").first();
 }
 
 async function calls(page: Page): Promise<{ type: string; config?: any; expected_revision?: string; targets?: { key: string }[] }[]> {
@@ -205,9 +202,13 @@ test.describe("editing a device from its detail", () => {
         expect(footerBox!.x + footerBox!.width - closeBox!.x - closeBox!.width).toBeLessThan(2);
         await openEdit(page);
         await expect.poll(() => cardIds(page)).toEqual(["boiler", "pump"]);
-        // The root stays open with no list controls; child sections start collapsed.
+        // The root stays open with no list controls; its children hang below it, closed.
         await expect(dialog(page).locator("details.device-card").first()).toHaveAttribute("open", "");
         await expect(dialog(page).locator("details.device-card").first().locator(":scope > summary .list-actions")).toHaveCount(0);
+        const child = dialog(page).locator(".device-node > .device-children details.device-card");
+        await expect(child).toHaveAttribute("data-device-id", "pump");
+        await expect(child).not.toHaveAttribute("open", "");
+        await expect(child).toBeVisible();
     });
 
     test("Settings opens the form of a meterless device named by its share-energy sensor", async ({ page }) => {
@@ -225,7 +226,6 @@ test.describe("editing a device from its detail", () => {
     test("saving sends the whole document with only the edited field changed", async ({ page }) => {
         await mountDetail(page);
         await openEdit(page);
-        await openSection(page, "Identity");
         await nameInput(page).fill("Hot water");
         await nameInput(page).dispatchEvent("change");
         await dialog(page).getByText("Save and reload").click();
@@ -272,8 +272,8 @@ test.describe("editing a device from its detail", () => {
         };
         await mountDetail(page, { config: grouped });
         await openEdit(page);
-        // The Groups and phase section starts collapsed.
-        await openSection(page, "Groups and phase");
+        // The Groups and phase row starts folded.
+        await openRow(page, "groups");
         await dialog(page).locator("select.device-group[data-grouping-id=breakers]").first().selectOption("garage");
         await dialog(page).getByText("Save and reload").click();
 
@@ -290,7 +290,7 @@ test.describe("editing a device from its detail", () => {
         await mountDetail(page);
         await openEdit(page);
         // Beside group membership, with no grouping configured at all.
-        await openSection(page, "Groups and phase");
+        await openRow(page, "groups");
         await dialog(page).locator("select.device-phase").first().selectOption("3ph");
         await dialog(page).getByText("Save and reload").click();
 
@@ -315,7 +315,6 @@ test.describe("editing a device from its detail", () => {
     test("Cancel and edits are refused while a save is in flight", async ({ page }) => {
         await mountDetail(page, { hangSave: true });
         await openEdit(page);
-        await openSection(page, "Identity");
         await nameInput(page).fill("Hot water");
         await nameInput(page).dispatchEvent("change");
         await dialog(page).getByText("Save and reload").click();
@@ -327,13 +326,12 @@ test.describe("editing a device from its detail", () => {
         await page.evaluate(() => window.history.back());
         await expect(dialog(page)).toHaveCount(1);
         // The form is frozen too: the save already took its snapshot of the draft.
-        await expect(dialog(page).locator("helman-device-editor").first()).toHaveAttribute("inert", "");
+        await expect(dialog(page).locator(".device-node").first()).toHaveAttribute("inert", "");
     });
 
     test("Back with a dirty draft asks first, and closes only the edit dialog", async ({ page }) => {
         await mountDetail(page);
         await openEdit(page);
-        await openSection(page, "Identity");
         await nameInput(page).fill("Hot water");
         await nameInput(page).dispatchEvent("change");
         page.once("dialog", (prompt) => void prompt.dismiss());
@@ -373,7 +371,6 @@ test.describe("editing a device from its detail", () => {
             },
         });
         await openEdit(page);
-        await openSection(page, "Identity");
         await nameInput(page).fill("Hot water");
         await nameInput(page).dispatchEvent("change");
         await dialog(page).getByText("Save and reload").click();
@@ -449,14 +446,13 @@ test.describe("editing a device on a hardware profile", () => {
         });
         await openEdit(page);
         await expect.poll(() => cardIds(page)).toEqual(["garage-ev"]);
-        await openSection(page, "Measurements");
-        await openSection(page, "Controls");
 
         const provided = (path: string) =>
             dialog(page).locator(`.vendor-provided[data-path="${PATH}.${path}"] .vendor-provided-entity`);
         await expect(provided("consumption.energy_entity_id")).toHaveText(METER);
         await expect(provided("controls.charge.entity_id")).toHaveText("switch.helman_ev_charging_garage_ev");
-        await expect(dialog(page).locator("select.device-kind")).toBeDisabled();
+        await expect(dialog(page).locator(".device-kind button")).toHaveCount(3);
+        for (const button of await dialog(page).locator(".device-kind button").all()) await expect(button).toBeDisabled();
         await expect(dialog(page).locator('details.device-card > summary .device-badge[data-badge="energy"]')).toHaveCount(1);
     });
 });
@@ -494,13 +490,6 @@ function deviceCard(page: Page, id: string) {
     return dialog(page).locator('details.device-card[data-device-id="' + id + '"]');
 }
 
-async function openChildren(page: Page, id = "boiler") {
-    const card = deviceCard(page, id);
-    await card.locator(":scope > .appliance-body > details.section-card").filter({
-        has: page.locator(":scope > summary .section-summary-label", { hasText: "Children" }),
-    }).locator(":scope > summary").click();
-}
-
 async function saveConfig(page: Page) {
     await dialog(page).getByText("Save and reload", { exact: true }).click();
     await expect.poll(async () => (await calls(page)).filter((call) => call.type === "helman/save_config").length).toBe(1);
@@ -511,7 +500,6 @@ test.describe("sub-devices in the device edit dialog", () => {
     test("children have shared list controls and inspection placeholders; editing saves just the child field", async ({ page }) => {
         await mountDetail(page);
         await openEdit(page);
-        await openChildren(page);
         await expect.poll(() => cardIds(page)).toEqual(["boiler", "pump"]);
         const root = deviceCard(page, "boiler");
         await expect(root.locator(":scope > summary .list-actions")).toHaveCount(0);
@@ -520,8 +508,7 @@ test.describe("sub-devices in the device edit dialog", () => {
         await expect(child.locator(":scope > summary .mode-toggle button", { hasText: "YAML" })).toHaveCount(1);
         await expect(child.locator(":scope > summary button[title=Remove]")).toHaveCount(1);
         await child.locator(":scope > summary").click();
-        await child.locator("summary .section-summary-label", { hasText: "Identity" }).click();
-        const input = child.locator(".field-grid .field input").first();
+        const input = child.locator(".device-form .field input").first();
         await expect(input).toHaveAttribute("placeholder", "Resolved pump");
         await input.fill("Circulation pump");
         await input.dispatchEvent("change");
@@ -534,8 +521,7 @@ test.describe("sub-devices in the device edit dialog", () => {
     test("an entity picker appends a child", async ({ page }) => {
         await mountDetail(page);
         await openEdit(page);
-        await openChildren(page);
-        await dialog(page).getByRole("button", { name: "Add child device", exact: true }).click();
+        await dialog(page).getByRole("button", { name: "+ Add child device", exact: true }).click();
         await dialog(page).locator(".add-device-picker ha-entity-picker").evaluate((picker) => {
             picker.dispatchEvent(new CustomEvent("value-changed", {
                 detail: { value: "switch.fan" }, bubbles: true, composed: true,
@@ -550,7 +536,6 @@ test.describe("sub-devices in the device edit dialog", () => {
     test("Remove drops a child and preserves the opened parent", async ({ page }) => {
         await mountDetail(page);
         await openEdit(page);
-        await openChildren(page);
         page.once("dialog", (confirmation) => confirmation.accept());
         await deviceCard(page, "pump").locator(":scope > summary button[title=Remove]").click();
         await expect.poll(() => cardIds(page)).toEqual(["boiler"]);
@@ -564,7 +549,6 @@ test.describe("sub-devices in the device edit dialog", () => {
         const config = { ...CONFIG, devices: { consumers: [parent] } };
         await mountDetail(page, { config });
         await openEdit(page);
-        await openChildren(page);
         await dialog(page).locator("ha-sortable:has(> .list-stack)").evaluate((sortable) => {
             sortable.dispatchEvent(new CustomEvent("item-moved", {
                 detail: { oldIndex: 0, newIndex: 1 }, bubbles: true, composed: true,
@@ -577,7 +561,6 @@ test.describe("sub-devices in the device edit dialog", () => {
     test("child YAML edits persist and invalid YAML blocks Save", async ({ page }) => {
         await mountDetail(page);
         await openEdit(page);
-        await openChildren(page);
         await deviceCard(page, "pump").locator(":scope > summary .mode-toggle button", { hasText: "YAML" }).click();
         const yaml = dialog(page).locator("ha-yaml-editor");
         expect(await yaml.evaluate((editor) => (editor as any).defaultValue)).toEqual(BOILER.children[0]);
@@ -607,12 +590,9 @@ test("a grandchild resolves its name and can be edited in place", async ({ page 
     const config = { ...CONFIG, devices: { consumers: [parent] } };
     await mountDetail(page, { config });
     await openEdit(page);
-    await openChildren(page);
     await deviceCard(page, "room").locator(":scope > summary").click();
-    await openChildren(page, "room");
     await deviceCard(page, "fan").locator(":scope > summary").click();
-    await deviceCard(page, "fan").locator("summary .section-summary-label", { hasText: "Identity" }).click();
-    const input = deviceCard(page, "fan").locator(".field-grid .field input").first();
+    const input = deviceCard(page, "fan").locator(".device-form .field input").first();
     await expect(input).toHaveAttribute("placeholder", "Resolved pump");
     await input.fill("Desk fan");
     await input.dispatchEvent("change");
@@ -630,8 +610,7 @@ test("a hardware-profile child binds its candidate through the shared picker", a
     };
     await mountDetail(page, { vendors: { profiles: [profile], devices: {} } });
     await openEdit(page);
-    await openChildren(page);
-    await dialog(page).getByRole("button", { name: "Add child device", exact: true }).click();
+    await dialog(page).getByRole("button", { name: "+ Add child device", exact: true }).click();
     await dialog(page).locator('select[data-field="add-device-profile"]').selectOption(profile.id);
     await dialog(page).locator('select[data-field="add-device-vendor-device"]').selectOption("garage-charger");
     const saved = await saveConfig(page);

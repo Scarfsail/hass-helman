@@ -131,6 +131,9 @@ export function renderHelpIcon(
             class="help-btn"
             aria-label=${host.t("editor.help.aria_label")}
             @click=${(event: Event) => {
+                // Cancelled too, so a ? inside a <summary> opens help without
+                // folding the card it sits in.
+                event.preventDefault();
                 event.stopPropagation();
                 host.openHelp(labelKey, contentKey, extraKey);
             }}
@@ -168,15 +171,64 @@ export function renderHelpDialog(
     `;
 }
 
+/** A field's label and its ?, which shows `helpKey` and then `extraKey`. */
 export function renderLabelRow(
     host: FormFieldHost,
     labelKey: string,
     helpKey?: string,
+    extraKey?: string,
 ): TemplateResult {
     return html`
         <div class="field-label-row">
             <label>${host.t(labelKey)}</label>
-            ${helpKey ? renderHelpIcon(host, labelKey, helpKey) : nothing}
+            ${helpKey ? renderHelpIcon(host, labelKey, helpKey, extraKey) : nothing}
+        </div>
+    `;
+}
+
+export interface ChoiceFieldOptions {
+    helpKey?: string;
+    /** A second paragraph behind the ?, after `helpKey`. */
+    extraKey?: string;
+    disabled?: boolean;
+    /** Extra classes on the field, for its place in a grid and for tests. */
+    className?: string;
+}
+
+/**
+ * A choice among a few values, as a row of buttons in the field's box.
+ *
+ * The pressed button is the current value. Pressing it again does nothing:
+ * `onSelect` hears only a change, so a handler that resets what belongs to
+ * the old value never runs on a click that keeps it.
+ */
+export function renderChoiceField(
+    host: FormFieldHost,
+    labelKey: string,
+    choices: readonly { value: string; label: string }[],
+    value: string,
+    onSelect: (value: string) => void,
+    options: ChoiceFieldOptions = {},
+): TemplateResult {
+    const { helpKey, extraKey, disabled = false, className = "" } = options;
+    return html`
+        <div class="field choice-field ${className}">
+            ${renderLabelRow(host, labelKey, helpKey, extraKey)}
+            <div class="choice-buttons" role="group" aria-label=${host.t(labelKey)}>
+                ${choices.map(
+                    (choice) => html`
+                        <button
+                            type="button"
+                            data-value=${choice.value}
+                            aria-pressed=${choice.value === value ? "true" : "false"}
+                            ?disabled=${disabled}
+                            @click=${() => {
+                                if (choice.value !== value) onSelect(choice.value);
+                            }}
+                        >${choice.label}</button>
+                    `,
+                )}
+            </div>
         </div>
     `;
 }
@@ -332,6 +384,8 @@ export interface ToggleRowOptions {
     /** One line under the title. */
     description?: string;
     helpKey?: string;
+    /** A note the ? shows after `helpKey`, or alone without one. */
+    helperKey?: string;
     disabled?: boolean;
 }
 
@@ -349,7 +403,8 @@ export function renderToggleRow(
     labelKey: string,
     options: ToggleRowOptions,
 ): TemplateResult {
-    const { checked, onChange, description, helpKey, disabled = false } = options;
+    const { checked, onChange, description, disabled = false } = options;
+    const [helpKey, extraKey] = [options.helpKey, options.helperKey].filter((key): key is string => !!key);
     const title = host.t(labelKey);
     return html`
         <div
@@ -362,7 +417,7 @@ export function renderToggleRow(
             <div class="toggle-row-text">
                 <div class="toggle-row-title">
                     <span>${title}</span>
-                    ${helpKey && host.openHelp ? renderHelpIcon(host as FormFieldHost, labelKey, helpKey) : nothing}
+                    ${helpKey && host.openHelp ? renderHelpIcon(host as FormFieldHost, labelKey, helpKey, extraKey) : nothing}
                 </div>
                 ${description ? html`<div class="toggle-row-description">${description}</div>` : nothing}
             </div>
