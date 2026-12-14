@@ -1,7 +1,7 @@
 {
   "domain": "helman",
   "name": "Helman Energy",
-  "version": "5.118.0",
+  "version": "5.119.0",
   "integration_type": "service",
   "config_flow": true,
   "dependencies": [
