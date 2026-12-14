@@ -38,7 +38,6 @@
       "add_device": "Přidat zařízení",
       "add_child_device": "Přidat podřízené zařízení",
       "cancel": "Zrušit",
-      "apply_suggestions": "Použít návrhy",
       "import_energy": "Importovat z panelu Energie",
       "export_energy": "Exportovat do panelu Energie",
       "apply": "Použít"
@@ -180,8 +179,6 @@
       "group_id": "Id",
       "group_short_name": "Zkratka",
       "house_power_entity": "Entita výkonu domu",
-      "power_sensor_label": "Popisek senzoru výkonu",
-      "power_switch_label": "Popisek přepínače výkonu",
       "energy_dashboard_sync": "Udržovat panel Energie v souladu",
       "forecast_total_energy_entity": "Entita celkové energie pro predikci",
       "weather_entity": "Entita počasí",
@@ -430,7 +427,6 @@
       "import_energy_invalid_devices": "Nejdřív opravte hodnotu devices: musí to být objekt se zařízeními pod devices.consumers.",
       "export_energy_failed": "Export do panelu Energie se nezdařil.",
       "export_energy_done": "Zařízení v panelu Energie aktualizována.",
-      "suggestions_failed": "Nepodařilo se načíst návrhy entit.",
       "config_saved_reload_started": "Konfigurace byla uložena. Restart Helman byl spuštěn.",
       "config_saved": "Konfigurace byla uložena.",
       "config_saved_reload_failed": "Konfigurace byla uložena, ale restart Helman selhal.",
@@ -724,20 +720,6 @@
       "save_first": "Nejprve uložte: export používá uložená zařízení.",
       "skip_reasons": {
         "no_energy_entity": "nemá entitu energie k exportu"
-      }
-    },
-    "suggestions": {
-      "energy": "Návrhy energie",
-      "power": "Návrhy výkonu",
-      "switch": "Návrhy spínače",
-      "cover": "Návrhy žaluzie/vrat",
-      "choose": "Vyberte návrh",
-      "reasons": {
-        "same_device": "Stejné zařízení Home Assistant",
-        "device_class_energy": "Senzor energie",
-        "device_class_power": "Senzor výkonu",
-        "label": "Štítek: {value}",
-        "name_match": "Název odpovídá zařízení"
       }
     }
   },

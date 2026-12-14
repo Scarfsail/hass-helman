@@ -38,7 +38,6 @@
       "add_device": "Add device",
       "add_child_device": "Add child device",
       "cancel": "Cancel",
-      "apply_suggestions": "Apply suggestions",
       "import_energy": "Import from Energy dashboard",
       "export_energy": "Export to Energy dashboard",
       "apply": "Apply"
@@ -180,8 +179,6 @@
       "group_id": "Id",
       "group_short_name": "Short name",
       "house_power_entity": "House power entity",
-      "power_sensor_label": "Power sensor label",
-      "power_switch_label": "Power switch label",
       "energy_dashboard_sync": "Keep the Energy dashboard in sync",
       "forecast_total_energy_entity": "Forecast total energy entity",
       "weather_entity": "Weather entity",
@@ -430,7 +427,6 @@
       "import_energy_invalid_devices": "Fix the devices value first: it must be an object with the devices under devices.consumers.",
       "export_energy_failed": "Failed to export to the Energy dashboard.",
       "export_energy_done": "Energy dashboard devices updated.",
-      "suggestions_failed": "Failed to load entity suggestions.",
       "config_saved_reload_started": "Config saved. Helman reload started.",
       "config_saved": "Config saved.",
       "config_saved_reload_failed": "Config was saved, but Helman reload failed.",
@@ -724,20 +720,6 @@
       "save_first": "Save first: the export uses the saved devices.",
       "skip_reasons": {
         "no_energy_entity": "no energy entity to export"
-      }
-    },
-    "suggestions": {
-      "energy": "Energy candidates",
-      "power": "Power candidates",
-      "switch": "Switch candidates",
-      "cover": "Cover candidates",
-      "choose": "Choose a candidate",
-      "reasons": {
-        "same_device": "Same Home Assistant device",
-        "device_class_energy": "Energy sensor",
-        "device_class_power": "Power sensor",
-        "label": "Label: {value}",
-        "name_match": "Name matches the device"
       }
     }
   },

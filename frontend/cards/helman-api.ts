@@ -1483,18 +1483,6 @@ export interface HouseRankingSectionPayload {
     report: RankingReportPayload | null;
 }
 
-/** Explicit device suggestions preserve every candidate, including ambiguity. */
-export interface DeviceEntityCandidate {
-  entityId: string;
-  name: string;
-  /** Why it was suggested, as a code the editor translates. */
-  reasons: { code: string; value?: string }[];
-  rank: number;
-}
-export type DeviceSuggestions = Record<
-  "energy" | "power" | "switch" | "cover",
-  DeviceEntityCandidate[]
->;
 export interface EnergyImportPreview {
   devices: JsonObject[];
   additions: {

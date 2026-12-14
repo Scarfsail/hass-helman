@@ -779,16 +779,6 @@ export function renderDevicesTab(
             "editor.helpers.power_sensor_name_cleaner_regex",
             "editor.help.power_sensor_name_cleaner_regex",
           )}
-          ${renderOptionalTextField(
-            host,
-            ["devices", "power_sensor_label"],
-            "editor.fields.power_sensor_label",
-          )}
-          ${renderOptionalTextField(
-            host,
-            ["devices", "power_switch_label"],
-            "editor.fields.power_switch_label",
-          )}
         </div>
       `,
       { initialOpen: false },

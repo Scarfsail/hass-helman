@@ -1,12 +1,10 @@
 {
-  "config_version": 32,
+  "config_version": 33,
   "energy_nodes": {
     "house": {
       "entities": {
         "power": "sensor.house_power"
-      },
-      "power_sensor_label": "Měření spotřeby elektřiny",
-      "power_switch_label": "Ovládání spotřeby elektřiny"
+      }
     },
     "inverter": {}
   },

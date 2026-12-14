@@ -53,5 +53,32 @@ class VersionGateTests(unittest.TestCase):
         )
 
 
+class DropDeviceLabelsTests(unittest.TestCase):
+    def test_v32_drops_the_two_label_settings_and_keeps_the_rest(self) -> None:
+        kept = {
+            "consumers": [{"id": "oven"}],
+            "name_cleaner_regex": " Power$",
+            "energy_dashboard_sync": True,
+        }
+        document = {
+            "config_version": 32,
+            "energy_nodes": {"house": {"entities": {"power": "sensor.house"}}},
+            "devices": {
+                **kept,
+                "power_sensor_label": "Power",
+                "power_switch_label": "Switch",
+            },
+        }
+
+        self.assertEqual(
+            migrate_config_document(document),
+            {
+                "config_version": 33,
+                "energy_nodes": {"house": {"entities": {"power": "sensor.house"}}},
+                "devices": kept,
+            },
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

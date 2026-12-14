@@ -49,8 +49,7 @@ def read_devices_section(config: Mapping[str, Any] | None) -> Mapping[str, Any]:
     """The ``devices:`` section object — ``{}`` when absent or not a mapping.
 
     It holds the device tree under ``consumers`` next to the device-level
-    settings (``name_cleaner_regex``,
-    ``power_sensor_label``, ``power_switch_label``).
+    settings (``name_cleaner_regex``, ``energy_dashboard_sync``).
     """
     if not isinstance(config, Mapping):
         return {}

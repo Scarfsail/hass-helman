@@ -91,7 +91,6 @@ def _validate_optional_config_document(value: object) -> dict | None:
 
 def async_register_websocket_commands(hass: HomeAssistant) -> None:
     async_register_command(hass, ws_get_config)
-    async_register_command(hass, ws_suggest_device_entities)
     async_register_command(hass, ws_preview_energy_import)
     async_register_command(hass, ws_preview_energy_export)
     async_register_command(hass, ws_apply_energy_export)
@@ -326,23 +325,6 @@ def ws_get_optimizer_schema(
             # declaration so the picker cannot offer what validation rejects.
             "applianceKinds": sorted(appliance_controllable_kinds()),
         },
-    )
-
-
-@websocket_api.websocket_command({
-    vol.Required("type"): "helman/suggest_device_entities",
-    vol.Required("anchor_entity_ids"): [str],
-    vol.Required("config"): dict,
-})
-@websocket_api.require_admin
-@callback
-def ws_suggest_device_entities(
-    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict
-) -> None:
-    from .controllables.suggestions import suggest_entities
-
-    connection.send_result(
-        msg["id"], suggest_entities(hass, msg["anchor_entity_ids"], msg["config"])
     )
 
 

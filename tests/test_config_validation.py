@@ -183,11 +183,6 @@ class ConfigValidationTests(unittest.TestCase):
             ({"devices.consumers": {"id": "washer"}}, [("devices.consumers", "invalid_type")], None),
             ({"devices.name_cleaner_regex": "("}, [("devices.name_cleaner_regex", "invalid_regex")], None),
             ({"devices.name_cleaner_regex": "  "}, [("devices.name_cleaner_regex", "invalid_type")], None),
-            (
-                {"devices.power_sensor_label": "power", "devices.power_switch_label": 5},
-                [("devices.power_switch_label", "invalid_type")],
-                None,
-            ),
             ({"devices.colour": "blue"}, [("devices.colour", "unknown_key")], None),
         )
         for changes, expected, message in cases:
@@ -1369,10 +1364,6 @@ class ConfigValidationTests(unittest.TestCase):
                 "visualization.power_sensor_name_cleaner_regex",
                 "devices.name_cleaner_regex",
             ),
-            ("power_devices.house.power_sensor_label", "devices.power_sensor_label"),
-            ("power_devices.house.power_switch_label", "devices.power_switch_label"),
-            ("energy_nodes.house.power_sensor_label", "devices.power_sensor_label"),
-            ("energy_nodes.house.power_switch_label", "devices.power_switch_label"),
             ("device_label_text", "devices.groupings"),
             ("visualization.device_label_text", "devices.groupings"),
         ):

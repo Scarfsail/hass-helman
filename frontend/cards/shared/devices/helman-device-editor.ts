@@ -1,11 +1,9 @@
 import { formatPower } from "../format";
-import { callHelman } from "../data/helman-commands";
 import type { HomeAssistant } from "../../../types/ha";
 import { LitElement, css, html, nothing, type PropertyValues, type TemplateResult } from "lit";
 import { property, state } from "lit/decorators.js";
 import { live } from "lit/directives/live.js";
 
-import { type DeviceSuggestions } from "../../helman-api";
 import {
     appendListItem,
     asJsonArray,
@@ -51,7 +49,6 @@ import {
     type EntityInspectionResult,
 } from "../config/entity-group";
 import {
-    formatError,
     renameObjectKeyError,
     renderBooleanField,
     renderHelpDialog,
@@ -78,7 +75,7 @@ import type {
 import { resolvedDraft } from "../config/resolved-draft";
 import { defineOnce } from "../define-once";
 import type { HaEntityPickerEntityFilterFunc } from "../../../types/ha";
-import { haDeviceEntityFilter, sharedHaDevice, suggestionAnchors } from "./device-scope";
+import { deviceAnchors, haDeviceEntityFilter, sharedHaDevice } from "./device-scope";
 
 import {
     deviceEnergyFigure,
@@ -357,12 +354,6 @@ export function seedDeviceProjection(draft: JsonObject, path: PathSegment[]): vo
     }
 }
 
-function suggestionPath(path: PathSegment[], field: keyof DeviceSuggestions): PathSegment[] {
-    if (field === "switch") return [...path, "controls", "switch", "entity_id"];
-    if (field === "cover") return [...path, "controls", "cover", "entity_id"];
-    return [...path, "consumption", `${field}_entity_id`];
-}
-
 /**
  * The device form's own rules. The element renders into its host's tree
  * rather than a shadow root of its own, so a host adopts these next to
@@ -503,25 +494,8 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
 
     @state() private _help: { labelKey: string; contentKey: string } | null = null;
 
-    /**
-     * The suggestions last fetched, bound to the draft they were fetched for.
-     *
-     * Any other draft -- a field edit, a YAML paste, a reload -- makes them
-     * stale, so they are shown only while `draft` is still `config`. `"next"`
-     * is this card's own edit on its way through the host: the draft that
-     * comes back is the one they now belong to.
-     */
-    @state() private _suggestions: {
-        draft: JsonObject | null | "next";
-        value: DeviceSuggestions;
-    } | null = null;
-
-    @state() private _suggestionError = "";
-
     /** A use mode or eco gear rename the document refused. */
     @state() private _renameError = "";
-
-    private _suggestionRequest = 0;
 
     /**
      * The helman device whose pickers show entities from every HA device.
@@ -556,9 +530,6 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
     }
 
     protected willUpdate(changed: PropertyValues<this>): void {
-        if (changed.has("config") && this._suggestions?.draft === "next") {
-            this._suggestions = { ...this._suggestions, draft: this.config };
-        }
         const id = stringValue(asJsonObject(this.getValue(this.path))?.id);
         if (id !== this._sectionsFor) {
             this._sectionsFor = id;
@@ -621,7 +592,7 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
         const yaml = this.renderYaml?.(path) ?? null;
         // The HA device the device's own meters and controls sit under; unless
         // the reader lifted it, its anchor pickers are narrowed to it.
-        const anchors = suggestionAnchors(resolved);
+        const anchors = deviceAnchors(resolved);
         const haDevice = sharedHaDevice(this.hass, anchors);
         const showAll = this._showAllDevicesFor === id;
         const scope = haDevice && !showAll ? anchors : null;
@@ -651,7 +622,6 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
                 <div class="appliance-body">
                     ${renderDeviceIssues(this.validation, issues)}
                     ${yaml ?? html`
-                        ${profiled ? nothing : this._renderSuggestions(device, path)}
                         ${this._renameError
                             ? html`<div class="message error">${this._renameError}</div>`
                             : nothing}
@@ -873,125 +843,6 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
                 ></ha-selector>
             </div>
         `;
-    }
-
-    private async _applySuggestions(device: JsonObject): Promise<void> {
-        if (!this.hass || !this.config) return;
-        const id = stringValue(device.id);
-        const anchors = suggestionAnchors(device);
-        if (!anchors.length) return;
-        this._suggestionError = "";
-        const draft = this.config;
-        const hass = this.hass;
-        const request = ++this._suggestionRequest;
-        try {
-            const suggestions = await callHelman(hass, "helman/suggest_device_entities", {
-                anchor_entity_ids: anchors,
-                config: draft,
-            });
-            if (this.config !== draft || request !== this._suggestionRequest) return;
-            // A profile device's meter counts, though the draft stores none.
-            const resolved = resolvedDraft(draft, this.vendors);
-            const current = iterDevices(resolved).find((entry) => entry.device.id === id);
-            if (!current) return;
-            // A selected meter already belongs to one device.
-            suggestions.energy = suggestions.energy.filter(
-                (candidate) =>
-                    !iterDevices(resolved).some(
-                        (entry) =>
-                            entry.device.id !== id && ownMeter(entry.device) === candidate.entityId,
-                    ),
-            );
-            const energyNeedsPower =
-                current.parent !== null &&
-                deviceChildren(current.parent).some((child) => child.id !== id && !ownMeter(child)) &&
-                !getValueAtPath(draft, suggestionPath(current.path, "power")) &&
-                suggestions.power.length !== 1;
-            const isCover =
-                deviceKind(current.device) === "generic" &&
-                !!getValueAtPath(draft, [...current.path, "controls", "cover"]);
-            const controlField: "switch" | "cover" = isCover ? "cover" : "switch";
-            const candidateFields: (keyof DeviceSuggestions)[] = [
-                "energy",
-                "power",
-                controlField,
-            ];
-            const fills = candidateFields.flatMap((field) => {
-                const fieldPath = suggestionPath(current.path, field);
-                if (
-                    (field === "switch" && (deviceKind(current.device) !== "generic" || isCover)) ||
-                    (field === "cover" && (deviceKind(current.device) !== "generic" || !isCover)) ||
-                    (field === "energy" && energyNeedsPower) ||
-                    getValueAtPath(draft, fieldPath) ||
-                    suggestions[field].length !== 1
-                ) return [];
-                return [{ path: fieldPath, entityId: suggestions[field][0].entityId }];
-            });
-            if (fills.length) {
-                this._mutate(current.path, (next) => {
-                    for (const fill of fills) setValueAtPath(next, fill.path, fill.entityId);
-                });
-            }
-            this._suggestions = { draft: fills.length ? "next" : draft, value: suggestions };
-        } catch (error) {
-            if (this.config === draft && request === this._suggestionRequest)
-                this._suggestionError = formatError(error, this.t("editor.messages.suggestions_failed"));
-        }
-    }
-
-    private _renderSuggestions(device: JsonObject, path: PathSegment[]): TemplateResult {
-        const suggestions =
-            this._suggestions?.draft === this.config ? this._suggestions.value : undefined;
-        const isCover =
-            deviceKind(device) === "generic" &&
-            !!this.getValue([...path, "controls", "cover"]);
-        const fields: (keyof DeviceSuggestions)[] = [
-            "energy",
-            "power",
-            isCover ? "cover" : "switch",
-        ];
-        return html`<div class="device-suggestions">
-            <button
-                class="add-button apply-suggestions"
-                type="button"
-                ?disabled=${!suggestionAnchors(device).length}
-                @click=${() => this._applySuggestions(device)}
-            >
-                ${this.t("editor.actions.apply_suggestions")}
-            </button>
-            ${this._suggestionError
-                ? html`<div class="message error">${this._suggestionError}</div>`
-                : nothing}
-            ${suggestions
-                ? fields.map((field) => {
-                      if (field === "switch" && (deviceKind(device) !== "generic" || isCover)) return nothing;
-                      if (field === "cover" && (deviceKind(device) !== "generic" || !isCover)) return nothing;
-                      const fieldPath = suggestionPath(path, field);
-                      if (this.getValue(fieldPath) || suggestions[field].length === 0) return nothing;
-                      return html`<div class="field">
-                          <label>${this.t(`editor.suggestions.${field}`)}</label>
-                          <select
-                              class="suggestion-candidates"
-                              data-field=${field}
-                              @change=${(event: Event) => {
-                                  const value = (event.currentTarget as HTMLSelectElement).value;
-                                  if (
-                                      value &&
-                                      !this.getValue(fieldPath) &&
-                                      suggestions[field].some((candidate) => candidate.entityId === value)
-                                  ) {
-                                      setRequiredString(this, fieldPath, value);
-                                      this._suggestions = { draft: "next", value: suggestions };
-                                  }
-                              }}
-                          >
-                              <option value="">${this.t("editor.suggestions.choose")}</option>
-                              ${suggestions[field].map((candidate) => html`<option value=${candidate.entityId}>${candidate.name} (${candidate.entityId}) — ${candidate.reasons.map((reason) => this.t(`editor.suggestions.reasons.${reason.code}`, { value: reason.value ?? "" })).join(", ")}</option>`)}
-                          </select>
-                      </div>`;
-                  })
-                : nothing}
-        </div>`;
     }
 
     /**

@@ -190,7 +190,6 @@ export interface HelmanCommands {
     "helman/get_node_detail": { req: { node: Api.NodeDetailNode; device_id?: string; section?: string }; res: NodeDetailPayload };
     "helman/get_schedule_explanation": { req: { controllable_id: string; date: string }; res: ScheduleExplanationPayload | null };
     "helman/get_condition_trace": { req: { optimizer_id: string; group_index: number }; res: ConditionTracePayload | null };
-    "helman/suggest_device_entities": { req: { anchor_entity_ids: string[]; config: object }; res: Api.DeviceSuggestions };
     "helman/preview_energy_import": { req: { config: object }; res: Api.EnergyImportPreview };
     "helman/preview_energy_export": { req: Record<string, never>; res: Api.EnergyExportPreview };
     "helman/apply_energy_export": { req: { fingerprint: string }; res: { written: boolean } };

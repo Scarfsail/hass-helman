@@ -27,7 +27,6 @@ from custom_components.helman.websockets import (
     ws_preview_energy_export,
     ws_preview_energy_import,
     ws_save_config,
-    ws_suggest_device_entities,
 )
 from test_vendors import (
     CHARGER_DEVICE_ID,
@@ -128,18 +127,6 @@ def result(conn):
 
 def save(config):
     return (save_config, {"id": 1, "type": "helman/save_config", "config": config})
-
-
-def test_non_admin_suggestions_never_read_registry():
-    conn = connection(False)
-    with patch(
-        "custom_components.helman.controllables.suggestions.suggest_entities"
-    ) as helper, pytest.raises(Unauthorized):
-        ws_suggest_device_entities(
-            NS(), conn, {"id": 1, "anchor_entity_ids": ["sensor.energy"], "config": {}}
-        )
-    helper.assert_not_called()
-    conn.send_result.assert_not_called()
 
 
 @pytest.mark.parametrize(
