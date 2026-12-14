@@ -64,6 +64,13 @@ const CONFIG = configDoc({
                 controls: { charge: { entity_id: "switch.helman_ev_charging_ev2" } },
                 consumption: { energy_entity_id: "sensor.helper_energy_3" },
             },
+            {
+                // Only a mode select, which may sit on the car's or evcc's HA
+                // device: nothing to scope by.
+                kind: "ev_charger",
+                id: "ev3",
+                controls: { use_mode: { entity_id: "select.ev_mode" } },
+            },
         ],
     },
 });
@@ -201,6 +208,7 @@ test("a device's anchor pickers offer only its HA device's entities and their ow
         unregistered: null,
         ev: "Wallbox",
         ev2: null,
+        ev3: null,
     });
 
     const offered = await pickers(page);
@@ -234,6 +242,8 @@ test("a device's anchor pickers offer only its HA device's entities and their ow
     // Helman's own switch on its fallback device anchors nothing.
     expect(offered["devices.consumers.5.consumption.energy_entity_id"]).toEqual(ENERGY_ONLY);
     expect(offered["devices.consumers.5.controls.charge.entity_id"]).toEqual(ALL);
+    // A charger's mode select alone anchors nothing.
+    expect(offered["devices.consumers.6.consumption.energy_entity_id"]).toEqual(ENERGY_ONLY);
 
     // The add-child picker is not narrowed either.
     const panel = page.locator("helman-config-editor-panel");

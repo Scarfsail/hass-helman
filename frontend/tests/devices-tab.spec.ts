@@ -3,7 +3,6 @@ import type { JsonObject } from "../cards/shared/config/types";
 import { configDoc } from "./support/payload-builders";
 import { test, expect, type Page } from "@playwright/test";
 import { editDocumentYaml, editorSettled, mountConfigEditor, openEditorTab, openSectionCard } from "./support/config-editor";
-import { mockRequests } from "./support/mock-hass";
 
 /**
  * The Devices tab (#332): the `devices` tree as nested cards.
@@ -304,22 +303,6 @@ async function choose(page: Page, id: string, selector: string, value: string): 
             select.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
         },
         { id, selector, value },
-    );
-}
-
-/** Open one of a card's own sections, which all start collapsed. */
-async function openSection(page: Page, id: string, label: string): Promise<void> {
-    await page.evaluate(
-        ({ id, label }) => {
-            const section = window
-                .__own(id, "details.section-card")
-                .find(
-                    (details) =>
-                        details.querySelector(":scope > summary .section-summary-label")?.textContent?.trim() === label,
-                ) as HTMLDetailsElement;
-            section.open = true;
-        },
-        { id, label },
     );
 }
 
@@ -1216,33 +1199,6 @@ test("the EV charger gets a meter and its lists but no projection", async ({ pag
     ]);
 });
 
-const candidate = (entityId: string) => ({
-  entityId,
-  name: "Breaker switch",
-  reasons: [{ code: "same_device" }, { code: "name_match" }],
-  rank: 1,
-});
-
-test("viewing ambiguous suggestions keeps the draft clean and preserves other choices", async ({ page }) => {
-    const device = { id: "breaker", controls: { switch: { entity_id: "switch.anchor" } } };
-    await mountEditor(page, [device]);
-    await openDevices(page);
-    await page.evaluate(() => { window.__card("breaker")!.open = true; });
-    await deviceResponse(page, "helman/suggest_device_entities", {
-        energy: [candidate("sensor.energy_a"), candidate("sensor.energy_b")],
-        power: [candidate("sensor.power_a"), candidate("sensor.power_b")],
-        switch: [],
-    });
-    await page.locator(".apply-suggestions").click();
-    await expect(page.locator('select.suggestion-candidates[data-field="energy"]')).toBeVisible();
-    await expect(page.locator("helman-config-editor-panel .status-row .badge", { hasText: "Unsaved changes" })).toHaveCount(0);
-    expect(await config(page)).toEqual([device]);
-    await page.locator('select.suggestion-candidates[data-field="energy"]').selectOption("sensor.energy_b");
-    await expect(page.locator('select.suggestion-candidates[data-field="power"]')).toBeVisible();
-    await page.locator('select.suggestion-candidates[data-field="power"]').selectOption("sensor.power_a");
-    expect((await config(page))[0].consumption).toEqual({ energy_entity_id: "sensor.energy_b", power_entity_id: "sensor.power_a" });
-});
-
 async function deviceResponse(
   page: Page,
   type: string,
@@ -1287,63 +1243,6 @@ function importResponse(
     ...overrides,
   };
 }
-
-test("Apply suggestions fills empty singleton fields and exposes all six switches for selection", async ({
-  page,
-}) => {
-  const passive = {
-    id: "breaker",
-    consumption: { energy_entity_id: "sensor.energy" },
-  };
-  await mountEditor(page, [passive]);
-  await openDevices(page);
-  await page.evaluate(() => {
-    window.__card("breaker")!.open = true;
-  });
-  await deviceResponse(page, "helman/suggest_device_entities", {
-    energy: [candidate("sensor.other")],
-    power: [candidate("sensor.power")],
-    switch: Array.from({ length: 6 }, (_, index) =>
-      candidate(`switch.breaker_${index}`),
-    ),
-  });
-  await page.locator(".apply-suggestions").click();
-  await expect
-    .poll(async () => (await config(page))[0].consumption.power_entity_id)
-    .toBe("sensor.power");
-  expect((await config(page))[0].consumption.energy_entity_id).toBe(
-    "sensor.energy",
-  );
-  expect((await config(page))[0].controls).toBeUndefined();
-  await expect(
-    page.locator('select.suggestion-candidates[data-field="switch"] option'),
-  ).toHaveCount(7);
-  await expect(
-    page.locator('select.suggestion-candidates[data-field="switch"]'),
-  ).toContainText("Same Home Assistant device, Name matches the device");
-  await page
-    .locator('select.suggestion-candidates[data-field="switch"]')
-    .selectOption("switch.breaker_4");
-  expect((await config(page))[0].controls.switch.entity_id).toBe(
-    "switch.breaker_4",
-  );
-  await deviceResponse(page, "helman/suggest_device_entities", {
-    energy: [],
-    power: [candidate("sensor.replace")],
-    switch: [candidate("switch.replace")],
-  });
-  await page.locator(".apply-suggestions").click();
-  // The answer has landed: nothing it offers may replace a picked entity.
-  await expect.poll(async () => (await mockRequests(page))
-    .filter((request) => request.type === "helman/suggest_device_entities").length).toBe(2);
-  await editorSettled(page);
-  expect((await config(page))[0].consumption.power_entity_id).toBe(
-    "sensor.power",
-  );
-  expect((await config(page))[0].controls.switch.entity_id).toBe(
-    "switch.breaker_4",
-  );
-});
 
 test("import preview cancel is inert and apply changes only the draft with moves and overlap warnings", async ({
   page,
@@ -1446,7 +1345,7 @@ test("import preview cancel is inert and apply changes only the draft with moves
   );
 });
 
-test("late suggestions and previews are discarded after the draft changes", async ({
+test("late previews are discarded after the draft changes", async ({
   page,
 }) => {
   const device = {
@@ -1458,18 +1357,6 @@ test("late suggestions and previews are discarded after the draft changes", asyn
   await page.evaluate(() => {
     window.__card("breaker")!.open = true;
   });
-  await deviceResponse(
-    page,
-    "helman/suggest_device_entities",
-    { energy: [], power: [candidate("sensor.stale")], switch: [] },
-    true,
-  );
-  await page.locator(".apply-suggestions").click();
-  await page.waitForFunction(() => !!(window as any).__resolveDeviceRequest);
-  await renameDevice(page, "breaker", "New draft name");
-  await page.evaluate(() => (window as any).__resolveDeviceRequest());
-  await editorSettled(page);
-  expect((await config(page))[0].consumption.power_entity_id).toBeUndefined();
   await deviceResponse(
     page,
     "helman/preview_energy_import",
@@ -1482,42 +1369,6 @@ test("late suggestions and previews are discarded after the draft changes", asyn
   await editorSettled(page);
   await expect(page.locator(".energy-import-preview")).toHaveCount(0);
   expect((await config(page))[0].name).toBe("Still newer");
-});
-
-test("visible candidates disappear when the draft is replaced outside a field edit", async ({
-  page,
-}) => {
-  const device = {
-    id: "breaker",
-    consumption: { energy_entity_id: "sensor.energy" },
-  };
-  await mountEditor(page, [device]);
-  await openDevices(page);
-  await page.evaluate(() => {
-    window.__card("breaker")!.open = true;
-  });
-  await deviceResponse(page, "helman/suggest_device_entities", {
-    energy: [],
-    power: [candidate("sensor.old_a"), candidate("sensor.old_b")],
-    switch: [],
-  });
-  await page.locator(".apply-suggestions").click();
-  await expect(
-    page.locator('select.suggestion-candidates[data-field="power"]'),
-  ).toHaveCount(1);
-  // YAML editors and reloads assign the draft directly, keeping the device id.
-  const panel = page.locator("helman-config-editor-panel");
-  await panel.locator(".scope-toolbar .mode-toggle button", { hasText: "YAML" }).click();
-  await panel.locator("ha-yaml-editor").evaluate((editor) => {
-    editor.dispatchEvent(new CustomEvent("value-changed", {
-      detail: { value: { consumers: [{ id: "breaker", consumption: { energy_entity_id: "sensor.new" } }] }, isValid: true },
-      bubbles: true,
-      composed: true,
-    }));
-  });
-  await expect(
-    page.locator('select.suggestion-candidates[data-field="power"]'),
-  ).toHaveCount(0);
 });
 
 test("invalid import cannot be applied and empty state offers import", async ({
@@ -1548,118 +1399,6 @@ test("invalid import cannot be applied and empty state offers import", async ({
   expect(await config(page)).toEqual([]);
 });
 
-test("Apply suggestions is disabled until the device has an entity to anchor on", async ({
-  page,
-}) => {
-  await mountEditor(page, [{ id: "blank", name: "Blank" }]);
-  await openDevices(page);
-  await page.evaluate(() => {
-    window.__card("blank")!.open = true;
-  });
-  await expect(page.locator(".apply-suggestions")).toBeDisabled();
-});
-
-test("suggestions are anchored on the switching control, never a mode select", async ({
-  page,
-}) => {
-  // The mode select is listed first in the config but never anchors: it may
-  // belong to another integration's device. Entity ids are trimmed.
-  const ev = {
-    id: "garage-ev",
-    kind: "ev_charger",
-    controls: {
-      use_mode: { entity_id: "input_select.ev_mode" },
-      charge: { entity_id: " switch.ev_charge " },
-    },
-  };
-  await mountEditor(page, [ev]);
-  await openDevices(page);
-  await page.evaluate(() => {
-    window.__card("garage-ev")!.open = true;
-  });
-  await deviceResponse(page, "helman/suggest_device_entities", {
-    energy: [candidate("sensor.ev_energy")],
-    power: [candidate("sensor.ev_power")],
-    switch: [],
-  });
-  await page.locator(".apply-suggestions").click();
-  await expect
-    .poll(() => page.evaluate(() => (window as any).__deviceRequest?.anchor_entity_ids))
-    .toEqual(["switch.ev_charge"]);
-  await expect
-    .poll(async () => (await config(page))[0].consumption)
-    .toEqual({ energy_entity_id: "sensor.ev_energy", power_entity_id: "sensor.ev_power" });
-});
-
-test("a device's meter and climate control lead its anchors", async ({ page }) => {
-  await mountEditor(page, [
-    {
-      id: "ac",
-      kind: "climate",
-      consumption: { energy_entity_id: "sensor.ac_energy" },
-      controls: { climate: { entity_id: "climate.ac" } },
-    },
-  ]);
-  await openDevices(page);
-  await page.evaluate(() => {
-    window.__card("ac")!.open = true;
-  });
-  await deviceResponse(page, "helman/suggest_device_entities", {
-    energy: [],
-    power: [],
-    switch: [],
-  });
-  await page.locator(".apply-suggestions").click();
-  await expect
-    .poll(() => page.evaluate(() => (window as any).__deviceRequest?.anchor_entity_ids))
-    .toEqual(["sensor.ac_energy", "climate.ac"]);
-});
-
-test("a charger with only its mode select has nothing to anchor on", async ({ page }) => {
-  // Its HA device may be the car's or evcc's, whose sensors must not be
-  // suggested as the charger's meter.
-  await mountEditor(page, [
-    {
-      id: "garage-ev",
-      kind: "ev_charger",
-      controls: { use_mode: { entity_id: "select.evcc_mode" } },
-    },
-  ]);
-  await openDevices(page);
-  await page.evaluate(() => {
-    window.__card("garage-ev")!.open = true;
-  });
-  await expect(page.locator(".apply-suggestions")).toBeDisabled();
-});
-
-test("a failed suggestion request shows a readable error that a retry clears", async ({
-  page,
-}) => {
-  const device = {
-    id: "breaker",
-    consumption: { energy_entity_id: "sensor.energy" },
-  };
-  await mountEditor(page, [device]);
-  await openDevices(page);
-  await page.evaluate(() => {
-    window.__card("breaker")!.open = true;
-    const panel = document.querySelector("helman-config-editor-panel") as ConfigEditorPanel;
-    window.__setMockReply(panel.hass, "helman/suggest_device_entities", () =>
-      Promise.reject({ code: "unknown_error" }));
-  });
-  await page.locator(".apply-suggestions").click();
-  await expect(page.locator(".message.error")).toHaveText(
-    "Failed to load entity suggestions.",
-  );
-  await deviceResponse(page, "helman/suggest_device_entities", {
-    energy: [],
-    power: [],
-    switch: [],
-  });
-  await page.locator(".apply-suggestions").click();
-  await expect(page.locator(".message.error")).toHaveCount(0);
-});
-
 test("an up-to-date Energy preview cannot dirty an unchanged draft", async ({ page }) => {
     const device = { id: "breaker", consumption: { energy_entity_id: "sensor.energy" } };
     await mountEditor(page, [device]);
@@ -1672,21 +1411,10 @@ test("an up-to-date Energy preview cannot dirty an unchanged draft", async ({ pa
     expect(await config(page)).toEqual([device]);
 });
 
-test("routine hass snapshots retain pending suggestions and import previews", async ({ page }) => {
+test("routine hass snapshots retain pending import previews", async ({ page }) => {
     const device = { id: "breaker", consumption: { energy_entity_id: "sensor.energy" } };
     await mountEditor(page, [device]);
     await openDevices(page);
-    await page.evaluate(() => { window.__card("breaker")!.open = true; });
-    await deviceResponse(page, "helman/suggest_device_entities", { energy: [], power: [candidate("sensor.power")], switch: [] }, true);
-    await page.locator(".apply-suggestions").click();
-    await page.waitForFunction(() => !!(window as any).__resolveDeviceRequest);
-    await page.evaluate(() => {
-        const panel = document.querySelector("helman-config-editor-panel") as ConfigEditorPanel;
-        panel.hass = { ...panel.hass, states: { ...panel.hass.states } };
-        (window as any).__resolveDeviceRequest();
-        delete (window as any).__resolveDeviceRequest;
-    });
-    await expect.poll(async () => (await config(page))[0].consumption.power_entity_id).toBe("sensor.power");
     await deviceResponse(page, "helman/preview_energy_import", importResponse(await config(page), { additions: [] }), true);
     await page.locator(".import-energy").click();
     await page.waitForFunction(() => !!(window as any).__resolveDeviceRequest);
@@ -1697,82 +1425,6 @@ test("routine hass snapshots retain pending suggestions and import previews", as
     });
     await expect(page.locator(".energy-import-preview")).toBeVisible();
 });
-
-for (const hasPower of [false, true]) {
-    test(`shared-meter energy suggestions require a usable power sensor: ${hasPower}`, async ({ page }) => {
-        const parent = {
-            id: "parent",
-            consumption: { energy_entity_id: "sensor.parent_energy", power_entity_id: "sensor.parent_power" },
-            children: [
-                { id: "first", controls: { switch: { entity_id: "switch.first" } } },
-                { id: "second", controls: { switch: { entity_id: "switch.second" } } },
-            ],
-        };
-        await mountEditor(page, [parent]);
-        await openDevices(page);
-        await page.evaluate(() => {
-            window.__card("parent")!.open = true;
-            window.__card("first")!.open = true;
-        });
-        await openSection(page, "parent", "Children");
-        await deviceResponse(page, "helman/suggest_device_entities", {
-            energy: [candidate("sensor.first_energy")],
-            power: hasPower ? [candidate("sensor.first_power")] : [],
-            switch: [],
-        });
-        await page.locator('details[data-device-id="first"] .apply-suggestions').click();
-        if (hasPower) {
-            await expect.poll(async () => (await config(page))[0].children[0].consumption).toEqual({ energy_entity_id: "sensor.first_energy", power_entity_id: "sensor.first_power" });
-        } else {
-            await expect(page.locator('details[data-device-id="first"] select.suggestion-candidates[data-field="energy"]')).toBeVisible();
-            expect(await config(page)).toEqual([parent]);
-            await expect(page.locator("helman-config-editor-panel .status-row .badge", { hasText: "Unsaved changes" })).toHaveCount(0);
-        }
-    });
-}
-
-test("suggestions preserve a climate child's control and shared meter", async ({ page }) => {
-    await mountEditor(page, [BREAKER]);
-    await openDevices(page);
-    await page.evaluate(() => {
-        window.__card("jistic_klimatizace_energy")!.open = true;
-        window.__card("klima_obyvak")!.open = true;
-    });
-    await openSection(page, "jistic_klimatizace_energy", "Children");
-    await deviceResponse(page, "helman/suggest_device_entities", {
-        energy: [candidate("sensor.jistic_klimatizace_energy")],
-        power: [],
-        switch: [candidate("switch.breaker")],
-    });
-    await page.locator('details[data-device-id="klima_obyvak"] .apply-suggestions').click();
-    await expect.poll(async () => (await config(page))[0].children[0].controls).toEqual({ climate: { entity_id: "climate.klima_obyvak" } });
-    expect((await config(page))[0].children[0].consumption.energy_entity_id).toBeUndefined();
-});
-
-test("suggestions on a cover device only fill cover control, never conflicting with switch", async ({ page }) => {
-    const COVER_DEV = {
-        id: "awning",
-        name: "Awning",
-        consumption: { energy_entity_id: "sensor.awning_energy" },
-        controls: { cover: {} },
-    };
-    await mountEditor(page, [COVER_DEV]);
-    await openDevices(page);
-    await page.evaluate(() => {
-        window.__card("awning")!.open = true;
-    });
-    await deviceResponse(page, "helman/suggest_device_entities", {
-        energy: [candidate("sensor.awning_energy")],
-        power: [candidate("sensor.awning_power")],
-        switch: [candidate("switch.awning_unused")],
-        cover: [candidate("cover.awning_gate")],
-    });
-    await page.locator('details[data-device-id="awning"] .apply-suggestions').click();
-    await expect.poll(async () => (await config(page))[0].controls).toEqual({ cover: { entity_id: "cover.awning_gate" } });
-    expect((await config(page))[0].controls.switch).toBeUndefined();
-    expect((await config(page))[0].consumption.power_entity_id).toBe("sensor.awning_power");
-});
-
 
 /** What `helman/preview_energy_export` answers: nothing to change, unless overridden. */
 function exportResponse(overrides: Record<string, unknown> = {}) {

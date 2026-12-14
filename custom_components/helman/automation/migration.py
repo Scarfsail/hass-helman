@@ -23,6 +23,21 @@ from ..const import CONFIG_DOCUMENT_VERSION, MINIMUM_CONFIG_DOCUMENT_VERSION
 MIGRATIONS: dict[int, Callable[[dict[str, Any]], dict[str, Any]]] = {}
 
 
+def _drop_device_labels(document: dict[str, Any]) -> dict[str, Any]:
+    """v32 -> v33: the two label texts fed only the retired entity suggestions.
+
+    A missing or malformed ``devices`` passes through; validation reports it.
+    """
+    devices = document.get("devices")
+    if isinstance(devices, dict):
+        devices.pop("power_sensor_label", None)
+        devices.pop("power_switch_label", None)
+    return document
+
+
+MIGRATIONS[32] = _drop_device_labels
+
+
 def document_version(document: Mapping[str, Any]) -> int:
     """Absent or unreadable ``config_version`` means version 1, pre-unification."""
     version = document.get("config_version")

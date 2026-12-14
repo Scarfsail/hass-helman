@@ -91,16 +91,10 @@ _RETIRED_UI_TEXT_MESSAGE = "the card localizes this text; remove this key"
 
 #: Where config versions 22 and 26 moved the device-level settings, old dotted
 #: path to new. The top-level regex is the v17-era spelling of the same key,
-#: the house labels are refused under both the pre-v24 ``power_devices`` and
-#: the current ``energy_nodes`` spelling, and the label texts under both their
-#: pre-v18 and their v18 home. Same reasoning as ``_RETIRED_CONFIG_KEYS``.
+#: and the label texts are refused under both their pre-v18 and their v18 home. Same reasoning as ``_RETIRED_CONFIG_KEYS``.
 _RELOCATED_DEVICE_KEYS = {
     "power_sensor_name_cleaner_regex": "devices.name_cleaner_regex",
     "visualization.power_sensor_name_cleaner_regex": "devices.name_cleaner_regex",
-    "power_devices.house.power_sensor_label": "devices.power_sensor_label",
-    "power_devices.house.power_switch_label": "devices.power_switch_label",
-    "energy_nodes.house.power_sensor_label": "devices.power_sensor_label",
-    "energy_nodes.house.power_switch_label": "devices.power_switch_label",
     "device_label_text": "devices.groupings",
     "visualization.device_label_text": "devices.groupings",
 }
@@ -111,8 +105,6 @@ _DEVICES_SECTION_KEYS = (
     "groupings",
     "energy_dashboard_sync",
     "name_cleaner_regex",
-    "power_sensor_label",
-    "power_switch_label",
 )
 
 #: The action options an inverter's ``controls.mode.options`` may carry, in the
@@ -1172,10 +1164,6 @@ def _validate_controllables_config(
                 message=f"devices.{key} is not a config key",
             )
     _validate_name_cleaner_regex(raw_section.get("name_cleaner_regex"), report)
-    for key in ("power_sensor_label", "power_switch_label"):
-        _validate_optional_string(
-            report, section, f"devices.{key}", raw_section.get(key)
-        )
     _validate_optional_bool(
         report,
         section,

@@ -16,7 +16,7 @@ Helman does. It ties the pieces that describe one appliance into a **Helman devi
 | **Groups and phase** | breaker box *Utility room*, phase L2 | Filing on the card, group actions, per-phase load |
 | **Schedulable** | on / off | Whether Helman may plan and switch it |
 
-You pick only the pieces you have. Bind the device to its **Home Assistant device**, and the meter, power and control pickers offer only that device's entities (or all, with *Show entities from all devices*). **Apply suggestions** proposes energy, power, switch and cover candidates, ranked by whether they belong to the same Home Assistant device.
+You pick only the pieces you have. Bind the device to its **Home Assistant device**, and the meter, power and control pickers offer only that device's entities (or all, with *Show entities from all devices*).
 
 ![A device in the editor](../assets/images/cfg-device-meterless.png){ .shot }
 

@@ -524,7 +524,6 @@ function garageCard(page: Page): Promise<{
     devices: string[];
     kind: { value: string; disabled: boolean } | null;
     badges: string[];
-    suggestions: number;
     removeButtons: number;
     addButtons: string[];
     valueInputs: { value: string; readOnly: boolean }[];
@@ -559,7 +558,6 @@ function garageCard(page: Page): Promise<{
             badges: Array.from(
                 card?.querySelectorAll(":scope > summary .device-badge") ?? [],
             ).map((badge) => badge.getAttribute("data-badge") ?? ""),
-            suggestions: card?.querySelectorAll(".apply-suggestions").length ?? 0,
             removeButtons: lists.flatMap((nested) => Array.from(nested.querySelectorAll("button.danger")))
                 .length,
             addButtons: Array.from(card?.querySelectorAll(".section-footer .add-button") ?? []).map(
@@ -667,9 +665,8 @@ test("a charger on its profile shows what the profile fills in, read-only", asyn
         unresolved: false,
     });
     expect(card.groups.filter((key) => key.startsWith(`${GARAGE_GROUP}.c`))).toEqual([]);
-    // The profile fixes the kind, and leaves the suggestions nothing to fill.
+    // The profile fixes the kind.
     expect(card.kind).toEqual({ value: "ev_charger", disabled: true });
-    expect(card.suggestions).toBe(0);
     // The meter it stores none of still makes the card a metered one.
     expect(card.badges).toEqual(expect.arrayContaining(["energy", "power", "switch"]));
     // Use modes and eco gears are the profile's: listed, not editable.

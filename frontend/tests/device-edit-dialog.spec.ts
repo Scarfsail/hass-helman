@@ -470,7 +470,7 @@ for (const external of [false, true]) {
             const callWS = host.hass.callWS;
             host.hass = { ...host.hass, callWS: async (request: any) => {
                 if (request.type !== "helman/save_config") return callWS(request);
-                const config = { ...request.config, config_version: 32 };
+                const config = { ...request.config, config_version: 33 };
                 (window as any).__savedRevision = window.__configRevision(config);
                 await new Promise<void>((resolve) => { (window as any).__releaseSave = resolve; });
                 return { success: false, config, revision: window.__configRevision(config), validation: { valid: true, errors: [], warnings: [] } };

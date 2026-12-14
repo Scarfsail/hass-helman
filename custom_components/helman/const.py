@@ -67,7 +67,7 @@ SLOT_ALIGNED_REFRESH_REASON = "slot_refresh"
 
 # Version of the stored config document. Bumped when a stored shape changes in
 # a way that needs migrating on load; absent means version 1 (pre-unification).
-CONFIG_DOCUMENT_VERSION = 32
+CONFIG_DOCUMENT_VERSION = 33
 # The oldest stored document the load path still accepts. An older one is
 # refused with a repair issue, left untouched on disk.
 MINIMUM_CONFIG_DOCUMENT_VERSION = 32

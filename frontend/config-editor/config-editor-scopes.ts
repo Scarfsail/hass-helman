@@ -180,8 +180,6 @@ const TRAINING_SETTINGS_MEMBERS = [
 const DEVICES_SETTINGS_MEMBERS = [
   "energy_dashboard_sync",
   "name_cleaner_regex",
-  "power_sensor_label",
-  "power_switch_label",
 ].map((key) => ({ yamlKey: key, documentPath: ["devices", key] })) satisfies ScopeProjectionMember[];
 const AUTOMATION_SETTINGS_MEMBERS = [
   {

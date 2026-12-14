@@ -21,7 +21,7 @@ import type {
     VendorProfileInfo,
     VendorsResponse,
 } from "../config/types";
-import { sharedHaDevice, suggestionAnchors } from "./device-scope";
+import { deviceAnchors, sharedHaDevice } from "./device-scope";
 
 /**
  * A device's hardware profile, as the editor shows it: one implementation for
@@ -476,7 +476,7 @@ export function freeCandidates(
 function matchingCandidate(host: HardwareProfileHost, profile: VendorProfileInfo, path: PathSegment[]): string | null {
     const device = asJsonObject(host.getValue(path));
     if (!device || device.profile !== undefined || profile.binding !== "device") return null;
-    const haDevice = sharedHaDevice(host.hass, suggestionAnchors(device));
+    const haDevice = sharedHaDevice(host.hass, deviceAnchors(device));
     return freeCandidates(host, profile, path).some((candidate) => candidate.deviceId === haDevice) ? haDevice : null;
 }
 
