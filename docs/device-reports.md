@@ -10,7 +10,7 @@ Everything is computed by the backend from data Home Assistant already records, 
 | --- | --- |
 | **Device meters** (kWh, hourly long-term statistics) | Each metered device's energy |
 | **Share sensors** (`sensor.helman_share_power_*`, W, hourly mean) | Each meterless child's estimated energy (`≈`) |
-| **House meter** (Energy nodes → House → Forecast → Total energy) | The house total, and every remainder |
+| **House meter** (Energy nodes → House → Total energy) | The house total, and every remainder |
 | **Grid import/export, solar, battery charge/discharge meters** | The hourly source mix |
 | **Helman's import and export price sensors** | What each hour was bought and sold at |
 | **Import price windows** (configured tariff) | The import rate for hours the price sensor has no history for |

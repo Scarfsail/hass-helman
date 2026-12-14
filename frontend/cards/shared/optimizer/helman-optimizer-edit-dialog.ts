@@ -9,7 +9,7 @@ import { loadHaForm, loadHaSortable } from "../load-ha-elements";
 import { DataChangedController } from "../data/data-changed";
 import { cloneJson, setValueAtPath } from "../config/config-document";
 import { ConfigSession, savedMessage } from "../config/config-session";
-import { renderBooleanField } from "../config/form-fields";
+import { preventSummaryToggle, renderBooleanField } from "../config/form-fields";
 import { describeError } from "../describe-error";
 import { showToast } from "../fire-event";
 import type {
@@ -599,12 +599,6 @@ export class HelmanOptimizerEditDialog extends LitElement {
 function _optimizerIdKey(optimizerIds: readonly string[]): string {
     return optimizerIds.join("\n");
 }
-
-/** A click in the summary row must not collapse the card it sits in. */
-const preventSummaryToggle = (event: Event): void => {
-    event.preventDefault();
-    event.stopPropagation();
-};
 
 const stopSummaryToggle = (event: Event): void => {
     event.stopPropagation();

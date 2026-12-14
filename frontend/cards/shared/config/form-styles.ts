@@ -372,6 +372,17 @@ export const configFormStyles = css`
         min-width: 0;
     }
 
+    /* Two columns that shrink with the section, one on a phone. */
+    .field-grid--two {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    @media (max-width: 600px) {
+        .field-grid--two {
+            grid-template-columns: minmax(0, 1fr);
+        }
+    }
+
     .field-grid--roomy {
         grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr));
     }
@@ -703,10 +714,26 @@ export const configFormStyles = css`
         min-width: 0;
     }
 
-    .section-summary-badge {
+    /* What the section is set to, as a "More settings" row shows it: right-aligned, one line. */
+    /* Zero basis and width: a long summary never widens the section, it ellipsizes. */
+    .section-summary-value {
+        flex: 1 1 0;
+        width: 0;
+        min-width: 0;
+        text-align: right;
+        color: var(--secondary-text-color);
+        font-size: 0.86rem;
+        font-weight: 400;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    .section-summary-badge,
+    .section-summary-controls {
         display: flex;
         align-items: center;
-        margin-left: auto;
+        flex-shrink: 0;
     }
 
     .section-chevron {
@@ -729,6 +756,134 @@ export const configFormStyles = css`
     .section-content {
         display: grid;
         gap: 18px;
+    }
+
+    /* The dashed last leaf of a list, which adds to it: see renderAddLeaf. */
+    .add-leaf {
+        justify-self: start;
+        padding: 10px 14px;
+        border: 1px dashed var(--divider-color);
+        border-radius: 12px;
+        background: transparent;
+        color: var(--primary-text-color);
+        font: inherit;
+        cursor: pointer;
+    }
+
+    .add-leaf:hover {
+        border-color: var(--primary-color);
+    }
+
+    /*
+     * A list item as one line: drag handle, its fields, a remove button; no
+     * card around it. A list puts its column heads above in a .slim-head row.
+     */
+    .slim-list,
+    .slim-rows {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: 10px;
+    }
+
+    .slim-row {
+        display: grid;
+        grid-template-columns: 18px minmax(0, 1fr) 36px;
+        gap: 10px;
+        align-items: center;
+    }
+
+    .slim-row.import-window-row {
+        grid-template-columns: 18px repeat(3, minmax(0, 1fr)) 36px;
+    }
+
+    .slim-head {
+        color: var(--secondary-text-color);
+        font-size: 0.86rem;
+    }
+
+    .slim-head-cell {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+    }
+
+    /* The "More settings" heading and its folded rows: see renderMoreSettings. */
+    .more-settings {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: 12px;
+    }
+
+    .more-settings-heading {
+        padding-top: 14px;
+        border-top: 1px solid var(--divider-color);
+        color: var(--secondary-text-color);
+        font-size: 0.9rem;
+    }
+
+    /* A "More settings" row: its title, what it is set to, and a chevron; it opens in place. */
+    details.more-row {
+        border: 1px solid var(--divider-color);
+        border-radius: 12px;
+    }
+
+    details.more-row > summary {
+        list-style: none;
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        min-height: 40px;
+        padding: 8px 14px;
+        cursor: pointer;
+        user-select: none;
+    }
+
+    details.more-row > summary::-webkit-details-marker {
+        display: none;
+    }
+
+    .more-row-title {
+        flex-shrink: 0;
+    }
+
+    /* Its ? sits against the title, not a gap away. */
+    .more-row-title + .help-btn {
+        margin-left: -6px;
+    }
+
+    .more-row-actions {
+        flex-shrink: 0;
+    }
+
+    .more-row-summary {
+        flex: 1 1 0;
+        width: 0;
+        min-width: 0;
+        text-align: right;
+        color: var(--secondary-text-color);
+        font-size: 0.86rem;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    .more-row-chevron {
+        flex-shrink: 0;
+        width: 18px;
+        height: 18px;
+        fill: var(--secondary-text-color);
+        transition: transform 0.2s ease;
+    }
+
+    details.more-row[open] > summary .more-row-chevron {
+        transform: rotate(90deg);
+    }
+
+    .more-row-body {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: 14px;
+        padding: 2px 14px 14px;
     }
 
     .toggle-field {

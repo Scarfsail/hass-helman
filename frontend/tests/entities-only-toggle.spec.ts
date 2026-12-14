@@ -373,8 +373,15 @@ test.describe("entities-only toggle", () => {
         // that only holds one further down: `:has()` has to look all the way
         // through the nesting, not one level.
         expect(sections).toEqual(
-            expect.arrayContaining(["House", "Solar", "Forecast", "Battery", "Grid"]),
+            expect.arrayContaining(["House", "Solar", "Battery", "Grid"]),
         );
+        // A folded row of settings holds no entity either: the Battery's Forecast row goes.
+        const rows = await page.evaluate(() =>
+            (window as any)
+                .deepQuery(document.querySelector("helman-config-editor-panel")?.shadowRoot, "details.more-row")
+                .filter((row: Element) => (window as any).isShown(row)).length,
+        );
+        expect(rows).toBe(0);
 
         // Slot invalidation configures six thresholds and no entity at all. It
         // sits inside the Solar bias panel (#312), beside the bias meter it

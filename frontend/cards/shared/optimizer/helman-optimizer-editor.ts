@@ -28,6 +28,7 @@ import {
     setRequiredString,
     stringValue,
     type FormFieldHost,
+    type HelpDialogState,
 } from "../config/form-fields";
 import {
     parseItemYaml,
@@ -212,7 +213,7 @@ export class HelmanOptimizerEditor
     @property({ attribute: false })
     listActions?: (basePath: PathSegment[], enabled: boolean) => TemplateResult;
 
-    @state() private _help: { labelKey: string; contentKey: string } | null = null;
+    @state() private _help: HelpDialogState | null = null;
 
     @state() private _editingGroupName: GroupNameEdit | null = null;
 
@@ -502,8 +503,8 @@ export class HelmanOptimizerEditor
         });
     }
 
-    openHelp(labelKey: string, contentKey: string): void {
-        this._help = { labelKey, contentKey };
+    openHelp(labelKey: string, contentKeys: readonly string[]): void {
+        this._help = { labelKey, contentKeys };
     }
 
     renderRequiredTextField(
@@ -544,8 +545,8 @@ export class HelmanOptimizerEditor
         return renderOptionalSelectField(this, path, labelKey, options, helpKey);
     }
 
-    renderHelpIcon(labelKey: string, contentKey: string): TemplateResult {
-        return renderHelpIcon(this, labelKey, contentKey);
+    renderHelpIcon(labelKey: string, ...contentKeys: (string | undefined)[]): TemplateResult | typeof nothing {
+        return renderHelpIcon(this, labelKey, ...contentKeys);
     }
 
     renderSvgIcon(path: string, className: string): TemplateResult {

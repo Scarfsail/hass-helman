@@ -306,15 +306,12 @@ export class HelmanEntityGroup extends LitElement {
         const label = this._t(this.labelKey);
         // The help text first, then the short note that used to sit under the
         // picker: the ? holds both, so nothing explains itself under the box.
-        const [helpKey, extraKey] = [this.helpKey, this.helperKey].filter(
-            (key): key is string => !!key,
-        );
         return html`
             <div class="field">
                 <div class="field-label-row">
                     <label>${label}</label>
-                    ${helpKey && this.fieldHost
-                        ? renderHelpIcon(this.fieldHost, this.labelKey, helpKey, extraKey)
+                    ${this.fieldHost
+                        ? renderHelpIcon(this.fieldHost, this.labelKey, this.helpKey, this.helperKey)
                         : nothing}
                 </div>
                 <ha-entity-picker

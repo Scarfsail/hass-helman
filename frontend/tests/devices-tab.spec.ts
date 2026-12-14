@@ -1173,12 +1173,10 @@ test("the inverter is edited first on the Energy nodes tab", async ({ page }) =>
         "Grid",
     ]);
     await openSectionCard(page, "Inverter");
-    // Laid out straight in its section: no card inside it repeats the title.
+    // Laid out straight in its section: no card or sub-section inside it, the action options a folded row.
     const card = panel.locator(".inverter-section");
-    await expect(card.locator("details.list-card, .card-title")).toHaveCount(0);
-    await expect(card.locator(":scope > details.section-card > summary .section-summary-label")).toHaveText([
-        "Identity",
-        "Controls",
+    await expect(card.locator("details.list-card, details.section-card, .card-title")).toHaveCount(0);
+    await expect(card.locator(":scope > .more-settings > details.more-row > summary .more-row-title")).toHaveText([
         "Action options",
     ]);
     await card.evaluate((card) => {

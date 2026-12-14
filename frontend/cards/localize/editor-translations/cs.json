@@ -19,7 +19,6 @@
       "add_grouping": "Přidat seskupení",
       "add_group": "Přidat skupinu",
       "add_daily_energy_entity": "Přidat entitu denní energie",
-      "add_import_price_window": "Přidat okno ceny importu",
       "add_export_price_optimizer": "Přidat optimalizátor exportní ceny",
       "add_charge_hold_optimizer": "Přidat optimalizátor zadržení nabíjení",
       "add_battery_reserve_optimizer": "Přidat optimalizátor rezervy baterie",
@@ -40,7 +39,8 @@
       "cancel": "Zrušit",
       "import_energy": "Importovat z panelu Energie",
       "export_energy": "Exportovat do panelu Energie",
-      "apply": "Použít"
+      "apply": "Použít",
+      "add_window": "Přidat okno"
     },
     "status": {
       "loading_config": "Načítám uloženou konfiguraci...",
@@ -68,9 +68,7 @@
       "appliance_optimizer_pipeline": "Optimalizátory spotřebičů",
       "system_optimizer_pipeline": "Systémové optimalizátory",
       "groups": "Skupiny a fáze",
-      "identity": "Identita",
       "action_options": "Volby akcí",
-      "controls": "Ovládání",
       "use_modes": "Režimy použití",
       "eco_gears": "Eco gears",
       "vehicles": "Vozidla",
@@ -97,10 +95,27 @@
       "no_groups": "bez skupin",
       "only_its_entities": "jen jeho entity",
       "all_devices": "všechna zařízení",
-      "none": "Žádné"
+      "none": "Žádné",
+      "profile_entities": "Entity z profilu",
+      "profile_entities_mapped": "namapováno: {count}"
+    },
+    "summaries": {
+      "not_set": "nenastaveno",
+      "options_set": "nastaveno {count} z {total}",
+      "daily_forecasts": "denní předpovědi: {count}",
+      "weather": "počasí {name}",
+      "efficiency": "{charge} nabíjení / {discharge} vybíjení",
+      "export_limit": "export {value}",
+      "price_windows": "cenová okna: {count}",
+      "name_cleanup": "Čištění názvů: {value}",
+      "groupings": "seskupení: {count}",
+      "groups": "skupiny: {count}",
+      "devices_assigned": "přiřazeno: {count}",
+      "unassigned": "nepřiřazeno: {count}",
+      "phase_count": "{phase} {count}"
     },
     "notes": {
-      "device_groupings": "Seskupte zařízení podle rozvaděče, místnosti nebo režimu. Každé seskupení je na kartě jedním čipem; zařízení patří nejvýše do jedné skupiny každého seskupení: přetáhněte ho mezi skupinami a „Nezařazená“. Zařízení patří do skupiny jen vlastním přiřazením, které nastaví i řádek „Další nastavení“ → „Skupiny a fáze“ v jeho editoru. Zkratka je odznak, který členské zařízení zobrazí. Odstranění skupiny nebo seskupení ji odebere i ze všech zařízení. Id je to, na co odkazují zařízení a akce helman.group_action / helman.get_group_entities; zařízení změnu id následují, automatizace používající staré id ne. Karta Fáze domu přetažením nastaví vlastní fázi každého zařízení, stejně jako pole „Fáze v domě“ v jeho editoru. Jednotlivě se zapojují a na kartě se zobrazují jen zařízení nejvyšší úrovně a zařízení pod třífázovým zařízením; ostatní přebírají fázi nadřazeného zařízení.",
+      "device_groupings": "Seskupte zařízení podle rozvaděče, místnosti nebo režimu. Každé seskupení je na kartě jedním čipem; zařízení patří nejvýše do jedné skupiny každého seskupení: přetáhněte ho mezi skupinami a „Nezařazená“. Zařízení patří do skupiny jen vlastním přiřazením, které nastaví i řádek „Další nastavení“ → „Skupiny a fáze“ v jeho editoru. Zkratka je odznak, který členské zařízení zobrazí. Odstranění skupiny nebo seskupení ji odebere i ze všech zařízení. Id je to, na co odkazují zařízení a akce helman.group_action / helman.get_group_entities; zařízení změnu id následují, automatizace používající staré id ne. Řádek Fáze domu přetažením nastaví vlastní fázi každého zařízení, stejně jako pole „Fáze v domě“ v jeho editoru. Jednotlivě se zapojují a v řádku se zobrazují jen zařízení nejvyšší úrovně a zařízení pod třífázovým zařízením; ostatní přebírají fázi nadřazeného zařízení.",
       "battery_entities": "Remaining energy, capacity, min SoC a max SoC fungují jako jedna skupina bateriových entit. Pokud zapnete predikci baterie, nastavte je společně.",
       "grid_import_windows": "Okna cen importu musí pokrývat celý den bez mezer nebo překryvů.",
       "automation": "Vizuální režim podporuje hlavní přepínač automatizace i optimalizátory export_price a appliance_runtime. Když větev automation v konfiguraci chybí, panel ji zobrazuje jako vypnutou, dokud ji nezapnete.",
@@ -139,7 +154,6 @@
       "grouping": "Seskupení",
       "phases": "Fáze",
       "house_phases": "Fáze domu",
-      "local_time_window": "Lokální časové okno",
       "optimizer": "Optimalizátor",
       "use_mode_mapping": "Mapování režimu použití",
       "eco_gear_mapping": "Mapování eco gear"
@@ -336,7 +350,9 @@
       "expensive_window_buffer_pct": "Rezerva navíc pro drahé okno %",
       "hold_reserve_in_expensive_windows": "Držet rezervu v drahých oknech",
       "recent_power_history_sampling_interval_seconds": "Interval vzorkování (sekundy)",
-      "recent_power_history_samples": "Počet uchovaných vzorků"
+      "recent_power_history_samples": "Počet uchovaných vzorků",
+      "import_price_windows": "Okna ceny importu",
+      "daily_energy_entity": "Entita denní energie"
     },
     "entity_status": {
       "value": "{value} {unit}",
@@ -515,8 +531,6 @@
       }
     },
     "dynamic": {
-      "daily_energy_entity": "Entita denní energie {index}",
-      "import_window": "Importní okno {index}",
       "appliance_option": "{name} ({id})",
       "priority_position": "#{position}",
       "appliance_option_pending_reload": "{label} (zpřístupní se po uložení a znovunačtení)",
@@ -690,10 +704,6 @@
       "switch": "Spínač",
       "schedulable": "Plánovatelné",
       "issues": "Problémy: {count}"
-    },
-    "section_badges": {
-      "mode": "Režim",
-      "count": "{count}"
     },
     "import": {
       "preview": "Náhled importu Energie",

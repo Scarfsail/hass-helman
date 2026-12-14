@@ -200,24 +200,17 @@ test("Energy nodes -> Solar holds only its entities and forecast sources", async
     await openEditorTab(page, "Energy nodes");
 
     const solar = section(page, "Solar");
-    // One sub-panel, matching the YAML: `forecast`. The "General" wrappers
-    // that used to sit around the plain fields are gone (#317).
-    const nested = await solar
-        .locator("details.section-card .section-summary-label")
-        .allTextContents();
-    expect(nested.map((label) => label.trim())).toEqual(["Forecast"]);
+    // Flat: its forecast sources sit with its entities, in no sub-panel of their own.
+    await expect(solar.locator("details.section-card")).toHaveCount(0);
+    await expect(solar.locator(".inline-note")).toHaveCount(0);
 
     // The training status and the bias diagnostics live on the Data and learning tab.
     await expect(solar.locator("helman-training-job-status")).toHaveCount(0);
     await expect(solar.locator("helman-solar-bias-diagnostics")).toHaveCount(0);
 
-    // And the forecast section itself points to where correction went.
-    const forecast = solar.locator("details.section-card", {
-        has: page.locator(".section-summary-label", { hasText: "Forecast" }),
-    });
-    await expect(forecast.locator(":scope > .section-content > .inline-note")).toContainText(
-        "Data and learning tab",
-    );
+    // And the section's ? points to where correction went.
+    await solar.locator(":scope > summary .help-btn").click();
+    await expect(page.locator(".help-dialog-body")).toContainText("Data and learning tab");
 });
 
 /** Switch a section card to YAML or back, with its own summary toggle. */
@@ -286,9 +279,10 @@ for (const [language, bundle] of [["en", editorEn], ["cs", editorCs]] as const) 
         const texts: string[] = [];
         for (let index = 0; index < 4; index += 1) {
             await help.nth(index).click();
+            // The field's help comes first; a field's note, once under it, follows behind the same ?.
             const body = page.locator(".help-dialog-body");
-            await expect(body).toHaveCount(1);
-            texts.push((await body.textContent())?.trim() ?? "");
+            await expect(body.first()).toBeVisible();
+            texts.push((await body.first().textContent())?.trim() ?? "");
             await page.locator(".help-dialog-close").click();
             await expect(body).toHaveCount(0);
         }

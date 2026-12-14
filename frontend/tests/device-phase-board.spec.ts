@@ -10,7 +10,7 @@ import {
 import { mountConfigEditor, openEditorTab, openSectionCard } from "./support/config-editor";
 
 /**
- * The House phases card that opens the Devices tab's groupings section (#459).
+ * The House phases row that opens the Devices tab's groupings section (#459).
  *
  * One bucket per house phase lists the consumers whose own `phase` names it
  * -- only a direct assignment counts, as in a grouping -- and "Unassigned"
@@ -121,7 +121,7 @@ const section = (page: Page) =>
         has: page.locator(":scope > summary .section-summary-label", { hasText: "Groupings and phases" }),
     });
 
-const phaseCard = (page: Page) => section(page).locator("details.phase-card");
+const phaseCard = (page: Page) => section(page).locator('details.more-row[data-row="phases"]');
 
 /** Each bucket -- the phases, then "Unassigned" (`""`) -- with its chips' ids. */
 const buckets = (page: Page) =>
@@ -305,23 +305,25 @@ test("pruneUnassignablePhases: deletes the phase of every device that is not ass
     expect(pruneUnassignablePhases(config)).toBe(false);
 });
 
-test("the House phases card opens the section, even with no groupings", async ({ page }) => {
+test("the House phases row opens the section, even with no groupings, counting each lane", async ({ page }) => {
     await mountEditor(page, []);
 
-    const cards = section(page).locator(".phase-card, .grouping-card, .message");
-    await expect(cards.first()).toHaveClass(/phase-card/);
-    await expect(cards.nth(1)).toHaveText("No groupings configured.");
-    await expect(phaseCard(page).locator(":scope > summary .card-title strong")).toHaveText("House phases");
-    await expect(phaseCard(page).locator(":scope > summary .card-subtitle")).toHaveText("Phases");
-    await expect(phaseCard(page).locator(".group-row .phase-name")).toHaveText(["L1", "L2", "L3", "Three-phase"]);
-    await expect(phaseCard(page).locator(".group-unassigned strong")).toHaveText("Unassigned");
+    const rows = section(page).locator("details.more-row, .message");
+    await expect(rows.first()).toHaveAttribute("data-row", "phases");
+    await expect(rows.nth(1)).toHaveText("No groupings configured.");
+    await expect(phaseCard(page).locator(":scope > summary .more-row-title")).toHaveText("House phases");
+    await expect(phaseCard(page).locator(":scope > summary .more-row-summary")).toHaveText(
+        "L1 1 · L2 1 · L3 0 · Three-phase 3 · 2 unassigned",
+    );
+    // Unassigned is the last lane.
+    await expect(phaseCard(page).locator(".member-lane-label")).toHaveText(["L1", "L2", "L3", "Three-phase", "Unassigned"]);
     await expect.poll(() => buckets(page)).toEqual(INITIAL_BUCKETS);
 });
 
 test("each bucket lists its own assignable devices; an unknown phase sits in Unassigned", async ({ page }) => {
     await mountEditor(page);
 
-    await expect(section(page).locator(".phase-card, .grouping-card").first()).toHaveClass(/phase-card/);
+    await expect(section(page).locator("details.more-row").first()).toHaveAttribute("data-row", "phases");
     await expect.poll(() => buckets(page)).toEqual(INITIAL_BUCKETS);
     // A child under a three-phase device names its parent; a child under any other is not offered.
     await expect(phaseCard(page).locator('.member-chip[data-device-id="heater"] .member-parent')).toHaveText(
@@ -423,7 +425,7 @@ test("saving deletes the phase of every device that is not assignable", async ({
     });
 });
 
-test("the card offers no way to add, remove, rename or reorder phases", async ({ page }) => {
+test("the row offers no way to add, remove, rename or reorder phases", async ({ page }) => {
     await mountEditor(page);
     const card = phaseCard(page);
 
@@ -439,7 +441,7 @@ test("the phase buckets share a drag group no grouping uses", async ({ page }) =
         .locator("ha-sortable")
         .evaluateAll((found) => found.map((sortable) => sortable.getAttribute("group")));
     expect(groups).toEqual(Array(5).fill("helman-phases"));
-    await expect(section(page).locator(".grouping-card ha-sortable[group]").first()).toHaveAttribute(
+    await expect(section(page).locator('details.more-row[data-row^="grouping:"] ha-sortable[group]').first()).toHaveAttribute(
         "group",
         "helman-grouping-breakers",
     );

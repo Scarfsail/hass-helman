@@ -10,7 +10,7 @@ import type { HomeAssistant } from "../../../types/ha";
 import type { JsonObject, JsonValue, PathSegment, ValidationReport, VendorProfileInfo, VendorsResponse } from "../config/types";
 import type { EntityInspectionResult } from "../config/entity-group";
 import { entityGroupKey } from "../config/entity-group";
-import { formatError, renderSvgIcon, stringValue } from "../config/form-fields";
+import { formatError, preventSummaryToggle, renderAddLeaf, renderSvgIcon, stringValue } from "../config/form-fields";
 import { renderDragHandle, renderRemoveButton, renderSortableList } from "../config/sortable-list";
 import {
   parseItemYaml,
@@ -76,12 +76,6 @@ export interface DeviceListSource {
 
 /** The chevron of a collapsible card, as the device cards draw it. */
 export const GROUPING_CHEVRON_PATH = "M8.59,16.58L13.17,12L8.59,7.41L10,6L16,12L10,18L8.59,16.58Z";
-
-/** Keeps a click on a summary's action row from toggling the card, padding and gaps included. */
-export const preventSummaryToggle = (event: Event): void => {
-  event.preventDefault();
-  event.stopPropagation();
-};
 
 /** Which device sits at which path; changes only when an edit moves devices. */
 export function devicePathSignature(config: JsonObject | null): string {
@@ -578,9 +572,7 @@ export function renderAddDevice(
   const picker = controller.addDeviceTarget === key ? renderAddDevicePicker(controller, listPath, parent) : null;
   if (leaf) {
     return html`<div class="add-child">
-      ${picker ?? html`<button type="button" class="add-child-leaf add-device" @click=${open}>
-        + ${controller.t("editor.actions.add_child_device")}
-      </button>`}
+      ${picker ?? renderAddLeaf(controller.t("editor.actions.add_child_device"), open, "add-child-leaf add-device")}
     </div>`;
   }
   if (!picker) {

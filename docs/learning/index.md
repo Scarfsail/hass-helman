@@ -28,7 +28,7 @@ When you tune these settings, the [forecast corrections](../using/node-details.m
 
 ### Snow cover
 
-Shown once a weather entity is set under **Energy nodes → Solar → Forecast**, and on by default. What it does: [Forecasts → Snow on the panels](../concepts/forecasts.md#snow-on-the-panels).
+Shown once a weather entity is set under **Energy nodes → Solar**, and on by default. What it does: [Forecasts → Snow on the panels](../concepts/forecasts.md#snow-on-the-panels).
 
 | Setting | Default | Meaning |
 | --- | --- | --- |

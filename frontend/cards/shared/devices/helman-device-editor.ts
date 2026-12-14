@@ -49,15 +49,17 @@ import {
     type EntityInspectionResult,
 } from "../config/entity-group";
 import {
+    CHEVRON_PATH,
     renameObjectKeyError,
     renderChoiceField,
     renderHelpDialog,
     renderHelpIcon,
     renderLabelRow,
+    renderMoreRow,
+    renderMoreSettings,
     renderOptionalTextField,
     renderRequiredNumberField,
     renderRequiredTextField,
-    renderSimpleSection,
     renderSvgIcon,
     renderToggleRow,
     setOptionalString,
@@ -121,8 +123,6 @@ const USE_MODE_BEHAVIORS = [
 const APPLIANCE_ICON_SELECTOR = {
     icon: {},
 } as const;
-
-const CHEVRON = "M8.59,16.58L13.17,12L8.59,7.41L10,6L16,12L10,18L8.59,16.58Z";
 
 /**
  * A device's folded "More settings" rows, in the order they are listed. The
@@ -214,39 +214,6 @@ export function newIssueSections<K extends string>(
             .map((issue) => sectionOf(issue.path))
             .filter((section): section is K => section !== null),
     };
-}
-
-/**
- * A card's section whose open state the host keeps as a set of keys, so a
- * reader's toggle survives the host's re-renders.
- */
-export function renderTrackedSection<K extends string>(
-    label: string,
-    key: K,
-    content: TemplateResult,
-    chips: { key: string; text: string }[],
-    open: ReadonlySet<K>,
-    setOpen: (next: Set<K>) => void,
-): TemplateResult {
-    return renderSimpleSection(label, content, {
-        open: open.has(key),
-        badge: renderBadges(chips),
-        onToggle: (isOpen) => {
-            if (open.has(key) === isOpen) return;
-            const next = new Set(open);
-            if (isOpen) next.add(key);
-            else next.delete(key);
-            setOpen(next);
-        },
-    });
-}
-
-/** A section summary's chips, the way the device card's own badges look. */
-export function renderBadges(chips: { key: string; text: string }[]): TemplateResult | undefined {
-    if (chips.length === 0) return undefined;
-    return html`<div class="device-badges">
-        ${chips.map((chip) => html`<span class="device-badge" data-badge=${chip.key}>${chip.text}</span>`)}
-    </div>`;
 }
 
 /** The derived badges a device's overview row shows, by `editor.device_badges.*` key. */
@@ -455,61 +422,6 @@ export const deviceEditorStyles = css`
         font-size: 0.9rem;
     }
 
-    /* A "More settings" row: its title, what it is set to, and a chevron; it opens in place. */
-    details.more-row {
-        border: 1px solid var(--divider-color);
-        border-radius: 12px;
-    }
-
-    details.more-row > summary {
-        list-style: none;
-        display: flex;
-        align-items: center;
-        gap: 12px;
-        min-height: 40px;
-        padding: 8px 14px;
-        cursor: pointer;
-        user-select: none;
-    }
-
-    details.more-row > summary::-webkit-details-marker {
-        display: none;
-    }
-
-    .more-row-title {
-        flex-shrink: 0;
-    }
-
-    .more-row-summary {
-        flex: 1;
-        min-width: 0;
-        text-align: right;
-        color: var(--secondary-text-color);
-        font-size: 0.86rem;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-    }
-
-    .more-row-chevron {
-        flex-shrink: 0;
-        width: 18px;
-        height: 18px;
-        fill: var(--secondary-text-color);
-        transition: transform 0.2s ease;
-    }
-
-    details.more-row[open] > summary .more-row-chevron {
-        transform: rotate(90deg);
-    }
-
-    .more-row-body {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr);
-        gap: 14px;
-        padding: 2px 14px 14px;
-    }
-
     .add-child .section-footer {
         margin-top: 0;
     }
@@ -578,22 +490,6 @@ export const deviceEditorStyles = css`
 
     .device-children:not(:has(> .add-child)) > ha-sortable > .list-stack > .device-node:last-child::after {
         display: none;
-    }
-
-    /* The last leaf of a parent's tree: a dashed row that adds a child. */
-    .add-child-leaf {
-        justify-self: start;
-        padding: 10px 14px;
-        border: 1px dashed var(--divider-color);
-        border-radius: 12px;
-        background: transparent;
-        color: var(--primary-text-color);
-        font: inherit;
-        cursor: pointer;
-    }
-
-    .add-child-leaf:hover {
-        border-color: var(--primary-color);
     }
 `;
 
@@ -748,29 +644,23 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
      * One "More settings" row: its title, a line saying what it is set to,
      * and its fields, which open in place. Open while the reader keeps it open.
      */
-    private _renderRow(key: RowKey, title: string, summary: string, content: TemplateResult): TemplateResult {
-        return html`
-            <details
-                class="more-row"
-                data-row=${key}
-                ?open=${this._openRows.has(key)}
-                @toggle=${(event: Event) => {
-                    const open = (event.currentTarget as HTMLDetailsElement).open;
-                    if (this._openRows.has(key) === open) return;
+    private _renderRow(key: RowKey, labelKey: string, summary: string, content: TemplateResult): TemplateResult {
+        return renderMoreRow(
+            this,
+            {
+                labelKey,
+                summary,
+                row: key,
+                open: this._openRows.has(key),
+                onToggle: (open) => {
                     const next = new Set(this._openRows);
                     if (open) next.add(key);
                     else next.delete(key);
                     this._openRows = next;
-                }}
-            >
-                <summary>
-                    <span class="more-row-title">${title}</span>
-                    <span class="more-row-summary">${summary}</span>
-                    ${renderSvgIcon(CHEVRON, "more-row-chevron")}
-                </summary>
-                <div class="more-row-body">${content}</div>
-            </details>
-        `;
+                },
+            },
+            content,
+        );
     }
 
     render(): TemplateResult | typeof nothing {
@@ -815,7 +705,7 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
                 <summary>
                     <div class="appliance-summary-row">
                         <div class="appliance-summary-left">
-                            ${renderSvgIcon(CHEVRON, "appliance-chevron")}
+                            ${renderSvgIcon(CHEVRON_PATH, "appliance-chevron")}
                             ${icon ? html`<ha-icon class="device-icon" .icon=${icon}></ha-icon>` : nothing}
                             <div class="card-title">
                                 <strong>${deviceName(this, this.inspections, device, path)}</strong>
@@ -887,15 +777,14 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
                             ${schedulable && kind !== "ev_charger" ? this._renderProjectionFields(kind) : nothing}
                         </div>
                         ${kind === "ev_charger" ? this._renderVehicles() : nothing}
-                        <div class="device-subsection more-settings">
-                            <div class="device-subheading">${this.t("editor.more_settings.title")}</div>
-                            ${this._renderProfileRow(device, kind, id)}
-                            ${this._renderParentRow()}
-                            ${this._renderGroupsRow(device)}
-                            ${haDevice || showAll ? this._renderHaDeviceRow(haDevice, id) : nothing}
-                            ${this._renderShareRow(resolved)}
-                            ${kind === "ev_charger" ? this._renderEvChargerRows(resolved) : nothing}
-                        </div>
+                        ${renderMoreSettings(this, [
+                            this._renderProfileRow(device, kind, id),
+                            this._renderParentRow(),
+                            this._renderGroupsRow(device),
+                            haDevice || showAll ? this._renderHaDeviceRow(haDevice, id) : nothing,
+                            this._renderShareRow(resolved),
+                            kind === "ev_charger" ? this._renderEvChargerRows(resolved) : nothing,
+                        ])}
                         ${this.renderAddChild && canHaveChildren(resolved) && deviceChildren(device).length === 0
                             ? html`<div class="add-child">${this.renderAddChild(device, path)}</div>`
                             : nothing}
@@ -967,7 +856,7 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
             .join(" · ");
         return this._renderRow(
             "ha_device",
-            this.t("editor.fields.ha_device"),
+            "editor.fields.ha_device",
             summary,
             html`<div class="device-form">
                 <div class="field ha-device-field span-2">
@@ -1051,7 +940,7 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
         ].join(" · ");
         return this._renderRow(
             "groups",
-            this.t("editor.sections.groups"),
+            "editor.sections.groups",
             summary,
             html`<div class="device-form">
                 ${assignable.has(device) ? this._renderPhaseField(phase) : this._renderInheritedPhase(inherited)}
@@ -1200,7 +1089,7 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
         const summary = this.parent
             ? deviceName(this, this.inspections, this.parent, path.slice(0, -2))
             : this.t("editor.values.top_level");
-        return this._renderRow("parent", this.t("editor.more_settings.parent"), summary, html`<div class="device-form">
+        return this._renderRow("parent", "editor.more_settings.parent", summary, html`<div class="device-form">
             <div class="field span-2">
                 ${renderLabelRow(this, "editor.fields.parent", "editor.helpers.parent")}
                 <select
@@ -1295,7 +1184,7 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
         const distributeAll = consumption.children_tolerance_percent === undefined;
         return this._renderRow(
             "share",
-            this.t("editor.more_settings.share"),
+            "editor.more_settings.share",
             distributeAll
                 ? this.t("editor.more_settings.share_all")
                 : this.t("editor.more_settings.share_tolerance", { value: stringValue(consumption.children_tolerance_percent) }),
@@ -1420,7 +1309,7 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
         return html`
             ${this._renderRow(
                 "use_modes",
-                this.t("editor.sections.use_modes"),
+                "editor.sections.use_modes",
                 ids(useModes),
                 html`<div class="list-stack">
                     ${useModes.map(([modeKey, modeConfig]) => this._renderUseMode(modeKey, modeConfig, useModesOwned))}
@@ -1433,7 +1322,7 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
             )}
             ${this._renderRow(
                 "eco_gears",
-                this.t("editor.sections.eco_gears"),
+                "editor.sections.eco_gears",
                 ids(ecoGears),
                 html`<div class="list-stack">
                     ${ecoGears.map(([gearKey, gearConfig]) => this._renderEcoGear(gearKey, gearConfig, ecoGearsOwned))}
@@ -1490,7 +1379,7 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
               : this.t("editor.values.profile_custom");
         return this._renderRow(
             "profile",
-            this.t("editor.fields.hardware_profile"),
+            "editor.fields.hardware_profile",
             summary,
             html`<div class="device-form">
                     ${renderHardwareProfileFields(
@@ -1870,8 +1759,8 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
         this._emit(path, value);
     }
 
-    openHelp(labelKey: string, contentKey: string, extraKey?: string): void {
-        this._help = { labelKey, contentKey, extraKey };
+    openHelp(labelKey: string, contentKeys: readonly string[]): void {
+        this._help = { labelKey, contentKeys };
     }
 }
 

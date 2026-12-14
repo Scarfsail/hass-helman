@@ -22,8 +22,8 @@ export interface FormFieldHost {
     getValue(path: PathSegment[]): unknown;
     /** `undefined` removes the path rather than writing a blank. */
     setValue(path: PathSegment[], value: JsonValue | undefined): void;
-    /** Open the host's help dialog; `extraKey` is a second paragraph after `contentKey`. */
-    openHelp(labelKey: string, contentKey: string, extraKey?: string): void;
+    /** Open the host's help dialog: `labelKey` as its title, a paragraph per content key. */
+    openHelp(labelKey: string, contentKeys: readonly string[]): void;
     /**
      * The backend's default for a path, as placeholder text, or `""`.
      *
@@ -112,19 +112,38 @@ export function renderSvgIcon(path: string, className: string): TemplateResult {
     return html`<svg class=${className} viewBox="0 0 24 24" aria-hidden="true"><path d=${path}/></svg>`;
 }
 
-/** What a host's help dialog shows: a title and one or two paragraphs. */
+/** What a host's help dialog shows: a title and a paragraph per content key. */
 export interface HelpDialogState {
     labelKey: string;
-    contentKey: string;
-    extraKey?: string;
+    contentKeys: readonly string[];
 }
 
+/**
+ * Cancels a click inside a `<summary>`, so a control there does its own job
+ * without folding the `details` it sits in.
+ */
+export const preventSummaryToggle = (event: Event): void => {
+    event.preventDefault();
+    event.stopPropagation();
+};
+
+/** The keys a help ? shows, in order; a blank one -- an absent optional key -- is skipped. */
+function presentKeys(keys: readonly (string | undefined)[]): string[] {
+    return keys.filter((key): key is string => !!key);
+}
+
+/**
+ * The ? that opens help on `labelKey`: a paragraph per content key, so a
+ * field's help and a note moved behind it both show. Nothing when every key
+ * is blank.
+ */
 export function renderHelpIcon(
     host: FormFieldHost,
     labelKey: string,
-    contentKey: string,
-    extraKey?: string,
-): TemplateResult {
+    ...contentKeys: (string | undefined)[]
+): TemplateResult | typeof nothing {
+    const keys = presentKeys(contentKeys);
+    if (keys.length === 0) return nothing;
     return html`
         <button
             type="button"
@@ -133,9 +152,8 @@ export function renderHelpIcon(
             @click=${(event: Event) => {
                 // Cancelled too, so a ? inside a <summary> opens help without
                 // folding the card it sits in.
-                event.preventDefault();
-                event.stopPropagation();
-                host.openHelp(labelKey, contentKey, extraKey);
+                preventSummaryToggle(event);
+                host.openHelp(labelKey, keys);
             }}
         >?</button>
     `;
@@ -162,26 +180,22 @@ export function renderHelpDialog(
                         @click=${close}
                     >✕</button>
                 </div>
-                <p class="help-dialog-body">${host.t(help.contentKey)}</p>
-                ${help.extraKey
-                    ? html`<p class="help-dialog-body">${host.t(help.extraKey)}</p>`
-                    : nothing}
+                ${help.contentKeys.map((key) => html`<p class="help-dialog-body">${host.t(key)}</p>`)}
             </div>
         </div>
     `;
 }
 
-/** A field's label and its ?, which shows `helpKey` and then `extraKey`. */
+/** A field's label and its ?, which shows each of `helpKeys` in turn. */
 export function renderLabelRow(
     host: FormFieldHost,
     labelKey: string,
-    helpKey?: string,
-    extraKey?: string,
+    ...helpKeys: (string | undefined)[]
 ): TemplateResult {
     return html`
         <div class="field-label-row">
             <label>${host.t(labelKey)}</label>
-            ${helpKey ? renderHelpIcon(host, labelKey, helpKey, extraKey) : nothing}
+            ${renderHelpIcon(host, labelKey, ...helpKeys)}
         </div>
     `;
 }
@@ -286,7 +300,7 @@ export function renderOptionalNumberField(
 ): TemplateResult {
     return html`
         <div class="field">
-            ${renderLabelRow(host, labelKey, helpKey)}
+            ${renderLabelRow(host, labelKey, helpKey, helperKey)}
             <div class="number-input-wrap">
                 <input
                     type="number"
@@ -302,7 +316,6 @@ export function renderOptionalNumberField(
                     ? html`<span class="number-input-suffix">${options.suffix}</span>`
                     : nothing}
             </div>
-            ${helperKey ? html`<div class="helper">${host.t(helperKey)}</div>` : nothing}
         </div>
     `;
 }
@@ -404,7 +417,6 @@ export function renderToggleRow(
     options: ToggleRowOptions,
 ): TemplateResult {
     const { checked, onChange, description, disabled = false } = options;
-    const [helpKey, extraKey] = [options.helpKey, options.helperKey].filter((key): key is string => !!key);
     const title = host.t(labelKey);
     return html`
         <div
@@ -417,7 +429,7 @@ export function renderToggleRow(
             <div class="toggle-row-text">
                 <div class="toggle-row-title">
                     <span>${title}</span>
-                    ${helpKey && host.openHelp ? renderHelpIcon(host as FormFieldHost, labelKey, helpKey, extraKey) : nothing}
+                    ${host.openHelp ? renderHelpIcon(host as FormFieldHost, labelKey, options.helpKey, options.helperKey) : nothing}
                 </div>
                 ${description ? html`<div class="toggle-row-description">${description}</div>` : nothing}
             </div>
@@ -570,19 +582,57 @@ export function renderOptionalTextField(
 ): TemplateResult {
     return html`
         <div class="field">
-            ${renderLabelRow(host, labelKey, helpKey)}
+            ${renderLabelRow(host, labelKey, helpKey, helperKey)}
             <input
                 placeholder=${placeholder || defaultHint(host, path)}
                 .value=${stringValue(host.getValue(path))}
                 @change=${(event: Event) =>
                     setOptionalString(host, path, (event.currentTarget as HTMLInputElement).value)}
             />
-            ${helperKey ? html`<div class="helper">${host.t(helperKey)}</div>` : nothing}
         </div>
     `;
 }
 
-const SECTION_CHEVRON = "M8.59,16.58L13.17,12L8.59,7.41L10,6L16,12L10,18L8.59,16.58Z";
+/** The chevron of a folding section or row: right when closed, turned down when open. */
+export const CHEVRON_PATH = "M8.59,16.58L13.17,12L8.59,7.41L10,6L16,12L10,18L8.59,16.58Z";
+
+/** What a section's header shows besides its title; see {@link renderSectionSummary}. */
+export interface SectionHeaderOptions {
+    icon?: string;
+    /** The ? beside the title, from {@link renderHelpIcon}. */
+    help?: TemplateResult | typeof nothing;
+    /** What the section is set to, right-aligned, as on a "More settings" row. */
+    summary?: string;
+    badge?: TemplateResult | typeof nothing;
+    /** Controls beside the chevron, such as the Visual/YAML switch; a click on them never folds the section. */
+    controls?: TemplateResult | typeof nothing;
+}
+
+/**
+ * A section's `<summary>`: icon, title and its ?, the value summary on the
+ * right, then the badge, the controls and the chevron. One header for every
+ * section of the config panel, scoped or not.
+ */
+export function renderSectionSummary(label: string, options: SectionHeaderOptions = {}): TemplateResult {
+    const { icon, help = nothing, summary, badge, controls } = options;
+    return html`
+        <summary>
+            <div class="section-summary-row">
+                <div class="section-summary-left">
+                    ${icon ? renderSvgIcon(icon, "section-icon") : nothing}
+                    <span class="section-summary-label">${label}</span>
+                    ${help}
+                </div>
+                <span class="section-summary-value">${summary ?? ""}</span>
+                ${badge && badge !== nothing ? html`<div class="section-summary-badge">${badge}</div>` : nothing}
+                ${controls && controls !== nothing
+                    ? html`<div class="section-summary-controls" @click=${preventSummaryToggle}>${controls}</div>`
+                    : nothing}
+                ${renderSvgIcon(CHEVRON_PATH, "section-chevron")}
+            </div>
+        </summary>
+    `;
+}
 
 /**
  * A collapsible section: a labelled `details.section-card`, open by default.
@@ -595,14 +645,12 @@ const SECTION_CHEVRON = "M8.59,16.58L13.17,12L8.59,7.41L10,6L16,12L10,18L8.59,16
 export function renderSimpleSection(
     label: string,
     content: TemplateResult,
-    options: {
+    options: SectionHeaderOptions & {
         open?: boolean;
-        icon?: string;
-        badge?: TemplateResult;
         onToggle?: (open: boolean) => void;
     } = {},
 ): TemplateResult {
-    const { open = true, icon, badge, onToggle } = options;
+    const { open = true, onToggle, ...header } = options;
     return html`
         <details
             class="section-card"
@@ -611,18 +659,90 @@ export function renderSimpleSection(
                 ? (event: Event) => onToggle((event.target as HTMLDetailsElement).open)
                 : nothing}
         >
-            <summary>
-                <div class="section-summary-row">
-                    <div class="section-summary-left">
-                        ${icon ? renderSvgIcon(icon, "section-icon") : nothing}
-                        <span class="section-summary-label">${label}</span>
-                    </div>
-                    ${badge ? html`<div class="section-summary-badge">${badge}</div>` : nothing}
-                    ${renderSvgIcon(SECTION_CHEVRON, "section-chevron")}
-                </div>
-            </summary>
+            ${renderSectionSummary(label, header)}
             <div class="section-content">${content}</div>
         </details>
+    `;
+}
+
+export interface MoreRowOptions {
+    /** The row's title, and the title of its help. */
+    labelKey: string;
+    /** A title of the reader's own, such as a grouping's name, shown instead of `labelKey`'s. */
+    title?: string;
+    /** What the row is set to, on the right of its title. */
+    summary?: string;
+    /** A stable id for the row, as `data-row`. */
+    row?: string;
+    /** What its ? shows; no ? without one. */
+    helpKey?: string | readonly string[];
+    /**
+     * Whether it is open. Without `onToggle` this is only where it starts,
+     * and the reader opens and closes it as a plain `details`; with it, the
+     * host keeps the state and hears every change.
+     */
+    open?: boolean;
+    onToggle?: (open: boolean) => void;
+    /** Controls in the summary, after the summary text, whose clicks never fold the row. */
+    actions?: TemplateResult;
+}
+
+/**
+ * A folded "More settings" row: its title, a line saying what it is set to,
+ * and a chevron; its content opens in place.
+ *
+ * A native `details`, so the panel's Entities only view, which opens every
+ * `details` on the tab, opens it too.
+ */
+export function renderMoreRow(
+    host: FormFieldHost,
+    options: MoreRowOptions,
+    content: TemplateResult,
+): TemplateResult {
+    const { labelKey, title, summary = "", row, helpKey = [], open = false, onToggle, actions } = options;
+    const helpKeys = typeof helpKey === "string" ? [helpKey] : helpKey;
+    return html`
+        <details
+            class="more-row"
+            data-row=${row ?? nothing}
+            ?open=${open}
+            @toggle=${onToggle
+                ? (event: Event) => {
+                      const isOpen = (event.currentTarget as HTMLDetailsElement).open;
+                      if (isOpen !== open) onToggle(isOpen);
+                  }
+                : nothing}
+        >
+            <summary>
+                <span class="more-row-title">${title ?? host.t(labelKey)}</span>
+                ${renderHelpIcon(host, labelKey, ...helpKeys)}
+                <span class="more-row-summary">${summary}</span>
+                ${actions
+                    ? html`<span class="more-row-actions list-actions" @click=${preventSummaryToggle}>${actions}</span>`
+                    : nothing}
+                ${renderSvgIcon(CHEVRON_PATH, "more-row-chevron")}
+            </summary>
+            <div class="more-row-body">${content}</div>
+        </details>
+    `;
+}
+
+/** The dashed "+ Add …" leaf that ends a list. */
+export function renderAddLeaf(label: string, onClick: () => void, className = ""): TemplateResult {
+    return html`<button type="button" class="add-leaf ${className}" @click=${onClick}>+ ${label}</button>`;
+}
+
+/** The "More settings" heading and the folded rows under it. Nothing without a row. */
+export function renderMoreSettings(
+    host: Pick<FormFieldHost, "t">,
+    rows: readonly (TemplateResult | typeof nothing)[],
+): TemplateResult | typeof nothing {
+    if (rows.every((row) => row === nothing)) return nothing;
+    return html`
+        <div class="more-settings">
+            <div class="more-settings-heading">${host.t("editor.more_settings.title")}</div>
+            ${rows}
+        </div>
     `;
 }
 

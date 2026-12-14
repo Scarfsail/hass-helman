@@ -30,13 +30,9 @@ export type ScopeId =
   | "tab:devices"
   | "section:energy_nodes.inverter"
   | "section:energy_nodes.house"
-  | "section:energy_nodes.house.forecast"
   | "section:energy_nodes.solar"
-  | "section:energy_nodes.solar.forecast"
   | "section:energy_nodes.battery"
-  | "section:energy_nodes.battery.forecast"
   | "section:energy_nodes.grid"
-  | "section:energy_nodes.grid.forecast"
   | "section:data_and_learning.training_settings"
   | "section:data_and_learning.house_consumption"
   | "section:data_and_learning.solar_bias"
@@ -80,20 +76,12 @@ export const TAB_ICONS: Record<TabId, string> = {
   devices: "M5,3H19A2,2 0 0,1 21,5V19A2,2 0 0,1 19,21H5A2,2 0 0,1 3,19V5A2,2 0 0,1 5,3M7,7V9H17V7H7M7,11V13H17V11H7M7,15V17H14V15H7Z",
 };
 
-/** One glyph for every device's `forecast` sub-panel. */
-const FORECAST_ICON =
-  "M16,11.78L20.24,4.45L21.97,5.45L16.74,14.5L10.23,10.27L5.46,19H22V21H2V3H4V17.54L9.5,8L16,11.78Z";
-
 export const SECTION_ICONS: Record<string, string> = {
   "section:energy_nodes.inverter": mdiSineWave,
   "section:energy_nodes.house": "M10,20V14H14V20H19V12H22L12,3L2,12H5V20H10Z",
-  "section:energy_nodes.house.forecast": FORECAST_ICON,
   "section:energy_nodes.solar": "M12,7A5,5 0 0,1 17,12A5,5 0 0,1 12,17A5,5 0 0,1 7,12A5,5 0 0,1 12,7M12,9A3,3 0 0,0 9,12A3,3 0 0,0 12,15A3,3 0 0,0 15,12A3,3 0 0,0 12,9M12,2L14.39,5.42C13.65,5.15 12.84,5 12,5C11.16,5 10.35,5.15 9.61,5.42L12,2M3.34,7L7.5,6.65C6.9,7.16 6.36,7.78 5.94,8.5C5.5,9.24 5.25,10 5.11,10.79L3.34,7M3.36,17L5.12,13.23C5.26,14 5.5,14.77 5.95,15.5C6.37,16.24 6.91,16.86 7.5,17.37L3.36,17M20.65,7L18.88,10.79C18.74,10 18.5,9.23 18.06,8.5C17.64,7.78 17.1,7.15 16.5,6.64L20.65,7M20.64,17L16.5,17.36C17.09,16.85 17.63,16.22 18.05,15.5C18.5,14.75 18.73,14 18.87,13.21L20.64,17M12,22L9.59,18.56C10.33,18.83 11.14,19 12,19C12.82,19 13.63,18.83 14.37,18.56L12,22Z",
-  "section:energy_nodes.solar.forecast": FORECAST_ICON,
   "section:energy_nodes.battery": "M15.67,4H14V2H10V4H8.33C7.6,4 7,4.6 7,5.33V20.67C7,21.4 7.6,22 8.33,22H15.67C16.4,22 17,21.4 17,20.67V5.33C17,4.6 16.4,4 15.67,4M13,18H11V16H13V18M13,14H11V9H13V14Z",
-  "section:energy_nodes.battery.forecast": FORECAST_ICON,
   "section:energy_nodes.grid": "M20,14A2,2 0 0,1 22,16V20A2,2 0 0,1 20,22H4A2,2 0 0,1 2,20V16A2,2 0 0,1 4,14H11V12H9V10H11V8H9V6H11V4A2,2 0 0,1 13,4V6H15V8H13V10H15V12H13V14H20M4,16V20H20V16H4M6,17H8V19H6V17M9,17H11V19H9V17M12,17H14V19H12V17Z",
-  "section:energy_nodes.grid.forecast": FORECAST_ICON,
   "section:data_and_learning.training_settings": CONFIGURATION_ICON,
   "section:data_and_learning.house_consumption": CONFIGURATION_ICON,
   // What the panel does is drop slots from the training data, not explain
@@ -139,13 +127,9 @@ export const SECTION_SCOPE_IDS = {
   energy_nodes: {
     inverter: "section:energy_nodes.inverter",
     house: "section:energy_nodes.house",
-    house_forecast: "section:energy_nodes.house.forecast",
     solar: "section:energy_nodes.solar",
-    solar_forecast: "section:energy_nodes.solar.forecast",
     battery: "section:energy_nodes.battery",
-    battery_forecast: "section:energy_nodes.battery.forecast",
     grid: "section:energy_nodes.grid",
-    grid_forecast: "section:energy_nodes.grid.forecast",
   },
   data_and_learning: {
     training_settings: "section:data_and_learning.training_settings",
@@ -261,17 +245,6 @@ export const EDITOR_SCOPES = {
       rootKind: "object",
     }),
   },
-  [SECTION_SCOPE_IDS.energy_nodes.house_forecast]: {
-    id: SECTION_SCOPE_IDS.energy_nodes.house_forecast,
-    kind: "section",
-    parentId: SECTION_SCOPE_IDS.energy_nodes.house,
-    tabId: "energy_nodes",
-    labelKey: "editor.sections.forecast",
-    adapter: createPathScopeAdapter(["energy_nodes", "house", "forecast"], {
-      emptyValue: EMPTY_OBJECT,
-      rootKind: "object",
-    }),
-  },
   [SECTION_SCOPE_IDS.energy_nodes.solar]: {
     id: SECTION_SCOPE_IDS.energy_nodes.solar,
     kind: "section",
@@ -279,17 +252,6 @@ export const EDITOR_SCOPES = {
     tabId: "energy_nodes",
     labelKey: "editor.sections.solar",
     adapter: createPathScopeAdapter(["energy_nodes", "solar"], {
-      emptyValue: EMPTY_OBJECT,
-      rootKind: "object",
-    }),
-  },
-  [SECTION_SCOPE_IDS.energy_nodes.solar_forecast]: {
-    id: SECTION_SCOPE_IDS.energy_nodes.solar_forecast,
-    kind: "section",
-    parentId: SECTION_SCOPE_IDS.energy_nodes.solar,
-    tabId: "energy_nodes",
-    labelKey: "editor.sections.forecast",
-    adapter: createPathScopeAdapter(["energy_nodes", "solar", "forecast"], {
       emptyValue: EMPTY_OBJECT,
       rootKind: "object",
     }),
@@ -305,17 +267,6 @@ export const EDITOR_SCOPES = {
       rootKind: "object",
     }),
   },
-  [SECTION_SCOPE_IDS.energy_nodes.battery_forecast]: {
-    id: SECTION_SCOPE_IDS.energy_nodes.battery_forecast,
-    kind: "section",
-    parentId: SECTION_SCOPE_IDS.energy_nodes.battery,
-    tabId: "energy_nodes",
-    labelKey: "editor.sections.forecast",
-    adapter: createPathScopeAdapter(["energy_nodes", "battery", "forecast"], {
-      emptyValue: EMPTY_OBJECT,
-      rootKind: "object",
-    }),
-  },
   [SECTION_SCOPE_IDS.energy_nodes.grid]: {
     id: SECTION_SCOPE_IDS.energy_nodes.grid,
     kind: "section",
@@ -323,17 +274,6 @@ export const EDITOR_SCOPES = {
     tabId: "energy_nodes",
     labelKey: "editor.sections.grid",
     adapter: createPathScopeAdapter(["energy_nodes", "grid"], {
-      emptyValue: EMPTY_OBJECT,
-      rootKind: "object",
-    }),
-  },
-  [SECTION_SCOPE_IDS.energy_nodes.grid_forecast]: {
-    id: SECTION_SCOPE_IDS.energy_nodes.grid_forecast,
-    kind: "section",
-    parentId: SECTION_SCOPE_IDS.energy_nodes.grid,
-    tabId: "energy_nodes",
-    labelKey: "editor.sections.forecast",
-    adapter: createPathScopeAdapter(["energy_nodes", "grid", "forecast"], {
       emptyValue: EMPTY_OBJECT,
       rootKind: "object",
     }),

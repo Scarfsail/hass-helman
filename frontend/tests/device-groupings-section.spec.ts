@@ -69,11 +69,11 @@ async function mountEditor(page: Page, groupings: Array<typeof BREAKERS> = [BREA
     page.on("dialog", (dialog) => void dialog.accept());
 }
 
-/** Grouping cards start collapsed; open them all to work inside. */
+/** Grouping rows start folded; open them all to work inside. */
 async function openGroupings(page: Page): Promise<void> {
     await page
         .locator("helman-config-editor-panel")
-        .locator("details.grouping-card")
+        .locator('details.more-row[data-row^="grouping:"]')
         .evaluateAll((cards) => cards.forEach((card) => ((card as HTMLDetailsElement).open = true)));
 }
 
@@ -84,7 +84,7 @@ function section(page: Page) {
 }
 
 function groupingCard(page: Page, index: number) {
-    return section(page).locator(".grouping-card").nth(index);
+    return section(page).locator('details.more-row[data-row^="grouping:"]').nth(index);
 }
 
 const groupings = (page: Page) => page.evaluate(() => window.__groupingsConfig().devices.groupings ?? []);
@@ -102,16 +102,29 @@ const memberships = (page: Page) =>
         return found;
     });
 
-test("each grouping is a card with a row per group, in order", async ({ page }) => {
+test("each grouping is a folded row with a line per group, in order", async ({ page }) => {
     await mountEditor(page);
 
-    await expect(section(page).locator(".grouping-card")).toHaveCount(2);
+    await expect(section(page).locator('details.more-row[data-row^="grouping:"]')).toHaveCount(2);
     await expect(groupingCard(page, 0).locator("input.grouping-name-input")).toHaveValue("Jističe");
     const rows = groupingCard(page, 0).locator(".group-rows-list .group-row");
     await expect(rows).toHaveCount(2);
     await expect(rows.nth(1).locator("input.group-name-input")).toHaveValue("Technická síť");
     await expect(rows.nth(1).locator("input.group-short-name-input")).toHaveValue("⚡T");
     await expect(rows.nth(1).locator(".sortable-handle")).toHaveCount(1);
+});
+
+test("a grouping row says what it holds and opens from its summary", async ({ page }) => {
+    await mountEditor(page);
+    const row = groupingCard(page, 0);
+    await row.evaluate((details) => ((details as HTMLDetailsElement).open = false));
+
+    await expect(row.locator(":scope > summary .more-row-title")).toHaveText("Jističe");
+    await expect(row.locator(":scope > summary .more-row-summary")).toHaveText("groups: 2 · 3 assigned");
+    await expect(row.locator("input.grouping-name-input")).toBeHidden();
+    await row.locator(":scope > summary .more-row-title").click();
+    await expect(row).toHaveJSProperty("open", true);
+    await expect(row.locator("input.grouping-name-input")).toBeVisible();
 });
 
 test("a rename changes the name and keeps the id", async ({ page }) => {
@@ -185,12 +198,12 @@ test("removing a grouping strips every device reference to it", async ({ page })
     });
 });
 
-test("a grouping card starts collapsed and each row shows its id", async ({ page }) => {
+test("a grouping row starts folded and each group line shows its id", async ({ page }) => {
     await mountEditor(page);
 
     await section(page).locator(".add-grouping").click();
 
-    const added = section(page).locator("details.grouping-card").last();
+    const added = section(page).locator('details.more-row[data-row^="grouping:"]').last();
     expect(await added.evaluate((card) => (card as HTMLDetailsElement).open)).toBe(false);
     // Opening the others earlier does not open it.
     await expect(groupingCard(page, 0).locator("input.grouping-id-input")).toHaveValue("breakers");
@@ -218,7 +231,7 @@ test("renaming a grouping id rewrites every device's key and keeps the card open
         washer: { jistice: "technicka_fv" },
     });
     const card = groupingCard(page, 0);
-    await expect(card).toHaveAttribute("data-grouping-id", "jistice");
+    await expect(card).toHaveAttribute("data-row", "grouping:jistice");
     await expect.poll(() => card.evaluate((details) => (details as HTMLDetailsElement).open)).toBe(true);
     // A new card, so its lists drag under the new id.
     await expect(card.locator("ha-sortable[group]").first()).toHaveAttribute("group", "helman-grouping-jistice");

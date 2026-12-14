@@ -60,7 +60,7 @@ export const hardwareProfileStyles = css`
         cursor: pointer;
     }
 
-    .vendor-resolved ul {
+    .vendor-resolved-list ul {
         margin: 6px 0 0;
         padding: 0;
         list-style: none;
@@ -68,7 +68,7 @@ export const hardwareProfileStyles = css`
         gap: 4px;
     }
 
-    .vendor-resolved li {
+    .vendor-resolved-list li {
         display: flex;
         flex-wrap: wrap;
         gap: 4px 12px;
@@ -77,6 +77,7 @@ export const hardwareProfileStyles = css`
     }
 
     .vendor-resolved .unresolved,
+    .vendor-resolved-list .unresolved,
     .vendor-provided-entity.unresolved {
         color: var(--error-color);
     }
@@ -344,33 +345,40 @@ function currentInfo(
     return info && answersFor(info, device) ? info : undefined;
 }
 
-/**
- * Every entity a device's profile fills in, read-only, in a box closed by
- * default whose header counts them and the ones left unmapped. Nothing until
- * the answer for the device as it stores its profile is in.
- */
-export function renderProfileEntities(
+/** Every entity a device's profile fills in, by config path, `null` where unmapped. */
+export interface ProfileMappings {
+    profile: VendorProfileInfo;
+    entities: [string, string | null][];
+}
+
+/** What a device's profile fills in; `null` until the answer for the device as it stores its profile is in. */
+export function profileMappings(
     host: HardwareProfileHost,
     vendors: VendorsResponse | null | undefined,
     path: PathSegment[],
     kind: string,
-): TemplateResult | typeof nothing {
+): ProfileMappings | null {
     const device = asJsonObject(host.getValue(path)) ?? {};
     const profile = deviceProfile(vendors, device, kind);
     const info = currentInfo(vendors, device, path);
-    if (!profile || !info) return nothing;
-    const entities = Object.entries(info.resolved);
-    const unmapped = entities.filter(([, entityId]) => entityId === null).length;
+    return profile && info ? { profile, entities: Object.entries(info.resolved) } : null;
+}
+
+/** How many of `entityIds` a profile mapped, and how many it left unmapped: a folded row's summary. */
+export function profileMappingSummary(host: FormFieldHost, entityIds: readonly (string | null)[]): string {
+    const unmapped = entityIds.filter((entityId) => entityId === null).length;
+    return [
+        host.t("editor.more_settings.profile_entities_mapped", { count: entityIds.length - unmapped }),
+        unmapped ? host.t("editor.dynamic.profile_entities_unmapped", { count: unmapped }) : "",
+    ]
+        .filter(Boolean)
+        .join(" ");
+}
+
+/** The mapped entities themselves, read-only: config path and what it resolved to. */
+export function renderProfileMappingList(host: FormFieldHost, { profile, entities }: ProfileMappings): TemplateResult {
     return html`
-        <details class="vendor-resolved">
-            <summary>
-                ${host.t("editor.dynamic.profile_entities", { count: String(entities.length) })}
-                ${unmapped
-                    ? html`<span class="unresolved" data-field="profile-entities-unmapped">
-                          ${host.t("editor.dynamic.profile_entities_unmapped", { count: String(unmapped) })}
-                      </span>`
-                    : nothing}
-            </summary>
+        <div class="vendor-resolved-list">
             <div class="inline-note">${host.t("editor.dynamic.provided_by", { profile: profile.label })}</div>
             <ul>
                 ${entities.map(
@@ -382,6 +390,35 @@ export function renderProfileEntities(
                     `,
                 )}
             </ul>
+        </div>
+    `;
+}
+
+/**
+ * Every entity a device's profile fills in, read-only, in a box closed by
+ * default whose header counts them and the ones left unmapped. Nothing until
+ * the answer for the device as it stores its profile is in.
+ */
+export function renderProfileEntities(
+    host: HardwareProfileHost,
+    vendors: VendorsResponse | null | undefined,
+    path: PathSegment[],
+    kind: string,
+): TemplateResult | typeof nothing {
+    const mappings = profileMappings(host, vendors, path, kind);
+    if (!mappings) return nothing;
+    const unmapped = mappings.entities.filter(([, entityId]) => entityId === null).length;
+    return html`
+        <details class="vendor-resolved">
+            <summary>
+                ${host.t("editor.dynamic.profile_entities", { count: String(mappings.entities.length) })}
+                ${unmapped
+                    ? html`<span class="unresolved" data-field="profile-entities-unmapped">
+                          ${host.t("editor.dynamic.profile_entities_unmapped", { count: String(unmapped) })}
+                      </span>`
+                    : nothing}
+            </summary>
+            ${renderProfileMappingList(host, mappings)}
         </details>
     `;
 }
