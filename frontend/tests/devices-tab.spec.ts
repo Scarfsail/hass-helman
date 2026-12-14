@@ -379,8 +379,7 @@ test("the overview row shows the resolved name, icon and derived badges", async 
             .find((field) => field.querySelector("label")?.textContent?.trim() === "Name")
             ?.querySelector("input")
             ?.getAttribute("placeholder"),
-        id: (window.__own("jistic_klimatizace_energy", "input.device-id")[0] as HTMLInputElement)
-            .readOnly,
+        subtitle: window.__own("jistic_klimatizace_energy", ":scope > summary .device-subtitle > span")[0]?.textContent?.trim(),
         badges: window
             .__own("jistic_klimatizace_energy", ":scope > summary .device-badge")
             .map((badge) => badge.dataset.badge),
@@ -388,7 +387,7 @@ test("the overview row shows the resolved name, icon and derived badges", async 
     expect(breaker).toEqual({
         icon: "mdi:air-conditioner",
         namePlaceholder: "AC breaker",
-        id: true,
+        subtitle: "jistic_klimatizace_energy · Generic",
         badges: ["energy", "power"],
     });
 
@@ -639,9 +638,7 @@ test("changing a child kind clears controls that could hide its new running sign
     await mountEditor(page, [BREAKER, study, BOILER]);
     await openDevices(page);
     await page.evaluate(() => {
-        const picker = window.__own("lamp", "select.device-kind")[0] as HTMLSelectElement;
-        picker.value = "climate";
-        picker.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
+        window.__own("lamp", '.device-kind button[data-value="climate"]')[0].click();
     });
     await expect.poll(async () => (await config(page))[1].children[1].kind).toBe("climate");
     expect((await config(page))[1].children[1]).not.toHaveProperty("controls");
@@ -735,14 +732,12 @@ test("schedulable is disabled with a reason on a device with children", async ({
 
     const field = await page.evaluate(() => ({
         disabled: window.__own("study", ".schedulable-field ha-switch")[0]?.hasAttribute("disabled"),
-        note: window.__own("study", ".schedulable-note")[0]?.textContent?.trim(),
-        explanation: window.__own("study", ".schedulable-field .toggle-row-description")[0]?.textContent?.trim(),
+        description: window.__own("study", ".schedulable-field .toggle-row-description")[0]?.textContent?.trim(),
     }));
+    // The reason replaces the description, so the row stays one line of text.
     expect(field).toEqual({
         disabled: true,
-        note: "A device with children cannot be schedulable; make its children schedulable instead.",
-        explanation:
-            "Helman may plan and run it; it can be an optimizer target; its consumption then leaves the baseline forecast.",
+        description: "A device with children cannot be schedulable; make its children schedulable instead.",
     });
     expect(
         await page.evaluate(() =>
@@ -910,6 +905,20 @@ test("the tree round-trips through YAML, whole and per card", async ({ page }) =
         children: [{ ...STUDY.children[0], name: "Workstation" }, STUDY.children[1]],
     });
     expect(devices[0]).toEqual(BREAKER);
+
+    // A parent's YAML holds its whole subtree: while it is open, the children
+    // stay on the tree but inert, with the add leaf, so the buffer's older
+    // text cannot overwrite an edit or a new child made there.
+    await page.evaluate(() => {
+        window.__own("pc", "summary .mode-toggle button").find((button) => button.textContent?.trim() === "Visual")?.click();
+        window.__own("study", "summary .mode-toggle button").find((button) => button.textContent?.trim() === "YAML")?.click();
+    });
+    const subtree = panel.locator('.device-node:has(> helman-device-editor [data-device-id="study"]) > .device-children');
+    await openSectionCard(page, "Consumers");
+    await expect(subtree).toHaveAttribute("inert", "");
+    await expect(subtree.locator('details.device-card[data-device-id="pc"]')).toBeVisible();
+    await expect(subtree.locator(".add-child-leaf")).toBeVisible();
+    await expect(subtree.locator('details.device-card[data-device-id="pc"] > summary .card-title strong')).toHaveText("Workstation");
 });
 
 for (const ancestor of ["card", "tab"] as const) {
@@ -943,7 +952,11 @@ for (const ancestor of ["card", "tab"] as const) {
         const replacement = ancestor === "card"
             ? nextStudy
             : { consumers: [BREAKER, nextStudy, BOILER] };
-        await panel.locator("ha-yaml-editor").evaluate((editor, value) => {
+        // The card's own editor: its child's stays on the tree below it, inert.
+        const editor = ancestor === "card"
+            ? panel.locator('details.device-card[data-device-id="study"] ha-yaml-editor')
+            : panel.locator("ha-yaml-editor");
+        await editor.evaluate((editor, value) => {
             editor.dispatchEvent(new CustomEvent("value-changed", {
                 detail: { value, isValid: true }, bubbles: true, composed: true,
             }));
@@ -1261,18 +1274,54 @@ test("the EV charger gets a meter and its lists but no projection", async ({ pag
     ]);
     await openDevices(page);
 
-    const sections = await page.evaluate(() =>
-        window.__own("ev", ".section-summary-label").map((label) => label.textContent?.trim()),
+    const layout = await page.evaluate(() => ({
+        rows: window.__own("ev", "details.more-row").map((row) => row.dataset.row),
+        vehicles: window.__own("ev", ".vehicles .device-subheading").map((heading) => heading.textContent?.trim()),
+        projection: window.__own("ev", ".projection-strategy").length,
+    }));
+    expect(layout).toEqual({
+        rows: ["profile", "parent", "groups", "use_modes", "eco_gears"],
+        vehicles: ["Vehicles"],
+        projection: 0,
+    });
+});
+
+test("a child's card hangs below its parent's on the tree, also while the parent is closed", async ({ page }) => {
+    await mountEditor(page);
+    await openDevices(page);
+    const panel = page.locator("helman-config-editor-panel");
+    const breaker = panel.locator('details.device-card[data-device-id="jistic_klimatizace_energy"]');
+    await expect(breaker).not.toHaveAttribute("open", "");
+    const child = panel.locator(
+        '.device-node:has(> helman-device-editor [data-device-id="jistic_klimatizace_energy"]) > .device-children details.device-card[data-device-id="klima_obyvak"]',
     );
-    expect(sections).toEqual([
-        "Identity",
-        "Groups and phase",
-        "Measurements",
-        "Controls",
-        "Use modes",
-        "Eco gears",
-        "Vehicles",
-    ]);
+    await expect(child).toBeVisible();
+    // Opening the child edits it in place, its parent still closed.
+    await child.locator(":scope > summary").click();
+    await expect(child.locator(":scope > .appliance-body > .device-form")).toBeVisible();
+    await expect(breaker).not.toHaveAttribute("open", "");
+});
+
+test("a device without children adds one from its open card, a device with children from the leaf of its tree", async ({ page }) => {
+    await mountEditor(page);
+    await openDevices(page);
+    const panel = page.locator("helman-config-editor-panel");
+    const node = (id: string) => panel.locator(`.device-node:has(> helman-device-editor [data-device-id="${id}"])`);
+    const card = (id: string) => panel.locator(`details.device-card[data-device-id="${id}"]`);
+
+    // The boiler is schedulable, so it can hold none; the PC owns a meter and has none yet.
+    await card("pc").evaluate((details) => ((details as HTMLDetailsElement).open = true));
+    await expect(card("pc").locator(":scope > .appliance-body > .add-child .add-device")).toHaveText("+ Add child device");
+    await expect(node("pc").locator(":scope > .device-children")).toHaveCount(0);
+    await expect(card("boiler").locator(".add-child")).toHaveCount(0);
+
+    // The study breaker has children: the leaf ends its tree, its card offers none.
+    await card("study").evaluate((details) => ((details as HTMLDetailsElement).open = true));
+    await expect(card("study").locator(".add-child")).toHaveCount(0);
+    const leaf = node("study").locator(":scope > .device-children > .add-child .add-child-leaf");
+    await expect(leaf).toHaveText("+ Add child device");
+    await leaf.click();
+    await expect(node("study").locator(":scope > .device-children > .add-child .add-device-picker")).toBeVisible();
 });
 
 async function deviceResponse(

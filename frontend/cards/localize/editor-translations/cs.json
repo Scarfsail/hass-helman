@@ -86,13 +86,21 @@
       "diagnostics": "Diagnostika",
       "device_settings": "Nastavení zařízení",
       "consumers": "Spotřebiče",
-      "inverter": "Střídač",
-      "measurements": "Měření",
-      "projection": "Odhad spotřeby",
-      "children": "Podřízená zařízení"
+      "inverter": "Střídač"
+    },
+    "more_settings": {
+      "title": "Další nastavení",
+      "parent": "Nadřazené zařízení",
+      "share": "Podíl na elektroměru",
+      "share_all": "Podřízená zařízení dostanou veškerou energii",
+      "share_tolerance": "Tolerance {value} %",
+      "no_groups": "bez skupin",
+      "only_its_entities": "jen jeho entity",
+      "all_devices": "všechna zařízení",
+      "none": "Žádné"
     },
     "notes": {
-      "device_groupings": "Seskupte zařízení podle rozvaděče, místnosti nebo režimu. Každé seskupení je na kartě jedním čipem; zařízení patří nejvýše do jedné skupiny každého seskupení: přetáhněte ho mezi skupinami a „Nezařazená“. Zařízení patří do skupiny jen vlastním přiřazením, které nastaví i sekce „Skupiny“ v jeho editoru. Zkratka je odznak, který členské zařízení zobrazí. Odstranění skupiny nebo seskupení ji odebere i ze všech zařízení. Id je to, na co odkazují zařízení a akce helman.group_action / helman.get_group_entities; zařízení změnu id následují, automatizace používající staré id ne. Karta Fáze domu přetažením nastaví vlastní fázi každého zařízení, stejně jako pole „Fáze v domě“ v jeho editoru. Jednotlivě se zapojují a na kartě se zobrazují jen zařízení nejvyšší úrovně a zařízení pod třífázovým zařízením; ostatní přebírají fázi nadřazeného zařízení.",
+      "device_groupings": "Seskupte zařízení podle rozvaděče, místnosti nebo režimu. Každé seskupení je na kartě jedním čipem; zařízení patří nejvýše do jedné skupiny každého seskupení: přetáhněte ho mezi skupinami a „Nezařazená“. Zařízení patří do skupiny jen vlastním přiřazením, které nastaví i řádek „Další nastavení“ → „Skupiny a fáze“ v jeho editoru. Zkratka je odznak, který členské zařízení zobrazí. Odstranění skupiny nebo seskupení ji odebere i ze všech zařízení. Id je to, na co odkazují zařízení a akce helman.group_action / helman.get_group_entities; zařízení změnu id následují, automatizace používající staré id ne. Karta Fáze domu přetažením nastaví vlastní fázi každého zařízení, stejně jako pole „Fáze v domě“ v jeho editoru. Jednotlivě se zapojují a na kartě se zobrazují jen zařízení nejvyšší úrovně a zařízení pod třífázovým zařízením; ostatní přebírají fázi nadřazeného zařízení.",
       "battery_entities": "Remaining energy, capacity, min SoC a max SoC fungují jako jedna skupina bateriových entit. Pokud zapnete predikci baterie, nastavte je společně.",
       "grid_import_windows": "Okna cen importu musí pokrývat celý den bez mezer nebo překryvů.",
       "automation": "Vizuální režim podporuje hlavní přepínač automatizace i optimalizátory export_price a appliance_runtime. Když větev automation v konfiguraci chybí, panel ji zobrazuje jako vypnutou, dokud ji nezapnete.",
@@ -247,7 +255,7 @@
       "climate_entity": "Entita topení/klimatizace",
       "switch_entity": "Entita přepínače, světla, ventilátoru nebo přehrávače médií",
       "cover_entity": "Entita žaluzie nebo vrat",
-      "projection_strategy": "Strategie projekce",
+      "projection_strategy": "Odhad spotřeby",
       "fallback_hourly_energy_kwh": "Záložní hodinová energie kWh",
       "hourly_energy_kwh": "Průměrná hodinová energie kWh",
       "history_lookback_days": "Počet dní historie",
@@ -685,9 +693,7 @@
     },
     "section_badges": {
       "mode": "Režim",
-      "parent_meter": "Elektroměr nadřazeného",
-      "count": "{count}",
-      "hourly_energy": "{value} při zapnutí"
+      "count": "{count}"
     },
     "import": {
       "preview": "Náhled importu Energie",

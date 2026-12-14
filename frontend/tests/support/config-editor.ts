@@ -111,6 +111,19 @@ export async function openSectionCard(page: Page, label: string): Promise<void> 
         .evaluate((details) => ((details as HTMLDetailsElement).open = true));
 }
 
+/** A device's card, in the config panel's Devices tab or in the device edit dialog. */
+export function deviceCard(root: Locator, id: string): Locator {
+    return root.locator(`details.device-card[data-device-id="${id}"]`);
+}
+
+/** Open a device's card and one of its "More settings" rows, by the row's `data-row` key. */
+export async function openDeviceRow(card: Locator, row: string): Promise<Locator> {
+    await card.evaluate((details) => ((details as HTMLDetailsElement).open = true));
+    const details = card.locator(`details.more-row[data-row="${row}"]`);
+    await details.evaluate((element) => ((element as HTMLDetailsElement).open = true));
+    return details;
+}
+
 /** Edit the whole document in the header's YAML mode, as typing there does: `patch` is merged over its top level. The editor ends in the mode it started in. */
 export async function editDocumentYaml(page: Page, patch: Record<string, unknown>): Promise<void> {
     const panel = page.locator("helman-config-editor-panel");

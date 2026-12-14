@@ -16,7 +16,9 @@ Helman does. It ties the pieces that describe one appliance into a **Helman devi
 | **Groups and phase** | breaker box *Utility room*, phase L2 | Filing on the card, group actions, per-phase load |
 | **Schedulable** | on / off | Whether Helman may plan and switch it |
 
-You pick only the pieces you have. Bind the device to its **Home Assistant device**, and the meter, power and control pickers offer only that device's entities (or all, with *Show entities from all devices*).
+You pick only the pieces you have. Once the device's entities belong to a **Home Assistant device**, the meter, power and control pickers offer only that device's entities (or all, with *Show entities from all devices* under **More settings → Home Assistant device**).
+
+In the editor a device is one card. Its name, icon, kind, meters, *Schedulable*, controls and consumption estimate are on the card itself. The settings you rarely touch are folded under **More settings**: Hardware profile, Parent device, Groups and phase, Home Assistant device, Share of the meter and, for an EV charger, Use modes and Eco gears. Each row shows a one-line summary and opens in place, and a row with a validation problem opens by itself. The id and kind are in the card's header. The help for a field is behind its **?**.
 
 ![A device in the editor](../assets/images/cfg-device-meterless.png){ .shot }
 
@@ -42,6 +44,8 @@ Living room sockets   breaker meter + power   140 W
 ├── Living room TV    media player only        ≈0 W  learned, off
 └── Not measured      the rest                 90 W
 ```
+
+In the editor, the children's cards hang below their parent's card on a tree line, visible while the parent is closed. **+ Add child device** adds one: on the open card of a device without children, or at the end of the tree of one that has them.
 
 A parent's meter already includes its children, so Helman never adds children up into the parent. It subtracts them, and the remainder is the parent's **untracked consumption**. At the top of the tree, the house meter minus every device is the house's untracked consumption.
 

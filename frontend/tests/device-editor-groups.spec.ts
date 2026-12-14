@@ -6,12 +6,12 @@ import { mountConfigEditor, openEditorTab, openSectionCard } from "./support/con
 /**
  * A device's groups and house phase in its own editor (#376, #424).
  *
- * Every consumer card has a "Groups and phase" section, collapsed, whose
- * summary shows a badge per assigned phase and group, and whose body holds the
+ * Every consumer card has a "Groups and phase" row under More settings,
+ * folded, whose summary names the phase and the assigned groups, and whose body holds the
  * phase picker and one picker per grouping: "None", then the grouping's
  * groups. Picking writes the device's own `groups.<grouping>`, "None" removes
  * the key and a `groups` map left empty. A config without groupings has no
- * group to pick, so the section holds the phase picker alone. A device whose
+ * group to pick, so the row holds the phase picker alone. A device whose
  * phase is not its own to choose -- a child under a single-phase or
  * unassigned device (#464) -- gets no picker but a read-only line naming the
  * phase it inherits and the device it comes from.
@@ -99,22 +99,19 @@ async function mountEditor(page: Page, groupings: Array<typeof BREAKERS> = [BREA
     await expect(page.locator("helman-config-editor-panel details.device-card")).toHaveCount(4);
 }
 
-/** The device card's own Groups and phase section, not a nested child card's. */
+/** The device card's own Groups and phase row. */
 const groupsSection = (page: Page, id: string) =>
     page
         .locator("helman-config-editor-panel")
-        .locator(`details.device-card[data-device-id="${id}"] > .appliance-body > details.section-card`, {
-            has: page.locator(":scope > summary .section-summary-label", { hasText: /^Groups and phase$/ }),
-        });
+        .locator(`details.device-card[data-device-id="${id}"] > .appliance-body > .more-settings > details.more-row[data-row="groups"]`);
 
 const picker = (page: Page, id: string, groupingId: string) =>
     groupsSection(page, id).locator(`select.device-group[data-grouping-id="${groupingId}"]`);
 
-/** The badges in a Groups and phase section's summary. */
-const badges = (page: Page, id: string) =>
-    groupsSection(page, id).locator(":scope > summary .device-badge").allTextContents();
+/** What a Groups and phase row's summary says. */
+const summary = (page: Page, id: string) => groupsSection(page, id).locator(":scope > summary .more-row-summary");
 
-/** Pick a value, as a user would; the section may stay collapsed. */
+/** Pick a value, as a user would; the row may stay folded. */
 async function pick(page: Page, id: string, groupingId: string, value: string): Promise<void> {
     await picker(page, id, groupingId).evaluate((select, next) => {
         (select as HTMLSelectElement).value = next;
@@ -142,19 +139,18 @@ const INITIAL = {
     lamp: LAMP.groups,
 };
 
-test("the Groups and phase section is collapsed and its badges name the assigned groups", async ({ page }) => {
+test("the Groups and phase row is folded and its summary names the phase and the assigned groups", async ({ page }) => {
     await mountEditor(page);
 
     await expect(groupsSection(page, "boiler")).toHaveCount(1);
     await expect(groupsSection(page, "boiler")).not.toHaveAttribute("open", "");
-    expect((await badges(page, "boiler")).map((text) => text.trim())).toEqual(["Technická síť", "Vypnout na noc"]);
-    expect((await badges(page, "ac")).map((text) => text.trim())).toEqual(["Technická FV"]);
-    // An ungrouped child shows the section, with no badge: its stale phase is none either.
-    await expect(groupsSection(page, "klima")).toHaveCount(1);
-    await expect(groupsSection(page, "klima").locator(":scope > summary .section-summary-badge")).toHaveCount(0);
+    await expect(summary(page, "boiler")).toHaveText("Unassigned · Technická síť, Vypnout na noc");
+    await expect(summary(page, "ac")).toHaveText("Unassigned · Technická FV");
+    // An ungrouped child shows the row with its inherited phase: its stale own one is not in force.
+    await expect(summary(page, "klima")).toHaveText("Unassigned · no groups");
 
     // The phase picker, then one per grouping, labelled with its name: "None", then its groups.
-    await expect(groupsSection(page, "boiler").locator(".field > label")).toHaveText(["House phase", "Jističe", "Režimy"]);
+    await expect(groupsSection(page, "boiler").locator(".field label")).toHaveText(["House phase", "Jističe", "Režimy"]);
     await expect(picker(page, "boiler", "breakers").locator("option")).toHaveText([
         "None",
         "Technická FV",
@@ -169,7 +165,7 @@ test("picking adds, changes and removes the device's own group", async ({ page }
 
     await pick(page, "klima", "breakers", "technicka_sit");
     await expect.poll(() => memberships(page)).toEqual({ ...INITIAL, klima: { breakers: "technicka_sit" } });
-    expect((await badges(page, "klima")).map((text) => text.trim())).toEqual(["Technická síť"]);
+    await expect(summary(page, "klima")).toHaveText("Unassigned · Technická síť");
 
     await pick(page, "klima", "breakers", "technicka_fv");
     await expect.poll(() => memberships(page)).toEqual({ ...INITIAL, klima: { breakers: "technicka_fv" } });
@@ -193,7 +189,8 @@ test("a config without groupings shows the phase picker alone", async ({ page })
     await mountEditor(page, []);
     await expect(page.locator("helman-config-editor-panel").locator("details.device-card")).toHaveCount(4);
     await expect(page.locator("helman-config-editor-panel").locator("select.device-group")).toHaveCount(0);
-    await expect(groupsSection(page, "boiler").locator(".field > label")).toHaveText(["House phase"]);
+    await expect(groupsSection(page, "boiler").locator(".field label")).toHaveText(["House phase"]);
+    await expect(summary(page, "boiler")).toHaveText("Unassigned · no groups");
 });
 
 /** Pick a phase in a device's own phase picker. */
@@ -206,7 +203,7 @@ async function choosePhase(page: Page, id: string, value: string): Promise<void>
         }, value);
 }
 
-test("the phase picker sets, badges and clears the device's own phase", async ({ page }) => {
+test("the phase picker sets, summarizes and clears the device's own phase", async ({ page }) => {
     await mountEditor(page);
     const phase = groupsSection(page, "ac").locator("select.device-phase");
     await expect(phase.locator("option")).toHaveText(["Unassigned", "L1", "L2", "L3", "Three-phase"]);
@@ -216,7 +213,7 @@ test("the phase picker sets, badges and clears the device's own phase", async ({
 
     await choosePhase(page, "ac", "L2");
     await expect.poll(stored).toBe("L2");
-    expect((await badges(page, "ac")).map((text) => text.trim())).toEqual(["L2", "Technická FV"]);
+    await expect(summary(page, "ac")).toHaveText("L2 · Technická FV");
 
     await choosePhase(page, "ac", "");
     await expect.poll(() => page.evaluate(() => "phase" in window.__groupsEditorConfig().devices.consumers[0])).toBe(false);
@@ -232,18 +229,19 @@ test("a child under a single-phase or unassigned device shows its inherited phas
     const inherited = klima.locator("input.device-phase-inherited");
 
     await expect(klima.locator("select.device-phase")).toHaveCount(0);
-    await expect(klima.locator(".field > label").first()).toHaveText("House phase");
+    await expect(klima.locator(".field label").first()).toHaveText("House phase");
     await expect(inherited).toHaveValue("Inherited from AC breaker: Unassigned");
 
     await choosePhase(page, "ac", "L1");
     await expect(inherited).toHaveValue("Inherited from AC breaker: L1");
+    await expect(summary(page, "klima")).toHaveText("L1 · no groups");
     await expect(klima.locator("select.device-phase")).toHaveCount(0);
 
     // Under a three-phase device the child picks its own, its stored phase intact.
     await choosePhase(page, "ac", "3ph");
     await expect(inherited).toHaveCount(0);
     await expect(klima.locator("select.device-phase")).toHaveValue("L3");
-    expect((await badges(page, "klima")).map((text) => text.trim())).toEqual(["L3"]);
+    await expect(summary(page, "klima")).toHaveText("L3 · no groups");
 });
 
 test("a group id the grouping does not have shows as selected", async ({ page }) => {
@@ -256,5 +254,5 @@ test("a group id the grouping does not have shows as selected", async ({ page })
         "Technická síť",
         "gone",
     ]);
-    expect((await badges(page, "lamp")).map((text) => text.trim())).toEqual(["gone"]);
+    await expect(summary(page, "lamp")).toHaveText("Unassigned · gone");
 });

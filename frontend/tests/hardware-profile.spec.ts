@@ -540,7 +540,8 @@ function garageCard(page: Page): Promise<{
                 unresolved: entity?.classList.contains("unresolved") ?? false,
             };
         }
-        const kind = card?.querySelector<HTMLSelectElement>("select.device-kind");
+        const kinds = Array.from(card?.querySelectorAll<HTMLButtonElement>(".device-kind button") ?? []);
+        const kind = kinds.find((button) => button.getAttribute("aria-pressed") === "true");
         const device = card?.querySelector<HTMLSelectElement>('select[data-field="vendor-device"]');
         const lists = Array.from(card?.querySelectorAll(".nested-card") ?? []).filter((nested) =>
             /mapping/i.test(nested.querySelector(".card-subtitle")?.textContent ?? ""),
@@ -554,7 +555,7 @@ function garageCard(page: Page): Promise<{
                 card?.querySelector<HTMLSelectElement>('select[data-field="hardware-profile"]')?.value ??
                 null,
             devices: device && !device.hidden ? Array.from(device.options).map((option) => option.value) : [],
-            kind: kind ? { value: kind.value, disabled: kind.disabled } : null,
+            kind: kind ? { value: kind.dataset.value ?? "", disabled: kinds.every((button) => button.disabled) } : null,
             badges: Array.from(
                 card?.querySelectorAll(":scope > summary .device-badge") ?? [],
             ).map((badge) => badge.getAttribute("data-badge") ?? ""),
@@ -987,20 +988,20 @@ function topSections(page: Page, selector: string): Promise<{ label: string; chi
     }, selector);
 }
 
-test("the profile picker is the first field of a device card's Identity, with no Hardware section", async ({ page }) => {
+test("a device's profile is picked in More settings → Hardware profile, which names it and its binding", async ({ page }) => {
     await mountEditor(page, GARAGE_ON_PROFILE);
     await openEditorTab(page, "Devices");
     await expandSections(page);
 
-    await expect
-        .poll(async () =>
-            (await topSections(page, 'details.device-card[data-device-id="garage-ev"] > .appliance-body > details.section-card'))[0] ?? null,
-        )
-        .toEqual({ label: "Identity", chips: ["EV charger", "SolaX EV charger"], firstField: "hardware-profile" });
-    const labels = (
-        await topSections(page, 'details.device-card[data-device-id="garage-ev"] > .appliance-body > details.section-card')
-    ).map((section) => section.label);
-    expect(labels).not.toContain("Hardware profile");
+    const card = page.locator('helman-config-editor-panel details.device-card[data-device-id="garage-ev"]');
+    const row = card.locator(":scope > .appliance-body > .more-settings > details.more-row").first();
+    await expect(row).toHaveAttribute("data-row", "profile");
+    await expect(row.locator(":scope > summary .more-row-summary")).toHaveText("SolaX EV charger · Garage charger");
+    await expect(row.locator(".device-form > .field select").first()).toHaveAttribute("data-field", "hardware-profile");
+    // The header names the profile after the id and kind.
+    await expect(card.locator(":scope > summary .device-subtitle > span")).toHaveText("garage-ev · EV charger · SolaX EV charger");
+    // Its note is behind the ?, not under the picker.
+    await expect(row.locator(".helper")).toHaveCount(0);
 });
 
 test("the profile picker is the first field of the inverter's Identity, its first section", async ({ page }) => {

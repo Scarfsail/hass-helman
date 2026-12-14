@@ -19,7 +19,7 @@ It provides:
 
 ## SolaX EV charger
 
-For SolaX EV chargers on `solax_modbus`. Bound to the charger's HA device. Pick it first in the device's **Identity** section, or create the charger straight from **Add device**.
+For SolaX EV chargers on `solax_modbus`. Bound to the charger's HA device. Pick it in the device's **More settings → Hardware profile**, or create the charger straight from **Add device**.
 
 It provides the charger's energy and power meters, the use modes (*Fast* charges at full power, *ECO* follows the surplus), the eco gears (6 A at 3.5 kW, 10 A at 6.9 kW), and a charging switch `switch.helman_ev_charging_<device>` that starts and stops charging through the charger's control command. Vehicles stay yours to add.
 

@@ -403,7 +403,7 @@ export function renderUnsupportedDevice(
     kind: stringValue(device.kind) || controller.t("editor.values.unknown"),
   });
   return html`
-    <details class="list-card device-card" ?hidden=${!(controller.source.deviceVisible?.(device) ?? true)}>
+    <details class="list-card device-card">
       <summary>
         <div class="appliance-summary-row">
           <div class="appliance-summary-left">
@@ -429,17 +429,28 @@ export function renderUnsupportedDevice(
   `;
 }
 
-export function renderDeviceChildren(
+/**
+ * A device's children below its card, on tree lines, and the dashed "Add child
+ * device" leaf after the last one. Nothing for a device without children: one
+ * that can hold some offers the add in its own open card instead.
+ *
+ * Inert while the device is in YAML mode: its buffer holds the whole subtree,
+ * so an edit or a new child here would be overwritten by the stale text.
+ */
+export function renderDeviceSubtree(
   controller: DeviceListController,
   device: JsonObject,
   path: PathSegment[],
 ): TemplateResult | typeof nothing {
-  const hasChildren = (asJsonArray(device.children) ?? []).length > 0;
-  const canParent = canHaveChildren(device);
-  if (!hasChildren && !canParent) return nothing;
+  if ((asJsonArray(device.children) ?? []).length === 0) return nothing;
+  // A profile may provide the meter that lets a device hold children.
+  const resolved = asJsonObject(getValueAtPath(controller.source.resolvedConfig() ?? {}, path)) ?? device;
+  const childrenPath = [...path, "children"];
   return html`
-    ${hasChildren ? renderDeviceList(controller, [...path, "children"], device) : nothing}
-    ${canParent ? renderAddDevice(controller, [...path, "children"], device) : nothing}
+    <div class="device-children" ?inert=${controller.getDeviceMode(path) === "yaml"}>
+      ${renderDeviceList(controller, childrenPath, device)}
+      ${canHaveChildren(resolved) ? renderAddDevice(controller, childrenPath, device, nothing, true) : nothing}
+    </div>
   `;
 }
 
@@ -451,7 +462,6 @@ export function renderDeviceCard(
 ): TemplateResult {
   return html`
     <helman-device-editor
-      ?hidden=${!(controller.source.deviceVisible?.(device) ?? true)}
       .config=${controller.source.config()}
       .savedConfig=${controller.source.savedConfig()}
       .path=${path}
@@ -465,8 +475,8 @@ export function renderDeviceCard(
       .expanded=${controller.addedDeviceId !== null && device.id === controller.addedDeviceId}
       .energyEstimate=${controller.source.energyEstimate?.(device, path)}
       .listActions=${(devicePath: PathSegment[]) => renderDeviceListActions(controller, devicePath)}
-      .renderChildren=${(child: JsonObject, childPath: PathSegment[]) =>
-        renderDeviceChildren(controller, child, childPath)}
+      .renderAddChild=${(parentDevice: JsonObject, devicePath: PathSegment[]) =>
+        renderAddDevice(controller, [...devicePath, "children"], parentDevice)}
       .renderYaml=${(devicePath: PathSegment[]) =>
         controller.getDeviceMode(devicePath) === "yaml" ? renderDeviceYamlEditor(controller, devicePath) : null}
       @device-config-changed=${controller.handleDeviceConfigChanged}
@@ -474,6 +484,10 @@ export function renderDeviceCard(
   `;
 }
 
+/**
+ * One item of a sortable device list: the device's card and its whole
+ * subtree in one element, so a drag moves the branch and the filter hides it.
+ */
 export function renderDeviceItem(
   controller: DeviceListController,
   device: JsonObject,
@@ -481,10 +495,15 @@ export function renderDeviceItem(
   parent: JsonObject | null,
 ): TemplateResult {
   const kind = deviceKind(device);
-  if (!(EDITABLE_DEVICE_KINDS as readonly string[]).includes(kind)) {
-    return renderUnsupportedDevice(controller, device, path);
-  }
-  return renderDeviceCard(controller, device, path, parent);
+  const card = (EDITABLE_DEVICE_KINDS as readonly string[]).includes(kind)
+    ? renderDeviceCard(controller, device, path, parent)
+    : renderUnsupportedDevice(controller, device, path);
+  return html`
+    <div class="device-node" ?hidden=${!(controller.source.deviceVisible?.(device) ?? true)}>
+      ${card}
+      ${renderDeviceSubtree(controller, device, path)}
+    </div>
+  `;
 }
 
 export function renderDeviceList(
@@ -536,33 +555,54 @@ export function renderAddProfileDevice(
   `;
 }
 
+/**
+ * "Add device", or the picker it opens. Under a parent it adds a child: a
+ * pill in the parent's open card, or with `leaf` the dashed last leaf of
+ * the parent's tree.
+ */
 export function renderAddDevice(
   controller: DeviceListController,
   listPath: PathSegment[],
   parent: JsonObject | null,
   sibling: TemplateResult | typeof nothing = nothing,
+  leaf = false,
 ): TemplateResult {
   const key = entityGroupKey(listPath);
   const child = parent !== null;
-  if (controller.addDeviceTarget !== key) {
+  const open = () => {
+    controller.addDeviceTarget = key;
+    controller.addDeviceProfile = "";
+    controller.addedDeviceId = null;
+    controller.host.requestUpdate();
+  };
+  const picker = controller.addDeviceTarget === key ? renderAddDevicePicker(controller, listPath, parent) : null;
+  if (leaf) {
+    return html`<div class="add-child">
+      ${picker ?? html`<button type="button" class="add-child-leaf add-device" @click=${open}>
+        + ${controller.t("editor.actions.add_child_device")}
+      </button>`}
+    </div>`;
+  }
+  if (!picker) {
     return html`
       <div class="section-footer inline-actions">
-        <button
-          type="button"
-          class="add-button primary add-device"
-          @click=${() => {
-            controller.addDeviceTarget = key;
-            controller.addDeviceProfile = "";
-            controller.addedDeviceId = null;
-            controller.host.requestUpdate();
-          }}
-        >
-          ${controller.t(child ? "editor.actions.add_child_device" : "editor.actions.add_device")}
+        <button type="button" class="add-button ${child ? "" : "primary"} add-device" @click=${open}>
+          ${child ? `+ ${controller.t("editor.actions.add_child_device")}` : controller.t("editor.actions.add_device")}
         </button>
         ${sibling}
       </div>
     `;
   }
+  return picker;
+}
+
+/** The open "Add device" picker: a hardware profile, then its device or an entity. */
+function renderAddDevicePicker(
+  controller: DeviceListController,
+  listPath: PathSegment[],
+  parent: JsonObject | null,
+): TemplateResult {
+  const child = parent !== null;
   const profiles = (controller.source.vendors()?.profiles ?? []).filter(
     (option: VendorProfileInfo) =>
       option.binding === "device" && (EDITABLE_DEVICE_KINDS as readonly string[]).includes(option.deviceKind),

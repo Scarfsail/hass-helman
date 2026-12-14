@@ -13,6 +13,8 @@ An EV charger is a device of kind **EV charger**. It has more to configure than 
 | **Energy and power** meters | What the charger delivered |
 | **Vehicles** | Each car with its SoC entity, charge limit entity, battery capacity and max charging power |
 
+The vehicles are listed open on the charger's card. The use mode and eco gear values are under **More settings → Use modes** and **Eco gears**.
+
 With the **SolaX EV charger** [hardware profile](hardware-profiles.md) all of this except the vehicles is filled in for you.
 
 ## Scheduling a charge

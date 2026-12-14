@@ -191,6 +191,10 @@ test("the devices list reorders from its own ha-sortable", async ({ page }) => {
     await openEditorTab(page, "Devices");
     await expandSections(page);
 
+    // Each item is a device's whole branch, card and subtree, so a drag moves both.
+    await expect(
+        page.locator("helman-config-editor-panel ha-sortable > .list-stack > .device-node > helman-device-editor"),
+    ).toHaveCount(2);
     await moveItem(page, "list-stack", 0, 1);
 
     await expect.poll(() => controllableIds(page)).toEqual(["pump", "boiler"]);

@@ -78,6 +78,12 @@ const CONFIG = configDoc({
                 projection: { strategy: "fixed", hourly_energy_kwh: 2 },
             },
         },
+        {
+            id: "breaker",
+            name: "Breaker",
+            consumption: { energy_entity_id: "sensor.breaker_energy" },
+            children: [{ id: "lamp", name: "Lamp", controls: { switch: { entity_id: "switch.lamp" } } }],
+        },
     ] },
 });
 
@@ -86,6 +92,12 @@ const DEVICE_ENTITY_PATHS = [
     "devices.consumers.0.controls.switch.entity_id",
     "devices.consumers.0.consumption.energy_entity_id",
     "devices.consumers.0.consumption.power_entity_id",
+    "devices.consumers.1.controls.switch.entity_id",
+    "devices.consumers.1.consumption.energy_entity_id",
+    "devices.consumers.1.consumption.power_entity_id",
+    "devices.consumers.1.children.0.controls.switch.entity_id",
+    "devices.consumers.1.children.0.consumption.energy_entity_id",
+    "devices.consumers.1.children.0.consumption.power_entity_id",
 ].sort();
 
 const DAILY_ENERGY_ENTITIES =
@@ -461,6 +473,49 @@ test.describe("entities-only toggle", () => {
 
         await setEntitiesOnly(page, false);
         expect(await readCardOpenState(page)).toEqual(before);
+    });
+
+    test("on the Devices tab shows the tree's groups, hides the rows and buttons around them, and restores the rows", async ({
+        page,
+    }) => {
+        await mountEditor(page);
+        await openTab(page, "Devices");
+        await expandSections(page);
+        // Every card is open now; one row opened by hand, so "restore" means something.
+        const readRows = () =>
+            page.evaluate(() =>
+                Array.from(
+                    document.querySelector("helman-config-editor-panel")?.shadowRoot?.querySelectorAll<HTMLDetailsElement>(
+                        "details.more-row",
+                    ) ?? [],
+                ).map((row) => [row.closest("details.device-card")?.getAttribute("data-device-id"), row.dataset.row, row.open]),
+            );
+        await page.evaluate(() => {
+            const root = document.querySelector("helman-config-editor-panel")?.shadowRoot;
+            root?.querySelectorAll<HTMLDetailsElement>("details.more-row").forEach((row) => (row.open = false));
+            root!.querySelector<HTMLDetailsElement>('[data-device-id="boiler"] details.more-row[data-row="parent"]')!.open = true;
+        });
+        await editorSettled(page);
+        const before = await readRows();
+
+        await setEntitiesOnly(page, true);
+        expect(await visibleGroupPaths(page)).toEqual(DEVICE_ENTITY_PATHS);
+        const shown = (selector: string) =>
+            page.evaluate(
+                (selector) =>
+                    (window as any)
+                        .deepQuery(document.querySelector("helman-config-editor-panel")?.shadowRoot, selector)
+                        .filter((element: Element) => (window as any).isShown(element)).length,
+                selector,
+            );
+        for (const selector of ["details.more-row", ".choice-buttons", ".toggle-row", ".add-child", ".device-subheading"]) {
+            expect(await shown(selector), selector).toBe(0);
+        }
+        // The child's card stays on the tree under its parent's.
+        expect(await shown('.device-children details.device-card[data-device-id="lamp"]')).toBe(1);
+
+        await setEntitiesOnly(page, false);
+        expect(await readRows()).toEqual(before);
     });
 
     test("shows the entities of a tab rendered after it was switched on", async ({

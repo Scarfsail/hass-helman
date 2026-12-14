@@ -25,7 +25,7 @@ import {
 } from "./helman-device-editor";
 import { hardwareProfileStyles, VendorsController } from "./hardware-profile";
 import "./helman-device-editor";
-import { DeviceListController, renderDeviceChildren } from "./device-list";
+import { DeviceListController, renderAddDevice, renderDeviceSubtree } from "./device-list";
 
 const KEY_PREFIX = "node_detail.device.edit";
 
@@ -86,10 +86,6 @@ export class HelmanDeviceEditDialog extends LitElement {
             .appliance-body,
             .list-stack {
                 grid-template-columns: minmax(0, 1fr);
-            }
-
-            .field-grid {
-                grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
             }
 
             @media (max-width: 600px) {
@@ -299,23 +295,28 @@ export class HelmanDeviceEditDialog extends LitElement {
             case "ready": {
                 const entry = findDeviceByKey(view.config, view.deviceId, "id");
                 if (!entry) return nothing;
+                // The opened device and its children below it on tree lines,
+                // as on the Devices tab; the whole branch is frozen while saving.
                 return html`
-                    <helman-device-editor
-                        .config=${view.config}
-                        .savedConfig=${this._saved}
-                        .path=${entry.path}
-                        .parent=${entry.parent}
-                        .narrow=${this._list.source.narrow()}
-                        .expanded=${true}
-                        ?inert=${this._saving}
-                        .hass=${this.hass}
-                        .localize=${this._translate}
-                        .validation=${this._validation}
-                        .vendors=${this._vendors.vendors}
-                        .inspections=${this._inspections.results}
-                        .renderChildren=${(device: JsonObject, path: PathSegment[]) => renderDeviceChildren(this._list, device, path)}
-                        @device-config-changed=${this._handleConfigChanged}
-                    ></helman-device-editor>
+                    <div class="device-node" ?inert=${this._saving}>
+                        <helman-device-editor
+                            .config=${view.config}
+                            .savedConfig=${this._saved}
+                            .path=${entry.path}
+                            .parent=${entry.parent}
+                            .narrow=${this._list.source.narrow()}
+                            .expanded=${true}
+                            .hass=${this.hass}
+                            .localize=${this._translate}
+                            .validation=${this._validation}
+                            .vendors=${this._vendors.vendors}
+                            .inspections=${this._inspections.results}
+                            .renderAddChild=${(device: JsonObject, path: PathSegment[]) =>
+                                renderAddDevice(this._list, [...path, "children"], device)}
+                            @device-config-changed=${this._handleConfigChanged}
+                        ></helman-device-editor>
+                        ${renderDeviceSubtree(this._list, entry.device, entry.path)}
+                    </div>
                 `;
             }
         }
