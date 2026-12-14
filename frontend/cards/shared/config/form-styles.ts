@@ -13,10 +13,111 @@ import { css } from "lit";
  * than split out: they cost the element nothing, and splitting a shared
  * declaration block is how the two surfaces would start looking different.
  */
+/**
+ * The one field look: a label row (label and its ?) above a rounded box.
+ *
+ * Its own export because `helman-entity-group` draws a field in a shadow
+ * root of its own, and has to look exactly like the fields beside it.
+ */
+export const fieldStyles = css`
+    .field {
+        display: grid;
+        gap: 8px;
+        align-content: start;
+        min-width: 0;
+    }
+
+    .field label {
+        font-weight: 600;
+        font-size: 0.93rem;
+    }
+
+    /* One label-row height (the ? button's), so every box in a grid row starts at the same y. */
+    .field > label,
+    .field-label-row {
+        min-height: 18px;
+    }
+
+    .field-label-row {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+    }
+
+    .field-label-row label {
+        flex: 1;
+        min-width: 0;
+    }
+
+    .help-btn {
+        flex-shrink: 0;
+        width: 18px;
+        height: 18px;
+        border-radius: 50%;
+        border: 1px solid var(--secondary-text-color);
+        background: transparent;
+        color: var(--secondary-text-color);
+        cursor: pointer;
+        font: inherit;
+        font-size: 0.72rem;
+        font-weight: 700;
+        line-height: 1;
+        padding: 0;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+    }
+
+    .help-btn:hover {
+        border-color: var(--primary-color);
+        color: var(--primary-color);
+        background: rgba(3, 169, 244, 0.08);
+    }
+
+    .helper {
+        color: var(--secondary-text-color);
+        font-size: 0.86rem;
+        line-height: 1.4;
+    }
+
+    /*
+     * An HA picker (ha-entity-picker, the icon ha-selector) in Helman's box.
+     *
+     * Their field is ha-picker-field, which exports no ::part and pins its own
+     * height (56px) on the item inside it; what it does read from outside are
+     * theme custom properties. So its own fill and underline go transparent,
+     * its floating label goes transparent too (it stays in the DOM, where it
+     * names the control for a screen reader), and the box is drawn on the
+     * host. The clip keeps HA's ripple and focus line inside the rounded
+     * corners; the list it opens is a top-layer popover, which no clip reaches.
+     */
+    .picker-box {
+        display: block;
+        box-sizing: border-box;
+        width: 100%;
+        min-width: 0;
+        max-width: 100%;
+        border-radius: 12px;
+        border: 1px solid var(--divider-color);
+        background: var(--secondary-background-color);
+        overflow: hidden;
+        --ha-color-form-background: transparent;
+        --ha-color-form-background-disabled: transparent;
+        --ha-color-border-neutral-loud: transparent;
+        --mdc-select-label-ink-color: transparent;
+    }
+
+    .picker-box:focus-within {
+        border-color: var(--primary-color);
+    }
+`;
+
 export const configFormStyles = css`
     * {
         box-sizing: border-box;
     }
+
+    ${fieldStyles}
 
     .actions button,
     .inline-actions button,
@@ -225,18 +326,6 @@ export const configFormStyles = css`
         grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr));
     }
 
-    .field {
-        display: grid;
-        gap: 8px;
-        align-content: start;
-        min-width: 0;
-    }
-
-    .field label {
-        font-weight: 600;
-        font-size: 0.93rem;
-    }
-
     .field input,
     .field select,
     .field textarea {
@@ -247,6 +336,14 @@ export const configFormStyles = css`
         color: var(--primary-text-color);
         padding: 12px 14px;
         font: inherit;
+    }
+
+    /* As tall as an HA picker box (see .picker-box: HA's 56px field plus
+       its border), so a row that mixes the two lines up. The picker cannot
+       be made shorter, so these grow. */
+    .field input:not([type="checkbox"]),
+    .field select {
+        min-height: 58px;
     }
 
     .number-input-wrap {
@@ -279,18 +376,11 @@ export const configFormStyles = css`
         resize: vertical;
     }
 
-    .field ha-entity-picker,
     .field ha-selector {
         display: block;
         width: 100%;
         min-width: 0;
         max-width: 100%;
-    }
-
-    .helper {
-        color: var(--secondary-text-color);
-        font-size: 0.86rem;
-        line-height: 1.4;
     }
 
     .checkbox-group {
@@ -363,42 +453,6 @@ export const configFormStyles = css`
         line-height: 1.45;
     }
 
-    .field-label-row {
-        display: flex;
-        align-items: center;
-        gap: 6px;
-    }
-
-    .field-label-row label {
-        flex: 1;
-        min-width: 0;
-    }
-
-    .help-btn {
-        flex-shrink: 0;
-        width: 18px;
-        height: 18px;
-        border-radius: 50%;
-        border: 1px solid var(--secondary-text-color);
-        background: transparent;
-        color: var(--secondary-text-color);
-        cursor: pointer;
-        font: inherit;
-        font-size: 0.72rem;
-        font-weight: 700;
-        line-height: 1;
-        padding: 0;
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-    }
-
-    .help-btn:hover {
-        border-color: var(--primary-color);
-        color: var(--primary-color);
-        background: rgba(3, 169, 244, 0.08);
-    }
-
     .help-overlay {
         position: fixed;
         inset: 0;
@@ -458,6 +512,10 @@ export const configFormStyles = css`
         line-height: 1.55;
         margin: 0;
         font-size: 0.93rem;
+    }
+
+    .help-dialog-body + .help-dialog-body {
+        margin-top: 10px;
     }
 
     /* The per-item Visual / YAML switch and its editor -- see item-yaml.ts. */
@@ -633,6 +691,9 @@ export const configFormStyles = css`
     }
 
     .toggle-field .toggle-label {
+        display: flex;
+        align-items: center;
+        min-height: 58px;
         width: 100%;
         box-sizing: border-box;
         padding: 12px 14px;
@@ -640,6 +701,62 @@ export const configFormStyles = css`
         border: 1px solid var(--divider-color);
         background: var(--secondary-background-color);
         color: var(--primary-text-color);
+    }
+
+    /* A labelled switch: title and description on the left, the switch on
+       the right, the whole row a click target. See renderToggleRow. */
+    .toggle-row {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        min-height: 58px;
+        padding: 10px 14px;
+        border-radius: 12px;
+        border: 1px solid var(--divider-color);
+        background: var(--secondary-background-color);
+        color: var(--primary-text-color);
+        cursor: pointer;
+    }
+
+    .toggle-row.disabled {
+        cursor: default;
+    }
+
+    .toggle-row-text {
+        flex: 1;
+        min-width: 0;
+        display: grid;
+        gap: 2px;
+    }
+
+    .toggle-row-title {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-weight: 600;
+        font-size: 0.93rem;
+    }
+
+    .toggle-row-description {
+        color: var(--secondary-text-color);
+        font-size: 0.86rem;
+        line-height: 1.4;
+    }
+
+    /* The switch's own label slot names it for a screen reader; the title
+       beside it is what the eye reads, so the slot takes no room. */
+    .toggle-row ha-switch::part(label) {
+        margin: 0;
+        padding: 0;
+    }
+
+    .visually-hidden {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
     }
 
     .list-stack {

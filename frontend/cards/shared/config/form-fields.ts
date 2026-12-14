@@ -22,8 +22,8 @@ export interface FormFieldHost {
     getValue(path: PathSegment[]): unknown;
     /** `undefined` removes the path rather than writing a blank. */
     setValue(path: PathSegment[], value: JsonValue | undefined): void;
-    /** Open the host's help dialog. */
-    openHelp(labelKey: string, contentKey: string): void;
+    /** Open the host's help dialog; `extraKey` is a second paragraph after `contentKey`. */
+    openHelp(labelKey: string, contentKey: string, extraKey?: string): void;
     /**
      * The backend's default for a path, as placeholder text, or `""`.
      *
@@ -112,10 +112,18 @@ export function renderSvgIcon(path: string, className: string): TemplateResult {
     return html`<svg class=${className} viewBox="0 0 24 24" aria-hidden="true"><path d=${path}/></svg>`;
 }
 
+/** What a host's help dialog shows: a title and one or two paragraphs. */
+export interface HelpDialogState {
+    labelKey: string;
+    contentKey: string;
+    extraKey?: string;
+}
+
 export function renderHelpIcon(
     host: FormFieldHost,
     labelKey: string,
     contentKey: string,
+    extraKey?: string,
 ): TemplateResult {
     return html`
         <button
@@ -124,7 +132,7 @@ export function renderHelpIcon(
             aria-label=${host.t("editor.help.aria_label")}
             @click=${(event: Event) => {
                 event.stopPropagation();
-                host.openHelp(labelKey, contentKey);
+                host.openHelp(labelKey, contentKey, extraKey);
             }}
         >?</button>
     `;
@@ -133,7 +141,7 @@ export function renderHelpIcon(
 /** The help text itself, over whatever the host is drawing. */
 export function renderHelpDialog(
     host: FormFieldHost,
-    help: { labelKey: string; contentKey: string } | null,
+    help: HelpDialogState | null,
     close: () => void,
 ): TemplateResult | typeof nothing {
     if (!help) {
@@ -152,12 +160,15 @@ export function renderHelpDialog(
                     >✕</button>
                 </div>
                 <p class="help-dialog-body">${host.t(help.contentKey)}</p>
+                ${help.extraKey
+                    ? html`<p class="help-dialog-body">${host.t(help.extraKey)}</p>`
+                    : nothing}
             </div>
         </div>
     `;
 }
 
-function renderLabelRow(
+export function renderLabelRow(
     host: FormFieldHost,
     labelKey: string,
     helpKey?: string,
@@ -289,7 +300,7 @@ export function renderBooleanField(
         `;
     }
 
-    // The label is ha-switch's own slotted text, not an ha-formfield: HA no
+    // The label is ha-switch's own slotted text, not a form-field wrapper: HA no
     // longer registers that element, so its label never drew. The switch
     // wraps the text in its own <label>, which names it and toggles on click.
     const toggle = html`
@@ -311,6 +322,56 @@ export function renderBooleanField(
             ${opts.helpKey && host.openHelp
                 ? html`<div class="field-label-row">${toggle}${renderHelpIcon(host as FormFieldHost, labelKey, opts.helpKey)}</div>`
                 : toggle}
+        </div>
+    `;
+}
+
+export interface ToggleRowOptions {
+    checked: boolean;
+    onChange(checked: boolean): void;
+    /** One line under the title. */
+    description?: string;
+    helpKey?: string;
+    disabled?: boolean;
+}
+
+/**
+ * A labelled switch: title (and its ?) with a description on the left, the
+ * switch on the right, and the whole row toggles it.
+ *
+ * The title is also slotted into the switch, visually hidden, which is what
+ * names the switch for a screen reader -- as in `renderBooleanField`. A click
+ * on the switch itself is the switch's own; the ? stops its click, so it opens
+ * help without toggling.
+ */
+export function renderToggleRow(
+    host: Pick<FormFieldHost, "t"> & Partial<Pick<FormFieldHost, "openHelp">>,
+    labelKey: string,
+    options: ToggleRowOptions,
+): TemplateResult {
+    const { checked, onChange, description, helpKey, disabled = false } = options;
+    const title = host.t(labelKey);
+    return html`
+        <div
+            class="toggle-row ${disabled ? "disabled" : ""}"
+            @click=${(event: Event) => {
+                if (disabled || (event.target as Element).closest("ha-switch")) return;
+                onChange(!checked);
+            }}
+        >
+            <div class="toggle-row-text">
+                <div class="toggle-row-title">
+                    <span>${title}</span>
+                    ${helpKey && host.openHelp ? renderHelpIcon(host as FormFieldHost, labelKey, helpKey) : nothing}
+                </div>
+                ${description ? html`<div class="toggle-row-description">${description}</div>` : nothing}
+            </div>
+            <ha-switch
+                .checked=${checked}
+                ?disabled=${disabled}
+                @change=${(event: Event) =>
+                    onChange((event.currentTarget as HTMLElement & { checked: boolean }).checked)}
+            ><span class="visually-hidden">${title}</span></ha-switch>
         </div>
     `;
 }

@@ -12,6 +12,7 @@ import {
   booleanValue,
   renderBooleanField,
   renderOptionalNumberField,
+  renderToggleRow,
   stringValue,
 } from "../../cards/shared/config/form-fields";
 import {
@@ -304,17 +305,12 @@ export function renderAutomationEnabledField(
   const checked = controller.getAutomationEnabled();
 
   return html`
-    <div class="field toggle-field">
-      <ha-formfield .label=${host._t("editor.fields.automation_enabled")}>
-        <ha-switch
-          .checked=${checked}
-          @change=${(event: Event) =>
-            controller.setAutomationEnabled(
-              (event.currentTarget as HTMLElement & { checked: boolean }).checked,
-            )}
-        ></ha-switch>
-      </ha-formfield>
-      <div class="helper">${host._t("editor.helpers.automation_enabled")}</div>
+    <div class="field automation-enabled-field">
+      ${renderToggleRow(host, "editor.fields.automation_enabled", {
+        checked,
+        description: host._t("editor.helpers.automation_enabled"),
+        onChange: (next) => controller.setAutomationEnabled(next),
+      })}
     </div>
   `;
 }

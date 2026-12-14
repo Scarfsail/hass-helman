@@ -69,7 +69,7 @@ const SAVED_FACTS = [
  * with history -- the backend decides what to say about the entity via
  * `dependsOn`, wherever in the document the setting it names actually lives.
  * That is exactly what the tests below assert: the fixture chooses the
- * severity, and the badge follows it.
+ * severity, and the fact follows it.
  */
 const HOUSE_PATH = ["energy_nodes", "house", "forecast", "total_energy_entity_id"];
 const HOUSE_KEY = HOUSE_PATH.join(".");
@@ -97,7 +97,7 @@ const HISTORY_CONFIG = {
  *
  * `rawStates` and `statistics` default to `available` -- most callers do not
  * care about the split behind the effective depth -- but a caller asserting
- * on the badge's tooltip (issue #186) sets them apart on purpose.
+ * on the fact's tooltip (issue #186) sets them apart on purpose.
  */
 function historyFacts(
     available: number,
@@ -223,22 +223,22 @@ function readGroup(page: Page, key: string) {
             // the group's light DOM rather than in its shadow root.
             slottedOptions: Array.from(group.querySelectorAll("select"))
                 .flatMap((select) => Array.from(select.options).map((option) => option.value)),
-            facts: Array.from(shadow.querySelectorAll(".entity-group > .facts .badge")).map(
-                (badge) => badge.textContent?.trim() ?? "",
+            facts: Array.from(shadow.querySelectorAll(".status > .fact")).map(
+                (fact) => fact.textContent?.trim() ?? "",
             ),
             factClasses: Array.from(
-                shadow.querySelectorAll(".entity-group > .facts .badge"),
-            ).map((badge) => badge.className),
+                shadow.querySelectorAll(".status > .fact"),
+            ).map((fact) => fact.className),
             factTitles: Array.from(
-                shadow.querySelectorAll(".entity-group > .facts .badge"),
-            ).map((badge) => badge.getAttribute("title")),
+                shadow.querySelectorAll(".status > .fact"),
+            ).map((fact) => fact.getAttribute("title")),
             // Slotted fields live in the group's light DOM, because the panel
             // renders them and passes them in through the slot.
             slottedFieldLabels: Array.from(group.querySelectorAll(".field label")).map(
                 (label) => label.textContent?.trim() ?? "",
             ),
-            savedFacts: Array.from(savedRow?.querySelectorAll(".badge") ?? []).map(
-                (badge) => badge.textContent?.trim() ?? "",
+            savedFacts: Array.from(savedRow?.querySelectorAll(".fact") ?? []).map(
+                (fact) => fact.textContent?.trim() ?? "",
             ),
             savedLabel: savedRow?.querySelector(".saved-label")?.textContent?.trim() ?? null,
             hasRevert: !!savedRow?.querySelector(".revert"),
@@ -312,6 +312,17 @@ test("a saved reading shows a second list and a revert control", async ({ page }
     expect(group.savedLabel).toBe("Saved config reads");
     expect(group.savedFacts).toEqual(["1400 W", "Exporting to the grid"]);
     expect(group.hasRevert).toBe(true);
+});
+
+test("the status line wraps on a phone, so the revert stays on screen", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 800 });
+    await mountEditor(page, { withSaved: true });
+    await waitForFacts(page);
+
+    const revert = page.locator("helman-config-editor-panel helman-entity-group .revert").first();
+    await expect(revert).toBeVisible();
+    const box = (await revert.boundingBox())!;
+    expect(box.x + box.width).toBeLessThanOrEqual(390);
 });
 
 test("reverting restores both the entity and the setting beside it", async ({ page }) => {
@@ -636,15 +647,15 @@ test("the day-count settings render on the Training tab instead", async ({ page 
     }
 });
 
-test("the history badge follows the severity the backend sent", async ({ page }) => {
+test("the history fact follows the severity the backend sent", async ({ page }) => {
     // The point of the phase, as one assertion: the *only* thing that moves
-    // the badge from green to amber is the severity in the answer. Nothing in
+    // the fact's dot from green to amber is the severity in the answer. Nothing in
     // the bundle compares 3 against 30 -- if it did, the fixture below could
     // not put an "ok" on a reading that is plainly short.
-    for (const [available, severity, badgeClass] of [
-        [41, "ok", "badge-success"],
-        [3, "warn", "badge-warning"],
-        [3, "ok", "badge-success"],
+    for (const [available, severity, factClass] of [
+        [41, "ok", "fact-success"],
+        [3, "warn", "fact-warning"],
+        [3, "ok", "fact-success"],
     ] as [number, string, string][]) {
         await mountEditor(page, {
             config: HISTORY_CONFIG,
@@ -656,17 +667,17 @@ test("the history badge follows the severity the backend sent", async ({ page })
             "1234.5 kWh",
             `${available} d of history (30 d required)`,
         ]);
-        expect(group.factClasses.at(-1)).toContain(badgeClass);
+        expect(group.factClasses.at(-1)).toContain(factClass);
     }
 });
 
-test("the history badge's tooltip names the split behind the effective depth", async ({
+test("the history fact's tooltip names the split behind the effective depth", async ({
     page,
 }) => {
     // `available` (issue #186) is the deeper of raw states and statistics --
     // a reader staring at the number has no way to see which table it came
-    // from without this. Only the history badge carries this title; the
-    // value badge keeps the entity id it already had, and every other badge
+    // from without this. Only the history fact carries this title; the
+    // value fact keeps the entity id it already had, and every other fact
     // stays plain.
     await mountEditor(page, {
         config: HISTORY_CONFIG,
@@ -680,7 +691,7 @@ test("the history badge's tooltip names the split behind the effective depth", a
 
 test("a revert restores what the reading was made of, and nothing else", async ({ page }) => {
     // The training window rides in the same training group as the minimum --
-    // both are the house trainer's settings -- but the badge never reads it,
+    // both are the house trainer's settings -- but the fact never reads it,
     // so it can never cause the revert control to appear, and pressing that
     // control must not reset it. The editor cannot know which is which: it
     // reverts exactly the paths the backend reported in `dependsOn`.
@@ -728,7 +739,7 @@ test("a revert restores what the reading was made of, and nothing else", async (
             }),
         )
         .toEqual({
-            // Restored: the entity the badge reads.
+            // Restored: the entity the fact reads.
             total_energy_entity_id: "sensor.house_energy",
         });
 
@@ -740,7 +751,7 @@ test("a revert restores what the reading was made of, and nothing else", async (
             }),
         )
         .toEqual({
-            // Restored: the one setting the badge read.
+            // Restored: the one setting the fact read.
             min_history_days: 30,
             // Kept: an edit the reading never depended on, which the user made
             // deliberately and never asked to undo.

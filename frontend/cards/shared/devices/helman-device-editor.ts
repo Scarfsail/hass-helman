@@ -53,15 +53,18 @@ import {
     renderBooleanField,
     renderHelpDialog,
     renderHelpIcon,
+    renderLabelRow,
     renderOptionalTextField,
     renderRequiredNumberField,
     renderRequiredTextField,
     renderSimpleSection,
     renderSvgIcon,
+    renderToggleRow,
     setOptionalString,
     setRequiredString,
     stringValue,
     type FormFieldHost,
+    type HelpDialogState,
 } from "../config/form-fields";
 import { renderDragHandle, renderRemoveButton, renderSortableList } from "../config/sortable-list";
 import type {
@@ -492,7 +495,7 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
     @property({ attribute: false })
     renderYaml?: (path: PathSegment[]) => TemplateResult | null;
 
-    @state() private _help: { labelKey: string; contentKey: string } | null = null;
+    @state() private _help: HelpDialogState | null = null;
 
     /** A use mode or eco gear rename the document refused. */
     @state() private _renameError = "";
@@ -826,14 +829,18 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
         helperKey?: string,
         placeholder?: string,
     ): TemplateResult {
+        // The label row is Helman's, like its neighbours'. HA's picker still gets
+        // `.label`: it is what names the picker's button (HA forwards no
+        // aria-label to it), and .picker-box hides it from the eye.
         return html`
             <div class="field">
+                ${renderLabelRow(this, labelKey, helperKey)}
                 <ha-selector
+                    class="picker-box"
                     .hass=${this.hass}
                     .narrow=${this.narrow}
                     .selector=${placeholder ? { icon: { placeholder } } : APPLIANCE_ICON_SELECTOR}
                     .label=${this.t(labelKey)}
-                    .helper=${helperKey ? this.t(helperKey) : undefined}
                     .required=${false}
                     .value=${stringValue(this.getValue(path))}
                     @value-changed=${(event: Event) => {
@@ -1091,19 +1098,14 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
             ? this.t("editor.helpers.schedulable_has_children")
             : "";
         return html`
-            <div class="field toggle-field schedulable-field">
-                <div class="field-label-row">
-                    <ha-formfield .label=${this.t("editor.fields.schedulable")}>
-                        <ha-switch
-                            .checked=${checked}
-                            ?disabled=${hasChildren && !checked}
-                            @change=${(event: Event) =>
-                                this._setSchedulable((event.currentTarget as HTMLElement & { checked: boolean }).checked)}
-                        ></ha-switch>
-                    </ha-formfield>
-                    ${renderHelpIcon(this, "editor.fields.schedulable", "editor.help.schedulable")}
-                </div>
-                <div class="helper">${this.t("editor.helpers.schedulable")}</div>
+            <div class="field schedulable-field">
+                ${renderToggleRow(this, "editor.fields.schedulable", {
+                    checked,
+                    disabled: hasChildren && !checked,
+                    description: this.t("editor.helpers.schedulable"),
+                    helpKey: "editor.help.schedulable",
+                    onChange: (next) => this._setSchedulable(next),
+                })}
                 ${note ? html`<div class="helper schedulable-note">${note}</div>` : nothing}
             </div>
         `;
@@ -1126,23 +1128,13 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
         const path: PathSegment[] = [...this.path, "consumption", "children_tolerance_percent"];
         const distributeAll = consumption.children_tolerance_percent === undefined;
         return html`
-            <div class="field toggle-field children-distribute-field">
-                <div class="field-label-row">
-                    <ha-formfield .label=${this.t("editor.fields.children_distribute_all")}>
-                        <ha-switch
-                            .checked=${distributeAll}
-                            @change=${(event: Event) =>
-                                this.setValue(
-                                    path,
-                                    (event.currentTarget as HTMLElement & { checked: boolean }).checked
-                                        ? undefined
-                                        : SEEDED_CHILDREN_TOLERANCE_PERCENT,
-                                )}
-                        ></ha-switch>
-                    </ha-formfield>
-                    ${renderHelpIcon(this, "editor.fields.children_distribute_all", "editor.help.children_distribute_all")}
-                </div>
-                <div class="helper">${this.t("editor.helpers.children_distribute_all")}</div>
+            <div class="field children-distribute-field">
+                ${renderToggleRow(this, "editor.fields.children_distribute_all", {
+                    checked: distributeAll,
+                    description: this.t("editor.helpers.children_distribute_all"),
+                    helpKey: "editor.help.children_distribute_all",
+                    onChange: (next) => this.setValue(path, next ? undefined : SEEDED_CHILDREN_TOLERANCE_PERCENT),
+                })}
             </div>
             ${distributeAll
                 ? nothing
@@ -1696,8 +1688,8 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
         this._emit(path, value);
     }
 
-    openHelp(labelKey: string, contentKey: string): void {
-        this._help = { labelKey, contentKey };
+    openHelp(labelKey: string, contentKey: string, extraKey?: string): void {
+        this._help = { labelKey, contentKey, extraKey };
     }
 }
 
