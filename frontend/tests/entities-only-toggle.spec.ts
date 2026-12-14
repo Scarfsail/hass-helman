@@ -1,6 +1,6 @@
 import { configDoc } from "./support/payload-builders";
 import { test, expect, type Page } from "@playwright/test";
-import { editorSettled, mountConfigEditor, openEditorTab } from "./support/config-editor";
+import { editorSettled, expandSections, mountConfigEditor, openEditorTab } from "./support/config-editor";
 
 /**
  * The entities-only view: every entity group, and nothing else.
@@ -232,7 +232,7 @@ function readCardOpenState(page: Page): Promise<[string, boolean][]> {
 async function setEntitiesOnly(page: Page, on: boolean): Promise<void> {
     const changed = await page.evaluate((wanted) => {
         const root = document.querySelector("helman-config-editor-panel")?.shadowRoot;
-        const toggle = root?.querySelector(".entities-only-toggle ha-switch") as
+        const toggle = root?.querySelector("ha-switch.entities-only-toggle") as
             | (HTMLElement & { checked: boolean })
             | null;
         if (!toggle) return false;
@@ -300,7 +300,10 @@ test.describe("entities-only toggle", () => {
             return (window as any)
                 .deepQuery(root, ".field")
                 .filter((field: Element) => (window as any).isShown(field))
+                // A group's own field is in its shadow root, its slotted ones in
+                // its light DOM: both are part of the group.
                 .filter((field: Element) => !field.closest("helman-entity-group"))
+                .filter((field: Element) => (field.getRootNode() as ShadowRoot).host?.localName !== "helman-entity-group")
                 .map(
                     (field: Element) =>
                         field.querySelector("label")?.textContent?.trim() ?? "(unlabelled)",
@@ -528,6 +531,20 @@ test.describe("entities-only toggle", () => {
         // And the way back actually works from inside the view.
         await setScopeMode(page, "details.section-card[data-test-battery]", "Visual");
         expect(await visibleGroupPaths(page)).toEqual(POWER_DEVICE_ENTITY_PATHS);
+    });
+
+    test("the toolbar switch and the Automation switch show their labels", async ({ page }) => {
+        await mountEditor(page);
+        const panel = page.locator("helman-config-editor-panel");
+        await expect(panel.locator("ha-switch.entities-only-toggle")).toHaveText("Entities only");
+        await expect(panel.locator("ha-switch.entities-only-toggle")).toBeVisible();
+
+        await openTab(page, "Automation");
+        await expandSections(page);
+        const automation = panel.locator(".automation-enabled-field .toggle-row");
+        await expect(automation.locator(".toggle-row-title > span")).toHaveText("Enable automation");
+        await expect(automation.locator(".toggle-row-title > span")).toBeVisible();
+        await expect(automation.locator("ha-switch")).toHaveCount(1);
     });
 
     test("says so on a tab that configures no entities", async ({ page }) => {

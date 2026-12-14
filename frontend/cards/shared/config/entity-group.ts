@@ -2,6 +2,7 @@ import { LitElement, css, html, nothing } from "lit";
 import type { TemplateResult } from "lit";
 import { property } from "lit/decorators.js";
 
+import { fieldStyles } from "./form-styles";
 import {
     renderHelpIcon,
     setOptionalString,
@@ -23,7 +24,7 @@ import type { HaEntityPickerEntityFilterFunc } from "../../../types/ha";
  *
  * **It knows nothing about what an entity means.** It is handed a list of
  * facts, each naming a translation token, its placeholders and a severity, and
- * it localizes the token, picks a badge class from the severity, and renders
+ * it localizes the token, picks a fact class from the severity, and renders
  * the list in the order it arrived. There is no branch here on a polarity, a
  * sign, a unit or an entity domain, and there must never be one: the moment a
  * reading is derived in TypeScript there are two implementations of it to keep
@@ -42,7 +43,7 @@ import type { HaEntityPickerEntityFilterFunc } from "../../../types/ha";
  * `dependsOn` on the inspection itself. The call site decides what *renders*
  * inside a group, but it is in no position to say what the reading was made
  * of: the house forecast group holds a training window in its slot because it
- * is the same entity's setting, and nothing about the badge depends on it.
+ * is the same entity's setting, and nothing about the fact depends on it.
  * Reverting it along with the rest would be a silent edit -- a value that
  * could never have made the revert control appear, reset by pressing it.
  *
@@ -128,12 +129,12 @@ export function entityGroupKey(path: readonly PathSegment[]): string {
     return path.join(".");
 }
 
-/** Severity to badge class. The only mapping this element performs. */
-const BADGE_CLASSES: Record<string, string> = {
-    neutral: "badge-neutral",
-    info: "badge-info",
-    ok: "badge-success",
-    warn: "badge-warning",
+/** Severity to fact class. The only mapping this element performs. */
+const FACT_CLASSES: Record<string, string> = {
+    neutral: "fact-neutral",
+    info: "fact-info",
+    ok: "fact-success",
+    warn: "fact-warning",
 };
 
 /** Sensor-kind filters ANDed with a caller's filter, per caller filter then kind. */
@@ -181,207 +182,115 @@ export class HelmanEntityGroup extends LitElement {
     /** Pushed down by the editor's collector; null until the first poll lands. */
     @property({ attribute: false }) inspection: EntityInspectionResult | null = null;
 
-    static styles = css`
-        :host {
-            display: block;
-            min-width: 0;
-        }
+    static styles = [
+        fieldStyles,
+        css`
+            :host {
+                display: block;
+                min-width: 0;
+            }
 
-        .entity-group {
-            display: grid;
-            gap: 10px;
-            padding: 12px;
-            border-radius: 12px;
-            border: 1px solid var(--divider-color);
+            /* A group's own settings (a sign convention, a history window)
+               are slotted fields of their own, below the status line. */
+            ::slotted(*) {
+                margin-top: 6px;
+            }
+
             /*
-             * A faint wash of the theme's own accent over the card ground,
-             * rather than a fixed colour: --rgb-primary-color is what HA gives
-             * a theme to tint with, so a group reads as the same "picked
-             * entity" surface on a light theme and a dark one instead of the
-             * bright silver --secondary-background-color paints on a dark one.
-             * The overlay is a gradient rather than an rgba background-color
-             * because it has to composite over a *known* ground -- an alpha
-             * colour would blend with whatever section happens to be behind it.
+             * One muted line of facts under the box, wrapping on a narrow
+             * screen so the revert at its end stays reachable.
              */
-            background-color: var(--card-background-color);
-            background-image: linear-gradient(
-                rgba(var(--rgb-primary-color, 3, 169, 244), 0.09),
-                rgba(var(--rgb-primary-color, 3, 169, 244), 0.09)
-            );
-            min-width: 0;
-        }
+            .status {
+                display: flex;
+                flex-wrap: wrap;
+                align-items: center;
+                gap: 2px 14px;
+                color: var(--secondary-text-color);
+                font-size: 0.82rem;
+                line-height: 1.4;
+            }
 
-        .field-label-row {
-            display: flex;
-            align-items: center;
-            gap: 6px;
-        }
+            .saved-reading {
+                display: contents;
+            }
 
-        .field-label-row label {
-            flex: 1;
-            min-width: 0;
-            font-weight: 600;
-            font-size: 0.93rem;
-        }
+            .fact {
+                display: inline-flex;
+                align-items: center;
+                gap: 6px;
+            }
 
-        .help-btn {
-            flex-shrink: 0;
-            width: 18px;
-            height: 18px;
-            border-radius: 50%;
-            border: 1px solid var(--secondary-text-color);
-            background: transparent;
-            color: var(--secondary-text-color);
-            cursor: pointer;
-            font: inherit;
-            font-size: 0.72rem;
-            font-weight: 700;
-            line-height: 1;
-            padding: 0;
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-        }
-
-        .help-btn:hover {
-            border-color: var(--primary-color);
-            color: var(--primary-color);
-        }
-
-        ha-entity-picker {
-            display: block;
-            width: 100%;
-            min-width: 0;
-            max-width: 100%;
-        }
-
-        .helper {
-            color: var(--secondary-text-color);
-            font-size: 0.86rem;
-            line-height: 1.4;
-        }
-
-        .facts {
-            display: flex;
-            flex-wrap: wrap;
-            gap: 6px;
-            align-items: center;
-        }
-
-        .badge {
-            display: inline-block;
-            padding: 3px 10px;
             /*
-             * Declared on every badge, transparent by default, so that the
-             * button form below can set nothing about the border and the
-             * colour classes keep owning it. A reset that touched border
-             * would have to out-specify them, and then a neutral badge would
-             * lose its outline the moment it became clickable.
+             * Severity is a dot beside the fact, never the colour of its text.
+             *
+             * A severity hue as text colour is a mid-tone that measured 2.2:1
+             * for a warning on a light theme and 2.8:1 for info on a dark one,
+             * under the 4.5:1 text this size needs; no hue fixes both themes,
+             * because their grounds move in opposite directions. The text stays
+             * in the theme's own text colour and the hue goes into the dot. A
+             * neutral fact has none. The hues are HA's state variables, with
+             * HA's own defaults as fallbacks.
              */
-            border: 1px solid transparent;
-            border-radius: 12px;
-            font-size: 0.82rem;
-            font-weight: 600;
-        }
+            .fact::before {
+                content: "";
+                flex-shrink: 0;
+                width: 7px;
+                height: 7px;
+                border-radius: 50%;
+                background: var(--fact-dot-color);
+            }
 
-        /*
-         * Severity is carried by the fill and the outline, never by the text.
-         *
-         * These used to set the severity hue as the *text* colour over a wash
-         * of itself -- a mid-tone on a pale tint. Measured against the group
-         * ground that lands at 2.2:1 for a warning on a light theme and 2.8:1
-         * for info on a dark one, well under the 4.5:1 that text this size
-         * needs, and no alpha nudge fixes both themes at once because the two
-         * grounds move in opposite directions. The text is now the theme's own
-         * text colour, which is the one colour guaranteed to read on the
-         * theme's own ground, and the four severities stay apart by their fill
-         * and a 1px outline of the full-strength colour.
-         *
-         * The hues come from HA's state variables so a theme restyles them
-         * with everything else; the fallbacks are HA's own defaults, so a theme
-         * that defines neither looks exactly as it would have.
-         */
-        .badge-neutral {
-            background: var(--card-background-color);
-            color: var(--primary-text-color);
-            border-color: var(--divider-color);
-        }
+            .fact-neutral::before {
+                display: none;
+            }
 
-        .badge-info {
-            background: rgba(var(--rgb-info-color, 3, 155, 229), 0.18);
-            color: var(--primary-text-color);
-            border-color: var(--info-color, #039be5);
-        }
+            .fact-info {
+                --fact-dot-color: var(--info-color, #039be5);
+            }
 
-        .badge-success {
-            background: rgba(var(--rgb-success-color, 67, 160, 71), 0.18);
-            color: var(--primary-text-color);
-            border-color: var(--success-color, #43a047);
-        }
+            .fact-success {
+                --fact-dot-color: var(--success-color, #43a047);
+            }
 
-        .badge-warning {
-            background: rgba(var(--rgb-warning-color, 255, 166, 0), 0.18);
-            color: var(--primary-text-color);
-            border-color: var(--warning-color, #ffa600);
-        }
+            .fact-warning {
+                --fact-dot-color: var(--warning-color, #ffa600);
+            }
 
-        /*
-         * A fact that names an entity is a way into that entity.
-         *
-         * A real <button>, not a span with a click handler: this opens a
-         * dialog, so it has to be reachable by keyboard and announce itself as
-         * something that does. Only the properties the UA gets wrong are
-         * reset -- background, colour and border stay with the severity
-         * classes, which is what keeps a clickable badge looking exactly like
-         * the one beside it that has nothing to open.
-         */
-        button.badge {
-            font-family: inherit;
-            line-height: inherit;
-            text-align: inherit;
-            cursor: pointer;
-        }
+            /*
+             * The facts that do something -- the value, which opens the
+             * entity, and the revert -- are real buttons, drawn as the text
+             * they sit among, underlined to say they can be pressed.
+             */
+            button.fact,
+            .revert {
+                padding: 0;
+                border: none;
+                background: none;
+                color: inherit;
+                font: inherit;
+                text-align: inherit;
+                cursor: pointer;
+                text-decoration: underline dotted;
+                text-underline-offset: 3px;
+            }
 
-        button.badge:hover {
-            border-color: var(--primary-color);
-        }
+            button.fact:hover,
+            .revert:hover {
+                color: var(--primary-text-color);
+            }
 
-        button.badge:focus-visible {
-            outline: 2px solid var(--primary-color);
-            outline-offset: 2px;
-        }
+            button.fact:focus-visible,
+            .revert:focus-visible {
+                outline: 2px solid var(--primary-color);
+                outline-offset: 2px;
+                border-radius: 2px;
+            }
 
-        .saved-reading {
-            display: flex;
-            flex-wrap: wrap;
-            gap: 6px;
-            align-items: center;
-            padding-top: 8px;
-            border-top: 1px dashed var(--divider-color);
-        }
-
-        .saved-label {
-            color: var(--secondary-text-color);
-            font-size: 0.82rem;
-        }
-
-        .revert {
-            margin-left: auto;
-            padding: 4px 12px;
-            border: 1px solid var(--divider-color);
-            border-radius: 12px;
-            background: var(--card-background-color);
-            color: var(--primary-text-color);
-            font: inherit;
-            font-size: 0.82rem;
-            cursor: pointer;
-        }
-
-        .revert:hover {
-            border-color: var(--primary-color);
-            color: var(--primary-color);
-        }
-    `;
+            .revert {
+                text-decoration: underline;
+            }
+        `,
+    ];
 
     connectedCallback(): void {
         super.connectedCallback();
@@ -394,27 +303,31 @@ export class HelmanEntityGroup extends LitElement {
     }
 
     render(): TemplateResult {
+        const label = this._t(this.labelKey);
+        // The help text first, then the short note that used to sit under the
+        // picker: the ? holds both, so nothing explains itself under the box.
+        const [helpKey, extraKey] = [this.helpKey, this.helperKey].filter(
+            (key): key is string => !!key,
+        );
         return html`
-            <div class="entity-group">
+            <div class="field">
                 <div class="field-label-row">
-                    <label>${this._t(this.labelKey)}</label>
-                    ${this.helpKey && this.fieldHost
-                        ? renderHelpIcon(this.fieldHost, this.labelKey, this.helpKey)
+                    <label>${label}</label>
+                    ${helpKey && this.fieldHost
+                        ? renderHelpIcon(this.fieldHost, this.labelKey, helpKey, extraKey)
                         : nothing}
                 </div>
                 <ha-entity-picker
+                    class="picker-box"
+                    aria-label=${label}
                     .hass=${this.hass}
                     .value=${stringValue(this.fieldHost?.getValue(this.path))}
                     .includeDomains=${this.includeDomains}
                     .entityFilter=${pickerFilter(this.sensorKind, this.entityFilter)}
                     @value-changed=${this._handleEntityChanged}
                 ></ha-entity-picker>
-                ${this.helperKey
-                    ? html`<div class="helper">${this._t(this.helperKey)}</div>`
-                    : nothing}
+                ${this._renderStatus()}
                 <slot></slot>
-                ${this._renderFacts(this.inspection?.draft ?? null)}
-                ${this._renderSaved()}
             </div>
         `;
     }
@@ -430,25 +343,35 @@ export class HelmanEntityGroup extends LitElement {
         }
     };
 
-    private _renderSaved(): TemplateResult | typeof nothing {
+    /**
+     * The status line: the draft's facts, then -- when the backend judged that
+     * the stored document reads differently -- the saved reading and a revert.
+     *
+     * `saved` is non-null only on the backend's say. The editor never compares
+     * the two documents itself: only the evaluator knows which keys its answer
+     * depends on.
+     */
+    private _renderStatus(): TemplateResult | typeof nothing {
+        const draft = this._renderFacts(this.inspection?.draft ?? null);
         const saved = this.inspection?.saved ?? null;
-        if (!saved) {
+        if (draft.length === 0 && !saved) {
             return nothing;
         }
-        // `saved` is non-null only because the *backend* judged that the stored
-        // document reads differently. The editor never compares the two
-        // documents itself: only the evaluator knows which keys its answer
-        // depends on.
         return html`
-            <div class="saved-reading">
-                <span class="saved-label">${this._t("editor.entity_group.saved_reading")}</span>
-                ${this._renderFacts(saved)}
-                <button
-                    type="button"
-                    class="revert"
-                    aria-label=${this._t("editor.entity_group.revert_aria")}
-                    @click=${this._handleRevert}
-                >${this._t("editor.entity_group.revert")}</button>
+            <div class="status">
+                ${draft}
+                ${saved
+                    ? html`<span class="saved-reading">
+                          <span class="saved-label">${this._t("editor.entity_group.saved_reading")}</span>
+                          ${this._renderFacts(saved)}
+                          <button
+                              type="button"
+                              class="revert"
+                              aria-label=${this._t("editor.entity_group.revert_aria")}
+                              @click=${this._handleRevert}
+                          >${this._t("editor.entity_group.revert")}</button>
+                      </span>`
+                    : nothing}
             </div>
         `;
     }
@@ -475,28 +398,24 @@ export class HelmanEntityGroup extends LitElement {
     }
 
     /**
-     * One row of badges, all of them about the same entity.
+     * The facts of one reading, all of them about the same entity.
      *
      * The entity id comes from the *inspection* rather than from a fact,
      * which is what lets a draft row and a saved row open different entities:
      * changing the picker is exactly the edit that makes the two differ, and
      * the saved row is then the only place the old entity is still named.
      */
-    private _renderFacts(inspection: EntityInspection | null): TemplateResult | typeof nothing {
+    private _renderFacts(inspection: EntityInspection | null): TemplateResult[] {
         const entityId = stringValue(inspection?.entityId ?? "");
-        const badges = (inspection?.facts ?? [])
+        return (inspection?.facts ?? [])
             .map((fact) => this._renderFact(fact, entityId))
-            .filter((badge): badge is TemplateResult => badge !== null);
-        if (badges.length === 0) {
-            return nothing;
-        }
-        return html`<div class="facts">${badges}</div>`;
+            .filter((rendered): rendered is TemplateResult => rendered !== null);
     }
 
     /**
      * A fact, and -- when it is the entity's value -- a way into the entity.
      *
-     * Only the value badge opens the dialog. The reading badges beside it
+     * Only the value fact opens the dialog. The reading facts beside it
      * ("Charging", "206 d historie", the polarity note) are statements about
      * the entity, not the entity, and making them all controls put four tab
      * stops on one row that all did the same thing.
@@ -505,7 +424,7 @@ export class HelmanEntityGroup extends LitElement {
      * backend assigns that identity itself -- `value_fact()` and `text_fact()`
      * both emit `value`, readings are `reading`, history is `history` and
      * problems are `state` -- so this reads a label rather than inferring one.
-     * Nothing here decides what a badge *means*; it only asks which one the
+     * Nothing here decides what a fact *means*; it only asks which one the
      * backend called the value.
      *
      * An inspection with no entity id -- an unset picker, a path no evaluator
@@ -518,23 +437,23 @@ export class HelmanEntityGroup extends LitElement {
         if (text === null) {
             return null;
         }
-        const badgeClass = BADGE_CLASSES[fact.severity ?? "neutral"] ?? BADGE_CLASSES.neutral;
+        const factClass = FACT_CLASSES[fact.severity ?? "neutral"] ?? FACT_CLASSES.neutral;
         if (!entityId || fact.id !== "value") {
-            // The history badge is the one other badge with something to add
+            // The history fact is the one other fact with something to add
             // beyond its own text: `available` (issue #186) is the deeper of
             // raw states and statistics, and a reader staring at an amber
-            // badge deserves to see which table is the shallow one without
-            // opening the training-depth table. Every other non-value badge
+            // fact deserves to see which table is the shallow one without
+            // opening the training-depth table. Every other non-value fact
             // stays a plain, title-less span.
             const title = fact.id === "history" ? this._historyTitle(fact) : null;
             return title
-                ? html`<span class="badge ${badgeClass}" title=${title}>${text}</span>`
-                : html`<span class="badge ${badgeClass}">${text}</span>`;
+                ? html`<span class="fact ${factClass}" title=${title}>${text}</span>`
+                : html`<span class="fact ${factClass}">${text}</span>`;
         }
         return html`
             <button
                 type="button"
-                class="badge ${badgeClass}"
+                class="fact ${factClass}"
                 aria-label=${this._moreInfoLabel(entityId)}
                 title=${entityId}
                 @click=${() => this._showMoreInfo(entityId)}
@@ -584,7 +503,7 @@ export class HelmanEntityGroup extends LitElement {
      * `null` when no locale knows the key.
      *
      * Shared by the two callers that render backend-supplied params -- a
-     * fact's own text and the history badge's title -- so the "unknown token
+     * fact's own text and the history fact's title -- so the "unknown token
      * draws nothing" rule is stated once rather than drifting between them.
      */
     private _localizeWithParams(
@@ -599,7 +518,7 @@ export class HelmanEntityGroup extends LitElement {
 
     /**
      * "8 d raw states, 195 d statistics" -- the split behind the history
-     * badge's effective-depth number, or `null` when the params it needs are
+     * fact's effective-depth number, or `null` when the params it needs are
      * missing (an older backend, an unrelated fact this method was never
      * meant to be asked about).
      */

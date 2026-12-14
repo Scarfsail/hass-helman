@@ -2,7 +2,8 @@ import type { ConfigEditorPanel } from "./support/elements";
 import type { JsonObject } from "../cards/shared/config/types";
 import { configDoc } from "./support/payload-builders";
 import { test, expect, type Page } from "@playwright/test";
-import { editDocumentYaml, editorSettled, mountConfigEditor, openEditorTab, openSectionCard } from "./support/config-editor";
+import { editDocumentYaml, editorSettled, expandSections, mountConfigEditor, openEditorTab, openSectionCard } from "./support/config-editor";
+import { HA_SELECTOR_STUB } from "./support/ha-selector-stub";
 
 /**
  * The Devices tab (#332): the `devices` tree as nested cards.
@@ -735,7 +736,7 @@ test("schedulable is disabled with a reason on a device with children", async ({
     const field = await page.evaluate(() => ({
         disabled: window.__own("study", ".schedulable-field ha-switch")[0]?.hasAttribute("disabled"),
         note: window.__own("study", ".schedulable-note")[0]?.textContent?.trim(),
-        explanation: window.__own("study", ".schedulable-field .helper")[0]?.textContent?.trim(),
+        explanation: window.__own("study", ".schedulable-field .toggle-row-description")[0]?.textContent?.trim(),
     }));
     expect(field).toEqual({
         disabled: true,
@@ -748,6 +749,81 @@ test("schedulable is disabled with a reason on a device with children", async ({
             window.__own("boiler", ".schedulable-field ha-switch")[0]?.hasAttribute("disabled"),
         ),
     ).toBe(false);
+});
+
+test("a toggle row shows its label beside the switch and toggles from anywhere on it", async ({ page }) => {
+    await mountEditor(page);
+    await openDevices(page);
+    await expandSections(page);
+    const row = (id: string, field: string) =>
+        page.locator(`helman-config-editor-panel details.device-card[data-device-id="${id}"] .${field} .toggle-row`).first();
+
+    // The label is on screen, on the same row as the switch it names.
+    const schedulable = row("boiler", "schedulable-field");
+    const title = schedulable.locator(".toggle-row-title > span");
+    await expect(title).toHaveText("Schedulable");
+    await expect(title).toBeVisible();
+    const [rowBox, titleBox, switchBox] = [
+        await schedulable.boundingBox(),
+        await title.boundingBox(),
+        await schedulable.locator("ha-switch").boundingBox(),
+    ];
+    expect(titleBox!.x + titleBox!.width).toBeLessThan(switchBox!.x);
+    for (const box of [titleBox!, switchBox!]) {
+        expect(box.y).toBeGreaterThanOrEqual(rowBox!.y);
+        expect(box.y + box.height).toBeLessThanOrEqual(rowBox!.y + rowBox!.height);
+    }
+
+    // Its ? opens help and leaves the switch alone.
+    await schedulable.locator(".help-btn").click();
+    await expect(page.locator("helman-config-editor-panel .help-dialog strong")).toHaveText("Schedulable");
+    await page.locator("helman-config-editor-panel .help-dialog-close").click();
+    expect((await config(page))[2].schedulable).toBe(true);
+
+    // The description is part of the click target.
+    await schedulable.locator(".toggle-row-description").click();
+    // Off removes the key.
+    await expect.poll(async () => (await config(page))[2].schedulable).toBeUndefined();
+
+    // A disabled row ignores the click.
+    await row("study", "schedulable-field").locator(".toggle-row-title").click();
+    expect((await config(page))[1].schedulable).toBeUndefined();
+
+    // The distribute switch is the same row: off writes the tolerance.
+    const distribute = row("study", "children-distribute-field");
+    await expect(distribute.locator(".toggle-row-title > span")).toHaveText("Distribute all energy to children");
+    await distribute.locator(".toggle-row-title").click();
+    await expect.poll(async () => (await config(page))[1].consumption.children_tolerance_percent).toBeDefined();
+});
+
+test("an entity group's ? holds its help and the note that used to sit under the picker", async ({ page }) => {
+    await mountEditor(page);
+    await openEditorTab(page, "Energy nodes");
+    await expandSections(page);
+    const group = page.locator("helman-config-editor-panel .inverter-section helman-entity-group");
+    await expect(group.locator(".helper")).toHaveCount(0);
+    await group.locator(".help-btn").click();
+    await expect(page.locator("helman-config-editor-panel .help-dialog-body")).toHaveText([
+        /./,
+        "Helman writes schedule action options to this entity.",
+    ]);
+});
+
+test("the icon field lines up with the Name field beside it", async ({ page }) => {
+    await page.addInitScript(HA_SELECTOR_STUB);
+    await mountEditor(page);
+    await openDevices(page);
+    await expandSections(page);
+    const card = page.locator('helman-config-editor-panel details.device-card[data-device-id="boiler"]');
+    const field = (label: string) =>
+        card.locator(".field", { has: page.locator(":scope > .field-label-row label", { hasText: new RegExp(`^${label}$`) }) }).first();
+    const name = field("Name");
+    const icon = field("Icon");
+
+    const [nameLabel, iconLabel] = [await name.locator(".field-label-row").boundingBox(), await icon.locator(".field-label-row").boundingBox()];
+    const [nameBox, iconBox] = [await name.locator("input").boundingBox(), await icon.locator("ha-selector").boundingBox()];
+    expect(Math.abs(nameLabel!.y - iconLabel!.y)).toBeLessThanOrEqual(1);
+    expect(Math.abs(nameBox!.y - iconBox!.y)).toBeLessThanOrEqual(1);
 });
 
 test("a passive meterless child's control is editable and required", async ({ page }) => {

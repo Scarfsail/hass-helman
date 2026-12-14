@@ -19,7 +19,6 @@ import type { LocalizeFunc, HomeAssistant } from "../../types/ha";
 const REQUIRED_ELEMENTS = [
   "ha-entity-picker",
   "ha-form",
-  "ha-formfield",
   "ha-switch",
 ] as const;
 const SORTABLE_TAG = "ha-sortable";

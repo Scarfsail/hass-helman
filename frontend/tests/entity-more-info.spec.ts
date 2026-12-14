@@ -13,7 +13,7 @@ import { mountConfigEditor } from "./support/config-editor";
  * for an entity that does not exist, which opens a dialog on nothing.
  *
  * So the assertions here are about the event as seen from `document`, which is
- * where HA's dialog manager listens, and about which badges are controls at
+ * where HA's dialog manager listens, and about which facts are controls at
  * all.
  */
 
@@ -79,16 +79,16 @@ async function mountEditor(page: Page): Promise<void> {
                 );
             });
 
-            (window as any).badgesOf = function badgesOf(key: string, row: string) {
+            (window as any).factsOf = function factsOf(key: string, row: string) {
                 const root = document.querySelector("helman-config-editor-panel")?.shadowRoot;
                 const group = Array.from(
                     root?.querySelectorAll("helman-entity-group") ?? [],
                 ).find((candidate: any) => candidate.key === key) as any;
-                const scope =
-                    row === "saved"
-                        ? group?.shadowRoot?.querySelector(".saved-reading")
-                        : group?.shadowRoot?.querySelector(".entity-group > .facts");
-                return Array.from(scope?.querySelectorAll(".badge") ?? []);
+                return Array.from(
+                    group?.shadowRoot?.querySelectorAll(
+                        row === "saved" ? ".saved-reading .fact" : ".status > .fact",
+                    ) ?? [],
+                );
             };
 
             return {
@@ -115,7 +115,7 @@ async function mountEditor(page: Page): Promise<void> {
                             }
                             if (target.key === houseKey) {
                                 // A path no evaluator claims still gets a
-                                // renderable fact, so the badge exists --
+                                // renderable fact, so the fact exists --
                                 // it just has no entity behind it.
                                 return {
                                     key: target.key,
@@ -141,12 +141,12 @@ async function mountEditor(page: Page): Promise<void> {
         tab: "Energy nodes",
     });
 
-    // The badges only exist once the first inspection has landed.
+    // The facts only exist once the first inspection has landed.
     await expect
         .poll(
             () =>
                 page.evaluate(
-                    (key) => (window as any).badgesOf(key, "draft").length,
+                    (key) => (window as any).factsOf(key, "draft").length,
                     GRID_KEY,
                 ),
             { timeout: 5000 },
@@ -159,7 +159,7 @@ test.describe("more-info from a reading", () => {
         await mountEditor(page);
 
         const kind = await page.evaluate(
-            (key) => (window as any).badgesOf(key, "draft")[0]?.tagName,
+            (key) => (window as any).factsOf(key, "draft")[0]?.tagName,
             GRID_KEY,
         );
         // A real control, not a span with a click handler: it opens a dialog,
@@ -167,7 +167,7 @@ test.describe("more-info from a reading", () => {
         expect(kind).toBe("BUTTON");
 
         await page.evaluate(
-            (key) => (window as any).badgesOf(key, "draft")[0].click(),
+            (key) => (window as any).factsOf(key, "draft")[0].click(),
             GRID_KEY,
         );
         expect(await page.evaluate(() => (window as any).__moreInfo)).toEqual([DRAFT_ENTITY]);
@@ -176,7 +176,7 @@ test.describe("more-info from a reading", () => {
     test("a saved reading opens the entity the saved document names", async ({ page }) => {
         await mountEditor(page);
         await page.evaluate(
-            (key) => (window as any).badgesOf(key, "saved")[0].click(),
+            (key) => (window as any).factsOf(key, "saved")[0].click(),
             GRID_KEY,
         );
         // Not the draft's entity: the two rows exist precisely because the
@@ -187,19 +187,19 @@ test.describe("more-info from a reading", () => {
     test("it is reachable and fired from the keyboard", async ({ page }) => {
         await mountEditor(page);
         const focused = await page.evaluate((key) => {
-            const badge = (window as any).badgesOf(key, "draft")[0] as HTMLElement;
-            badge.focus();
+            const fact = (window as any).factsOf(key, "draft")[0] as HTMLElement;
+            fact.focus();
             const root = document.querySelector("helman-config-editor-panel")?.shadowRoot;
             const group = Array.from(
                 root?.querySelectorAll("helman-entity-group") ?? [],
             ).find((candidate: any) => candidate.key === key) as any;
             return {
-                isActive: group?.shadowRoot?.activeElement === badge,
-                label: badge.getAttribute("aria-label"),
+                isActive: group?.shadowRoot?.activeElement === fact,
+                label: fact.getAttribute("aria-label"),
             };
         }, GRID_KEY);
         expect(focused.isActive).toBe(true);
-        // The id belongs in the accessible name: "the value badge" says
+        // The id belongs in the accessible name: "the value fact" says
         // nothing about which of a tab's twenty entities is about to open.
         expect(focused.label).toContain(DRAFT_ENTITY);
 
@@ -210,10 +210,10 @@ test.describe("more-info from a reading", () => {
     test("a value with no entity behind it is not a control", async ({ page }) => {
         await mountEditor(page);
         const kind = await page.evaluate(
-            (key) => (window as any).badgesOf(key, "draft")[0]?.tagName,
+            (key) => (window as any).factsOf(key, "draft")[0]?.tagName,
             HOUSE_KEY,
         );
-        // The picker is configured and the badge renders, but the backend
+        // The picker is configured and the fact renders, but the backend
         // named no entity for it. A dialog opened on nothing is worse than no
         // dialog, and a control that does nothing when pressed is worse still.
         expect(kind).toBe("SPAN");
@@ -222,14 +222,14 @@ test.describe("more-info from a reading", () => {
 
     test("a reading beside the value is not a control", async ({ page }) => {
         await mountEditor(page);
-        // Both rows, because the saved row builds its badges the same way and
+        // Both rows, because the saved row builds its facts the same way and
         // a rule applied in one place and not the other is the easy mistake.
         for (const row of ["draft", "saved"]) {
             const kinds = await page.evaluate(
                 ({ key, which }) =>
                     (window as any)
-                        .badgesOf(key, which)
-                        .map((badge: Element) => badge.tagName),
+                        .factsOf(key, which)
+                        .map((fact: Element) => fact.tagName),
                 { key: GRID_KEY, which: row },
             );
             // The value opens the entity; "importing" is a statement *about*
@@ -239,8 +239,8 @@ test.describe("more-info from a reading", () => {
         }
 
         await page.evaluate((key) => {
-            const badge = (window as any).badgesOf(key, "draft")[1] as HTMLElement;
-            badge.click();
+            const fact = (window as any).factsOf(key, "draft")[1] as HTMLElement;
+            fact.click();
         }, GRID_KEY);
         expect(await page.evaluate(() => (window as any).__moreInfo)).toEqual([]);
     });

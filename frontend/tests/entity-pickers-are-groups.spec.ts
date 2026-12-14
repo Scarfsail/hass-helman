@@ -245,15 +245,15 @@ function barePickerLabels(page: Page): Promise<string[]> {
     });
 }
 
-/** Every mounted group, as its key and the badges it currently shows. */
+/** Every mounted group, as its key and the facts it currently shows. */
 function groupReadings(page: Page): Promise<Record<string, string[]>> {
     return page.evaluate(() => {
         const root = document.querySelector("helman-config-editor-panel")?.shadowRoot;
         const readings: Record<string, string[]> = {};
         for (const group of (window as any).deepQuery(root, "helman-entity-group") as Element[]) {
             readings[(group as any).key] = Array.from(
-                group.shadowRoot?.querySelectorAll(".entity-group > .facts .badge") ?? [],
-            ).map((badge) => badge.textContent?.trim() ?? "");
+                group.shadowRoot?.querySelectorAll(".status > .fact") ?? [],
+            ).map((fact) => fact.textContent?.trim() ?? "");
         }
         return readings;
     });

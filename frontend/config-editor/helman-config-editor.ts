@@ -47,6 +47,7 @@ import {
   renderSvgIcon,
   formatError,
   setRequiredString,
+  type HelpDialogState,
 } from "../cards/shared/config/form-fields";
 import {
   parseItemYaml,
@@ -178,7 +179,7 @@ export class HelmanConfigEditorPanel
 
   // What the backend applies where a field is left unset, by dotted path.
   @state() private _configDefaults: ConfigDefaults | null = null;
-  @state() private _helpDialog: { labelKey: string; contentKey: string } | null = null;
+  @state() private _helpDialog: HelpDialogState | null = null;
   private _configFragmentRequested = false;
 
   // --- Tab controllers -----------------------------------------------------
@@ -308,8 +309,8 @@ export class HelmanConfigEditorPanel
     });
   }
 
-  openHelp(labelKey: string, contentKey: string): void {
-    this._openHelp(labelKey, contentKey);
+  openHelp(labelKey: string, contentKey: string, extraKey?: string): void {
+    this._openHelp(labelKey, contentKey, extraKey);
   }
 
   mutateDraft(mutator: (draft: JsonObject) => void): void {
@@ -609,18 +610,14 @@ export class HelmanConfigEditorPanel
 
   private _renderEntitiesOnlyToggle(): TemplateResult {
     return html`
-      <ha-formfield
+      <ha-switch
         class="entities-only-toggle"
-        .label=${this._t("editor.toggles.entities_only")}
-      >
-        <ha-switch
-          .checked=${this._entitiesOnly}
-          @change=${(event: Event) =>
-            this._setEntitiesOnly(
-              (event.currentTarget as HTMLElement & { checked: boolean }).checked,
-            )}
-        ></ha-switch>
-      </ha-formfield>
+        .checked=${this._entitiesOnly}
+        @change=${(event: Event) =>
+          this._setEntitiesOnly(
+            (event.currentTarget as HTMLElement & { checked: boolean }).checked,
+          )}
+      >${this._t("editor.toggles.entities_only")}</ha-switch>
     `;
   }
 
@@ -1345,8 +1342,8 @@ export class HelmanConfigEditorPanel
     setRequiredString(this, path, rawValue);
   }
 
-  public _openHelp = (labelKey: string, contentKey: string): void => {
-    this._helpDialog = { labelKey, contentKey };
+  public _openHelp = (labelKey: string, contentKey: string, extraKey?: string): void => {
+    this._helpDialog = { labelKey, contentKey, extraKey };
   };
 
   private _closeHelp = (): void => {
