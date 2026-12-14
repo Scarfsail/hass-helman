@@ -53,7 +53,7 @@ test("a section's header says what it is set to, with its help behind the ? and 
     const battery = section(page, "Battery");
     const summary = battery.locator(":scope > summary");
 
-    await expect(summary.locator(".section-summary-value")).toHaveText("8.0 kW · 90 % / 95 %");
+    await expect(summary.locator(".section-summary-value")).toHaveText("8 kW · 90 % / 95 %");
     // The intro once printed above the fields is behind the ?.
     await expect(battery.locator(":scope > .section-content > .inline-note")).toHaveCount(0);
     await summary.locator(".help-btn").click();
@@ -75,7 +75,7 @@ test("the battery's forecast settings fold into a Forecast row that sums them up
     const row = section(page, "Battery").locator('details.more-row[data-row="forecast"]');
 
     await expect(row).toHaveJSProperty("open", false);
-    await expect(row.locator(":scope > summary .more-row-summary")).toHaveText("90 % in / 95 % out · 5.0 kW / not set");
+    await expect(row.locator(":scope > summary .more-row-summary")).toHaveText("90 % in / 95 % out · 5 kW / not set");
 });
 
 test("an import price window is added and removed as a slim row", async ({ page }) => {
@@ -84,12 +84,12 @@ test("an import price window is added and removed as a slim row", async ({ page 
     const grid = section(page, "Grid");
     const rows = grid.locator(".slim-row.import-window-row:not(.slim-head)");
     await expect(rows).toHaveCount(1);
-    await expect(grid.locator(":scope > summary .section-summary-value")).toHaveText("9.9 kW export · price windows: 1");
+    await expect(grid.locator(":scope > summary .section-summary-value")).toHaveText("9.9 kW export · 1 price window");
 
     await grid.locator("button.add-leaf", { hasText: "Add window" }).click();
     await expect(rows).toHaveCount(2);
     expect((await draft(page)).energy_nodes.grid.forecast.import_price_windows).toHaveLength(2);
-    await expect(grid.locator(":scope > summary .section-summary-value")).toHaveText("9.9 kW export · price windows: 2");
+    await expect(grid.locator(":scope > summary .section-summary-value")).toHaveText("9.9 kW export · 2 price windows");
 
     page.on("dialog", (dialog) => void dialog.accept());
     await rows.nth(1).locator(".list-actions button").click();

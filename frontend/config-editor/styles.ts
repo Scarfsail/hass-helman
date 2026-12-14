@@ -253,6 +253,17 @@ export const entitiesOnlyStyles = css`
     display: none;
   }
 
+  /* The daily energy list's label is not in a .field: it takes the field label look itself,
+     and goes while the list holds no picker. */
+  .daily-energy-label label {
+    font-weight: 500;
+    font-size: 0.93rem;
+  }
+
+  .entities-only .daily-energy-entities:not(:has(helman-entity-group)) .daily-energy-label {
+    display: none;
+  }
+
   /*
    * A device's children are on the tree below its card, not inside it. A
    * parent whose own card holds no group stays, as its summary only, so the
@@ -522,7 +533,7 @@ export const devicesTabStyles = css`
   }
 
   .member-lane-label {
-    font-weight: 600;
+    font-weight: 500;
     font-size: 0.93rem;
   }
 

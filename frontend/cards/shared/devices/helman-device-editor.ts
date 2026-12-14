@@ -822,7 +822,7 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
     ): TemplateResult {
         const device = asJsonObject(this.getValue(this.path)) ?? {};
         const provision = deviceProvision(this.vendors, device, this.path, path);
-        if (provision) return renderProvidedField(this, path, labelKey, provision);
+        if (provision) return renderProvidedField(this, path, labelKey, provision, nothing, provision.entityId, options.helpKey, options.helperKey);
         return renderEntityGroup(this, this.inspections, path, labelKey, options);
     }
 

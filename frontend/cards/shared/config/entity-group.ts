@@ -172,6 +172,8 @@ export class HelmanEntityGroup extends LitElement {
     @property({ attribute: false }) labelKey = "";
     @property({ attribute: false }) helpKey?: string;
     @property({ attribute: false }) helperKey?: string;
+    /** No label row: a list names its rows once, above them; the picker keeps the label as its aria-label. */
+    @property({ type: Boolean }) hideLabel = false;
     @property({ attribute: false }) includeDomains?: string[];
     /** Narrows a sensor picker to the sensors its field means. */
     @property({ attribute: false }) sensorKind?: SensorKind;
@@ -308,12 +310,14 @@ export class HelmanEntityGroup extends LitElement {
         // picker: the ? holds both, so nothing explains itself under the box.
         return html`
             <div class="field">
-                <div class="field-label-row">
-                    <label>${label}</label>
-                    ${this.fieldHost
-                        ? renderHelpIcon(this.fieldHost, this.labelKey, this.helpKey, this.helperKey)
-                        : nothing}
-                </div>
+                ${this.hideLabel
+                    ? nothing
+                    : html`<div class="field-label-row">
+                          <label>${label}</label>
+                          ${this.fieldHost
+                              ? renderHelpIcon(this.fieldHost, this.labelKey, this.helpKey, this.helperKey)
+                              : nothing}
+                      </div>`}
                 <ha-entity-picker
                     class="picker-box"
                     aria-label=${label}
@@ -559,6 +563,7 @@ export interface EntityGroupOptions {
     entityFilter?: HaEntityPickerEntityFilterFunc;
     helperKey?: string;
     helpKey?: string;
+    hideLabel?: boolean;
     required?: boolean;
 }
 
@@ -589,6 +594,7 @@ export function renderEntityGroup(
             .sensorKind=${options.sensorKind}
             .entityFilter=${options.entityFilter}
             ?required=${options.required ?? false}
+            ?hideLabel=${options.hideLabel ?? false}
             .inspection=${inspections[entityGroupKey(path)] ?? null}
         >${slotted}</helman-entity-group>
     `;

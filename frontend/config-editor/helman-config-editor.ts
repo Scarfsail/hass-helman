@@ -998,7 +998,7 @@ export class HelmanConfigEditorPanel
     slotted: TemplateResult | typeof nothing = nothing,
   ): TemplateResult {
     const provision = vendorProvision(this._vendors.vendors, path);
-    if (provision) return renderProvidedField(this, path, labelKey, provision, slotted);
+    if (provision) return renderProvidedField(this, path, labelKey, provision, slotted, provision.entityId, options.helpKey, options.helperKey);
     return renderEntityGroup(this, this._inspections.results, path, labelKey, options, slotted);
   }
 

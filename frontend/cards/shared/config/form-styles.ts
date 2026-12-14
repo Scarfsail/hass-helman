@@ -28,7 +28,7 @@ export const fieldStyles = css`
     }
 
     .field label {
-        font-weight: 600;
+        font-weight: 500;
         font-size: 0.93rem;
     }
 
@@ -44,8 +44,9 @@ export const fieldStyles = css`
         gap: 6px;
     }
 
+    /* The ? sits right after the label text, not at the far end of the row. */
     .field-label-row label {
-        flex: 1;
+        flex: 0 1 auto;
         min-width: 0;
     }
 
@@ -668,24 +669,22 @@ export const configFormStyles = css`
         font-size: 0.9rem;
     }
 
-    details.section-card {
-        padding: 0 18px 18px;
-    }
-
+    /* Folded, a section is its header line alone; open, a divider runs edge to edge under it. */
     details.section-card > summary {
         list-style: none;
         cursor: pointer;
-        padding: 14px 0;
-        font-size: 1.06rem;
-        font-weight: 700;
+        padding: 14px 20px;
+        font-size: 1.14rem;
+        font-weight: 600;
         border-bottom: 1px solid transparent;
+        border-radius: 18px;
         transition: border-color 0.15s ease;
         user-select: none;
     }
 
     details.section-card[open] > summary {
         border-bottom-color: var(--divider-color);
-        margin-bottom: 14px;
+        border-radius: 18px 18px 0 0;
     }
 
     .section-summary-row {
@@ -704,8 +703,8 @@ export const configFormStyles = css`
 
     .section-icon {
         flex-shrink: 0;
-        width: 18px;
-        height: 18px;
+        width: 20px;
+        height: 20px;
         fill: var(--primary-color);
         opacity: 0.85;
     }
@@ -755,7 +754,8 @@ export const configFormStyles = css`
 
     .section-content {
         display: grid;
-        gap: 18px;
+        gap: 16px;
+        padding: 18px 20px 20px;
     }
 
     /* The dashed last leaf of a list, which adds to it: see renderAddLeaf. */
@@ -801,6 +801,14 @@ export const configFormStyles = css`
         font-size: 0.86rem;
     }
 
+    /* A slim row's or a folded row's remove is the bare icon, no pill around it. */
+    .slim-row .list-actions button.icon,
+    .group-row .list-actions button.icon,
+    .more-row-actions button.icon {
+        border-color: transparent;
+        background: transparent;
+    }
+
     .slim-head-cell {
         display: flex;
         align-items: center;
@@ -819,6 +827,12 @@ export const configFormStyles = css`
         border-top: 1px solid var(--divider-color);
         color: var(--secondary-text-color);
         font-size: 0.9rem;
+    }
+
+    /* Nothing above it to set off: no divider under the section's own. */
+    .section-content > .more-settings:first-child .more-settings-heading {
+        padding-top: 0;
+        border-top: none;
     }
 
     /* A "More settings" row: its title, what it is set to, and a chevron; it opens in place. */

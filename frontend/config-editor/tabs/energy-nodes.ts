@@ -13,8 +13,8 @@ import {
   validationPath,
 } from "../../cards/shared/config/devices";
 import {
+  countSummary,
   renderAddLeaf,
-  renderHelpIcon,
   renderLabelRow,
   renderMoreRow,
   renderMoreSettings,
@@ -169,6 +169,7 @@ export function renderPolarityField(
       provision,
       nothing,
       typeof value === "string" ? label(value) : null,
+      `editor.help.power_polarity_${device}`,
     );
   }
   const options = POWER_POLARITY_OPTIONS[device].map((value) => ({ value, label: label(value) }));
@@ -182,10 +183,12 @@ export function renderPolarityField(
   );
 }
 
-/** One entity field of a node: where it writes, and how it draws. */
+/** One entity field of a node: where it writes, how it draws, and its short name in a summary. */
 interface NodeField {
   path: PathSegment[];
   render: () => TemplateResult;
+  /** The key under `editor.summaries.provided`. */
+  short: string;
 }
 
 function powerEntityField(
@@ -198,6 +201,7 @@ function powerEntityField(
   const path: PathSegment[] = ["energy_nodes", device, "entities", "power"];
   return {
     path,
+    short: "power",
     render: () =>
       host._renderEntityGroup(
         path,
@@ -212,9 +216,25 @@ function entityField(
   host: HelmanConfigEditorPanel,
   path: PathSegment[],
   labelKey: string,
+  short: string,
   options: Parameters<HelmanConfigEditorPanel["_renderEntityGroup"]>[2],
 ): NodeField {
-  return { path, render: () => host._renderEntityGroup(path, labelKey, options) };
+  return { path, short, render: () => host._renderEntityGroup(path, labelKey, options) };
+}
+
+/**
+ * What a node's "Entities from the profile" row says: how many entities the
+ * profile binds, what they are, and how many it left unmapped.
+ */
+function providedSummary(host: HelmanConfigEditorPanel, shorts: string[], unmapped: number): string {
+  const merged = shorts.includes("min_soc") && shorts.includes("max_soc")
+    ? shorts.map((short) => (short === "min_soc" ? "min_max_soc" : short)).filter((short) => short !== "max_soc")
+    : shorts;
+  const names = [...new Set(merged)];
+  return joinSummary([
+    `${shorts.length} · ${names.map((short) => host._t(`editor.summaries.provided.${short}`)).join(", ")}`,
+    unmapped ? host._t("editor.summaries.profile_unmapped", { count: unmapped }) : "",
+  ]);
 }
 
 /**
@@ -226,15 +246,21 @@ function entityField(
 function splitByProfile(
   host: HelmanConfigEditorPanel,
   fields: NodeField[],
-): { open: TemplateResult[]; profileRow: TemplateResult | typeof nothing } {
+): { open: TemplateResult[]; profileRow: TemplateResult | typeof nothing; provided: string[]; resolved: string[]; profile: string | null } {
   const open: TemplateResult[] = [];
   const provided: TemplateResult[] = [];
+  const shorts: string[] = [];
+  const resolved: string[] = [];
   const entityIds: (string | null)[] = [];
+  let profile: string | null = null;
   for (const field of fields) {
     const provision = vendorProvision(host.vendors, field.path);
     if (provision) {
       provided.push(field.render());
+      shorts.push(field.short);
+      if (provision.entityId !== null) resolved.push(field.short);
       entityIds.push(provision.entityId);
+      profile = provision.label;
     } else {
       open.push(field.render());
     }
@@ -244,20 +270,21 @@ function splitByProfile(
         host,
         {
           labelKey: "editor.more_settings.profile_entities",
-          summary: profileMappingSummary(host, entityIds),
+          summary: providedSummary(host, shorts, entityIds.filter((entityId) => entityId === null).length),
           row: "profile_entities",
           open: entityIds.includes(null),
         },
         html`<div class="field-grid field-grid--two">${provided}</div>`,
       )
     : nothing;
-  return { open, profileRow };
+  return { open, profileRow, provided: shorts, resolved, profile };
 }
 
 /** A power in watts as a summary shows it, its served default standing in for an unset one. */
 function powerSummary(host: HelmanConfigEditorPanel, path: PathSegment[]): string | null {
   const value = host._getValue(path) ?? configDefaultValue(host.configDefaults, path);
-  return typeof value === "number" ? formatPower(value).display : null;
+  // "12 kW", not "12.0 kW": a summary reads as prose.
+  return typeof value === "number" ? formatPower(value).display.replace(/\.0(?=\s)/, "") : null;
 }
 
 /** A 0..1 efficiency as a percentage, its served default standing in for an unset one. */
@@ -279,7 +306,7 @@ function inverterSummary(host: HelmanConfigEditorPanel): string {
   const profile = deviceProfile(host.vendors, inverter, CONTROLLABLE_ID_INVERTER);
   if (!profile) {
     const profileId = stringValue(asJsonObject(inverter.profile)?.id);
-    return profileId ?? host._t("editor.values.profile_custom");
+    return profileId || host._t("editor.values.profile_custom");
   }
   const entryId = stringValue(asJsonObject(inverter.profile)?.entry_id);
   return joinSummary([profile.label, profile.entries?.find((entry) => entry.entryId === entryId)?.title ?? ""]);
@@ -306,12 +333,12 @@ export function renderInverterSection(
       ${renderDeviceIssues(host.validation, deviceIssues(host.validation, path))}
       <div class="field-grid field-grid--two">
         ${renderHardwareProfileFields(host, host.vendors, path, CONTROLLABLE_ID_INVERTER)}
-        ${host._renderEntityGroup([...modePath, "entity_id"], "editor.fields.mode_entity", {
-          includeDomains: ["input_select", "select"],
-          helperKey: "editor.helpers.mode_entity",
-          helpKey: "editor.help.inverter_mode_entity",
-        })}
       </div>
+      ${host._renderEntityGroup([...modePath, "entity_id"], "editor.fields.mode_entity", {
+        includeDomains: ["input_select", "select"],
+        helperKey: "editor.helpers.mode_entity",
+        helpKey: "editor.help.inverter_mode_entity",
+      })}
       ${renderMoreSettings(host, [
         mappings
           ? renderMoreRow(
@@ -359,7 +386,7 @@ export function renderDailyEnergyEntity(host: HelmanConfigEditorPanel, index: nu
       ${host._renderEntityGroup([...DAILY_ENERGY_ENTITIES_PATH, index], "editor.fields.daily_energy_entity", {
         includeDomains: ["sensor"],
         sensorKind: "energy",
-        helpKey: "editor.help.solar_daily_energy_entity",
+        hideLabel: true,
         required: true,
       })}
       <div class="list-actions">
@@ -418,18 +445,23 @@ export function renderImportPriceWindow(
 function renderImportPriceWindows(host: HelmanConfigEditorPanel, controller: EnergyNodesTabController): TemplateResult {
   const windows = asJsonArray(host._getValue(IMPORT_PRICE_WINDOWS_PATH)) ?? [];
   const unit = stringValue(host._getValue(["energy_nodes", "grid", "forecast", "import_price_unit"]));
-  const head = (labelKey: string, helpKey: string) => html`
-    <span class="slim-head-cell">${host._t(labelKey)}${renderHelpIcon(host, labelKey, helpKey)}</span>
-  `;
+  const head = (labelKey: string) => html`<span class="slim-head-cell">${host._t(labelKey)}</span>`;
   return html`
     <div class="field slim-list import-windows">
-      ${renderLabelRow(host, "editor.fields.import_price_windows", "editor.notes.grid_import_windows")}
+      ${renderLabelRow(
+        host,
+        "editor.fields.import_price_windows",
+        "editor.notes.grid_import_windows",
+        "editor.help.import_window_start",
+        "editor.help.import_window_end",
+        "editor.help.import_window_price",
+      )}
       ${windows.length
         ? html`<div class="slim-row slim-head import-window-row">
             <span></span>
-            ${head("editor.fields.start", "editor.help.import_window_start")}
-            ${head("editor.fields.end", "editor.help.import_window_end")}
-            ${head("editor.fields.price", "editor.help.import_window_price")}
+            ${head("editor.fields.start")}
+            ${head("editor.fields.end")}
+            ${head("editor.fields.price")}
             <span></span>
           </div>`
         : nothing}
@@ -460,7 +492,7 @@ export function renderEnergyNodesTab(
 
   const house = splitByProfile(host, [
     powerEntityField(host, "house", "editor.fields.house_power_entity", "editor.help.house_power_entity", true),
-    entityField(host, ["energy_nodes", "house", "forecast", "total_energy_entity_id"], "editor.fields.forecast_total_energy_entity", {
+    entityField(host, ["energy_nodes", "house", "forecast", "total_energy_entity_id"], "editor.fields.forecast_total_energy_entity", "energy", {
       includeDomains: ["sensor"],
       sensorKind: "energy",
       helpKey: "editor.help.house_forecast_total_energy_entity",
@@ -468,17 +500,17 @@ export function renderEnergyNodesTab(
   ]);
   const solar = splitByProfile(host, [
     powerEntityField(host, "solar", "editor.fields.power_entity", "editor.help.solar_power_entity"),
-    entityField(host, ["energy_nodes", "solar", "entities", "today_energy"], "editor.fields.today_energy_entity", {
+    entityField(host, ["energy_nodes", "solar", "entities", "today_energy"], "editor.fields.today_energy_entity", "energy", {
       includeDomains: ["sensor"],
       sensorKind: "energy",
       helpKey: "editor.help.solar_today_energy_entity",
     }),
-    entityField(host, ["energy_nodes", "solar", "forecast", "total_energy_entity_id"], "editor.fields.forecast_total_energy_entity", {
+    entityField(host, ["energy_nodes", "solar", "forecast", "total_energy_entity_id"], "editor.fields.forecast_total_energy_entity", "energy", {
       includeDomains: ["sensor"],
       sensorKind: "energy",
       helpKey: "editor.help.solar_forecast_total_energy_entity",
     }),
-    entityField(host, ["energy_nodes", "solar", "forecast", "weather_entity_id"], "editor.fields.weather_entity", {
+    entityField(host, ["energy_nodes", "solar", "forecast", "weather_entity_id"], "editor.fields.weather_entity", "weather", {
       includeDomains: ["weather"],
       helpKey: "editor.help.solar_forecast_weather_entity",
     }),
@@ -487,13 +519,13 @@ export function renderEnergyNodesTab(
     powerEntityField(host, "battery", "editor.fields.power_entity", "editor.help.battery_power_entity"),
     ...(
       [
-        ["remaining_energy", "editor.fields.remaining_energy_entity", "energy", "editor.help.battery_remaining_energy_entity"],
-        ["capacity", "editor.fields.capacity_entity", "energy", "editor.help.battery_capacity_entity"],
-        ["min_soc", "editor.fields.min_soc_entity", "soc", "editor.help.battery_min_soc_entity"],
-        ["max_soc", "editor.fields.max_soc_entity", "soc", "editor.help.battery_max_soc_entity"],
+        ["remaining_energy", "editor.fields.remaining_energy_entity", "energy", "editor.help.battery_remaining_energy_entity", "energy"],
+        ["capacity", "editor.fields.capacity_entity", "energy", "editor.help.battery_capacity_entity", "capacity"],
+        ["min_soc", "editor.fields.min_soc_entity", "soc", "editor.help.battery_min_soc_entity", "min_soc"],
+        ["max_soc", "editor.fields.max_soc_entity", "soc", "editor.help.battery_max_soc_entity", "max_soc"],
       ] as const
-    ).map(([key, labelKey, sensorKind, helpKey]) =>
-      entityField(host, ["energy_nodes", "battery", "entities", key], labelKey, {
+    ).map(([key, labelKey, sensorKind, helpKey, short]) =>
+      entityField(host, ["energy_nodes", "battery", "entities", key], labelKey, short, {
         includeDomains: ["sensor"],
         sensorKind,
         helpKey,
@@ -502,7 +534,7 @@ export function renderEnergyNodesTab(
   ]);
   const grid = splitByProfile(host, [
     powerEntityField(host, "grid", "editor.fields.power_entity", "editor.help.grid_power_entity"),
-    entityField(host, ["energy_nodes", "grid", "forecast", "sell_price_entity_id"], "editor.fields.sell_price_entity", {
+    entityField(host, ["energy_nodes", "grid", "forecast", "sell_price_entity_id"], "editor.fields.sell_price_entity", "sell_price", {
       includeDomains: ["sensor"],
       helpKey: "editor.help.grid_sell_price_entity",
     }),
@@ -533,7 +565,15 @@ export function renderEnergyNodesTab(
       `,
       {
         initialOpen: false,
-        summary: notSet(host, resolvedEntity(["energy_nodes", "house", "entities", "power"])),
+        summary: house.profile && house.resolved.includes("power")
+          ? host._t(
+              house.resolved.includes("energy")
+                ? "editor.summaries.power_energy_from_profile"
+                : "editor.summaries.power_from_profile",
+              { profile: house.profile },
+            )
+          : notSet(host, resolvedEntity(["energy_nodes", "house", "entities", "power"])),
+        helpKey: "editor.help.house_section",
       },
     )}
 
@@ -552,6 +592,9 @@ export function renderEnergyNodesTab(
           )}
         </div>
         <div class="slim-list daily-energy-entities">
+          <div class="daily-energy-label">
+            ${renderLabelRow(host, "editor.fields.daily_energy_entities", "editor.help.solar_daily_energy_entity")}
+          </div>
           ${renderSortableList({
             items: dailyEnergyEntityIds,
             containerClass: "slim-rows",
@@ -570,7 +613,7 @@ export function renderEnergyNodesTab(
         initialOpen: false,
         summary: joinSummary([
           notSet(host, powerSummary(host, ["energy_nodes", "solar", "max_power"])),
-          host._t("editor.summaries.daily_forecasts", { count: dailyEnergyEntityIds.length }),
+          countSummary(host, "editor.summaries.daily_forecasts", dailyEnergyEntityIds.length),
           host._t("editor.summaries.weather", { name: notSet(host, weather) }),
         ]),
         helpKey: "editor.notes.solar_forecast_bias_correction",
@@ -675,8 +718,9 @@ export function renderEnergyNodesTab(
         initialOpen: false,
         summary: joinSummary([
           host._t("editor.summaries.export_limit", { value: notSet(host, exportPower) }),
-          host._t("editor.summaries.price_windows", { count: importPriceWindows.length }),
+          countSummary(host, "editor.summaries.price_windows", importPriceWindows.length),
         ]),
+        helpKey: "editor.help.grid_section",
       },
     )}
   `;

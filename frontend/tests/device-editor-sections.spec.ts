@@ -423,7 +423,7 @@ test("the inverter's mode entity is open and its action options fold into a row 
     await mountInverter(page, INVERTER);
     await expect(panel(page).locator(".inverter-section details.section-card")).toHaveCount(0);
     await expect(
-        panel(page).locator(".inverter-section > .field-grid helman-entity-group").evaluate((group: any) => group.path.join(".")),
+        panel(page).locator(".inverter-section > helman-entity-group").evaluate((group: any) => group.path.join(".")),
     ).resolves.toBe("energy_nodes.inverter.controls.mode.entity_id");
     expect(await inverterRows(page)).toEqual([{ row: "action_options", open: false, summary: "2 of 6 set" }]);
 });

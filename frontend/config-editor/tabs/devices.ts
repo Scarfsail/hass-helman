@@ -11,6 +11,7 @@ import { LatestRequest } from "../../cards/shared/data/latest-request";
 import { callHelman } from "../../cards/shared/data/helman-commands";
 import { SECTION_SCOPE_IDS } from "../config-editor-scopes";
 import {
+  countSummary,
   formatError,
   renderAddLeaf,
   renderBooleanField,
@@ -636,8 +637,8 @@ export function renderGrouping(
       labelKey: "editor.card.grouping",
       title: stringValue(grouping.name) || groupingId,
       summary: [
-        host._t("editor.summaries.groups", { count: groups.length }),
-        host._t("editor.summaries.devices_assigned", { count: assigned }),
+        countSummary(host, "editor.summaries.groups", groups.length),
+        countSummary(host, "editor.summaries.devices_assigned", assigned),
       ].join(" · "),
       row: `grouping:${groupingId}`,
       actions: renderRemoveButton(host, {
@@ -787,6 +788,7 @@ export function renderDevicesTab(
       `,
       {
         initialOpen: false,
+        helpKey: "editor.help.power_sensor_name_cleaner_regex",
         summary: host._t("editor.summaries.name_cleanup", {
           value: stringValue(host._getValue(["devices", "name_cleaner_regex"])) || host._t("editor.summaries.not_set"),
         }),
@@ -806,7 +808,7 @@ export function renderDevicesTab(
         initialOpen: false,
         summary: [
           host._t("editor.card.phases"),
-          host._t("editor.summaries.groupings", { count: groupingCount }),
+          countSummary(host, "editor.summaries.groupings", groupingCount),
         ].join(" · "),
         helpKey: "editor.notes.device_groupings",
       },

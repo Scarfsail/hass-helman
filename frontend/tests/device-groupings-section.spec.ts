@@ -120,7 +120,7 @@ test("a grouping row says what it holds and opens from its summary", async ({ pa
     await row.evaluate((details) => ((details as HTMLDetailsElement).open = false));
 
     await expect(row.locator(":scope > summary .more-row-title")).toHaveText("Jističe");
-    await expect(row.locator(":scope > summary .more-row-summary")).toHaveText("groups: 2 · 3 assigned");
+    await expect(row.locator(":scope > summary .more-row-summary")).toHaveText("2 groups · 3 devices assigned");
     await expect(row.locator("input.grouping-name-input")).toBeHidden();
     await row.locator(":scope > summary .more-row-title").click();
     await expect(row).toHaveJSProperty("open", true);

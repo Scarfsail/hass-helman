@@ -1022,16 +1022,17 @@ test("the inverter's mapped entities sit in a row counting them, open while one 
     await expect(row.locator(".vendor-resolved-list li.unresolved")).toHaveCount(1);
 });
 
-/** Each Energy nodes section's "Entities from the profile" row: open or not, and the provided paths inside it. */
-function profileRows(page: Page): Promise<Record<string, { open: boolean; paths: string[] }>> {
+/** Each Energy nodes section's "Entities from the profile" row: open or not, its summary, and the provided paths inside it. */
+function profileRows(page: Page): Promise<Record<string, { open: boolean; summary: string; paths: string[] }>> {
     return page.evaluate(() => {
         const root = document.querySelector("helman-config-editor-panel")?.shadowRoot;
-        const found: Record<string, { open: boolean; paths: string[] }> = {};
+        const found: Record<string, { open: boolean; summary: string; paths: string[] }> = {};
         for (const section of Array.from(root?.querySelectorAll("details.section-card") ?? [])) {
             const row = section.querySelector<HTMLDetailsElement>('details.more-row[data-row="profile_entities"]');
             if (!row || row.closest("details.section-card") !== section) continue;
             found[section.querySelector(":scope > summary .section-summary-label")?.textContent?.trim() ?? ""] = {
                 open: row.open,
+                summary: row.querySelector(":scope > summary .more-row-summary")?.textContent?.trim() ?? "",
                 paths: Array.from(row.querySelectorAll(".vendor-provided")).map((field) => field.getAttribute("data-path") ?? ""),
             };
         }
@@ -1048,16 +1049,24 @@ test("a node's profile entities fold into one row, its own fields stay open, an 
         .toEqual(["Battery", "House", "Inverter", "Solar"]);
     const rows = await profileRows(page);
     // House: every field is the profile's. Solar: mixed, its own forecast source stays open.
+    // Its summary counts the entity bindings (the polarity is not one) and names them.
     expect(rows.House).toEqual({
         open: false,
+        summary: "2 · power, energy",
         paths: [
             "energy_nodes.house.entities.power",
             "energy_nodes.house.entities.power_polarity",
             "energy_nodes.house.forecast.total_energy_entity_id",
         ],
     });
+    await expect(
+        page.locator("helman-config-editor-panel details.section-card", {
+            has: page.locator(":scope > summary .section-summary-label", { hasText: /^House$/ }),
+        }).locator(":scope > summary .section-summary-value"),
+    ).toHaveText("Power and energy from SolaX inverter");
     expect(rows.Solar).toEqual({
         open: false,
+        summary: "1 · power",
         paths: ["energy_nodes.solar.entities.power", "energy_nodes.solar.entities.power_polarity"],
     });
     const solarOwnInRow = await page.evaluate(() =>
@@ -1068,6 +1077,7 @@ test("a node's profile entities fold into one row, its own fields stay open, an 
     expect(solarOwnInRow).toEqual([false]);
     // Battery: its max SoC did not resolve, so the row opens by itself.
     expect(rows.Battery.open).toBe(true);
+    expect(rows.Battery.summary).toMatch(/min\/max SoC · 1 unmapped$/);
     expect(rows.Battery.paths).toContain("energy_nodes.battery.entities.max_soc");
 });
 
@@ -1077,6 +1087,9 @@ test("a Custom node has no profile row: every field is open", async ({ page }) =
     await expect.poll(async () => (await energyFields(page)).groups).toContain("energy_nodes.battery.entities.max_soc");
 
     expect(await profileRows(page)).toEqual({});
+    await expect(
+        page.locator("helman-config-editor-panel details.section-card", { has: page.locator(".inverter-section") }).locator(":scope > summary .section-summary-value"),
+    ).toHaveText("Custom");
     const inRow = await page.evaluate(() =>
         Array.from(
             document.querySelector("helman-config-editor-panel")?.shadowRoot?.querySelectorAll("helman-entity-group") ?? [],
@@ -1121,7 +1134,7 @@ test("a profiled Solar node shows the profile's polarity read-only, not a select
             ?.textContent?.replace(/\s+/g, " ")
             .trim(),
     );
-    expect(label).toContain("Provided by SolaX inverter");
+    expect(label).toContain("From the SolaX inverter profile");
     expect(await hasSolarPolaritySelect(page)).toBe(false);
 });
 

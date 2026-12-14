@@ -11,7 +11,8 @@ import {
 
 import { asJsonObject, canonicalJson, setValueAtPath, unsetValueAtPath } from "../config/config-document";
 import { deviceKind, findInverter, INVERTER_PATH, iterDevices, validationPath } from "../config/devices";
-import { renderHelpIcon, stringValue, type FormFieldHost } from "../config/form-fields";
+import { mdiLockOutline } from "@mdi/js";
+import { renderHelpIcon, renderSvgIcon, stringValue, type FormFieldHost } from "../config/form-fields";
 import { answersFor, writeProvided } from "../config/resolved-draft";
 import type {
     JsonObject,
@@ -50,10 +51,30 @@ export interface VendorProvision {
 
 /** The profile UI's own rules; a host adopts these next to `configFormStyles`. */
 export const hardwareProfileStyles = css`
-    /* A slot a hardware profile fills: read-only, where its picker would be. */
+    /* A slot a hardware profile fills: a locked box where its picker would be, the profile named under it. */
     .vendor-provided-entity {
-        font-family: var(--code-font-family, monospace);
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        box-sizing: border-box;
+        min-height: 44px;
+        padding: 8px 12px;
+        border: 1px dashed var(--divider-color);
+        border-radius: 12px;
+        color: var(--secondary-text-color);
         overflow-wrap: anywhere;
+    }
+
+    .vendor-provided-lock {
+        flex-shrink: 0;
+        width: 16px;
+        height: 16px;
+        fill: currentColor;
+    }
+
+    .vendor-provided-source {
+        color: var(--secondary-text-color);
+        font-size: 0.8rem;
     }
 
     .vendor-resolved > summary {
@@ -240,14 +261,20 @@ export function renderProvidedField(
     provision: VendorProvision,
     slotted: TemplateResult | typeof nothing = nothing,
     text: string | null = provision.entityId,
+    helpKey?: string,
+    helperKey?: string,
 ): TemplateResult {
     return html`
         <div class="field vendor-provided" data-path=${validationPath(path)}>
-            <label>${host.t(labelKey)}</label>
-            <div class="inline-note">${host.t("editor.dynamic.provided_by", { profile: provision.label })}</div>
-            <div class=${text ? "vendor-provided-entity" : "vendor-provided-entity unresolved"}>
-                ${text ?? host.t("editor.dynamic.vendor_entity_unresolved")}
+            <div class="field-label-row">
+                <label>${host.t(labelKey)}</label>
+                ${renderHelpIcon(host, labelKey, helpKey, helperKey)}
             </div>
+            <div class=${text ? "vendor-provided-entity" : "vendor-provided-entity unresolved"}>
+                ${renderSvgIcon(mdiLockOutline, "vendor-provided-lock")}
+                <span>${text ?? host.t("editor.dynamic.vendor_entity_unresolved")}</span>
+            </div>
+            <div class="vendor-provided-source">${host.t("editor.dynamic.from_profile", { profile: provision.label })}</div>
             ${slotted}
         </div>
     `;

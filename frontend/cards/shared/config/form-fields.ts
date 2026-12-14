@@ -727,6 +727,11 @@ export function renderMoreRow(
     `;
 }
 
+/** A count in a summary: `key`, or `key_one` for a single one, given `{count}`. */
+export function countSummary(host: Pick<FormFieldHost, "t">, key: string, count: number): string {
+    return host.t(count === 1 ? `${key}_one` : key, { count });
+}
+
 /** The dashed "+ Add …" leaf that ends a list. */
 export function renderAddLeaf(label: string, onClick: () => void, className = ""): TemplateResult {
     return html`<button type="button" class="add-leaf ${className}" @click=${onClick}>+ ${label}</button>`;
