@@ -112,16 +112,16 @@ async function mountEditor(page: Page): Promise<void> {
     page.on("dialog", (dialog) => void dialog.accept());
 }
 
-/** Grouping cards start collapsed; open them all to work inside. */
+/** Grouping rows start folded; open them all to work inside. */
 async function openGroupings(page: Page): Promise<void> {
     await page
         .locator("helman-config-editor-panel")
-        .locator("details.grouping-card")
+        .locator('details.more-row[data-row^="grouping:"]')
         .evaluateAll((cards) => cards.forEach((card) => ((card as HTMLDetailsElement).open = true)));
 }
 
 const groupingCard = (page: Page, index: number) =>
-    page.locator("helman-config-editor-panel").locator(".grouping-card").nth(index);
+    page.locator("helman-config-editor-panel").locator('details.more-row[data-row^="grouping:"]').nth(index);
 
 const chip = (page: Page, grouping: number, id: string) =>
     groupingCard(page, grouping).locator(`.member-chip[data-device-id="${id}"]`);
@@ -225,7 +225,7 @@ test("each group lists its own members, an ungrouped child under Unassigned", as
         garage: [],
         "": ["klima_obyvak", "boiler", "lamp", "bulb"],
     });
-    await expect(groupingCard(page, 0).locator(".group-unassigned strong")).toHaveText("Unassigned");
+    await expect(groupingCard(page, 0).locator(":scope > .more-row-body > .member-lane > .member-lane-label")).toHaveText("Unassigned");
 
     // Names resolve as the device cards resolve them; a child names its parent.
     await expect(chip(page, 0, "ac").locator(".member-name")).toHaveText("AC breaker");

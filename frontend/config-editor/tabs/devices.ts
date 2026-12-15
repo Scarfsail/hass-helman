@@ -1,7 +1,5 @@
 import {
   DeviceListController,
-  GROUPING_CHEVRON_PATH,
-  preventSummaryToggle,
   renderDeviceList,
   renderAddDevice,
 } from "../../cards/shared/devices/device-list";
@@ -13,8 +11,12 @@ import { LatestRequest } from "../../cards/shared/data/latest-request";
 import { callHelman } from "../../cards/shared/data/helman-commands";
 import { SECTION_SCOPE_IDS } from "../config-editor-scopes";
 import {
+  countSummary,
   formatError,
+  renderAddLeaf,
   renderBooleanField,
+  renderLabelRow,
+  renderMoreRow,
   renderOptionalTextField,
   renderSvgIcon,
   stringValue,
@@ -291,7 +293,7 @@ export class DevicesTabController implements ReactiveController {
     if (newId === null) return;
     await this.host.updateComplete;
     const card = this.host.renderRoot?.querySelector<HTMLDetailsElement>(
-      `details.grouping-card[data-grouping-id="${newId}"]`,
+      `details.more-row[data-row="grouping:${newId}"]`,
     );
     if (card) card.open = true;
   }
@@ -493,27 +495,6 @@ export function renderDeviceFilter(
   `;
 }
 
-export function renderBoardSummary(
-  title: string,
-  subtitle: string,
-  actions: TemplateResult | typeof nothing = nothing,
-): TemplateResult {
-  return html`
-    <summary>
-      <div class="appliance-summary-row">
-        <div class="appliance-summary-left">
-          ${renderSvgIcon(GROUPING_CHEVRON_PATH, "appliance-chevron")}
-          <div class="card-title">
-            <strong>${title}</strong>
-            <span class="card-subtitle">${subtitle}</span>
-          </div>
-        </div>
-        ${actions}
-      </div>
-    </summary>
-  `;
-}
-
 export function renderMemberChip(
   host: HelmanConfigEditorPanel,
   entry: GroupedDeviceEntry,
@@ -559,6 +540,16 @@ export function renderGroupMembers(
         )}
       </div>
     </ha-sortable>
+  `;
+}
+
+/** A lane of member chips under its label: a phase, a group's Unassigned. */
+function renderLane(label: string, lane: TemplateResult): TemplateResult {
+  return html`
+    <div class="member-lane">
+      <span class="member-lane-label">${label}</span>
+      ${lane}
+    </div>
   `;
 }
 
@@ -623,6 +614,11 @@ export function renderGroupRow(
   `;
 }
 
+/**
+ * One grouping as a folded row: its name, and how many groups and assigned
+ * devices it has. Open, its name and id, a line per group with its members
+ * under it, and Unassigned as the last lane.
+ */
 export function renderGrouping(
   host: HelmanConfigEditorPanel,
   controller: DevicesTabController,
@@ -634,48 +630,53 @@ export function renderGrouping(
   const groupingId = stringValue(grouping.id);
   const members = consumerGroups(host.config, groupingId);
   const groupIds = new Set(groups.map((group) => stringValue(asJsonObject(group)?.id)));
-  const nameLabel = host._t("editor.fields.grouping_name");
-  const idLabel = host._t("editor.fields.grouping_id");
-  return html`
-    <details class="list-card grouping-card" data-grouping-id=${groupingId}>
-      ${renderBoardSummary(
-        stringValue(grouping.name),
-        host._t("editor.card.grouping"),
-        html`<div class="list-actions" @click=${preventSummaryToggle}>
-          ${renderRemoveButton(host, {
-            className: "remove-grouping",
-            onRemove: () => controller.handleRemoveGrouping(index),
-            label: host._t("editor.actions.remove_grouping"),
-          })}
-        </div>`,
-      )}
-      <div class="grouping-name">
-        <input
-          class="grouping-name-input"
-          .value=${stringValue(grouping.name)}
-          title=${nameLabel}
-          aria-label=${nameLabel}
-          @change=${(event: Event) =>
-            host._setRequiredString([...path, "name"], (event.currentTarget as HTMLInputElement).value)}
-        />
-        <input
-          class="grouping-id-input"
-          .value=${groupingId}
-          title=${idLabel}
-          aria-label=${idLabel}
-          @change=${(event: Event) =>
-            controller.handleRenameGrouping(index, event.currentTarget as HTMLInputElement)}
-        />
+  const assigned = members.filter((entry) => entry.group !== null && groupIds.has(entry.group)).length;
+  return renderMoreRow(
+    host,
+    {
+      labelKey: "editor.card.grouping",
+      title: stringValue(grouping.name) || groupingId,
+      summary: [
+        countSummary(host, "editor.summaries.groups", groups.length),
+        countSummary(host, "editor.summaries.devices_assigned", assigned),
+      ].join(" · "),
+      row: `grouping:${groupingId}`,
+      actions: renderRemoveButton(host, {
+        className: "remove-grouping",
+        onRemove: () => controller.handleRemoveGrouping(index),
+        label: host._t("editor.actions.remove_grouping"),
+      }),
+    },
+    html`
+      <div class="field-grid grouping-name">
+        <div class="field">
+          ${renderLabelRow(host, "editor.fields.grouping_name")}
+          <input
+            class="grouping-name-input"
+            .value=${stringValue(grouping.name)}
+            @change=${(event: Event) =>
+              host._setRequiredString([...path, "name"], (event.currentTarget as HTMLInputElement).value)}
+          />
+        </div>
+        <div class="field">
+          ${renderLabelRow(host, "editor.fields.grouping_id")}
+          <input
+            class="grouping-id-input"
+            .value=${groupingId}
+            @change=${(event: Event) =>
+              controller.handleRenameGrouping(index, event.currentTarget as HTMLInputElement)}
+          />
+        </div>
       </div>
       ${groups.length > 0
         ? html`
             <div class="group-rows">
               <div class="group-row group-row-head">
-                <span class="group-row-handle-spacer"></span>
-                <label class="group-name-cell">${host._t("editor.fields.group_name")}</label>
-                <label class="group-id-cell">${host._t("editor.fields.group_id")}</label>
-                <label class="group-short-name-cell">${host._t("editor.fields.group_short_name")}</label>
-                <span class="group-row-actions-spacer"></span>
+                <span></span>
+                <span class="group-name-cell">${host._t("editor.fields.group_name")}</span>
+                <span class="group-id-cell">${host._t("editor.fields.group_id")}</span>
+                <span class="group-short-name-cell">${host._t("editor.fields.group_short_name")}</span>
+                <span></span>
               </div>
               ${renderSortableList({
                 items: groups,
@@ -687,23 +688,19 @@ export function renderGrouping(
             </div>
           `
         : nothing}
-      <div class="group-unassigned">
-        <strong>${host._t("editor.device_groups.unassigned")}</strong>
-        ${renderGroupMembers(
+      ${renderAddLeaf(host._t("editor.actions.add_group"), () => controller.handleAddGroup(index), "add-group")}
+      ${renderLane(
+        host._t("editor.device_groups.unassigned"),
+        renderGroupMembers(
           host,
           "helman-grouping-" + groupingId,
           null,
           members.filter((entry) => entry.group === null || !groupIds.has(entry.group)),
           (draft, devicePath, groupId) => assignGroup(draft, devicePath, groupingId, groupId),
-        )}
-      </div>
-      <div class="section-footer">
-        <button type="button" class="add-button add-group" @click=${() => controller.handleAddGroup(index)}>
-          ${host._t("editor.actions.add_group")}
-        </button>
-      </div>
-    </details>
-  `;
+        ),
+      )}
+    `,
+  );
 }
 
 export function renderGroupings(
@@ -715,51 +712,58 @@ export function renderGroupings(
     return html`<div class="message info">${host._t("editor.empty.no_device_groupings")}</div>`;
   }
   return html`
-    <div class="list-stack">
-      ${groupings.map((value, index) => {
-        const grouping = asJsonObject(value) ?? {};
-        return keyed(stringValue(grouping.id), renderGrouping(host, controller, grouping, index));
-      })}
-    </div>
+    ${groupings.map((value, index) => {
+      const grouping = asJsonObject(value) ?? {};
+      return keyed(stringValue(grouping.id), renderGrouping(host, controller, grouping, index));
+    })}
   `;
 }
 
+/**
+ * House phases as a folded row counting each phase's devices and the
+ * unassigned ones; open, a lane per phase and Unassigned last.
+ */
 export function renderPhaseBoard(
   host: HelmanConfigEditorPanel,
   _controller: DevicesTabController,
 ): TemplateResult {
   const members = consumerPhases(host.config);
-  return html`
-    <details class="list-card phase-card">
-      ${renderBoardSummary(host._t("editor.card.house_phases"), host._t("editor.card.phases"))}
-      <div class="group-rows">
-        ${DEVICE_PHASES.map(
-          (phase) => html`
-            <div class="group-row">
-              <strong class="phase-name">${host._t(`editor.device_phases.${phase}`)}</strong>
-              ${renderGroupMembers(
-                host,
-                "helman-phases",
-                phase,
-                members.filter((entry) => entry.group === phase),
-                assignPhase,
-              )}
-            </div>
-          `,
-        )}
-      </div>
-      <div class="group-unassigned">
-        <strong>${host._t("editor.device_phases.unassigned")}</strong>
-        ${renderGroupMembers(
-          host,
-          "helman-phases",
-          null,
-          members.filter((entry) => !isDevicePhase(entry.group)),
-          assignPhase,
-        )}
-      </div>
-    </details>
-  `;
+  const unassigned = members.filter((entry) => !isDevicePhase(entry.group));
+  return renderMoreRow(
+    host,
+    {
+      labelKey: "editor.card.house_phases",
+      summary: [
+        ...DEVICE_PHASES.map(
+          (phase) =>
+            host._t("editor.summaries.phase_count", {
+              phase: host._t(`editor.device_phases.${phase}`),
+              count: members.filter((entry) => entry.group === phase).length,
+            }),
+        ),
+        host._t("editor.summaries.unassigned", { count: unassigned.length }),
+      ].join(" · "),
+      row: "phases",
+    },
+    html`
+      ${DEVICE_PHASES.map((phase) =>
+        renderLane(
+          host._t(`editor.device_phases.${phase}`),
+          renderGroupMembers(
+            host,
+            "helman-phases",
+            phase,
+            members.filter((entry) => entry.group === phase),
+            assignPhase,
+          ),
+        ),
+      )}
+      ${renderLane(
+        host._t("editor.device_phases.unassigned"),
+        renderGroupMembers(host, "helman-phases", null, unassigned, assignPhase),
+      )}
+    `,
+  );
 }
 
 export function renderDevicesTab(
@@ -767,6 +771,7 @@ export function renderDevicesTab(
   controller: DevicesTabController,
 ): TemplateResult {
   const consumers = asJsonArray(host._getValue(["devices", "consumers"])) ?? [];
+  const groupingCount = (asJsonArray(host._getValue(["devices", "groupings"])) ?? []).length;
   return html`
     ${host._renderSectionScope(
       SECTION_SCOPE_IDS.devices.settings,
@@ -781,26 +786,32 @@ export function renderDevicesTab(
           )}
         </div>
       `,
-      { initialOpen: false },
+      {
+        initialOpen: false,
+        helpKey: "editor.help.power_sensor_name_cleaner_regex",
+        summary: host._t("editor.summaries.name_cleanup", {
+          value: stringValue(host._getValue(["devices", "name_cleaner_regex"])) || host._t("editor.summaries.not_set"),
+        }),
+      },
     )}
 
     ${host._renderSectionScope(
       SECTION_SCOPE_IDS.devices.groupings,
       html`
-        <p class="inline-note">${host._t("editor.notes.device_groupings")}</p>
-        ${renderPhaseBoard(host, controller)}
-        ${renderGroupings(host, controller)}
-        <div class="section-footer">
-          <button
-            type="button"
-            class="add-button add-grouping"
-            @click=${controller.handleAddGrouping}
-          >
-            ${host._t("editor.actions.add_grouping")}
-          </button>
+        <div class="list-stack groupings">
+          ${renderPhaseBoard(host, controller)}
+          ${renderGroupings(host, controller)}
+          ${renderAddLeaf(host._t("editor.actions.add_grouping"), controller.handleAddGrouping, "add-grouping")}
         </div>
       `,
-      { initialOpen: false },
+      {
+        initialOpen: false,
+        summary: [
+          host._t("editor.card.phases"),
+          countSummary(host, "editor.summaries.groupings", groupingCount),
+        ].join(" · "),
+        helpKey: "editor.notes.device_groupings",
+      },
     )}
 
     ${host._renderSectionScope(

@@ -10,6 +10,7 @@ import {
 } from "../../cards/shared/config/config-document";
 import {
   booleanValue,
+  preventSummaryToggle,
   renderBooleanField,
   renderOptionalNumberField,
   renderToggleRow,
@@ -41,7 +42,6 @@ import type { OptimizerConfigChangedDetail } from "../../cards/shared/optimizer/
 import "../../cards/shared/optimizer/helman-optimizer-editor";
 import { SECTION_SCOPE_IDS } from "../config-editor-scopes";
 import type { HelmanConfigEditorPanel } from "../helman-config-editor";
-import { preventSummaryToggle } from "../../cards/shared/devices/device-list";
 
 /** The two config buckets `automation` splits its optimizers into (#271, P1). */
 export type OptimizerBucket = OptimizerConfigBucket;

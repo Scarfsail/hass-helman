@@ -407,34 +407,31 @@ async function mountInverter(page: Page, inverter: JsonObject): Promise<void> {
     await expect(panel(page).locator(".inverter-section")).toHaveCount(1);
 }
 
-/** The inverter's sub-sections, in order: label, whether open, and the summary's chips. */
-const inverterSections = (page: Page) =>
+/** The inverter's folded rows, in order: key, whether open, and what the summary says. */
+const inverterRows = (page: Page) =>
     panel(page)
-        .locator(".inverter-section > details.section-card")
+        .locator(".inverter-section > .more-settings > details.more-row")
         .evaluateAll((all) =>
             all.map((details) => ({
-                label: details.querySelector(":scope > summary .section-summary-label")?.textContent?.trim(),
+                row: (details as HTMLElement).dataset.row,
                 open: (details as HTMLDetailsElement).open,
-                chips: Array.from(details.querySelectorAll(":scope > summary .device-badge")).map((chip) =>
-                    chip.textContent?.trim(),
-                ),
+                summary: details.querySelector(":scope > summary .more-row-summary")?.textContent?.trim(),
             })),
         );
 
-test("the inverter's sections start collapsed, with chips summarizing them", async ({ page }) => {
+test("the inverter's mode entity is open and its action options fold into a row counting them", async ({ page }) => {
     await mountInverter(page, INVERTER);
-    expect(await inverterSections(page)).toEqual([
-        { label: "Identity", open: false, chips: [] },
-        { label: "Controls", open: false, chips: ["Mode"] },
-        { label: "Action options", open: false, chips: ["2"] },
-    ]);
+    await expect(panel(page).locator(".inverter-section details.section-card")).toHaveCount(0);
+    await expect(
+        panel(page).locator(".inverter-section > helman-entity-group").evaluate((group: any) => group.path.join(".")),
+    ).resolves.toBe("energy_nodes.inverter.controls.mode.entity_id");
+    expect(await inverterRows(page)).toEqual([{ row: "action_options", open: false, summary: "2 of 6 set" }]);
 });
 
-test("an inverter issue opens its section, and a closed one reopens only for a new issue", async ({ page }) => {
+test("an inverter issue opens its row, and a closed one reopens only for a new issue", async ({ page }) => {
     await mountInverter(page, { controls: { mode: { options: {} } } });
-    const open = async () =>
-        (await inverterSections(page)).filter((section) => section.open).map((section) => section.label);
-    expect((await inverterSections(page)).map((section) => section.chips)).toEqual([[], [], []]);
+    const open = async () => (await inverterRows(page)).filter((row) => row.open).map((row) => row.row);
+    expect((await inverterRows(page)).map((row) => row.summary)).toEqual(["0 of 6 set"]);
 
     const mode = {
         section: "energy_nodes",
@@ -443,8 +440,7 @@ test("an inverter issue opens its section, and a closed one reopens only for a n
         message: "mode entity is required",
     };
     await validate(page, { valid: false, errors: [mode], warnings: [] });
-    await expect.poll(open).toEqual(["Controls"]);
-    // Counted on the Inverter section's own summary, where the card used to show it.
+    // Counted on the Inverter section's own summary; the mode field is open already, so no row opens.
     await expect(
         panel(page)
             .locator("details.section-card", {
@@ -452,17 +448,20 @@ test("an inverter issue opens its section, and a closed one reopens only for a n
             })
             .locator(':scope > summary .device-badge[data-badge="issues"]'),
     ).toHaveText("Issues: 1");
+    expect(await open()).toEqual([]);
 
-    await panel(page)
-        .locator(".inverter-section > details.section-card[open]")
-        .evaluate((details) => ((details as HTMLDetailsElement).open = false));
-    await expect.poll(open).toEqual([]);
-    await validate(page, { valid: false, errors: [mode], warnings: [] });
     const option = { ...mode, path: "energy_nodes.inverter.controls.mode.options.normal", code: "x" };
     await validate(page, { valid: false, errors: [mode, option], warnings: [] });
-    await expect.poll(open).toEqual(["Action options"]);
-    // A profile issue opens Identity, where the picker is.
-    const profile = { ...mode, path: "energy_nodes.inverter.profile", code: "y" };
-    await validate(page, { valid: false, errors: [mode, option, profile], warnings: [] });
-    await expect.poll(open).toEqual(["Identity", "Action options"]);
+    await expect.poll(open).toEqual(["action_options"]);
+
+    await panel(page)
+        .locator('.inverter-section details.more-row[data-row="action_options"]')
+        .evaluate((details) => ((details as HTMLDetailsElement).open = false));
+    await expect.poll(open).toEqual([]);
+    await validate(page, { valid: false, errors: [mode, option], warnings: [] });
+    expect(await open()).toEqual([]);
+    const another = { ...option, path: "energy_nodes.inverter.controls.mode.options.stop_export", code: "z" };
+    await validate(page, { valid: false, errors: [mode, option, another], warnings: [] });
+    await expect.poll(open).toEqual(["action_options"]);
 });
+

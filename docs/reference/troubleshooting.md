@@ -10,7 +10,7 @@ The card registers itself only for dashboards edited in the UI. For a YAML-mode 
 The device tree needs a house **power** sensor in Energy nodes → House, and devices in the Devices tab.
 
 **The house forecast is missing or only shows a status message.**
-Check that a cumulative house energy sensor is set under Energy nodes → House → Forecast, and that Recorder has at least *minimum training window days* (14) of hourly statistics for it. **Data and learning** tells you which.
+Check that a cumulative house energy sensor is set under Energy nodes → House, and that Recorder has at least *minimum training window days* (14) of hourly statistics for it. **Data and learning** tells you which.
 
 **Baseline or breakdown numbers look wrong.**
 Every device meter must be a true sub-meter of the meter above it and of the house total. A meter counted in two places inflates the baseline. The device editor warns about meters nested inside a schedulable device's meter.

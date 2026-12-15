@@ -256,6 +256,17 @@ async function mountEditor(
     });
 }
 
+/** The keys of the inverter's folded rows, in order. */
+function inverterRows(page: Page): Promise<string[]> {
+    return page.evaluate(() =>
+        Array.from(
+            document
+                .querySelector("helman-config-editor-panel")
+                ?.shadowRoot?.querySelectorAll<HTMLElement>(".inverter-section details.more-row") ?? [],
+        ).map((row) => row.dataset.row ?? ""),
+    );
+}
+
 /** The entity groups (pickers) and the read-only provided fields on the tab. */
 function energyFields(page: Page): Promise<{
     groups: string[];
@@ -309,7 +320,7 @@ test("under the SolaX profile the owned pickers are replaced by what they resolv
     });
 });
 
-test("the inverter's identity lists every resolved entity", async ({ page }) => {
+test("the inverter's Entities from the profile row lists every resolved entity", async ({ page }) => {
     await mountEditor(page, SOLAX_CONFIG);
     await openEditorTab(page, "Energy nodes");
 
@@ -318,7 +329,7 @@ test("the inverter's identity lists every resolved entity", async ({ page }) => 
             await expandSections(page);
             return page.evaluate(() => {
                 const root = document.querySelector("helman-config-editor-panel")?.shadowRoot;
-                return root?.querySelectorAll(".vendor-resolved li").length ?? 0;
+                return root?.querySelectorAll(".vendor-resolved-list li").length ?? 0;
             });
         })
         .toBe(Object.keys(RESOLVED).length + 1);
@@ -329,7 +340,7 @@ test("the inverter's identity lists every resolved entity", async ({ page }) => 
             'select[data-field="hardware-profile"]',
         );
         const entry = root?.querySelector<HTMLSelectElement>('select[data-field="vendor-entry"]');
-        const rows = Array.from(root?.querySelectorAll(".vendor-resolved li") ?? []).map(
+        const rows = Array.from(root?.querySelectorAll(".vendor-resolved-list li") ?? []).map(
             (row) => ({
                 path: row.getAttribute("data-path"),
                 text: row.querySelector("span")?.textContent?.trim(),
@@ -374,15 +385,8 @@ test("under the SolaX profile the inverter's mode control is provided, not confi
 
     const { groups } = await energyFields(page);
     expect(groups).not.toContain(MODE_GROUP);
-    const sections = await page.evaluate(() => {
-        const root = document.querySelector("helman-config-editor-panel")?.shadowRoot;
-        return Array.from(root?.querySelectorAll(".inverter-section summary") ?? []).map(
-            (summary) => summary.textContent?.trim() ?? "",
-        );
-    });
-    expect(sections.some((text) => text.startsWith("Controls"))).toBe(true);
     // Every action maps onto the select itself: there is nothing to map.
-    expect(sections.some((text) => text.startsWith("Action options"))).toBe(false);
+    expect(await inverterRows(page)).toEqual(["profile_entities"]);
 });
 
 test("under Custom the inverter's mode control stays editable", async ({ page }) => {
@@ -395,13 +399,7 @@ test("under Custom the inverter's mode control stays editable", async ({ page })
             return (await energyFields(page)).groups;
         })
         .toContain(MODE_GROUP);
-    const sections = await page.evaluate(() => {
-        const root = document.querySelector("helman-config-editor-panel")?.shadowRoot;
-        return Array.from(root?.querySelectorAll(".inverter-section summary") ?? []).map(
-            (summary) => summary.textContent?.trim() ?? "",
-        );
-    });
-    expect(sections.some((text) => text.startsWith("Action options"))).toBe(true);
+    expect(await inverterRows(page)).toEqual(["action_options"]);
     expect((await energyFields(page)).provided).toEqual({});
 });
 
@@ -899,7 +897,7 @@ test("the inverter switched to Custom gets every entity and value its profile pr
             await expandSections(page);
             return page.evaluate(() => {
                 const root = document.querySelector("helman-config-editor-panel")?.shadowRoot;
-                return root?.querySelectorAll(".vendor-resolved li").length ?? 0;
+                return root?.querySelectorAll(".vendor-resolved-list li").length ?? 0;
             });
         })
         .toBe(Object.keys(INVERTER_ENTITIES).length + 1);
@@ -969,25 +967,6 @@ test("a profile of another kind than the device's owns nothing on it", async ({ 
         .toEqual({ provided: 0, kind: "generic" });
 });
 
-/**
- * A card's or the inverter's top-level sections: each label, its chips, and
- * the first field of its first field grid.
- */
-function topSections(page: Page, selector: string): Promise<{ label: string; chips: string[]; firstField: string | null }[]> {
-    return page.evaluate((selector) => {
-        const root = document.querySelector("helman-config-editor-panel")?.shadowRoot;
-        return Array.from(root?.querySelectorAll<HTMLDetailsElement>(selector) ?? []).map((details) => ({
-            label: details.querySelector(":scope > summary .section-summary-label")?.textContent?.trim() ?? "",
-            chips: Array.from(details.querySelectorAll(":scope > summary .device-badge")).map(
-                (chip) => chip.textContent?.trim() ?? "",
-            ),
-            firstField:
-                details.querySelector(".field-grid > .field select, .field-grid > .field input")?.getAttribute("data-field") ??
-                null,
-        }));
-    }, selector);
-}
-
 test("a device's profile is picked in More settings → Hardware profile, which names it and its binding", async ({ page }) => {
     await mountEditor(page, GARAGE_ON_PROFILE);
     await openEditorTab(page, "Devices");
@@ -1004,16 +983,17 @@ test("a device's profile is picked in More settings → Hardware profile, which 
     await expect(row.locator(".helper")).toHaveCount(0);
 });
 
-test("the profile picker is the first field of the inverter's Identity, its first section", async ({ page }) => {
+test("the profile picker is the inverter's first field, and its section summary names the profile", async ({ page }) => {
     await mountEditor(page, SOLAX_CONFIG);
     await openEditorTab(page, "Energy nodes");
     await expandSections(page);
 
-    await expect
-        .poll(async () => (await topSections(page, ".inverter-section > details.section-card"))[0] ?? null)
-        .toEqual({ label: "Identity", chips: ["SolaX inverter"], firstField: "hardware-profile" });
-    const labels = (await topSections(page, ".inverter-section > details.section-card")).map((section) => section.label);
-    expect(labels).not.toContain("Hardware profile");
+    const inverter = page.locator("helman-config-editor-panel details.section-card", { has: page.locator(".inverter-section") });
+    await expect(inverter.locator(".inverter-section > .field-grid > .field select").first()).toHaveAttribute(
+        "data-field",
+        "hardware-profile",
+    );
+    await expect(inverter.locator(":scope > summary .section-summary-value")).toHaveText(/^SolaX inverter/);
 });
 
 /** Open every section but the mapped-entity boxes, and read those boxes. */
@@ -1031,14 +1011,91 @@ function mappedEntityBoxes(page: Page): Promise<{ open: boolean; summary: string
     });
 }
 
-test("the mapped entities sit in a closed box counting them and the unmapped ones", async ({ page }) => {
+test("the inverter's mapped entities sit in a row counting them, open while one is unmapped", async ({ page }) => {
     await mountEditor(page, SOLAX_CONFIG);
     await openEditorTab(page, "Energy nodes");
 
     // Six entities and the mode select, the max SoC among them unmapped.
+    const row = page.locator('helman-config-editor-panel .inverter-section details.more-row[data-row="profile_entities"]');
+    await expect(row.locator(":scope > summary .more-row-summary")).toHaveText("6 mapped · 1 unmapped");
+    await expect(row).toHaveJSProperty("open", true);
+    await expect(row.locator(".vendor-resolved-list li.unresolved")).toHaveCount(1);
+});
+
+/** Each Energy nodes section's "Entities from the profile" row: open or not, its summary, and the provided paths inside it. */
+function profileRows(page: Page): Promise<Record<string, { open: boolean; summary: string; paths: string[] }>> {
+    return page.evaluate(() => {
+        const root = document.querySelector("helman-config-editor-panel")?.shadowRoot;
+        const found: Record<string, { open: boolean; summary: string; paths: string[] }> = {};
+        for (const section of Array.from(root?.querySelectorAll("details.section-card") ?? [])) {
+            const row = section.querySelector<HTMLDetailsElement>('details.more-row[data-row="profile_entities"]');
+            if (!row || row.closest("details.section-card") !== section) continue;
+            found[section.querySelector(":scope > summary .section-summary-label")?.textContent?.trim() ?? ""] = {
+                open: row.open,
+                summary: row.querySelector(":scope > summary .more-row-summary")?.textContent?.trim() ?? "",
+                paths: Array.from(row.querySelectorAll(".vendor-provided")).map((field) => field.getAttribute("data-path") ?? ""),
+            };
+        }
+        return found;
+    });
+}
+
+test("a node's profile entities fold into one row, its own fields stay open, an unmapped one opens the row", async ({ page }) => {
+    await mountEditor(page, SOLAX_CONFIG);
+    await openEditorTab(page, "Energy nodes");
+
     await expect
-        .poll(() => mappedEntityBoxes(page))
-        .toEqual([{ open: false, summary: "Mapped entities (7) · 1 unmapped", unmapped: true }]);
+        .poll(async () => Object.keys(await profileRows(page)).sort())
+        .toEqual(["Battery", "House", "Inverter", "Solar"]);
+    const rows = await profileRows(page);
+    // House: every field is the profile's. Solar: mixed, its own forecast source stays open.
+    // Its summary counts the entity bindings (the polarity is not one) and names them.
+    expect(rows.House).toEqual({
+        open: false,
+        summary: "2 · power, energy",
+        paths: [
+            "energy_nodes.house.entities.power",
+            "energy_nodes.house.entities.power_polarity",
+            "energy_nodes.house.forecast.total_energy_entity_id",
+        ],
+    });
+    await expect(
+        page.locator("helman-config-editor-panel details.section-card", {
+            has: page.locator(":scope > summary .section-summary-label", { hasText: /^House$/ }),
+        }).locator(":scope > summary .section-summary-value"),
+    ).toHaveText("Power and energy from SolaX inverter");
+    expect(rows.Solar).toEqual({
+        open: false,
+        summary: "1 · power",
+        paths: ["energy_nodes.solar.entities.power", "energy_nodes.solar.entities.power_polarity"],
+    });
+    const solarOwnInRow = await page.evaluate(() =>
+        Array.from(document.querySelector("helman-config-editor-panel")?.shadowRoot?.querySelectorAll("helman-entity-group") ?? [])
+            .filter((group) => (group as any).key === "energy_nodes.solar.forecast.total_energy_entity_id")
+            .map((group) => group.closest("details.more-row") !== null),
+    );
+    expect(solarOwnInRow).toEqual([false]);
+    // Battery: its max SoC did not resolve, so the row opens by itself.
+    expect(rows.Battery.open).toBe(true);
+    expect(rows.Battery.summary).toMatch(/min\/max SoC · 1 unmapped$/);
+    expect(rows.Battery.paths).toContain("energy_nodes.battery.entities.max_soc");
+});
+
+test("a Custom node has no profile row: every field is open", async ({ page }) => {
+    await mountEditor(page, CUSTOM_CONFIG);
+    await openEditorTab(page, "Energy nodes");
+    await expect.poll(async () => (await energyFields(page)).groups).toContain("energy_nodes.battery.entities.max_soc");
+
+    expect(await profileRows(page)).toEqual({});
+    await expect(
+        page.locator("helman-config-editor-panel details.section-card", { has: page.locator(".inverter-section") }).locator(":scope > summary .section-summary-value"),
+    ).toHaveText("Custom");
+    const inRow = await page.evaluate(() =>
+        Array.from(
+            document.querySelector("helman-config-editor-panel")?.shadowRoot?.querySelectorAll("helman-entity-group") ?? [],
+        ).filter((group) => group.closest("details.more-row") !== null).length,
+    );
+    expect(inRow).toBe(0);
 });
 
 test("a box whose entities are all mapped says only how many", async ({ page }) => {
@@ -1077,7 +1134,7 @@ test("a profiled Solar node shows the profile's polarity read-only, not a select
             ?.textContent?.replace(/\s+/g, " ")
             .trim(),
     );
-    expect(label).toContain("Provided by SolaX inverter");
+    expect(label).toContain("From the SolaX inverter profile");
     expect(await hasSolarPolaritySelect(page)).toBe(false);
 });
 

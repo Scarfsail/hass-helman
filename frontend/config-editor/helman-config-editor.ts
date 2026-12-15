@@ -44,6 +44,8 @@ import {
 import { loadHaForm, loadHaSortable, loadHaYamlEditor } from "./load-ha-elements";
 import {
   renderHelpDialog,
+  renderHelpIcon,
+  renderSectionSummary,
   renderSvgIcon,
   formatError,
   setRequiredString,
@@ -309,8 +311,8 @@ export class HelmanConfigEditorPanel
     });
   }
 
-  openHelp(labelKey: string, contentKey: string, extraKey?: string): void {
-    this._openHelp(labelKey, contentKey, extraKey);
+  openHelp(labelKey: string, contentKeys: readonly string[]): void {
+    this._openHelp(labelKey, contentKeys);
   }
 
   mutateDraft(mutator: (draft: JsonObject) => void): void {
@@ -649,38 +651,40 @@ export class HelmanConfigEditorPanel
     this._sectionOpenBeforeEntitiesOnly = new WeakMap();
   }
 
+  /**
+   * A tab section with its own Visual/YAML switch. `summary` is what it is
+   * set to, `helpKey` what its ? shows; `before` and `after` stay on
+   * screen in YAML mode, around the editor that replaces `content`.
+   */
   public _renderSectionScope(
     scopeId: ScopeId,
     content: TemplateResult,
-    options: { initialOpen?: boolean; badge?: TemplateResult | typeof nothing } = {},
+    options: {
+      initialOpen?: boolean;
+      badge?: TemplateResult | typeof nothing;
+      summary?: string;
+      helpKey?: string | readonly string[];
+      before?: TemplateResult | typeof nothing;
+      after?: TemplateResult | typeof nothing;
+    } = {},
   ): TemplateResult {
     const scope = getScope(scopeId);
-    const { initialOpen = true } = options;
-    const sectionIcon = SECTION_ICONS[scopeId];
-    const chevronPath = "M8.59,16.58L13.17,12L8.59,7.41L10,6L16,12L10,18L8.59,16.58Z";
-    const sectionClasses = this._isScopeYaml(scopeId)
-      ? "section-card scope-yaml"
-      : "section-card";
+    const { initialOpen = true, helpKey = [], before = nothing, after = nothing } = options;
+    const yaml = this._isScopeYaml(scopeId);
 
     return html`
-      <details class=${sectionClasses} ?open=${initialOpen}>
-        <summary>
-          <div class="section-summary-row">
-            <div class="section-summary-left">
-              ${sectionIcon ? renderSvgIcon(sectionIcon, "section-icon") : nothing}
-              <span class="section-summary-label">${this._t(scope.labelKey)}</span>
-            </div>
-            ${options.badge ? html`<div class="device-badges">${options.badge}</div>` : nothing}
-            <div style="display:flex;align-items:center;gap:8px;" @click=${this._preventSummaryToggle}>
-              ${this._renderModeToggle(scopeId, { inSummary: false })}
-            </div>
-            ${renderSvgIcon(chevronPath, "section-chevron")}
-          </div>
-        </summary>
+      <details class=${yaml ? "section-card scope-yaml" : "section-card"} ?open=${initialOpen}>
+        ${renderSectionSummary(this._t(scope.labelKey), {
+          icon: SECTION_ICONS[scopeId],
+          help: renderHelpIcon(this, scope.labelKey, ...(typeof helpKey === "string" ? [helpKey] : helpKey)),
+          summary: options.summary,
+          badge: options.badge,
+          controls: this._renderModeToggle(scopeId),
+        })}
         <div class="section-content">
-          ${this._isScopeYaml(scopeId)
-            ? this._renderYamlEditor(scopeId)
-            : content}
+          ${before}
+          ${yaml ? this._renderYamlEditor(scopeId) : content}
+          ${after}
         </div>
       </details>
     `;
@@ -688,17 +692,11 @@ export class HelmanConfigEditorPanel
 
   // --- Scope YAML ----------------------------------------------------------
 
-  private _renderModeToggle(
-    scopeId: ScopeId,
-    options: { inSummary?: boolean } = {},
-  ): TemplateResult {
+  private _renderModeToggle(scopeId: ScopeId): TemplateResult {
     const mode = this._getScopeMode(scopeId);
 
     return html`
-      <div
-        class="mode-toggle"
-        @click=${options.inSummary ? this._preventSummaryToggle : undefined}
-      >
+      <div class="mode-toggle">
         <button
           type="button"
           class=${mode === "visual" ? "active" : ""}
@@ -784,11 +782,6 @@ export class HelmanConfigEditorPanel
       </div>
     `;
   }
-
-  private _preventSummaryToggle = (event: Event): void => {
-    event.preventDefault();
-    event.stopPropagation();
-  };
 
   private _handleScopeModeSelection(
     scopeId: ScopeId,
@@ -1005,7 +998,7 @@ export class HelmanConfigEditorPanel
     slotted: TemplateResult | typeof nothing = nothing,
   ): TemplateResult {
     const provision = vendorProvision(this._vendors.vendors, path);
-    if (provision) return renderProvidedField(this, path, labelKey, provision, slotted);
+    if (provision) return renderProvidedField(this, path, labelKey, provision, slotted, provision.entityId, options.helpKey, options.helperKey);
     return renderEntityGroup(this, this._inspections.results, path, labelKey, options, slotted);
   }
 
@@ -1342,8 +1335,8 @@ export class HelmanConfigEditorPanel
     setRequiredString(this, path, rawValue);
   }
 
-  public _openHelp = (labelKey: string, contentKey: string, extraKey?: string): void => {
-    this._helpDialog = { labelKey, contentKey, extraKey };
+  public _openHelp = (labelKey: string, contentKeys: readonly string[]): void => {
+    this._helpDialog = { labelKey, contentKeys };
   };
 
   private _closeHelp = (): void => {

@@ -8,7 +8,7 @@ Profiles cover the hardware. Facts about your site stay yours to set: maximum po
 
 ## SolaX inverter
 
-For SolaX hybrid inverters on the `solax_modbus` integration (built against the X3-Hybrid). Pick it in **Energy nodes → Inverter → Identity**, then the integration entry.
+For SolaX hybrid inverters on the `solax_modbus` integration (built against the X3-Hybrid). Pick it as the **Hardware profile** in **Energy nodes → Inverter**, then the integration entry. The inverter's **More settings → Entities from the profile** lists every entity it mapped; each node's own fields from the profile fold into a row of the same name.
 
 It provides:
 

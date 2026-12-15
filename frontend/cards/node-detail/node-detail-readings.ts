@@ -30,7 +30,8 @@ export function readingText(
 
 /** An entity's friendly name, else its id. */
 export function entityName(hass: HomeAssistant, entityId: string): string {
-    return (hass.states[entityId]?.attributes.friendly_name as string | undefined) ?? entityId;
+    // A hass still being set up (the config panel's first render) has no states yet.
+    return (hass.states?.[entityId]?.attributes.friendly_name as string | undefined) ?? entityId;
 }
 
 /** HA's own more-info dialog for `entityId`, as the card's device rows open it. */

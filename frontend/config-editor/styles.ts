@@ -242,11 +242,25 @@ export const entitiesOnlyStyles = css`
   .entities-only .device-subsection:not(:has(helman-entity-group)),
   .entities-only .device-node:not(:has(helman-entity-group, .scope-yaml)),
   .entities-only .device-subheading,
+  .entities-only .more-settings:not(:has(helman-entity-group)),
+  .entities-only .more-settings-heading,
+  .entities-only .add-leaf,
   .entities-only .add-child,
   .entities-only .inline-note,
   .entities-only helman-info-callout,
   .entities-only .section-footer,
   .entities-only .mode-toggle {
+    display: none;
+  }
+
+  /* The daily energy list's label is not in a .field: it takes the field label look itself,
+     and goes while the list holds no picker. */
+  .daily-energy-label label {
+    font-weight: 500;
+    font-size: 0.93rem;
+  }
+
+  .entities-only .daily-energy-entities:not(:has(helman-entity-group)) .daily-energy-label {
     display: none;
   }
 
@@ -470,62 +484,38 @@ export const trainingTabStyles = css`
  * Styles for the Devices tab: group rows, member chips, groupings, phase board, and filter.
  */
 export const devicesTabStyles = css`
-  /* One group, one line: handle, name, id, short name, remove -- wrapping
-     only when the card is too narrow to hold them. The columns are named
-     once, in a head row, rather than labelled on every row. */
-  .group-rows {
-    display: grid;
-    gap: 8px;
-    padding: 0 16px 8px;
-  }
-
+  /* One group, one line: handle, name, id, short name, remove, with its
+     devices on a lane under it. The columns are named once, in a head row,
+     rather than labelled on every line. */
+  .group-rows,
   .group-rows-list {
     display: grid;
     gap: 8px;
   }
 
   .group-row {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
+    display: grid;
+    grid-template-columns: 18px minmax(0, 1.6fr) minmax(0, 1fr) minmax(56px, 0.5fr) 36px;
     gap: 8px;
+    align-items: center;
   }
 
-  .group-row > .group-name-cell {
-    flex: 2 1 220px;
-    min-width: 150px;
+  .group-row .field input {
+    min-height: 40px;
+    padding: 8px 12px;
   }
 
-  /* An id is a short slug and the short name usually an emoji or two, so
-     they take what is left over rather than half the row. */
-  .group-row > .group-id-cell,
-  .group-row > .group-short-name-cell {
-    flex: 1 1 120px;
-    min-width: 100px;
-    max-width: 240px;
-  }
-
-  .group-row > .list-actions {
-    margin-left: auto;
-    flex: 0 0 auto;
-  }
-
-  .group-row-head label {
-    font-weight: 600;
-    font-size: 0.93rem;
+  .group-row-head {
     color: var(--secondary-text-color);
+    font-size: 0.86rem;
   }
 
-  /* Hold the head row's columns over the drag handle and the remove button
-     below them: each is its 18px glyph plus padding. */
-  .group-row-handle-spacer,
-  .group-row-actions-spacer {
-    flex: 0 0 auto;
-    width: 32px;
+  .group-row > ha-sortable {
+    grid-column: 2 / -1;
   }
 
-  /* A group's devices, on their own line under its fields. The list keeps
-     a height when empty, so a device can still be dropped into it. */
+  /* A group's or a phase's devices. The lane keeps a height when empty, so a
+     device can still be dropped into it. */
   .group-members {
     display: flex;
     flex-wrap: wrap;
@@ -537,20 +527,14 @@ export const devicesTabStyles = css`
     border-radius: 12px;
   }
 
-  .group-row > ha-sortable {
-    flex: 1 0 100%;
-  }
-
-  .group-unassigned {
+  .member-lane {
     display: grid;
     gap: 6px;
-    padding: 0 16px 8px;
   }
 
-  /* The phase board has no name row above its buckets to space them from
-     the summary, so its rows take that row's top padding. */
-  .phase-card > .group-rows {
-    padding-top: 16px;
+  .member-lane-label {
+    font-weight: 500;
+    font-size: 0.93rem;
   }
 
   .member-chip {
@@ -586,27 +570,42 @@ export const devicesTabStyles = css`
     content: "· ";
   }
 
-  .grouping-name {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-    padding: 16px 16px 8px;
-  }
-
-  .grouping-name-input,
-  .grouping-id-input {
-    font-size: 1rem;
-    font-weight: var(--ha-font-weight-medium, 500);
-    border-radius: 12px;
-    border: 1px solid var(--divider-color);
-    background: var(--secondary-background-color);
-    color: var(--primary-text-color);
-    padding: 8px 12px;
-    max-width: 320px;
-  }
-
   .device-filter {
     justify-self: start;
+  }
+
+  /* A phone keeps the group's name on its line and puts id and short name under it. */
+  @media (max-width: 600px) {
+    .group-row {
+      grid-template-columns: 18px minmax(0, 1fr) minmax(0, 1fr) 36px;
+    }
+
+    .group-row > .group-name-cell {
+      grid-column: 2 / 4;
+    }
+
+    .group-row > .group-id-cell {
+      grid-column: 2;
+      grid-row: 2;
+    }
+
+    .group-row > .group-short-name-cell {
+      grid-column: 3;
+      grid-row: 2;
+    }
+
+    .group-row > .list-actions {
+      grid-column: 4;
+      grid-row: 1;
+    }
+
+    .group-row > ha-sortable {
+      grid-column: 2 / -1;
+    }
+
+    .group-row-head {
+      display: none;
+    }
   }
 `;
 

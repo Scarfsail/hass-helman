@@ -1,5 +1,5 @@
 import { callHelman } from "../data/helman-commands";
-import type { TemplateResult } from "lit";
+import type { nothing, TemplateResult } from "lit";
 import type { JsonObject, JsonValue, PathSegment } from "../config/types";
 import { getLocalizeFunction } from "../../localize/localize";
 
@@ -170,7 +170,7 @@ export interface OptimizerEditorHost {
         options: { value: string; label: string }[],
         helpKey?: string,
     ): TemplateResult;
-    renderHelpIcon(labelKey: string, contentKey: string): TemplateResult;
+    renderHelpIcon(labelKey: string, ...contentKeys: (string | undefined)[]): TemplateResult | typeof nothing;
     renderSvgIcon(path: string, className: string): TemplateResult;
     renderDayClassificationField(
         path: PathSegment[],

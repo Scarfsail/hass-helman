@@ -7,7 +7,7 @@ A **grouping** is one way of sorting devices, for example by breaker box, by roo
 ![Groupings](../assets/images/cfg-groupings.png){ .shot }
 
 - On the flow card, each grouping is a **Group by** chip, and the group's **short name** (an emoji or a few letters) is the badge its devices show.
-- In the editor, drag device chips between groups and *Unassigned*, or pick the group in each device's **More settings → Groups and phase**.
+- In the editor, each grouping is a folded row that counts its groups and assigned devices. Open it to edit the groups, one line each with its member chips under it, and drag chips between groups and *Unassigned*, the last lane. Or pick the group in each device's **More settings → Groups and phase**.
 - A child belongs to a group only through its own assignment. A child assigned to a different group than its parent moves to that group on the card, and its power is taken out of the parent so the totals still add up.
 
 ## Acting on a group from automations
@@ -45,4 +45,4 @@ A group's entities are its members' on/off controls: the switch or light, else a
 
 ## House phases
 
-Assign each top-level device to **L1**, **L2**, **L3** or **Three-phase** under *House phases*. Children follow their parent unless the parent is three-phase. The house detail then estimates the load on each phase, next to the measured per-phase bars of the grid detail, so you see which phase is close to the main breaker.
+Assign each top-level device to **L1**, **L2**, **L3** or **Three-phase** in the *House phases* row, whose summary counts the devices on each phase. Children follow their parent unless the parent is three-phase. The house detail then estimates the load on each phase, next to the measured per-phase bars of the grid detail, so you see which phase is close to the main breaker.
