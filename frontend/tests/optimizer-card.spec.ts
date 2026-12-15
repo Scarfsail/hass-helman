@@ -115,13 +115,28 @@ const CONFIG = {
     },
 };
 
+/** The same optimizer with one, named group. */
+const LONE_GROUP = {
+    automation: {
+        enabled: true,
+        system_optimizers: [
+            {
+                ...CONFIG.automation.system_optimizers[0],
+                conditions: [{ name: "Sunny", run_when: ["surplus"] }],
+            },
+        ],
+    },
+};
+
 async function mountEditor(
     page: Page,
     config: unknown = CONFIG,
     schemaDocument: unknown = SCHEMA,
+    hass: Record<string, unknown> = {},
 ): Promise<Locator> {
     return mountConfigEditor(page, {
         config,
+        hass,
         arg: schemaDocument,
         replies: (schema) => {
             // A card enters YAML mode only once `ha-yaml-editor` is defined --
@@ -146,6 +161,35 @@ async function openCard(panel: Locator): Promise<Locator> {
     return card;
 }
 
+/** A folded row by its `data-row`: an optimizer's own, or one inside a group's row. */
+function foldedRow(scope: Locator, row: string): Locator {
+    return scope.locator(`details.more-row[data-row="${row}"]`);
+}
+
+/** Open a folded row and return it. */
+async function openRow(scope: Locator, row: string): Promise<Locator> {
+    const details = foldedRow(scope, row);
+    await details.locator(":scope > summary").click();
+    return details;
+}
+
+/** The rows of the condition groups, when there are several. */
+function groupRows(card: Locator): Locator {
+    return card.locator('details.more-row[data-row^="group:"]');
+}
+
+/** Press the Automation tab's "Add optimizer" leaf in the system section. */
+async function openAddMenu(panel: Locator): Promise<Locator> {
+    const add = panel.locator(".add-optimizer").first();
+    await add.getByRole("button", { name: "+ Add optimizer" }).click();
+    return add.locator(".add-optimizer-menu");
+}
+
+/** The optimizers the panel would save now. */
+function savedOptimizers(panel: Locator): Promise<Record<string, any>[]> {
+    return panel.evaluate((element: any) => element.config.automation.system_optimizers);
+}
+
 test.describe("schema-driven optimizer card", () => {
     test("renders a kind's params from the served schema", async ({ page }) => {
         const panel = await mountEditor(page);
@@ -153,18 +197,10 @@ test.describe("schema-driven optimizer card", () => {
 
         // window.start/end and battery_first.target_soc/min_soc/margin_pct, all derived
         // from the schema — no charge_hold-specific TypeScript involved.
-        const labels = await card
-            .locator(".appliance-body > .field-grid label")
-            .allInnerTexts();
-        expect(labels).toEqual(
-            expect.arrayContaining([
-                "Window start",
-                "Window end",
-                "Target SoC %",
-                "Min SoC %",
-                "Charge energy margin %",
-            ]),
-        );
+        const open = await card.locator(".appliance-body > .field-grid label").allInnerTexts();
+        expect(open).toEqual(["Window start", "Window end", "Target SoC"]);
+        const folded = await openRow(card, "battery_first");
+        expect(await folded.locator("label").allInnerTexts()).toEqual(["Min SoC", "Charge energy margin"]);
     });
 
     test("a kind with no params renders no master settings block", async ({ page }) => {
@@ -186,19 +222,16 @@ test.describe("schema-driven optimizer card", () => {
         // Nothing at all — `export_price` is fully described by its
         // conditions, so `params` is empty and nothing is invented for it, and
         // the id is generated on save, never shown or asked for.
-        const labels = await card
-            .locator(".appliance-body > .field-grid label")
-            .allInnerTexts();
-        expect(labels).toEqual([]);
+        expect(await card.locator(".appliance-body label").allInnerTexts()).toEqual(["When price below"]);
     });
 
     test("every declared condition group is listed", async ({ page }) => {
         const panel = await mountEditor(page);
         const card = await openCard(panel);
 
-        await expect(card.locator(".condition-group")).toHaveCount(2);
+        await expect(groupRows(card)).toHaveCount(2);
         // A named group is labelled by its name; an unnamed one by its position.
-        await expect(card.locator(".condition-group summary strong")).toHaveText([
+        await expect(card.locator(".condition-group-name")).toHaveText([
             "Group 1",
             "Otherwise",
         ]);
@@ -209,10 +242,11 @@ test.describe("schema-driven optimizer card", () => {
     }) => {
         const panel = await mountEditor(page);
         const card = await openCard(panel);
-        const field = card
-            .locator(".condition-group-body > .field-grid .field")
-            .filter({ hasText: "run_mode" })
-            .first();
+        // No place in the layout, so it is under "Other settings" rather than gone.
+        const group = await openRow(card, "group:0");
+        const field = (await openRow(group, "other_conditions"))
+            .locator(".field")
+            .filter({ hasText: "run_mode" });
 
         await expect(field.locator("select")).toHaveCount(1);
         await expect(field.locator("input")).toHaveCount(0);
@@ -234,10 +268,11 @@ test.describe("schema-driven optimizer card", () => {
         // than as a raw translation key.
         const panel = await mountEditor(page);
         const card = await openCard(panel);
-        const field = card
-            .locator(".condition-group-body > .field-grid .field")
-            .filter({ hasText: "run_mode" })
-            .first();
+        // No place in the layout, so it is under "Other settings" rather than gone.
+        const group = await openRow(card, "group:0");
+        const field = (await openRow(group, "other_conditions"))
+            .locator(".field")
+            .filter({ hasText: "run_mode" });
 
         const labels = await field
             .locator("select option")
@@ -250,15 +285,11 @@ test.describe("schema-driven optimizer card", () => {
     }) => {
         const panel = await mountEditor(page);
         const card = await openCard(panel);
-        const secondGroup = card.locator(".condition-group").nth(1);
-        await secondGroup.locator("summary").first().click();
-        await secondGroup.locator(".param-override > summary").click();
+        const overrides = await openRow(await openRow(card, "group:1"), "overrides");
 
         // The second group overrides nothing, so `window.start` is empty and
         // shows what it inherits from the master block.
-        const windowStart = secondGroup
-            .locator(".param-override input")
-            .first();
+        const windowStart = overrides.locator("input").first();
         await expect(windowStart).toHaveValue("");
         await expect(windowStart).toHaveAttribute("placeholder", "06:00");
     });
@@ -283,17 +314,14 @@ test.describe("schema-driven optimizer card", () => {
         const panel = await mountEditor(page, CONFIG, schema);
         const card = await openCard(panel);
 
-        const masterLabels = await card
-            .locator(".appliance-body > .field-grid label")
-            .allInnerTexts();
-        expect(masterLabels).toContain("Max consecutive skips");
+        const other = await openRow(card, "other_params");
+        await expect(other.locator("label")).toHaveText(["Max consecutive skips"]);
 
         // The override form keeps its five overridable fields (window
         // start/end, target SoC, min SoC, margin) and gains no sixth — so this
         // is a filter, not a broken form.
-        const firstGroup = card.locator(".condition-group").first();
-        await firstGroup.locator(".param-override > summary").click();
-        await expect(firstGroup.locator(".param-override input")).toHaveCount(5);
+        const overrides = await openRow(await openRow(card, "group:0"), "overrides");
+        await expect(overrides.locator("input")).toHaveCount(5);
     });
 
     test("adding a group appends one seeded from the kind's draft", async ({ page }) => {
@@ -302,56 +330,216 @@ test.describe("schema-driven optimizer card", () => {
 
         await card.getByRole("button", { name: "+ Condition group" }).click();
 
-        await expect(card.locator(".condition-group")).toHaveCount(3);
+        await expect(groupRows(card)).toHaveCount(3);
     });
 
-    test("the last condition group cannot be removed", async ({ page }) => {
+    test("a lone group is drawn flat and splitting turns it into rows", async ({ page }) => {
+        const panel = await mountEditor(page, LONE_GROUP);
+        const card = await openCard(panel);
+
+        await expect(card.getByText("Runs when", { exact: true })).toBeVisible();
+        await expect(groupRows(card)).toHaveCount(0);
+        await expect(card.locator('[data-value="surplus"]')).toHaveAttribute("aria-pressed", "true");
+        // Nothing to override against a single group, and nothing to remove.
+        await expect(foldedRow(card, "overrides")).toHaveCount(0);
+        await expect(card.locator(".remove-condition-group")).toHaveCount(0);
+        // Its stored name stays in sight and renamable.
+        await expect(card.locator(".condition-group-name")).toHaveText("Sunny");
+        await card.locator(".rename-condition-group").click();
+        await card.locator(".condition-group-name-input").fill("Summer");
+        await card.locator(".condition-group-name-input").press("Enter");
+
+        await card.getByRole("button", { name: "+ Split into condition groups" }).click();
+
+        await expect(groupRows(card)).toHaveCount(2);
+        await expect(card.locator(".condition-group-name")).toHaveText(["Summer", "Group 2"]);
+        await expect(card.locator(":scope > summary .summary-chip")).toHaveText([
+            "2 groups",
+            "06:00–12:00",
+            "90 %",
+        ]);
+        const [optimizer] = await savedOptimizers(panel);
+        expect(optimizer.conditions).toEqual([
+            { name: "Summer", run_when: ["surplus"] },
+            { run_when: ["surplus"] },
+        ]);
+    });
+
+    test("stored overrides of a lone group stay visible and can be cleared", async ({ page }) => {
+        const config = structuredClone(LONE_GROUP);
+        const [group] = config.automation.system_optimizers[0].conditions as Record<string, unknown>[];
+        group.params = { battery_first: { target_soc: 95 } };
+        const panel = await mountEditor(page, config);
+        const card = await openCard(panel);
+
+        await expect(foldedRow(card, "overrides").locator(".more-row-summary")).toHaveText("1 overridden");
+        // The chips say what the optimizer runs with.
+        const chips = card.locator(":scope > summary .summary-chip");
+        await expect(chips).toHaveText(["06:00–12:00", "95 %"]);
+        const overrides = await openRow(card, "overrides");
+        const target = overrides.locator(".field", { hasText: "Target SoC" }).locator("input");
+        await expect(target).toHaveValue("95");
+        await target.fill("");
+        await target.blur();
+
+        await expect(foldedRow(card, "overrides")).toHaveCount(0);
+        await expect(chips).toHaveText(["06:00–12:00", "90 %"]);
+        const [optimizer] = await savedOptimizers(panel);
+        expect(optimizer.conditions).toEqual([{ name: "Sunny", run_when: ["surplus"] }]);
+    });
+
+    /** `export_price` as the backend serves it: no params, one optional condition. */
+    const PRICE_SCHEMA = {
+        version: 2,
+        kinds: [{
+            kind: "export_price",
+            target: [],
+            params: [],
+            bucket: "system",
+            conditionTypes: [{
+                key: "when_price_below",
+                scope: "slot",
+                field: { key: "when_price_below", type: "number", required: false },
+            }],
+            newDraft: { conditions: [{ when_price_below: 0 }] },
+        }],
+    };
+    const priceConfig = (conditions: object[], forecast?: object) => ({
+        ...(forecast ? { energy_nodes: { grid: { forecast } } } : {}),
+        automation: {
+            enabled: true,
+            system_optimizers: [{ id: "export", kind: "export_price", enabled: true, conditions }],
+        },
+    });
+
+    test("clearing the only price limit leaves a blank one, not an export stop at any price", async ({ page }) => {
+        const cases = [{ when_price_below: 0.5 }, { name: "Cheap", when_price_below: 0.5 }];
+        for (const group of cases) {
+            const panel = await mountEditor(page, priceConfig([group]), PRICE_SCHEMA);
+            const card = await openCard(panel);
+            const limit = card.locator(".field", { hasText: "When price below" }).locator("input");
+            await limit.fill("");
+            await limit.blur();
+
+            // The backend refuses a blank number; an absent one would mean "always".
+            expect((await savedOptimizers(panel))[0].conditions).toEqual([{ ...group, when_price_below: "" }]);
+            await expect(limit).toHaveValue("");
+
+            await limit.fill("0.2");
+            await limit.blur();
+            expect((await savedOptimizers(panel))[0].conditions).toEqual([{ ...group, when_price_below: 0.2 }]);
+        }
+    });
+
+    test("removing the limited group does not leave the export stop unlimited", async ({ page }) => {
+        const panel = await mountEditor(page, priceConfig([{}, { when_price_below: 0.5 }]), PRICE_SCHEMA);
+        const card = await openCard(panel);
+        await expect(groupRows(card).locator(":scope > summary .more-row-summary")).toHaveText(["always", "below 0.5"]);
+        page.on("dialog", (dialog) => void dialog.accept());
+        await card.locator(".remove-condition-group").nth(1).click();
+
+        await expect(groupRows(card)).toHaveCount(0);
+        expect((await savedOptimizers(panel))[0].conditions).toEqual([{ when_price_below: "" }]);
+    });
+
+    test("a price limit is in the unit of the grid sell price", async ({ page }) => {
+        const cases = [
+            { states: { "sensor.sell": { state: "1", attributes: { unit_of_measurement: "CZK/kWh" } } }, unit: ["CZK/kWh"], chip: "below 0.5 CZK/kWh" },
+            { states: {}, unit: [], chip: "below 0.5" },
+        ];
+        for (const { states, unit, chip } of cases) {
+            const panel = await mountEditor(
+                page,
+                priceConfig([{ when_price_below: 0.5 }], { sell_price_entity_id: "sensor.sell", import_price_unit: "EUR/kWh" }),
+                PRICE_SCHEMA,
+                { states },
+            );
+            const card = await openCard(panel);
+            await expect(card.locator(":scope > summary .summary-chip")).toHaveText([chip]);
+            await expect(card.locator(".number-input-suffix")).toHaveText(unit);
+        }
+    });
+
+    test("an optional object without a place is one switch under Other settings", async ({ page }) => {
+        const schema = structuredClone(SCHEMA) as any;
+        schema.kinds.find((kind: any) => kind.kind === "charge_hold").params.push({
+            key: "foo",
+            type: "object",
+            required: false,
+            fields: [
+                { key: "a", type: "number", default: 1 },
+                { key: "b", type: "number", default: 2 },
+            ],
+        });
+        const panel = await mountEditor(page, CONFIG, schema);
+        const card = await openCard(panel);
+        const toggle = (await openRow(card, "other_params")).locator(".optional-param-group input[type=checkbox]");
+        await expect(toggle).toHaveCount(1);
+        await toggle.check();
+        expect((await savedOptimizers(panel))[0].params.foo).toEqual({ a: 1, b: 2 });
+    });
+
+    test("clearing a group's only condition keeps the group", async ({ page }) => {
         const panel = await mountEditor(page, {
             automation: {
                 enabled: true,
-                system_optimizers: [
-                    {
-                        id: "export",
-                        kind: "export_price",
-                        enabled: true,
-                        conditions: [{ when_price_below: 0 }],
-                    },
-                ],
+                system_optimizers: [{
+                    id: "hold",
+                    kind: "charge_hold",
+                    enabled: true,
+                    conditions: [{ run_mode: "soft" }, { name: "Otherwise", run_when: ["tight"] }],
+                }],
             },
         });
         const card = await openCard(panel);
+        const other = await openRow(await openRow(card, "group:0"), "other_conditions");
+        await other.locator("select").selectOption("");
 
-        // Zero groups is an unsavable automation, so the UI must not be able to
-        // reach that state at all.
-        await expect(card.locator(".remove-condition-group")).toBeDisabled();
+        // Gone, it would leave the second group alone to decide; empty, it still matches any day.
+        await expect(groupRows(card)).toHaveCount(2);
+        await expect(groupRows(card).first().locator(":scope > summary .more-row-summary")).toHaveText("any day");
+        const [optimizer] = await savedOptimizers(panel);
+        expect(optimizer.conditions).toEqual([{}, { name: "Otherwise", run_when: ["tight"] }]);
     });
 
-    test("removing a group is enabled once there is more than one", async ({ page }) => {
+    test("battery first saves from its open and its folded part, and keeps the rest", async ({ page }) => {
+        const panel = await mountEditor(page, LONE_GROUP);
+        const card = await openCard(panel);
+        const row = foldedRow(card, "battery_first");
+        // The margin is stored, the min SoC is the schema's default.
+        await expect(row.locator(".more-row-summary")).toHaveText("min SoC 0 % · charge margin 10 %");
+
+        const target = card.locator(".appliance-body > .field-grid .field", { hasText: "Target SoC" }).locator("input");
+        await target.fill("80");
+        await target.blur();
+        await openRow(card, "battery_first");
+        const minSoc = row.locator(".field", { hasText: "Min SoC" }).locator("input");
+        await minSoc.fill("15");
+        await minSoc.blur();
+
+        await expect(row.locator(".more-row-summary")).toHaveText("min SoC 15 % · charge margin 10 %");
+        await expect(card.locator(":scope > summary .summary-chip")).toHaveText(["06:00–12:00", "80 %"]);
+        const [optimizer] = await savedOptimizers(panel);
+        expect(optimizer.params).toEqual({
+            window: { start: "06:00", end: "12:00" },
+            battery_first: { target_soc: 80, margin_pct: 10, min_soc: 15 },
+        });
+    });
+
+    test("removing a group down to the last one leaves it flat", async ({ page }) => {
         const panel = await mountEditor(page);
         const card = await openCard(panel);
-        // Removing now asks first, the same way the editor already asks before
+        // Removing asks first, the same way the editor already asks before
         // throwing unsaved work away.
         page.on("dialog", (dialog) => void dialog.accept());
 
-        await expect(card.locator(".remove-condition-group").first()).toBeEnabled();
         await card.locator(".remove-condition-group").first().click();
-        await expect(card.locator(".condition-group")).toHaveCount(1);
-        await expect(card.locator(".remove-condition-group")).toBeDisabled();
-    });
 
-    test("the name and the collapse marker share the summary line", async ({ page }) => {
-        const panel = await mountEditor(page);
-        const card = await openCard(panel);
-        const summary = card.locator(".condition-group").first().locator("summary");
-
-        // Same line means same vertical centre. The native ::marker sits outside
-        // the flex row and pushes the name onto its own line; a chevron inside
-        // the row does not.
-        const chevron = await summary.locator(".appliance-chevron").boundingBox();
-        const name = await summary.locator(".condition-group-name").boundingBox();
-        const centre = (box: { y: number; height: number } | null) =>
-            box!.y + box!.height / 2;
-        expect(Math.abs(centre(chevron) - centre(name))).toBeLessThan(4);
+        // Zero groups is an unsavable automation, so the last one has no button.
+        await expect(groupRows(card)).toHaveCount(0);
+        await expect(card.locator(".remove-condition-group")).toHaveCount(0);
+        const [optimizer] = await savedOptimizers(panel);
+        expect(optimizer.conditions).toEqual([{ name: "Otherwise", run_when: ["tight", "deficit"] }]);
     });
 
     test("the rename field is seeded with the label, default names included", async ({
@@ -359,7 +547,7 @@ test.describe("schema-driven optimizer card", () => {
     }) => {
         const panel = await mountEditor(page);
         const card = await openCard(panel);
-        const group = card.locator(".condition-group").first();
+        const group = groupRows(card).first();
 
         await group.locator(".rename-condition-group").click();
 
@@ -371,7 +559,7 @@ test.describe("schema-driven optimizer card", () => {
     test("the rename field takes focus with its text selected", async ({ page }) => {
         const panel = await mountEditor(page);
         const card = await openCard(panel);
-        const group = card.locator(".condition-group").first();
+        const group = groupRows(card).first();
 
         await group.locator(".rename-condition-group").click();
 
@@ -385,7 +573,7 @@ test.describe("schema-driven optimizer card", () => {
     test("renaming a group updates its heading", async ({ page }) => {
         const panel = await mountEditor(page);
         const card = await openCard(panel);
-        const group = card.locator(".condition-group").first();
+        const group = groupRows(card).first();
 
         await group.locator(".rename-condition-group").click();
         await group.locator(".condition-group-name-input").fill("Sunny days");
@@ -397,7 +585,7 @@ test.describe("schema-driven optimizer card", () => {
     test("committing the untouched default keeps the name implicit", async ({ page }) => {
         const panel = await mountEditor(page);
         const card = await openCard(panel);
-        const group = card.locator(".condition-group").nth(0);
+        const group = groupRows(card).nth(0);
 
         await group.locator(".rename-condition-group").click();
         await group.locator(".condition-group-name-input").press("Enter");
@@ -417,14 +605,14 @@ test.describe("schema-driven optimizer card", () => {
             );
         });
         await expect(
-            card.locator(".condition-group").nth(1).locator(".condition-group-name"),
+            groupRows(card).nth(1).locator(".condition-group-name"),
         ).toHaveText("Group 2");
     });
 
     test("Escape abandons a rename", async ({ page }) => {
         const panel = await mountEditor(page);
         const card = await openCard(panel);
-        const group = card.locator(".condition-group").first();
+        const group = groupRows(card).first();
 
         await group.locator(".rename-condition-group").click();
         await group.locator(".condition-group-name-input").fill("Discarded");
@@ -433,37 +621,59 @@ test.describe("schema-driven optimizer card", () => {
         await expect(group.locator(".condition-group-name")).toHaveText("Group 1");
     });
 
-    test("starting a rename does not collapse the group", async ({ page }) => {
+    test("a space typed into a group's name does not fold or open its row", async ({ page }) => {
         const panel = await mountEditor(page);
         const card = await openCard(panel);
-        const group = card.locator(".condition-group").first();
-        await expect(group).toHaveAttribute("open", "");
+        const group = groupRows(card).first();
+        await group.locator(".rename-condition-group").click();
+        const input = group.locator(".condition-group-name-input");
+        await expect(input).toBeFocused();
 
+        await input.pressSequentially("Sunny days");
+
+        await expect(input).toHaveValue("Sunny days");
+        await expect(group).not.toHaveAttribute("open", "");
+    });
+
+    test("starting a rename does not open the group", async ({ page }) => {
+        const panel = await mountEditor(page);
+        const card = await openCard(panel);
+        const group = groupRows(card).first();
         await group.locator(".rename-condition-group").click();
 
         // The icon lives inside <summary>; without stopping the event the click
-        // would toggle the disclosure out from under the input.
-        await expect(group).toHaveAttribute("open", "");
+        // would toggle the disclosure under the input.
+        await expect(group.locator(".condition-group-name-input")).toBeVisible();
+        await expect(group).not.toHaveAttribute("open", "");
     });
 
-    test("one add button per kind the backend serves", async ({ page }) => {
-        const panel = await mountEditor(page);
+    test("the add menu lists every kind the backend serves and seeds the chosen one", async ({ page }) => {
+        // A kind this frontend has never heard of is listed too, without a description.
+        const schema = {
+            ...SCHEMA,
+            kinds: [...SCHEMA.kinds, { ...SCHEMA.kinds[0], kind: "from_the_future" }],
+        };
+        const panel = await mountEditor(page, CONFIG, schema);
+        await expect(panel.locator(".add-optimizer-menu")).toHaveCount(0);
 
-        // Adding a sixth kind is a Python declaration; the editor grows a
-        // button for it without a line of new TypeScript.
-        await expect(panel.locator("button[data-add-kind]")).toHaveCount(
-            SCHEMA.kinds.length,
-        );
-    });
+        const menu = await openAddMenu(panel);
+        await expect(menu.locator("button")).toHaveText([
+            /Export price\s+Stops export when the price is low/,
+            /Charge hold\s+Exports the dearer surplus/,
+            /^\s*from_the_future\s*$/,
+        ]);
+        await menu.locator('button[data-add-kind="export_price"]').click();
 
-    test("adding an optimizer seeds it from the schema's draft", async ({ page }) => {
-        const panel = await mountEditor(page);
-
-        await panel.locator('button[data-add-kind="export_price"]').click();
-
+        await expect(panel.locator(".add-optimizer-menu")).toHaveCount(0);
         const cards = panel.locator(".optimizer-card");
         await expect(cards).toHaveCount(2);
         await expect(cards.nth(1)).toHaveAttribute("data-kind", "export_price");
+        expect((await savedOptimizers(panel))[1]).toEqual({
+            id: "export-price",
+            kind: "export_price",
+            enabled: true,
+            conditions: [{ when_price_below: 0 }],
+        });
     });
 });
 
@@ -566,9 +776,9 @@ test.describe("an optimizer's YAML mode", () => {
         expect(values).not.toContain("renamed-hold");
     });
 
-    test("a YAML card is titled by its selected target", async ({ page }) => {
-        // The real `charge_hold` targets the inverter, and the title comes from
-        // that target in either mode — YAML hides the form, not the summary.
+    test("a YAML card keeps the kind for its title", async ({ page }) => {
+        // The real `charge_hold` targets the one inverter, so the kind is what
+        // names it, in either mode — YAML hides the form, not the summary.
         const schema = {
             ...SCHEMA,
             kinds: SCHEMA.kinds.map((kind) => kind.kind !== "charge_hold" ? kind : {
@@ -589,11 +799,14 @@ test.describe("an optimizer's YAML mode", () => {
         };
         const panel = await mountEditor(page, config, schema);
         const card = await openCard(panel);
+        await expect(card.locator(".card-subtitle")).toHaveText("Inverter · system");
+        // There is nothing to pick while the one inverter is the target.
+        await expect(card.locator("select.controllable-target-picker")).toHaveCount(0);
 
         await modeButton(card, "YAML").click();
 
         await expect(card.locator(".yaml-surface")).toHaveCount(1);
-        await expect(card.locator(".card-title strong")).toHaveText("Inverter");
+        await expect(card.locator(".card-title strong")).toHaveText("Charge hold");
     });
 
     test("invalid YAML shows the error and blocks the way back", async ({ page }) => {
@@ -759,8 +972,7 @@ test.describe("an optimizer's YAML mode", () => {
                 );
             });
 
-        // Both target the inverter, so the kind subtitle tells them apart.
-        await expect(panel.locator(".optimizer-card .card-subtitle").first()).toHaveText(
+        await expect(panel.locator(".optimizer-card .card-title strong").first()).toHaveText(
             "Export price",
         );
         await expect(panel.locator(".yaml-surface")).toHaveCount(0);
@@ -841,12 +1053,12 @@ test.describe("battery hold while EV charging", () => {
     test("each charger row offers only the draft's EV chargers", async ({ page }) => {
         const panel = await mountEditor(page, HOLD_CONFIG, HOLD_SCHEMA);
         const card = await openCard(panel);
-        const rows = card.locator(".controllable-targets .controllable-target-row");
+        const rows = card.locator(".controllable-targets .controllable-row");
 
         await expect(rows).toHaveCount(1);
         const picker = rows.first().locator("select");
         await expect(picker.locator("option")).toHaveText([
-            "",
+            "Select controllable",
             /Garage EV/,
             /Drive EV/,
         ]);
@@ -858,20 +1070,284 @@ test.describe("battery hold while EV charging", () => {
         await expect(rows).toHaveCount(2);
         // A charger chosen in another row is not offered again: the backend
         // would reject it as listed twice.
-        await expect(rows.nth(1).locator("select option")).toHaveText(["", /Drive EV/]);
+        await expect(rows.nth(1).locator("select option")).toHaveText(["Select controllable", /Drive EV/]);
         await rows.nth(1).locator("select").selectOption("drive-ev");
         await expect(rows.nth(1).locator("select")).toHaveValue("drive-ev");
-        await expect(picker.locator("option")).toHaveText(["", /Garage EV/]);
+        await expect(picker.locator("option")).toHaveText(["Select controllable", /Garage EV/]);
         await expect(rows.first().locator("button.danger")).toBeEnabled();
     });
 
     test("the system section states that the lower optimizer wins", async ({ page }) => {
         const panel = await mountEditor(page, HOLD_CONFIG, HOLD_SCHEMA);
+        const section = panel.locator("details.section-card", { hasText: "System optimizers" });
+        await section.locator(":scope > summary .help-btn").click();
 
         await expect(
             panel.getByText(
                 "Runs top to bottom. When two optimizers act on the same inverter slot, the lower one wins; a slot you set by hand is never changed.",
             ),
         ).toBeVisible();
+    });
+});
+
+test.describe("appliance runtime", () => {
+    const number = (key: string, extra: object = {}) => ({
+        key,
+        scope: "slot",
+        field: { key, type: "number", required: false, ...extra },
+    });
+    /** The kind as the backend serves it. */
+    const RUNTIME_SCHEMA = {
+        version: 2,
+        applianceKinds: ["climate", "ev_charger", "generic"],
+        kinds: [
+            {
+                kind: "appliance_runtime",
+                target: [
+                    {
+                        key: "controllables",
+                        type: "object_list",
+                        minItems: 1,
+                        fields: [{ key: "controllable_id", type: "string" }],
+                    },
+                ],
+                params: [
+                    {
+                        key: "daily_minimum",
+                        type: "object",
+                        required: false,
+                        fields: [
+                            { key: "min_hours_per_day", type: "number" },
+                            { key: "max_consecutive_skips", type: "integer", overridable: false },
+                        ],
+                    },
+                    {
+                        key: "window",
+                        type: "object",
+                        required: false,
+                        fields: [
+                            { key: "start", type: "time" },
+                            { key: "end", type: "time" },
+                        ],
+                    },
+                ],
+                conditionTypes: [
+                    {
+                        key: "run_when",
+                        scope: "day",
+                        field: {
+                            key: "run_when",
+                            type: "day_classifications",
+                            default: ["surplus", "tight", "deficit"],
+                        },
+                    },
+                    {
+                        key: "requires_appliance",
+                        scope: "slot",
+                        field: { key: "requires_appliance", type: "string", required: false },
+                    },
+                    number("max_run_price"),
+                    number("min_soc_pct"),
+                    number("min_solar_coverage_pct"),
+                    number("ensure_self_sustainability"),
+                    number("self_sustainability_margin_pct", { required: undefined, default: 5 }),
+                ],
+                controllableKinds: ["generic"],
+                bucket: "system",
+                newDraft: { conditions: [{ run_when: ["surplus"] }] },
+            },
+        ],
+    };
+
+    const runtimeConfig = (conditions: object[], params?: object) => ({
+        devices: {
+            consumers: [
+                { kind: "generic", schedulable: true, id: "heater", name: "Heater" },
+                { kind: "generic", schedulable: true, id: "pump", name: "Pump" },
+            ],
+        },
+        automation: {
+            enabled: true,
+            system_optimizers: [
+                {
+                    id: "heat",
+                    kind: "appliance_runtime",
+                    enabled: true,
+                    target: { controllables: [{ controllable_id: "heater" }] },
+                    ...(params ? { params } : {}),
+                    conditions,
+                },
+            ],
+        },
+    });
+
+    test("a group's row says what the group requires", async ({ page }) => {
+        const threshold = (type: string, number: number) => ({
+            condition: "temperature.is_value",
+            target: { entity_id: "sensor.pool" },
+            options: { threshold: { type, value: { number, unit_of_measurement: "°C" } } },
+        });
+        const cases: { group: Record<string, unknown>; summary: string }[] = [
+            {
+                group: { run_when: ["surplus", "tight"], max_run_price: 0.5, min_soc_pct: 20, requires_appliance: "pump" },
+                summary: "surplus, tight · price < 0.5 · battery ≥ 20 % · needs Pump",
+            },
+            // Zero is a limit, an empty day list is "never", an unset one is every day.
+            { group: { run_when: [], max_run_price: 0 }, summary: "no day · price < 0" },
+            { group: {}, summary: "any day" },
+            // A condition with no short wording goes by its label.
+            { group: { ensure_self_sustainability: 0 }, summary: "any day · self-sustainability tolerance 0 %" },
+            {
+                group: { ensure_self_sustainability: 10, self_sustainability_margin_pct: 8 },
+                summary: "any day · self-sustainability tolerance 10 % · required reserve above min SoC 8 %",
+            },
+            { group: { min_solar_coverage_pct: 90, custom: [threshold("below", 31)] }, summary: "any day · solar ≥ 90 % · sensor.pool below 31 °C" },
+            {
+                group: { custom: [{ condition: "numeric_state", entity_id: "sensor.pool", above: 5 }] },
+                summary: "any day · sensor.pool above 5",
+            },
+            { group: { custom: [{ alias: "Nobody home", condition: "state" }] }, summary: "any day · Nobody home" },
+            // One that has no short wording makes the summary a count.
+            { group: { custom: [threshold("above", 1), { condition: "sun" }] }, summary: "any day · 2 conditions" },
+        ];
+        const panel = await mountEditor(page, runtimeConfig(cases.map(({ group }) => group)), RUNTIME_SCHEMA);
+        const card = await openCard(panel);
+
+        await expect(card.locator('details[data-row^="group:"] > summary .more-row-summary')).toHaveText(
+            cases.map(({ summary }) => summary),
+        );
+    });
+
+    test("on a phone a group's summary sits under its name on a line of its own", async ({ page }) => {
+        await page.setViewportSize({ width: 390, height: 800 });
+        const panel = await mountEditor(page, runtimeConfig([{ run_when: ["surplus", "tight"], max_run_price: 0.5, min_soc_pct: 20 }, {}]), RUNTIME_SCHEMA);
+        const card = await openCard(panel);
+        const row = groupRows(card).first();
+        const box = async (selector: string) => (await row.locator(`:scope > summary ${selector}`).first().boundingBox())!;
+        const summary = await box(".more-row-summary");
+        const title = await box(".more-row-title");
+        const whole = (await row.boundingBox())!;
+        const remove = await box(".remove-condition-group");
+
+        expect(summary.y).toBeGreaterThanOrEqual(title.y + title.height - 1);
+        expect(summary.width).toBeGreaterThan(whole.width / 2);
+        expect(remove.y).toBeLessThan(summary.y);
+        expect(summary.x + summary.width).toBeLessThanOrEqual(whole.x + whole.width);
+        expect(await row.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    });
+
+    test("a battery reserve group's row names every reserve setting it stores", async ({ page }) => {
+        const condition = (key: string, type = "number") => ({
+            key,
+            scope: "run",
+            field: { key, type, required: key === "reserve_floor_soc" },
+        });
+        const schema = {
+            version: 2,
+            kinds: [{
+                kind: "battery_reserve",
+                target: [],
+                params: [{ key: "charge_start_margin_slots", type: "integer", default: 2 }],
+                bucket: "system",
+                conditionTypes: [
+                    condition("reserve_floor_soc"),
+                    condition("expensive_window_buffer_pct"),
+                    condition("hold_reserve_in_expensive_windows", "boolean"),
+                    condition("solar_dip_floor_soc"),
+                    condition("solar_dip_buffer_pct"),
+                ],
+                newDraft: { conditions: [{ reserve_floor_soc: 30 }] },
+            }],
+        };
+        const cases = [
+            { group: { reserve_floor_soc: 30, hold_reserve_in_expensive_windows: false }, summary: "Reserve 30 %" },
+            {
+                group: {
+                    reserve_floor_soc: 20,
+                    expensive_window_buffer_pct: 10,
+                    hold_reserve_in_expensive_windows: true,
+                    solar_dip_floor_soc: 12,
+                    solar_dip_buffer_pct: 0,
+                },
+                summary: "Reserve 20 % · expensive-window buffer 10 % · hold reserve in expensive windows"
+                    + " · solar dip floor SoC 12 % · solar dip buffer 0 %",
+            },
+            // Required and cleared: refused on save, so not "always".
+            { group: { reserve_floor_soc: null }, summary: "not set" },
+        ];
+        const panel = await mountEditor(page, {
+            automation: {
+                enabled: true,
+                system_optimizers: [{
+                    id: "reserve", kind: "battery_reserve", enabled: true, conditions: cases.map(({ group }) => group),
+                }],
+            },
+        }, schema);
+        const card = await openCard(panel);
+        await expect(groupRows(card).locator(":scope > summary .more-row-summary")).toHaveText(
+            cases.map(({ summary }) => summary),
+        );
+    });
+
+    test("the overrides leave out a nested field no group may override, and keep a stored one", async ({ page }) => {
+        const panel = await mountEditor(
+            page,
+            runtimeConfig(
+                [{ params: { daily_minimum: { max_consecutive_skips: 3 } } }, {}],
+                { daily_minimum: { min_hours_per_day: 8, max_consecutive_skips: 1 } },
+            ),
+            RUNTIME_SCHEMA,
+        );
+        const card = await openCard(panel);
+        const overrides = await openRow(await openRow(card, "group:0"), "overrides");
+        await expect(overrides.locator("label")).toHaveText(["Min hours per day", "Window start", "Window end"]);
+
+        const hours = overrides.locator("input").first();
+        await hours.fill("5");
+        await hours.blur();
+        expect((await savedOptimizers(panel))[0].conditions[0].params).toEqual({
+            daily_minimum: { min_hours_per_day: 5, max_consecutive_skips: 3 },
+        });
+    });
+
+    test("a lone group's folded rows say what they are set to", async ({ page }) => {
+        const cases = [
+            { group: {}, limits: "none", sustainability: "off", chips: ["any day"] },
+            {
+                group: { run_when: ["surplus"], min_soc_pct: 30, ensure_self_sustainability: 0 },
+                limits: "battery ≥ 30 %",
+                sustainability: "tolerance 0 % · reserve 5 %",
+                chips: ["Surplus"],
+            },
+        ];
+        for (const { group, limits, sustainability, chips } of cases) {
+            const panel = await mountEditor(page, runtimeConfig([group]), RUNTIME_SCHEMA);
+            const card = await openCard(panel);
+            await expect(foldedRow(card, "slot_limits").locator(".more-row-summary")).toHaveText(limits);
+            await expect(foldedRow(card, "self_sustainability").locator(".more-row-summary")).toHaveText(sustainability);
+            await expect(foldedRow(card, "custom").locator(".more-row-summary")).toHaveText("none");
+            await expect(card.locator(":scope > summary .summary-chip")).toHaveText(chips);
+        }
+    });
+
+    test("an optional window is switched on and off as a whole", async ({ page }) => {
+        const panel = await mountEditor(page, runtimeConfig([{}]), RUNTIME_SCHEMA);
+        const card = await openCard(panel);
+        const group = card.locator(".optional-param-group", { hasText: "Daily window" });
+        const inputs = group.locator("input:not([type=checkbox])");
+        await expect(inputs).toHaveCount(0);
+
+        await group.locator("input[type=checkbox]").check();
+        await expect(inputs).toHaveCount(2);
+        await inputs.nth(0).fill("08:00");
+        await inputs.nth(0).blur();
+        await inputs.nth(1).fill("18:00");
+        await inputs.nth(1).blur();
+        await expect(card.locator(":scope > summary .summary-chip")).toHaveText(["08:00–18:00"]);
+        expect((await savedOptimizers(panel))[0].params).toEqual({ window: { start: "08:00", end: "18:00" } });
+
+        await group.locator("input[type=checkbox]").uncheck();
+        await expect(inputs).toHaveCount(0);
+        expect((await savedOptimizers(panel))[0]).not.toHaveProperty("params");
     });
 });

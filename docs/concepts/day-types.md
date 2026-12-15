@@ -26,4 +26,4 @@ Optimizers gate on the day type with the **Run on days** condition (`run_when`):
 - **Today counts the whole day.** For today, the energy already produced and consumed is added to the forecast for the rest of the day, so the type does not decay toward deficit as the afternoon passes.
 - **Each optimizer sees its own day.** The ratio is computed over the house as that optimizer plans against it. An appliance's own planned run is left out of the consumption that decides whether it may run.
 - **No flapping.** A ratio sitting right at a threshold keeps the type it already had. It has to move clearly past the threshold to change.
-- **Adjustable.** The two thresholds are **Deficit below ratio** and **Surplus above ratio** under **Automation → Automation settings**.
+- **Adjustable.** The two thresholds are **Deficit below ratio** and **Surplus above ratio** under **Automation → Automation settings → Day classification**.

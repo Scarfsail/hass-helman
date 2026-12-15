@@ -32,8 +32,8 @@ Conditions (per [condition group](condition-groups.md)):
 | **Requires appliance** | Run only while another appliance is scheduled. The pool heat pump heats nothing while filtration is off |
 | **Max slot price to run** | Run only when export is cheap. `0` = only at zero or negative prices |
 | **Min battery SoC in slot** | Never run while the battery is projected below this |
-| **Min slot solar coverage %** | Require the surplus to cover this share of the appliance's demand. 100 = only on pure surplus |
-| **Self-sustainability tolerance %** / **Required reserve above min SoC %** | Limit what the appliance may take from the battery and the grid. See below |
+| **Min slot solar coverage** | Require the surplus to cover this share of the appliance's demand. 100 = only on pure surplus |
+| **Self-sustainability tolerance** / **Required reserve above min SoC** | Limit what the appliance may take from the battery and the grid. See below |
 
 ## Daily minimum and skipped days
 
@@ -45,7 +45,7 @@ A forced run does not override **Requires appliance**: being overdue does not ma
 
 Two numbers on each condition group control what running the appliance *does* to the battery, not just what the house looks like without it.
 
-**Self-sustainability tolerance %**: how much of the battery's capacity the appliance may spend per day on energy the sun did not provide. Helman re-simulates the whole 48-hour horizon with the appliance's runs and without them, and adds up the difference:
+**Self-sustainability tolerance**: how much of the battery's capacity the appliance may spend per day on energy the sun did not provide. Helman re-simulates the whole 48-hour horizon with the appliance's runs and without them, and adds up the difference:
 
 ```
 spent = (how much lower the day ends in the battery) + (extra energy bought from the grid)
@@ -53,7 +53,7 @@ spent = (how much lower the day ends in the battery) + (extra energy bought from
 
 It must fit within the tolerance. On a 20 kWh battery, `10` allows 2 kWh a day. `0` means the day must pay for itself entirely from the sun. `100` switches it off. Empty ignores the battery.
 
-**Required reserve above min SoC %** (default 5): a floor the projected battery must never cross at any point in the next 48 hours, in points above the inverter's minimum SoC. With a 10 % minimum and 5, the battery may never be projected below 15 %, so an evening run can be refused for a dip it would cause the next morning.
+**Required reserve above min SoC** (default 5): a floor the projected battery must never cross at any point in the next 48 hours, in points above the inverter's minimum SoC. With a 10 % minimum and 5, the battery may never be projected below 15 %, so an evening run can be refused for a dip it would cause the next morning.
 
 The two work at opposite ends: the tolerance limits *how much* is spent per day and bites when the battery is full; the reserve limits the *lowest moment* and bites when it is low. A refused slot is skipped and the next candidate tried, so a constrained day runs fewer hours rather than none.
 

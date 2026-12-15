@@ -50,9 +50,11 @@ Then look at [Recipes](recipes.md) for complete, tested combinations.
 
 Every optimizer has:
 
-- an **Enabled** switch. A disabled optimizer keeps its settings and writes nothing;
+- a **switch** in its header. A disabled optimizer keeps its settings, writes nothing and is drawn dimmed;
 - a **target**: the inverter, or the appliances it drives;
 - its **parameters**, such as a window, a target SoC or a daily minimum;
-- one or more **condition groups**: when it may act. → [Condition groups](condition-groups.md)
+- its **conditions**: when it may act, in one group or several. → [Condition groups](condition-groups.md)
 
-**Automation settings** at the top of the tab holds the master switch and the [day type](../concepts/day-types.md) thresholds.
+In the **Automation** tab each optimizer is one row: its name, what it drives, chips with its key values (its window, hours per day, reserve…), its switch and a drag handle for the order. **+ Add optimizer** under each list offers the kinds that belong there, each with a short description. Open a row to edit it: the essential settings are on top, the rest is folded under **More settings**, where each row says what it is set to.
+
+**Automation settings** at the top of the tab holds the master switch and, under **More settings → Day classification**, the [day type](../concepts/day-types.md) thresholds.

@@ -202,6 +202,50 @@ export const editorShellStyles = css`
   }
 `;
 
+/** The Automation tab's "Add optimizer" menu. */
+export const automationStyles = css`
+  .add-optimizer {
+    display: grid;
+    justify-items: start;
+    gap: 8px;
+  }
+
+  .add-optimizer-menu {
+    display: grid;
+    min-width: min(280px, 100%);
+    border: 1px solid var(--divider-color);
+    border-radius: 12px;
+    background: var(--card-background-color);
+    overflow: hidden;
+  }
+
+  .add-optimizer-menu button {
+    display: grid;
+    gap: 2px;
+    padding: 10px 14px;
+    border: none;
+    border-top: 1px solid var(--divider-color);
+    background: transparent;
+    color: var(--primary-text-color);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .add-optimizer-menu button:first-child {
+    border-top: none;
+  }
+
+  .add-optimizer-menu button:hover {
+    background: rgba(127, 127, 127, 0.08);
+  }
+
+  .add-optimizer-description {
+    color: var(--secondary-text-color);
+    font-size: 0.86rem;
+  }
+`;
+
 /**
  * Styles for the entities-only view filter.
  */
@@ -247,6 +291,7 @@ export const entitiesOnlyStyles = css`
   .entities-only .more-settings-heading,
   .entities-only .add-leaf,
   .entities-only .add-child,
+  .entities-only .add-optimizer,
   .entities-only .inline-note,
   .entities-only .toggle-row,
   .entities-only .section-footer,
@@ -620,6 +665,7 @@ export const configEditorStyles = [
   deviceEnergyStyles,
   hardwareProfileStyles,
   editorShellStyles,
+  automationStyles,
   entitiesOnlyStyles,
   trainingTabStyles,
   devicesTabStyles,

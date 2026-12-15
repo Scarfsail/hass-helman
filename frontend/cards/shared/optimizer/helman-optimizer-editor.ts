@@ -17,14 +17,12 @@ import { defineOnce } from "../define-once";
 import { configFormStyles } from "../config/form-styles";
 import {
     booleanValue,
-    renderDayClassificationField,
+    countSummary,
+    joinSummary,
+    renderAddLeaf,
     renderHelpDialog,
-    renderHelpIcon,
-    renderOptionalNumberField,
-    renderOptionalSelectField,
-    renderRequiredNumberField,
-    renderRequiredTextField,
-    renderSvgIcon,
+    renderLabelRow,
+    renderOptionalSelect,
     setRequiredString,
     stringValue,
     type FormFieldHost,
@@ -41,7 +39,6 @@ import {
     renderDragHandle,
     renderRemoveButton,
     renderSortableList,
-    stopSummaryToggle,
 } from "../config/sortable-list";
 import type {
     JsonObject,
@@ -57,9 +54,12 @@ import {
     type SurplusClimateModeFieldState,
 } from "./controllable-target-ui";
 import { optimizerName } from "../../node-detail/node-detail-schedule";
-import { renderOptimizerCard } from "./optimizer-card";
+import { optimizerCardChips, renderOptimizerBody, renderOptimizerSummary } from "./optimizer-card";
+import type { ConditionGroupsOptions } from "./optimizer-condition-groups";
+import { isSet } from "./optimizer-layout";
 import { optimizerCardStyles } from "./optimizer-styles";
 import type {
+    ControllablePickerOptions,
     GroupNameEdit,
     OptimizerConfigBucket,
     OptimizerEditorHost,
@@ -71,8 +71,6 @@ import type {
 const OPTIMIZER_CONDITION_SELECTOR = {
     condition: {},
 } as const;
-
-const CHEVRON = "M8.59,16.58L13.17,12L8.59,7.41L10,6L16,12L10,18L8.59,16.58Z";
 
 /**
  * Deep value equality, for "is this still the optimizer I am editing?".
@@ -185,7 +183,14 @@ export class HelmanOptimizerEditor
 
     @property({ type: Boolean }) narrow = false;
 
-    /** Start with the card open. See `OptimizerCardOptions.open`. */
+    /**
+     * Whether the card starts open.
+     *
+     * Collapsed in a list, where the summary line is how you find the one you
+     * want. Open where the card *is* the screen -- the edit dialog opens on one
+     * optimizer the reader has already chosen, and asking them to click it open
+     * would be asking twice.
+     */
     @property({ type: Boolean }) expanded = false;
 
     @property({ attribute: false }) localize: (key: string, values?: Record<string, string | number>) => string = (key) => key;
@@ -202,16 +207,17 @@ export class HelmanOptimizerEditor
     @property({ attribute: false }) warning: string | null = null;
 
     /**
-     * The drag/enable/remove row in the card's summary, or nothing.
+     * The controls in the card's summary, around the Visual / YAML switch it is
+     * handed. Without one the switch stands alone.
      *
      * Supplied by the mounter rather than rendered here, because reordering and
      * deleting are *pipeline* operations: they change which optimizers exist,
      * which is the document's business and not one card's. The inspector's
-     * dialog passes nothing and gets a card with no way to disturb the list it
-     * came from.
+     * dialog passes only the Enabled switch and gets a card with no way to disturb
+     * the list it came from.
      */
     @property({ attribute: false })
-    listActions?: (basePath: PathSegment[], enabled: boolean) => TemplateResult;
+    listActions?: (basePath: PathSegment[], enabled: boolean, modeToggle: TemplateResult) => TemplateResult;
 
     @state() private _help: HelpDialogState | null = null;
 
@@ -283,7 +289,7 @@ export class HelmanOptimizerEditor
             ${this._yaml
                 ? this._renderYamlCard(schema)
                 : schema
-                  ? this._renderCard(schema, optimizer)
+                  ? this._renderCard(schema)
                   : this._renderUnsupported(optimizer, kind)}
             ${renderHelpDialog(this, this._help, () => {
                 this._help = null;
@@ -309,67 +315,68 @@ export class HelmanOptimizerEditor
      * collapsed card would hide the editor it just opened.
      */
     private _renderYamlCard(schema: OptimizerSchema | undefined): TemplateResult {
-        const enabled = booleanValue(this.getValue([...this._basePath, "enabled"]), true);
-        const title = schema
-            ? this._cardTitle(schema)
-            : this.t("editor.dynamic.optimizer", { index: this.index + 1 });
         return html`
-            <details
-                class=${`list-card optimizer-card optimizer-card--${enabled ? "enabled" : "disabled"}`}
-                open
-            >
-                <summary>
-                    <div class="appliance-summary-row">
-                        <div class="appliance-summary-left">
-                            ${renderSvgIcon(CHEVRON, "appliance-chevron")}
-                            <div class="card-title">
-                                <strong>${title}</strong>
-                                <span class="card-subtitle">
-                                    ${this.t("editor.mode.yaml")}
-                                </span>
-                            </div>
-                        </div>
-                        <div class="summary-actions" @click=${stopSummaryToggle}>
-                            ${this._renderModeToggle()}
-                            ${this.listActions?.(this._basePath, enabled) ?? nothing}
-                        </div>
-                    </div>
-                </summary>
+            <details class=${this._cardClass()} open>
+                ${renderOptimizerSummary({
+                    title: schema
+                        ? this._cardHeading(schema).title
+                        : this.t("editor.dynamic.optimizer", { index: this.index + 1 }),
+                    subtitle: this.t("editor.mode.yaml"),
+                    actions: this._renderSummaryActions(),
+                })}
                 <div class="appliance-body">${this._renderYamlEditor()}</div>
             </details>
         `;
     }
 
-    private _renderCard(schema: OptimizerSchema, optimizer: JsonObject): TemplateResult {
-        const enabled = booleanValue(this.getValue([...this._basePath, "enabled"]), true);
-        return renderOptimizerCard({
+    private _renderCard(schema: OptimizerSchema): TemplateResult {
+        const options: ConditionGroupsOptions = {
             host: this,
             schema,
-            optimizer,
             bucket: this.bucket,
-            index: this.index,
-            enabled,
-            title: this._cardTitle(schema),
-            warning: this.warning,
-            open: this.expanded,
-            renderSvgIcon,
-            renderListActions: (basePath) =>
-                this.listActions?.(basePath, enabled) ?? html``,
-            modeToggle: this._renderModeToggle(),
-            conditionGroups: {
-                addGroup: () => this._addConditionGroup(schema),
-                removeGroup: (groupIndex) => this._removeConditionGroup(groupIndex),
-                moveGroup: (groupIndex, targetIndex) =>
-                    this._mutate((draft) =>
-                        moveListItem(
-                            draft,
-                            [...this._basePath, "conditions"],
-                            groupIndex,
-                            targetIndex,
-                        ),
+            optimizerIndex: this.index,
+            addGroup: () => this._addConditionGroup(schema),
+            removeGroup: (groupIndex) =>
+                this._mutate((draft) => {
+                    removeListItem(draft, [...this._basePath, "conditions"], groupIndex);
+                    this._keepRestricted(draft, 0, true);
+                }),
+            moveGroup: (groupIndex, targetIndex) =>
+                this._mutate((draft) =>
+                    moveListItem(
+                        draft,
+                        [...this._basePath, "conditions"],
+                        groupIndex,
+                        targetIndex,
                     ),
-            },
-        });
+                ),
+        };
+        return html`
+            <details class=${this._cardClass()} data-kind=${schema.kind} ?open=${this.expanded}>
+                ${renderOptimizerSummary({
+                    ...this._cardHeading(schema),
+                    chips: optimizerCardChips(options),
+                    warning: this.warning
+                        ? { label: this.t("editor.badges.optimizer_warning"), message: this.warning }
+                        : null,
+                    actions: this._renderSummaryActions(),
+                })}
+                <div class="appliance-body">${renderOptimizerBody(options)}</div>
+            </details>
+        `;
+    }
+
+    private get _enabled(): boolean {
+        return booleanValue(this.getValue([...this._basePath, "enabled"]), true);
+    }
+
+    private _cardClass(): string {
+        return `list-card optimizer-card optimizer-card--${this._enabled ? "enabled" : "disabled"}`;
+    }
+
+    private _renderSummaryActions(): TemplateResult {
+        const modeToggle = this._renderModeToggle();
+        return this.listActions?.(this._basePath, this._enabled, modeToggle) ?? modeToggle;
     }
 
     /**
@@ -380,31 +387,15 @@ export class HelmanOptimizerEditor
      * it has".
      */
     private _renderUnsupported(optimizer: JsonObject, kind: string): TemplateResult {
-        const enabled = booleanValue(this.getValue([...this._basePath, "enabled"]), true);
-        const title = this.t("editor.dynamic.optimizer", { index: this.index + 1 });
-        const subtitle = this.t("editor.dynamic.unsupported_optimizer_kind", {
-            kind: kind || this.t("editor.values.unknown"),
-        });
         return html`
-            <details
-                class=${`list-card optimizer-card optimizer-card--${enabled ? "enabled" : "disabled"}`}
-                ?open=${this.expanded}
-            >
-                <summary>
-                    <div class="appliance-summary-row">
-                        <div class="appliance-summary-left">
-                            ${renderSvgIcon(CHEVRON, "appliance-chevron")}
-                            <div class="card-title">
-                                <strong>${title}</strong>
-                                <span class="card-subtitle">${subtitle}</span>
-                            </div>
-                        </div>
-                        <div class="summary-actions" @click=${stopSummaryToggle}>
-                            ${this._renderModeToggle()}
-                            ${this.listActions?.(this._basePath, enabled) ?? nothing}
-                        </div>
-                    </div>
-                </summary>
+            <details class=${this._cardClass()} ?open=${this.expanded}>
+                ${renderOptimizerSummary({
+                    title: this.t("editor.dynamic.optimizer", { index: this.index + 1 }),
+                    subtitle: this.t("editor.dynamic.unsupported_optimizer_kind", {
+                        kind: kind || this.t("editor.values.unknown"),
+                    }),
+                    actions: this._renderSummaryActions(),
+                })}
                 <div class="appliance-body">
                     <pre class="raw-preview">${JSON.stringify(optimizer, null, 2)}</pre>
                 </div>
@@ -413,36 +404,45 @@ export class HelmanOptimizerEditor
     }
 
     /**
-     * A card is titled by what it acts on: the names of its selected targets,
-     * in priority order, with the inverter named like any other target. The
-     * kind label is the card's subtitle, so together they read "kind + target".
-     * With no target chosen yet the title falls back to the kind label itself.
-     * Two optimizers of the same kind and target share a title; their place in
-     * the list tells them apart. The id is never shown.
+     * What tells the card from the others in its list.
+     *
+     * An inverter kind is titled by the kind, since they all act on the one
+     * inverter; an appliance kind by the names of its targets, in priority
+     * order, with the kind under them. With no target chosen yet the title
+     * falls back to the kind. Two optimizers of the same kind and target share
+     * a title; their place in the list tells them apart. The id is never shown.
      */
-    private _cardTitle(schema: OptimizerSchema): string {
+    private _cardHeading(schema: OptimizerSchema): { title: string; subtitle: string } {
         const kindTitle =
             optimizerName(schema.kind, this.localize) ??
             this.t("editor.dynamic.optimizer", { index: this.index + 1 });
-        if (!this._targetsControllable(schema)) {
-            return kindTitle;
-        }
-        const states = this._targetPaths(schema).map((targetPath) =>
-            this._selectionState(schema, targetPath),
-        );
+        const states = this._targetsControllable(schema)
+            ? this._targetPaths(schema).map((targetPath) => this._selectionState(schema, targetPath))
+            : [];
         const selected = states.flatMap((state) =>
-            state.selectedOption ? [state.selectedOption] : [],
+            state.selectedOption ? [this._controllableName(state.selectedOption)] : [],
         );
-        if (selected.length > 0) {
-            return selected.map((option) => this._controllableName(option)).join(", ");
+        const stale = states.find((state) => state.selectedMissingFromDraft);
+        const targets =
+            selected.join(", ") ||
+            (stale ? this.t("editor.dynamic.stale_appliance", { id: stale.selectedId }) : "");
+        if (!this._targetsControllableGroup(schema)) {
+            return { title: kindTitle, subtitle: joinSummary([targets, this.t("editor.summaries.system")]) };
         }
-        const stale = states.find(
-            (state) => state.selectedMissingFromDraft && state.selectedId.length > 0,
+        const modes = new Set(
+            this._targetPaths(schema).map((targetPath) =>
+                stringValue(this.getValue([...targetPath, "climate_mode"])),
+            ),
         );
-        if (stale) {
-            return this.t("editor.dynamic.stale_appliance", { id: stale.selectedId });
-        }
-        return kindTitle;
+        const [mode] = modes;
+        return {
+            title: targets || kindTitle,
+            subtitle: joinSummary([
+                kindTitle,
+                states.length > 1 ? countSummary(this, modes.has("") ? "editor.summaries.appliances" : "editor.summaries.climates", states.length) : "",
+                modes.size === 1 && mode ? this._climateModeLabel(mode, false).toLowerCase() : "",
+            ]),
+        };
     }
 
     /**
@@ -496,69 +496,68 @@ export class HelmanOptimizerEditor
     setValue(path: PathSegment[], value: JsonValue | undefined): void {
         this._mutate((draft) => {
             if (value === undefined) {
-                unsetValueAtPath(draft, path);
+                this._unsetValue(draft, path);
             } else {
                 setValueAtPath(draft, path, value);
             }
+            const groupsPath = [...this._basePath, "conditions"];
+            const groupIndex = path[groupsPath.length];
+            if (typeof groupIndex === "number" && groupsPath.every((segment, index) => segment === path[index])) {
+                const key = path[groupsPath.length + 1];
+                this._keepRestricted(draft, groupIndex, value === undefined && key !== "name");
+            }
         });
+    }
+
+    /**
+     * A kind with no params is nothing but its conditions, so an edit that
+     * leaves its lone group without any must not turn it into "always". The
+     * condition is then stored blank, which the backend refuses, until a
+     * condition is set again.
+     */
+    private _keepRestricted(draft: JsonObject, groupIndex: number, cleared: boolean): void {
+        const kind = getValueAtPath(draft, [...this._basePath, "kind"]);
+        const schema = this.schema?.kinds.find((entry) => entry.kind === kind);
+        const groups = asJsonArray(getValueAtPath(draft, [...this._basePath, "conditions"])) ?? [];
+        const group = asJsonObject(groups[groupIndex]);
+        if (!schema || schema.params.length || !schema.conditionTypes.length || !group) return;
+        const keys = schema.conditionTypes.map((condition) => condition.key);
+        const restricted = keys.some((key) => isSet(group[key])) || !!asJsonArray(group.custom)?.length;
+        if (restricted) {
+            if (group[keys[0]] === "") delete group[keys[0]];
+        } else if (cleared && groups.length === 1) {
+            group[keys[0]] = "";
+        }
+    }
+
+    /**
+     * Unsetting drops the containers it empties, but a condition group stays:
+     * an empty one means "always", and losing it would change when the
+     * optimizer runs, or leave it with no group at all.
+     */
+    private _unsetValue(draft: JsonObject, path: PathSegment[]): void {
+        const groupsPath = [...this._basePath, "conditions"];
+        const groupCount = (asJsonArray(getValueAtPath(draft, groupsPath)) ?? []).length;
+        unsetValueAtPath(draft, path);
+        const left = asJsonArray(getValueAtPath(draft, groupsPath)) ?? [];
+        const groupIndex = path[groupsPath.length];
+        if (left.length < groupCount && typeof groupIndex === "number") {
+            setValueAtPath(draft, groupsPath, [...left.slice(0, groupIndex), {}, ...left.slice(groupIndex)]);
+        }
     }
 
     openHelp(labelKey: string, contentKeys: readonly string[]): void {
         this._help = { labelKey, contentKeys };
     }
 
-    renderRequiredTextField(
-        path: PathSegment[],
-        labelKey: string,
-        explicitValue?: unknown,
-        helpKey?: string,
-    ): TemplateResult {
-        return renderRequiredTextField(this, path, labelKey, explicitValue, helpKey);
-    }
-
-    renderRequiredNumberField(
-        path: PathSegment[],
-        labelKey: string,
-        explicitValue?: unknown,
-        step = "any",
-        helpKey?: string,
-    ): TemplateResult {
-        return renderRequiredNumberField(this, path, labelKey, explicitValue, step, helpKey);
-    }
-
-    renderOptionalNumberField(
-        path: PathSegment[],
-        labelKey: string,
-        helperKey?: string,
-        helpKey?: string,
-        options: { min?: number; max?: number; step?: string; suffix?: string } = {},
-    ): TemplateResult {
-        return renderOptionalNumberField(this, path, labelKey, helperKey, helpKey, options);
-    }
-
-    renderOptionalSelectField(
-        path: PathSegment[],
-        labelKey: string,
-        options: { value: string; label: string }[],
-        helpKey?: string,
-    ): TemplateResult {
-        return renderOptionalSelectField(this, path, labelKey, options, helpKey);
-    }
-
-    renderHelpIcon(labelKey: string, ...contentKeys: (string | undefined)[]): TemplateResult | typeof nothing {
-        return renderHelpIcon(this, labelKey, ...contentKeys);
-    }
-
-    renderSvgIcon(path: string, className: string): TemplateResult {
-        return renderSvgIcon(path, className);
-    }
-
-    renderDayClassificationField(
-        path: PathSegment[],
-        labelKey: string,
-        helpKey: string,
-    ): TemplateResult {
-        return renderDayClassificationField(this, path, labelKey, helpKey);
+    controllableName(id: string): string {
+        const { selectedOption } = buildControllableSelectionState(
+            this.config,
+            this.applianceMetadata,
+            id,
+            this.schema?.applianceKinds ?? [],
+        );
+        return selectedOption ? this._controllableName(selectedOption) : id;
     }
 
     get editingGroupName(): GroupNameEdit | null {
@@ -616,15 +615,21 @@ export class HelmanOptimizerEditor
         }
         if (!this._targetsControllableGroup(schema)) {
             const targetPath: PathSegment[] = [...this._basePath, "target"];
+            const state = this._selectionState(schema, targetPath);
+            // The one inverter, already chosen: nothing to pick.
+            if (state.selectedOption && state.options.length === 1) {
+                return nothing;
+            }
             return html`
                 <div class="field">
-                    <div class="field-label-row">
-                        <label>${this.t("editor.fields.optimizer_target")}</label>
-                        ${this.renderHelpIcon("editor.fields.optimizer_target", "editor.help.optimizer_target")}
-                    </div>
+                    ${renderLabelRow(
+                        this,
+                        "editor.fields.optimizer_target",
+                        "editor.help.optimizer_target",
+                        "editor.helpers.optimizer_target",
+                    )}
                     ${this._renderTargetPicker(schema, targetPath)}
                 </div>
-                ${this._renderTargetClimateMode(schema, targetPath)}
             `;
         }
         const targetPaths = this._targetPaths(schema);
@@ -636,11 +641,13 @@ export class HelmanOptimizerEditor
         );
         return html`
             <div class="field controllable-targets">
-                <div class="field-label-row">
-                    <label>${this.t("editor.fields.optimizer_targets")}</label>
-                    ${this.renderHelpIcon("editor.fields.optimizer_targets", "editor.help.optimizer_targets")}
-                </div>
-                <div class="helper">${this.t("editor.helpers.optimizer_targets")}</div>
+                ${renderLabelRow(
+                    this,
+                    "editor.fields.optimizer_targets",
+                    "editor.help.optimizer_targets",
+                    "editor.helpers.optimizer_targets",
+                    "editor.help.appliance_runtime_climate_mode",
+                )}
                 ${pendingReload
                     ? html`<div class="helper">
                           ${this.t("editor.helpers.optimizer_target_pending_reload")}
@@ -648,18 +655,15 @@ export class HelmanOptimizerEditor
                     : nothing}
                 ${renderSortableList({
                     items: targetPaths,
-                    containerClass: "controllable-target-rows",
+                    containerClass: "slim-rows controllable-target-rows",
                     onMove: (oldIndex, newIndex) => this._moveTarget(oldIndex, newIndex),
                     renderItem: (targetPath, memberIndex) => html`
-                        <div class="controllable-target-row">
+                        <div class="slim-row controllable-target-row">
                             ${renderDragHandle(this)}
-                            <strong class="controllable-target-position">
-                                ${this.t("editor.dynamic.priority_position", {
-                                    position: memberIndex + 1,
-                                })}
-                            </strong>
-                            ${this._renderTargetPicker(schema, targetPath, true)}
-                            ${this._renderTargetClimateMode(schema, targetPath, true)}
+                            <div class="controllable-target-fields">
+                                <div class="field">${this._renderTargetPicker(schema, targetPath)}</div>
+                                ${this._renderTargetClimateMode(schema, targetPath)}
+                            </div>
                             <div class="list-actions">
                                 ${renderRemoveButton(this, {
                                     className: "remove-controllable-target",
@@ -670,35 +674,20 @@ export class HelmanOptimizerEditor
                         </div>
                     `,
                 })}
-                <button
-                    type="button"
-                    class="add-button add-controllable-target"
-                    @click=${() => this._addTarget()}
-                >
-                    ${this.t("editor.actions.add_controllable_target")}
-                </button>
+                ${renderAddLeaf(
+                    this.t("editor.actions.add_controllable_target"),
+                    () => this._addTarget(),
+                    "add-controllable-target",
+                )}
             </div>
         `;
     }
 
-    /**
-     * `compact` is the group-member row: one line per member, so the label and
-     * the standing description drop out (the list's own label and help icon
-     * already say what the column is) and only an *exceptional* helper -- a
-     * stale id, modes still loading -- is worth a second line.
-     */
-    private _renderTargetPicker(
-        schema: OptimizerSchema,
-        targetPath: PathSegment[],
-        compact = false,
-    ): TemplateResult {
+    /** The picker alone, with a line under it only when the target itself has a problem. */
+    private _renderTargetPicker(schema: OptimizerSchema, targetPath: PathSegment[]): TemplateResult {
         const selectionState = this._selectionState(schema, targetPath);
-        // A row says only what is true of *its own* target: "save and reload"
-        // is true of the whole list, so it is said once, above the rows.
-        const notice = compact
-            ? this._staleTargetNotice(selectionState)
-            : this._targetHelper(selectionState);
-        const picker = html`
+        const notice = this._staleTargetNotice(selectionState);
+        return html`
             <select
                 class="controllable-target-picker"
                 title=${this.t("editor.fields.optimizer_target")}
@@ -736,20 +725,18 @@ export class HelmanOptimizerEditor
             </select>
             ${notice ? html`<div class="helper">${notice}</div>` : nothing}
         `;
-        return compact ? html`<div class="field field-compact">${picker}</div>` : picker;
     }
 
     private _renderTargetClimateMode(
         schema: OptimizerSchema,
         targetPath: PathSegment[],
-        compact = false,
     ): TemplateResult | typeof nothing {
         const climateModeFieldState = buildClimateModeFieldState(
             this._selectionState(schema, targetPath),
             stringValue(this.getValue([...targetPath, "climate_mode"])),
         );
         return climateModeFieldState.visible
-            ? this._renderClimateModeField(targetPath, climateModeFieldState, compact)
+            ? this._renderClimateModeField(targetPath, climateModeFieldState)
             : nothing;
     }
 
@@ -785,9 +772,11 @@ export class HelmanOptimizerEditor
     renderControllablePicker(
         path: PathSegment[],
         labelKey: string,
-        helpKey: string,
-        controllableKinds: string[] = this.schema?.applianceKinds ?? [],
-        excludeIds: ReadonlySet<string> = new Set(),
+        {
+            blankKey,
+            controllableKinds = this.schema?.applianceKinds ?? [],
+            excludeIds = new Set(),
+        }: ControllablePickerOptions,
     ): TemplateResult {
         const stored = stringValue(this.getValue(path));
         const kind = stringValue(this.getValue([...this._basePath, "kind"]));
@@ -830,7 +819,7 @@ export class HelmanOptimizerEditor
                 ),
             });
         }
-        return renderOptionalSelectField(this, path, labelKey, options, helpKey);
+        return renderOptionalSelect(this, path, labelKey, options, this.t(blankKey));
     }
 
     // --- YAML mode -----------------------------------------------------------
@@ -932,20 +921,6 @@ export class HelmanOptimizerEditor
         });
     }
 
-    /**
-     * Remove a group — never the last one.
-     *
-     * Zero groups is an unsavable automation, so the UI must not be able to
-     * reach that state. The button is disabled too; this is the second lock.
-     */
-    private _removeConditionGroup(groupIndex: number): void {
-        const path: PathSegment[] = [...this._basePath, "conditions"];
-        if ((asJsonArray(this.getValue(path)) ?? []).length <= 1) {
-            return;
-        }
-        this._mutate((draft) => removeListItem(draft, path, groupIndex));
-    }
-
     /** A new member joins at the bottom: lowest priority until moved. */
     private _addTarget(): void {
         this._mutate((draft) =>
@@ -1022,28 +997,14 @@ export class HelmanOptimizerEditor
     private _renderClimateModeField(
         targetPath: PathSegment[],
         climateModeFieldState: SurplusClimateModeFieldState,
-        compact = false,
     ): TemplateResult {
         const selectedValue =
             climateModeFieldState.value.length > 0
                 ? climateModeFieldState.value
                 : "__live_modes_unavailable__";
-        const notice = compact
-            ? this._climateModeNotice(climateModeFieldState)
-            : this._climateModeHelper(climateModeFieldState);
+        const notice = this._climateModeNotice(climateModeFieldState);
         return html`
-            <div class=${compact ? "field field-compact" : "field"}>
-                ${compact
-                    ? nothing
-                    : html`
-                          <div class="field-label-row">
-                              <label>${this.t("editor.fields.climate_mode")}</label>
-                              ${this.renderHelpIcon(
-                                  "editor.fields.climate_mode",
-                                  "editor.help.appliance_runtime_climate_mode",
-                              )}
-                          </div>
-                      `}
+            <div class="field climate-mode-field">
                 <select
                     title=${this.t("editor.fields.climate_mode")}
                     aria-label=${this.t("editor.fields.climate_mode")}
@@ -1077,27 +1038,11 @@ export class HelmanOptimizerEditor
         `;
     }
 
-    private _targetHelper(selectionState: ControllableSelectionState): string {
-        if (selectionState.options.some((option) => option.selectionDisabled)) {
-            return this.t("editor.helpers.optimizer_target_pending_reload");
-        }
-        return (
-            this._staleTargetNotice(selectionState) ?? this.t("editor.helpers.optimizer_target")
-        );
-    }
-
     /** The one thing only this row can say: it points at an id the draft lost. */
     private _staleTargetNotice(selectionState: ControllableSelectionState): string | null {
         return selectionState.selectedMissingFromDraft && selectionState.selectedId.length > 0
             ? this.t("editor.helpers.optimizer_target_missing_from_draft")
             : null;
-    }
-
-    private _climateModeHelper(state: SurplusClimateModeFieldState): string {
-        return (
-            this._climateModeNotice(state) ??
-            this.t("editor.helpers.appliance_runtime_climate_mode")
-        );
     }
 
     private _climateModeNotice(state: SurplusClimateModeFieldState): string | null {

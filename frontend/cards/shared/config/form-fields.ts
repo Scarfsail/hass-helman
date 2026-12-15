@@ -274,20 +274,29 @@ export function renderRequiredNumberField(
     explicitValue?: unknown,
     step = "any",
     helpKey?: string,
+    suffix?: string,
 ): TemplateResult {
     const value = explicitValue === undefined ? host.getValue(path) : explicitValue;
     return html`
         <div class="field">
             ${renderLabelRow(host, labelKey, helpKey)}
-            <input
-                type="number"
-                .step=${step}
-                .value=${stringValue(value)}
-                @change=${(event: Event) =>
-                    setRequiredNumber(host, path, (event.currentTarget as HTMLInputElement).value)}
-            />
+            <div class="number-input-wrap">
+                <input
+                    type="number"
+                    .step=${step}
+                    .value=${stringValue(value)}
+                    @change=${(event: Event) =>
+                        setRequiredNumber(host, path, (event.currentTarget as HTMLInputElement).value)}
+                />
+                ${renderSuffix(suffix)}
+            </div>
         </div>
     `;
+}
+
+/** The unit at the end of a number's box. */
+function renderSuffix(suffix: string | undefined): TemplateResult | typeof nothing {
+    return suffix ? html`<span class="number-input-suffix">${suffix}</span>` : nothing;
 }
 
 export function renderOptionalNumberField(
@@ -320,9 +329,7 @@ export function renderOptionalNumberField(
                     @change=${(event: Event) =>
                         setOptionalNumber(host, path, (event.currentTarget as HTMLInputElement).value)}
                 />
-                ${options.suffix
-                    ? html`<span class="number-input-suffix">${options.suffix}</span>`
-                    : nothing}
+                ${renderSuffix(options.suffix)}
             </div>
         </div>
     `;
@@ -362,13 +369,12 @@ export function renderBooleanField(
 
     if (opts.variant === "summary-toggle") {
         return html`
-            <div class="summary-toggle" @click=${opts.onToggleClick}>
-                <span>${host.t(labelKey)}</span>
+            <div class="summary-toggle" title=${host.t(labelKey)} @click=${opts.onToggleClick}>
                 <ha-switch
                     class=${opts.switchClass ?? nothing}
                     .checked=${checked}
                     @change=${handleChange}
-                ></ha-switch>
+                ><span class="visually-hidden">${host.t(labelKey)}</span></ha-switch>
             </div>
         `;
     }
@@ -505,28 +511,45 @@ export function renderOptionalSelectField(
     options: { value: string; label: string }[],
     helpKey?: string,
 ): TemplateResult {
-    const value = stringValue(host.getValue(path));
     return html`
         <div class="field">
             ${renderLabelRow(host, labelKey, helpKey)}
-            <select
-                .value=${value}
-                @change=${(event: Event) =>
-                    setOptionalString(host, path, (event.currentTarget as HTMLSelectElement).value)}
-            >
-                <option value=""></option>
-                ${options.map(
-                    (option) => html`
-                        <option value=${option.value} ?selected=${option.value === value}>${option.label}</option>
-                    `,
-                )}
-            </select>
+            ${renderOptionalSelect(host, path, labelKey, options)}
         </div>
     `;
 }
 
+/** The select of {@link renderOptionalSelectField} alone, for a row whose list carries the label. */
+export function renderOptionalSelect(
+    host: FormFieldHost,
+    path: PathSegment[],
+    labelKey: string,
+    options: { value: string; label: string }[],
+    blankLabel = "",
+): TemplateResult {
+    const value = stringValue(host.getValue(path));
+    return html`
+        <select
+            aria-label=${host.t(labelKey)}
+            .value=${value}
+            @change=${(event: Event) =>
+                setOptionalString(host, path, (event.currentTarget as HTMLSelectElement).value)}
+        >
+            <option value="">${blankLabel}</option>
+            ${options.map(
+                (option) => html`
+                    <option value=${option.value} ?selected=${option.value === value}>${option.label}</option>
+                `,
+            )}
+        </select>
+    `;
+}
+
 /**
- * The day-class picker: a checkbox per class, written back in schema order.
+ * The day-class picker: a button per class, each on or off by itself, written
+ * back in schema order.
+ *
+ * Unset, it shows the classes it runs with, `defaultValue`.
  *
  * Order is normalised rather than preserved from the clicks, so two configs
  * that restrict to the same days compare equal in YAML.
@@ -536,37 +559,31 @@ export function renderDayClassificationField(
     path: PathSegment[],
     labelKey: string,
     helpKey: string,
+    defaultValue?: unknown,
 ): TemplateResult {
-    const raw = host.getValue(path);
+    const raw = host.getValue(path) ?? defaultValue;
     const selected = (Array.isArray(raw) ? raw : []).map((value) => stringValue(value));
-    const toggle = (classification: string, checked: boolean): void => {
-        const next = checked
-            ? [...selected, classification]
-            : selected.filter((item) => item !== classification);
+    const toggle = (classification: string): void => {
         host.setValue(
             path,
-            DAY_CLASSIFICATIONS.filter((candidate) => next.includes(candidate)),
+            DAY_CLASSIFICATIONS.filter(
+                (candidate) => selected.includes(candidate) !== (candidate === classification),
+            ),
         );
     };
 
     return html`
-        <div class="field">
+        <div class="field day-classes">
             ${renderLabelRow(host, labelKey, helpKey)}
-            <div class="checkbox-group">
+            <div class="choice-buttons" role="group" aria-label=${host.t(labelKey)}>
                 ${DAY_CLASSIFICATIONS.map(
                     (classification) => html`
-                        <label class="checkbox-option">
-                            <input
-                                type="checkbox"
-                                .checked=${selected.includes(classification)}
-                                @change=${(event: Event) =>
-                                    toggle(
-                                        classification,
-                                        (event.currentTarget as HTMLInputElement).checked,
-                                    )}
-                            />
-                            ${host.t(`editor.values.classification_${classification}`)}
-                        </label>
+                        <button
+                            type="button"
+                            data-value=${classification}
+                            aria-pressed=${selected.includes(classification) ? "true" : "false"}
+                            @click=${() => toggle(classification)}
+                        >${host.t(`editor.values.classification_${classification}`)}</button>
                     `,
                 )}
             </div>
@@ -679,7 +696,9 @@ export interface MoreRowOptions {
     /** The row's title, and the title of its help. */
     labelKey: string;
     /** A title of the reader's own, such as a grouping's name, shown instead of `labelKey`'s. */
-    title?: string;
+    title?: string | TemplateResult;
+    /** What comes before the title, such as a drag handle. */
+    lead?: TemplateResult;
     /** What the row is set to, on the right of its title. */
     summary?: string;
     /** A stable id for the row, as `data-row`. */
@@ -711,7 +730,7 @@ export function renderMoreRow(
     options: MoreRowOptions,
     content: TemplateResult,
 ): TemplateResult {
-    const { labelKey, title, summary = "", row, helpKey = [], open = false, onToggle, badge = nothing, actions } = options;
+    const { labelKey, title, lead = nothing, summary = "", row, helpKey = [], open = false, onToggle, badge = nothing, actions } = options;
     const helpKeys = typeof helpKey === "string" ? [helpKey] : helpKey;
     return html`
         <details
@@ -726,6 +745,7 @@ export function renderMoreRow(
                 : nothing}
         >
             <summary>
+                ${lead}
                 <span class="more-row-title">${title ?? host.t(labelKey)}</span>
                 ${renderHelpIcon(host, labelKey, ...helpKeys)}
                 <span class="more-row-summary">${summary}</span>
