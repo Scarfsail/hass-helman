@@ -30,7 +30,7 @@ These are Helman's own conditions, evaluated per slot or per day against the for
 | **Only when solar is below** (`when_solar_below_w`) | Solar power is below the value | Battery hold while EV charges |
 | **Reserve floor SoC** and its qualifiers | — they set the reserve, see the page | Battery reserve |
 
-Leaving a condition empty means *no restriction*. A value of `0` is a real limit: *Max slot price to run* `0` means *only at zero or negative prices*.
+Leaving a condition empty means *no restriction*, with one exception: the only group of an [Export price](export-price.md#good-to-know) optimizer needs a limit or a custom condition, because with neither it would stop export in every slot. A value of `0` is a real limit: *Max slot price to run* `0` means *only at zero or negative prices*.
 
 ## Custom conditions
 
