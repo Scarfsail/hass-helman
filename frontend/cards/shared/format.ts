@@ -1,3 +1,4 @@
+import type { LocalizeFunction } from "../localize/localize";
 import { GRID_SURPLUS_DISPLAY_ZERO_THRESHOLD_KWH } from "./schedule/model/grid-surplus-display";
 
 /**
@@ -68,6 +69,23 @@ export function formatMinutes(minutes: number): string {
     const total = Math.round(minutes);
     const hours = Math.floor(total / 60);
     return hours > 0 ? `${hours} h ${total % 60} min` : `${total} min`;
+}
+
+/** How long before `nowMs` a time was, at the coarsest useful unit ("21 h ago"), or null when it does not parse. */
+export function formatAge(iso: string, nowMs: number, localize: LocalizeFunction): string | null {
+    const ms = Date.parse(iso);
+    if (Number.isNaN(ms)) {
+        return null;
+    }
+    const minutes = Math.max(0, Math.round((nowMs - ms) / 60_000));
+    if (minutes < 60) {
+        return `${minutes} ${localize("forecast_health.age.minutes")}`;
+    }
+    const hours = Math.floor(minutes / 60);
+    if (hours < 48) {
+        return `${hours} ${localize("forecast_health.age.hours")}`;
+    }
+    return `${Math.floor(hours / 24)} ${localize("forecast_health.age.days")}`;
 }
 
 /**

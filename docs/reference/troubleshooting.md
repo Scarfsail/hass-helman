@@ -34,4 +34,4 @@ If it was a *candidate*, its custom condition was false at execution time. The e
 Forecasts have not been rebuilt for over an hour. The Home Assistant log says why. The cards keep the last good forecast meanwhile.
 
 **Home Assistant feels sluggish at 03:00.**
-That is the nightly training. Move it under Data and learning → **Training time**, or shorten the house *maximum training window days*. See [Background jobs](background-jobs.md#if-home-assistant-feels-sluggish).
+That is the nightly training. Move it under Data and learning → Training schedule → **Training time**, or shorten the house *maximum training window days*. See [Background jobs](background-jobs.md#if-home-assistant-feels-sluggish).

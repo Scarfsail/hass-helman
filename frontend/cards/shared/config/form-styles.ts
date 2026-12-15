@@ -570,6 +570,7 @@ export const configFormStyles = css`
     }
 
     .help-dialog-body {
+        white-space: pre-line;
         color: var(--secondary-text-color);
         line-height: 1.55;
         margin: 0;
@@ -694,6 +695,11 @@ export const configFormStyles = css`
         gap: 12px;
     }
 
+    /* Everything after the title; only a phone treats it as one box. */
+    .section-summary-end {
+        display: contents;
+    }
+
     .section-summary-left {
         display: flex;
         align-items: center;
@@ -742,6 +748,31 @@ export const configFormStyles = css`
         fill: var(--secondary-text-color);
         transition: transform 0.2s ease;
         transform: rotate(0deg);
+    }
+
+    /* On a phone the title keeps the first line, and what follows it goes under it as a whole when it does not fit beside it. */
+    @media (max-width: 600px) {
+        .section-summary-row {
+            flex-wrap: wrap;
+            row-gap: 8px;
+            /* The one-line summary must not widen the grids around the section. */
+            contain: inline-size;
+        }
+
+        .section-summary-end {
+            display: flex;
+            flex: 1 1 auto;
+            align-items: center;
+            justify-content: flex-end;
+            gap: 12px;
+            min-width: 0;
+        }
+
+        /* Its own width counts for the wrap; only a line of its own that is still too short ellipsizes it. */
+        .section-summary-value {
+            flex: 1 1 auto;
+            width: auto;
+        }
     }
 
     details.section-card[open] > summary .section-chevron {
@@ -796,6 +827,36 @@ export const configFormStyles = css`
         grid-template-columns: 18px repeat(3, minmax(0, 1fr)) 36px;
     }
 
+    /* On a phone the three values share what is left of one line: tighter boxes, no clock
+       glyph, and no unit, which is the field above the list. */
+    @media (max-width: 600px) {
+        .slim-row.import-window-row {
+            grid-template-columns: 18px repeat(2, minmax(0, 1.3fr)) minmax(0, 1fr) 32px;
+            gap: 6px;
+        }
+
+        .import-window-row .field input {
+            min-width: 0;
+            padding-inline: 8px;
+        }
+
+        .import-window-row input::-webkit-calendar-picker-indicator {
+            display: none;
+        }
+
+        .import-window-row .number-input-wrap {
+            grid-template-columns: minmax(0, 1fr);
+        }
+
+        .import-window-row .number-input-wrap input {
+            border-radius: 12px;
+        }
+
+        .import-window-row .number-input-suffix {
+            display: none;
+        }
+    }
+
     .slim-head {
         color: var(--secondary-text-color);
         font-size: 0.86rem;
@@ -822,6 +883,11 @@ export const configFormStyles = css`
         gap: 12px;
     }
 
+    /* A row that follows the list in the section, not in it, keeps the list's spacing. */
+    .more-settings + details.more-row {
+        margin-top: -4px;
+    }
+
     .more-settings-heading {
         padding-top: 14px;
         border-top: 1px solid var(--divider-color);
@@ -842,6 +908,8 @@ export const configFormStyles = css`
     }
 
     details.more-row > summary {
+        /* A long one-line title must not widen the grids around the row. */
+        contain: inline-size;
         list-style: none;
         display: flex;
         align-items: center;
@@ -856,8 +924,12 @@ export const configFormStyles = css`
         display: none;
     }
 
+    /* As wide as it is, and ellipsized only where the row has no room for it. */
     .more-row-title {
-        flex-shrink: 0;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
     }
 
     /* Its ? sits against the title, not a gap away. */

@@ -1340,7 +1340,7 @@
     "as_of": "stav k {time}",
     "unavailable": {
       "no_house_node": "Reporty spotřebičů potřebují senzor výkonu domu (Energetické uzly → Dům → Výkon). Bez něj není strom spotřebičů domu, o kterém by šlo reportovat.",
-      "no_house_meter": "Reporty spotřebičů potřebují elektroměr domu (Energetické uzly → Dům → Předpověď → Celková energie). Bez něj není znám součet domu ani žádný zbytek."
+      "no_house_meter": "Reporty spotřebičů potřebují elektroměr domu (Energetické uzly → Dům → Celková energie). Bez něj není znám součet domu ani žádný zbytek."
     },
     "quality_title": "Kvalita dat",
     "missing_meters": "Nenastaveno: {meters}. Barvy zdrojů nemohou ukázat, co by tyto elektroměry naměřily.",

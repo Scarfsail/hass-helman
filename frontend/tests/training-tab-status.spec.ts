@@ -156,7 +156,9 @@ function healthBadge(page: Page, id: string) {
 }
 
 function formatted(page: Page, iso: string): Promise<string> {
-    return page.evaluate((value) => new Date(value).toLocaleString("en"), iso);
+    return page.evaluate((value) => new Date(value).toLocaleString("en", {
+        year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit",
+    }), iso);
 }
 
 test("one panel per job, in the tab's section order", async ({ page }) => {
@@ -203,6 +205,22 @@ test("an older result still served shows both timestamps, the warning and the re
     // The raw outcome, as this job's own label.
     await expect(house.locator(".last-attempt")).toContainText("Meter missing");
     await expect(house.locator(".error-reason")).toContainText("sensor.house_energy");
+});
+
+test("a model's header says when the result in use was trained, or that none is", async ({ page }) => {
+    await installFixedClock(page);
+    await mountEditor(
+        page,
+        status({
+            house_consumption: { trainedAt: new Date(Date.parse(FIXED_NOW_ISO) - 21 * 3_600_000).toISOString() },
+            appliance_energy: { health: "failed", trainedAt: null, artifactInUse: false },
+        }),
+    );
+    await openTrainingTab(page);
+
+    const summary = (id: string) => jobSection(page, id).locator(":scope > summary .section-summary-value");
+    await expect(summary("house_consumption")).toHaveText("trained 21 h ago");
+    await expect(summary("appliance_energy")).toHaveText("no result in use");
 });
 
 test("failed with nothing served gets the stronger treatment", async ({ page }) => {
@@ -257,7 +275,7 @@ test("issues render as a list for solar and appliance", async ({ page }) => {
     );
     await openTrainingTab(page);
 
-    // Under each job's Diagnostics now (#313), not in its status block.
+    // Under each job's Diagnostics, not in its status block.
     const issues = (id: string) => jobSection(page, id).locator("helman-training-issues ul.issues");
     const solarIssues = issues("solar_bias").locator("li");
     await expect(solarIssues).toHaveCount(2);
@@ -330,7 +348,8 @@ test("the status train_now returns replaces the displayed one", async ({ page })
     await mountEditor(page, status());
     await openTrainingTab(page);
 
-    const after = status({ house_consumption: { health: "degraded" } }, { trainingTime: "04:30" });
+    const next = "2026-09-21T04:30:00+00:00";
+    const after = status({ house_consumption: { health: "degraded" } }, { nextScheduledTrainingAt: next });
     await page.evaluate((next) => {
         (window as any).__trainNow = {
             result: {
@@ -345,7 +364,7 @@ test("the status train_now returns replaces the displayed one", async ({ page })
     }, after);
     await page.locator("helman-training-status button.train-all").click();
 
-    await expect(page.locator("helman-training-status .container")).toContainText("04:30");
+    await expect(page.locator("helman-training-status .container")).toContainText(await formatted(page, next));
     await expect(healthBadge(page, "house_consumption")).toHaveClass(/health-degraded/);
 });
 

@@ -2,24 +2,24 @@ import { html, nothing, type ReactiveController, type TemplateResult } from "lit
 import { mdiAlertOutline } from "@mdi/js";
 import { LatestRequest } from "../../cards/shared/data/latest-request";
 import { callHelman } from "../../cards/shared/data/helman-commands";
+import { SECTION_SCOPE_IDS, TRAINING_JOB_ICONS } from "../config-editor-scopes";
 import {
-  DIAGNOSTICS_ICON,
-  SECTION_SCOPE_IDS,
-  TAB_ICONS,
-  TRAINING_JOB_ICONS,
-} from "../config-editor-scopes";
-import {
+  countSummary,
   formatError,
-  renderBooleanField,
+  joinSummary,
+  renderHelpIcon,
+  renderMoreRow,
+  renderMoreSettings,
   renderOptionalNumberField,
   renderOptionalTextField,
   renderSelectFieldWithDefault,
   renderSimpleSection,
   renderSvgIcon,
+  renderToggleRow,
   stringValue,
 } from "../../cards/shared/config/form-fields";
 import { configDefaultValue } from "../../cards/shared/config/config-defaults";
-import { formatSeconds } from "../../cards/shared/format";
+import { formatAge, formatSeconds } from "../../cards/shared/format";
 import { entityGroupKey, type EntityFact } from "../../cards/shared/config/entity-group";
 import { asJsonObject } from "../../cards/shared/config/config-document";
 import {
@@ -42,7 +42,6 @@ import {
   type TrainingStatus,
   type TrainingStatusChangedDetail,
 } from "../training-status";
-import "../info-callout";
 import {
   INSPECTOR_CARD_TAG,
   INSPECTOR_EMBED_CONFIGS,
@@ -62,6 +61,9 @@ import type { HelmanConfigEditorPanel } from "../helman-config-editor";
  * progress, so the Training tab shows it advancing.
  */
 export const TRAINING_RUN_POLL_MS = 15_000;
+
+/** A model the Data and learning tab shows. */
+type TrainingJobId = keyof typeof TRAINING_JOB_ICONS;
 
 /** One row of a training tab depth table -- see `renderTrainingDepthTable`. */
 export interface TrainingDepthRow {
@@ -112,6 +114,8 @@ export class TrainingTabController implements ReactiveController {
 
   public inspectorCardLoad?: () => Promise<void>;
   public inspectorRequested: Record<InspectorEmbed, boolean> = { solar: false, house: false };
+  /** Which of the Diagnostics rows that embed an inspector are open. */
+  public diagnosticsOpen: Record<InspectorEmbed, boolean> = { solar: false, house: false };
   public inspectorCard: Partial<Record<InspectorEmbed, SolarInspectorCardElement>> = {};
 
   private _inspectorCardError: string | null = null;
@@ -238,11 +242,10 @@ export class TrainingTabController implements ReactiveController {
   };
 
   handleInspectorDiagnosticsToggle(embed: InspectorEmbed, open: boolean): void {
+    this.diagnosticsOpen[embed] = open;
+    this.host.requestUpdate();
     if (!open) return;
-    if (!this.inspectorRequested[embed]) {
-      this.inspectorRequested[embed] = true;
-      this.host.requestUpdate();
-    }
+    this.inspectorRequested[embed] = true;
     if (this.inspectorCardLoad) return;
     const url = this.host.panel?.config?.card_module_url;
     if (!url) {
@@ -564,71 +567,103 @@ export function renderTrainingJobStatus(
   `;
 }
 
-export function renderTrainingJobSection(
+/** What a model's section header shows of its last training: when the result in use was trained, and the health chip. */
+function trainingJobHeader(
   host: HelmanConfigEditorPanel,
   controller: TrainingTabController,
-  id: keyof typeof TRAINING_JOB_ICONS,
-  explanationKey: string,
-  configuration: TemplateResult | typeof nothing,
-  depthRows: TrainingDepthRow[],
-  extraDiagnostics: TemplateResult | typeof nothing = nothing,
-  onDiagnosticsToggle?: (open: boolean) => void,
-  renderDepthTable: (
-    rows: TrainingDepthRow[],
-  ) => TemplateResult | typeof nothing = (rows) =>
-    renderTrainingDepthTable(host, controller, rows),
-): TemplateResult {
+  id: TrainingJobId,
+): { summary: string; badge: TemplateResult | typeof nothing } {
   const job = controller.trainingJob(id);
-  const hasIssues = (job?.issues.length ?? 0) > 0;
+  if (!job) return { summary: "", badge: nothing };
+  const age = job.trainedAt ? formatAge(job.trainedAt, Date.now(), host.localizeFunction) : null;
+  return {
+    summary: !job.artifactInUse
+      ? host._t("editor.summaries.no_result_in_use")
+      : age
+        ? host._t("editor.summaries.trained", { age })
+        : "",
+    badge: html`<helman-training-health-badge
+      .hass=${host.hass}
+      .job=${job}
+    ></helman-training-health-badge>`,
+  };
+}
+
+/** A model's folded Diagnostics row: its issues, `extra` and the depth table. */
+function renderDiagnosticsRow(
+  host: HelmanConfigEditorPanel,
+  controller: TrainingTabController,
+  id: TrainingJobId,
+  options: {
+    summary: string;
+    depthRows: TrainingDepthRow[];
+    table: TemplateResult | typeof nothing;
+    extra?: TemplateResult;
+    embed?: InspectorEmbed;
+  },
+): TemplateResult {
+  const { summary, depthRows, table, extra = nothing, embed } = options;
+  const job = controller.trainingJob(id);
   const needsAttention =
-    hasIssues || depthRows.some((row) => controller.isTrainingDepthRowShort(row));
-  const hasDiagnostics =
-    hasIssues || depthRows.length > 0 || extraDiagnostics !== nothing;
+    (job?.issues.length ?? 0) > 0 || depthRows.some((row) => controller.isTrainingDepthRowShort(row));
   const attentionLabel = host._t("editor.training_depth.attention");
-  return renderSimpleSection(
-    host._t(`editor.sections.${id}`),
-    html`
-      <helman-info-callout
-        .hass=${host.hass}
-        .text=${host._t(explanationKey)}
-      ></helman-info-callout>
-      ${renderTrainingJobStatus(host, controller, id)}
-      ${configuration}
-      ${hasDiagnostics
-        ? renderSimpleSection(
-            host._t("editor.sections.diagnostics"),
-            html`
-              <helman-training-issues .hass=${host.hass} .job=${job}></helman-training-issues>
-              ${extraDiagnostics}
-              ${renderDepthTable(depthRows)}
-            `,
-            {
-              open: false,
-              icon: DIAGNOSTICS_ICON,
-              onToggle: onDiagnosticsToggle,
-              badge: needsAttention
-                ? html`<span
-                    class="training-attention"
-                    role="img"
-                    title=${attentionLabel}
-                    aria-label=${attentionLabel}
-                  >${renderSvgIcon(mdiAlertOutline, "training-attention-icon")}</span>`
-                : undefined,
-            },
-          )
-        : nothing}
-    `,
+  return renderMoreRow(
+    host,
     {
-      open: false,
-      icon: TRAINING_JOB_ICONS[id],
-      badge: job
-        ? html`<helman-training-health-badge
-            .hass=${host.hass}
-            .job=${job}
-          ></helman-training-health-badge>`
-        : undefined,
+      labelKey: "editor.sections.diagnostics",
+      summary,
+      row: "diagnostics",
+      badge: needsAttention
+        ? html`<span
+            class="training-attention"
+            role="img"
+            title=${attentionLabel}
+            aria-label=${attentionLabel}
+          >${renderSvgIcon(mdiAlertOutline, "training-attention-icon")}</span>`
+        : nothing,
+      ...(embed
+        ? {
+            open: controller.diagnosticsOpen[embed],
+            onToggle: (open: boolean) => controller.handleInspectorDiagnosticsToggle(embed, open),
+          }
+        : {}),
     },
+    html`
+      <helman-training-issues .hass=${host.hass} .job=${job}></helman-training-issues>
+      ${extra}
+      ${table}
+    `,
   );
+}
+
+/** How many entities the house model reads, and how deep the shallowest one's history goes. */
+function houseDiagnosticsSummary(
+  host: HelmanConfigEditorPanel,
+  controller: TrainingTabController,
+  rows: TrainingDepthRow[],
+): string {
+  const shallowest = (param: string): number | null => {
+    const depths = rows
+      .map((row) => controller.trainingDepthInspection(row).historyFact?.params?.[param])
+      .filter((depth): depth is number => typeof depth === "number");
+    return depths.length ? Math.min(...depths) : null;
+  };
+  const detailed = shallowest("raw_states");
+  const statistics = shallowest("statistics");
+  return joinSummary([
+    countSummary(host, "editor.summaries.entities", rows.length),
+    detailed === null ? "" : host._t("editor.summaries.days_detailed", { days: detailed }),
+    statistics === null ? "" : host._t("editor.summaries.days_statistics", { days: statistics }),
+  ]);
+}
+
+function solarDiagnosticsSummary(host: HelmanConfigEditorPanel, controller: TrainingTabController): string {
+  const details = controller.trainingJob("solar_bias")?.details;
+  if (!details) return "";
+  return joinSummary([
+    host._t("editor.summaries.days_used", { used: details.usableDays, required: details.minHistoryDays }),
+    countSummary(host, "editor.summaries.omitted_slots", details.omittedSlotCount),
+  ]);
 }
 
 function showMoreInfo(host: HelmanConfigEditorPanel, entityId: string): void {
@@ -838,417 +873,391 @@ export function renderDeviceDetailDialog(
   `;
 }
 
+const HOUSE_CONSUMPTION_PATH: PathSegment[] = ["data_and_learning", "house_consumption"];
+const SOLAR_BIAS_PATH: PathSegment[] = ["data_and_learning", "solar_bias"];
+const RECENT_POWER_HISTORY_PATH: PathSegment[] = ["data_and_learning", "recent_power_history"];
+
+const AGGREGATION_METHODS = ["ratio_of_sums", "trimmed_mean"] as const;
+
+function aggregationLabel(host: HelmanConfigEditorPanel, method: string): string {
+  return host._t(`editor.fields.bias_correction_aggregation_method_${method}`);
+}
+
+/** The aggregation in force: the backend reads an unknown method as its default, as the select shows it. */
+function shownAggregation(host: HelmanConfigEditorPanel): string {
+  const path = [...SOLAR_BIAS_PATH, "aggregation_method"];
+  const stored = stringValue(host.getValue(path));
+  return AGGREGATION_METHODS.some((method) => method === stored)
+    ? stored
+    : String(configDefaultValue(host.configDefaults, path) ?? AGGREGATION_METHODS[0]);
+}
+
+/** What a field is worth now: its draft value, else the backend's default. */
+function effectiveValue(host: HelmanConfigEditorPanel, path: PathSegment[]): unknown {
+  return host.getValue(path) ?? configDefaultValue(host.configDefaults, path);
+}
+
+/** Two settings as a range, "14–56". */
+function rangeSummary(host: HelmanConfigEditorPanel, from: PathSegment[], to: PathSegment[]): string {
+  return `${effectiveValue(host, from) ?? "?"}–${effectiveValue(host, to) ?? "?"}`;
+}
+
+function onOff(host: HelmanConfigEditorPanel, on: boolean): string {
+  return host._t(on ? "editor.summaries.on" : "editor.summaries.off");
+}
+
 export function renderTrainingTab(
   host: HelmanConfigEditorPanel,
   controller: TrainingTabController,
 ): TemplateResult {
-  const applianceDevices = controller.applianceEnergyDepthDevices();
   return html`
-    ${renderSimpleSection(
-      host._t("editor.sections.training_settings"),
-      html`
-        <helman-info-callout
-          .hass=${host.hass}
-          .text=${host._t("editor.notes.training_settings_what")}
-        ></helman-info-callout>
-        <helman-training-status
-          .hass=${host.hass}
-          .status=${controller.status}
-          .disabled=${host.dirty}
-          @helman-training-status-changed=${controller.handleTrainingStatusChanged}
-        ></helman-training-status>
-        ${host._renderSectionScope(
-          SECTION_SCOPE_IDS.data_and_learning.training_settings,
-          html`
-            <div class="field-grid">
-              ${renderOptionalTextField(
-                host,
-                ["data_and_learning", "training_time"],
-                "editor.fields.training_time",
-                "editor.helpers.training_time",
-                "editor.help.training_time",
-              )}
-            </div>
-          `,
-          { initialOpen: false },
-        )}
-      `,
-      { open: false, icon: TAB_ICONS.data_and_learning },
-    )}
-
-    ${renderTrainingJobSection(
-      host,
-      controller,
-      "house_consumption",
-      "editor.notes.training_house_consumption_what",
-      host._renderSectionScope(
-        SECTION_SCOPE_IDS.data_and_learning.house_consumption,
-        html`
-          <helman-info-callout
-            .hass=${host.hass}
-            .text=${host._t("editor.notes.training_house_consumption")}
-          ></helman-info-callout>
-          <div class="field-grid">
-            ${renderOptionalNumberField(
-              host,
-              ["data_and_learning", "house_consumption", "min_history_days"],
-              "editor.fields.house_consumption_min_history_days",
-              "editor.helpers.house_consumption_min_history_days",
-              "editor.help.house_consumption_min_history_days",
-            )}
-            ${renderOptionalNumberField(
-              host,
-              ["data_and_learning", "house_consumption", "training_window_days"],
-              "editor.fields.house_consumption_training_window_days",
-              "editor.helpers.house_consumption_training_window_days",
-              "editor.help.house_consumption_training_window_days",
-            )}
-          </div>
-        `,
-        { initialOpen: false },
-      ),
-      controller.houseConsumptionDepthRows(),
-      html`${renderInspectorCard(host, controller, "house")}`,
-      (open) => controller.handleInspectorDiagnosticsToggle("house", open),
-    )}
-
-    ${renderTrainingJobSection(
-      host,
-      controller,
-      "solar_bias",
-      "editor.notes.training_solar_bias_what",
-      host._renderSectionScope(
-        SECTION_SCOPE_IDS.data_and_learning.solar_bias,
-        html`
-          <helman-info-callout
-            .hass=${host.hass}
-            .text=${host._t("editor.notes.training_solar_bias")}
-          ></helman-info-callout>
-          <div class="field-grid">
-            ${renderOptionalNumberField(
-              host,
-              ["data_and_learning", "solar_bias", "min_history_days"],
-              "editor.fields.solar_bias_min_history_days",
-              "editor.helpers.solar_bias_min_history_days",
-              "editor.help.solar_bias_min_history_days",
-            )}
-            ${renderOptionalNumberField(
-              host,
-              ["data_and_learning", "solar_bias", "max_training_window_days"],
-              "editor.fields.solar_bias_max_training_window_days",
-              "editor.helpers.solar_bias_max_training_window_days",
-              "editor.help.solar_bias_max_training_window_days",
-            )}
-            ${renderOptionalNumberField(
-              host,
-              ["data_and_learning", "solar_bias", "min_valid_slot_days"],
-              "editor.fields.solar_bias_min_valid_slot_days",
-              "editor.helpers.solar_bias_min_valid_slot_days",
-              "editor.help.solar_bias_min_valid_slot_days",
-            )}
-          </div>
-          <p class="inline-note">${host._t("editor.notes.training_solar_bias_min_valid_slot_days")}</p>
-          <div class="field-grid">
-            ${renderBooleanField(
-              host,
-              ["data_and_learning", "solar_bias", "enabled"],
-              "editor.fields.bias_correction_enabled",
-              configDefaultValue(host.configDefaults, ["data_and_learning", "solar_bias", "enabled"]) === true,
-              "editor.help.bias_correction_enabled",
-            )}
-            ${renderOptionalNumberField(
-              host,
-              ["data_and_learning", "solar_bias", "clamp_min"],
-              "editor.fields.bias_correction_clamp_min",
-              undefined,
-              "editor.help.bias_correction_clamp_min",
-            )}
-            ${renderOptionalNumberField(
-              host,
-              ["data_and_learning", "solar_bias", "clamp_max"],
-              "editor.fields.bias_correction_clamp_max",
-              undefined,
-              "editor.help.bias_correction_clamp_max",
-            )}
-            ${renderSelectFieldWithDefault(
-              host,
-              ["data_and_learning", "solar_bias", "aggregation_method"],
-              "editor.fields.bias_correction_aggregation_method",
-              [
-                {
-                  value: "ratio_of_sums",
-                  label: host._optionLabel(
-                    "editor.fields.bias_correction_aggregation_method_ratio_of_sums",
-                    "Ratio of Sums",
-                  ),
-                },
-                {
-                  value: "trimmed_mean",
-                  label: host._optionLabel(
-                    "editor.fields.bias_correction_aggregation_method_trimmed_mean",
-                    "Trimmed Mean",
-                  ),
-                },
-              ],
-              String(
-                configDefaultValue(host.configDefaults, [
-                  "data_and_learning",
-                  "solar_bias",
-                  "aggregation_method",
-                ]) ?? "",
-              ),
-              "editor.help.bias_correction_aggregation_method",
-            )}
-            ${renderOptionalNumberField(
-              host,
-              ["data_and_learning", "solar_bias", "max_interpolated_consecutive_slots"],
-              "editor.fields.bias_correction_max_interpolated_consecutive_slots",
-              "editor.helpers.bias_correction_max_interpolated_consecutive_slots",
-              "editor.help.bias_correction_max_interpolated_consecutive_slots",
-            )}
-            ${host._renderEntityGroup(
-              ["data_and_learning", "solar_bias", "total_energy_entity_id"],
-              "editor.fields.bias_correction_total_energy_entity",
-              {
-                includeDomains: ["sensor"],
-                sensorKind: "energy",
-                helpKey: "editor.help.bias_correction_total_energy_entity",
-              },
-            )}
-          </div>
-
-          ${host._renderSectionScope(
-            SECTION_SCOPE_IDS.data_and_learning.solar_bias_live_day_ratio,
-            html`
-              <helman-info-callout
-                .hass=${host.hass}
-                .text=${host._t("editor.notes.training_solar_bias_live_day_ratio")}
-              ></helman-info-callout>
-              <div class="field-grid">
-                ${renderBooleanField(
-                  host,
-                  ["data_and_learning", "solar_bias", "live_day_ratio", "enabled"],
-                  "editor.fields.bias_correction_live_day_ratio_enabled",
-                  configDefaultValue(host.configDefaults, [
-                    "data_and_learning",
-                    "solar_bias",
-                    "live_day_ratio",
-                    "enabled",
-                  ]) === true,
-                  "editor.help.bias_correction_live_day_ratio_enabled",
-                )}
-                ${renderOptionalNumberField(
-                  host,
-                  ["data_and_learning", "solar_bias", "live_day_ratio", "full_confidence_share"],
-                  "editor.fields.bias_correction_live_day_ratio_full_confidence_share",
-                  "editor.helpers.bias_correction_live_day_ratio_full_confidence_share",
-                  "editor.help.bias_correction_live_day_ratio_full_confidence_share",
-                  { min: 0.05, max: 1 },
-                )}
-                ${renderOptionalNumberField(
-                  host,
-                  ["data_and_learning", "solar_bias", "live_day_ratio", "min_ratio"],
-                  "editor.fields.bias_correction_live_day_ratio_min_ratio",
-                  "editor.helpers.bias_correction_live_day_ratio_min_ratio",
-                  "editor.help.bias_correction_live_day_ratio_min_ratio",
-                  { min: 0.05, max: 1 },
-                )}
-                ${renderOptionalNumberField(
-                  host,
-                  ["data_and_learning", "solar_bias", "live_day_ratio", "max_ratio"],
-                  "editor.fields.bias_correction_live_day_ratio_max_ratio",
-                  "editor.helpers.bias_correction_live_day_ratio_max_ratio",
-                  "editor.help.bias_correction_live_day_ratio_max_ratio",
-                  { min: 1, max: 5 },
-                )}
-              </div>
-            `,
-            { initialOpen: false },
-          )}
-
-          ${host._getValue(["energy_nodes", "solar", "forecast", "weather_entity_id"])
-            ? host._renderSectionScope(
-                SECTION_SCOPE_IDS.data_and_learning.solar_bias_snow_cover,
-                html`
-                  <helman-info-callout
-                    .hass=${host.hass}
-                    .text=${host._t("editor.notes.training_solar_bias_snow_cover")}
-                  ></helman-info-callout>
-                  <div class="field-grid">
-                    ${renderBooleanField(
-                      host,
-                      ["data_and_learning", "solar_bias", "snow_cover", "enabled"],
-                      "editor.fields.bias_correction_snow_cover_enabled",
-                      configDefaultValue(host.configDefaults, [
-                        "data_and_learning",
-                        "solar_bias",
-                        "snow_cover",
-                        "enabled",
-                      ]) === true,
-                      "editor.help.bias_correction_snow_cover_enabled",
-                    )}
-                    ${renderOptionalNumberField(
-                      host,
-                      ["data_and_learning", "solar_bias", "snow_cover", "snow_temperature_c"],
-                      "editor.fields.bias_correction_snow_cover_snow_temperature_c",
-                      "editor.helpers.bias_correction_snow_cover_snow_temperature_c",
-                      "editor.help.bias_correction_snow_cover_snow_temperature_c",
-                      { min: -10, max: 5, suffix: "°C" },
-                    )}
-                    ${renderOptionalNumberField(
-                      host,
-                      ["data_and_learning", "solar_bias", "snow_cover", "full_cover_snowfall_mm"],
-                      "editor.fields.bias_correction_snow_cover_full_cover_snowfall_mm",
-                      "editor.helpers.bias_correction_snow_cover_full_cover_snowfall_mm",
-                      "editor.help.bias_correction_snow_cover_full_cover_snowfall_mm",
-                      { min: 0.1, max: 50, suffix: "mm" },
-                    )}
-                    ${renderOptionalNumberField(
-                      host,
-                      ["data_and_learning", "solar_bias", "snow_cover", "melt_per_degree_hour"],
-                      "editor.fields.bias_correction_snow_cover_melt_per_degree_hour",
-                      "editor.helpers.bias_correction_snow_cover_melt_per_degree_hour",
-                      "editor.help.bias_correction_snow_cover_melt_per_degree_hour",
-                      { min: 0, max: 1 },
-                    )}
-                    ${renderOptionalNumberField(
-                      host,
-                      ["data_and_learning", "solar_bias", "snow_cover", "clearing_per_sun_hour"],
-                      "editor.fields.bias_correction_snow_cover_clearing_per_sun_hour",
-                      "editor.helpers.bias_correction_snow_cover_clearing_per_sun_hour",
-                      "editor.help.bias_correction_snow_cover_clearing_per_sun_hour",
-                      { min: 0, max: 5 },
-                    )}
-                  </div>
-                `,
-                { initialOpen: false },
-              )
-            : nothing}
-
-          ${host._renderSectionScope(
-            SECTION_SCOPE_IDS.data_and_learning.solar_bias_slot_invalidation,
-            html`
-              <helman-info-callout
-                .hass=${host.hass}
-                .text=${host._t("editor.notes.training_solar_bias_slot_invalidation")}
-              ></helman-info-callout>
-              <div class="field-grid">
-                ${renderOptionalNumberField(
-                  host,
-                  ["data_and_learning", "solar_bias", "slot_invalidation", "max_battery_soc_percent"],
-                  "editor.fields.bias_correction_slot_invalidation_max_battery_soc_percent",
-                  "editor.helpers.bias_correction_slot_invalidation_max_battery_soc_percent",
-                  "editor.help.bias_correction_slot_invalidation_max_battery_soc_percent",
-                  { min: 0, max: 100, suffix: "%" },
-                )}
-                ${renderOptionalNumberField(
-                  host,
-                  ["data_and_learning", "solar_bias", "slot_invalidation", "curtailment_max_export_w"],
-                  "editor.fields.bias_correction_slot_invalidation_curtailment_max_export_w",
-                  "editor.helpers.bias_correction_slot_invalidation_curtailment_max_export_w",
-                  "editor.help.bias_correction_slot_invalidation_curtailment_max_export_w",
-                  { min: 0, suffix: "W" },
-                )}
-                ${renderOptionalNumberField(
-                  host,
-                  [
-                    "data_and_learning",
-                    "solar_bias",
-                    "slot_invalidation",
-                    "curtailment_max_actual_forecast_ratio",
-                  ],
-                  "editor.fields.bias_correction_slot_invalidation_curtailment_max_actual_forecast_ratio",
-                  "editor.helpers.bias_correction_slot_invalidation_curtailment_max_actual_forecast_ratio",
-                  "editor.help.bias_correction_slot_invalidation_curtailment_max_actual_forecast_ratio",
-                  { min: 0, max: 1 },
-                )}
-                ${renderOptionalNumberField(
-                  host,
-                  ["data_and_learning", "solar_bias", "slot_invalidation", "data_glitch_max_slot_wh"],
-                  "editor.fields.bias_correction_slot_invalidation_data_glitch_max_slot_wh",
-                  "editor.helpers.bias_correction_slot_invalidation_data_glitch_max_slot_wh",
-                  "editor.help.bias_correction_slot_invalidation_data_glitch_max_slot_wh",
-                  { min: 0, suffix: "Wh" },
-                )}
-                ${renderOptionalNumberField(
-                  host,
-                  [
-                    "data_and_learning",
-                    "solar_bias",
-                    "slot_invalidation",
-                    "data_glitch_min_neighbour_forecast_wh",
-                  ],
-                  "editor.fields.bias_correction_slot_invalidation_data_glitch_min_neighbour_forecast_wh",
-                  "editor.helpers.bias_correction_slot_invalidation_data_glitch_min_neighbour_forecast_wh",
-                  "editor.help.bias_correction_slot_invalidation_data_glitch_min_neighbour_forecast_wh",
-                  { min: 0, suffix: "Wh" },
-                )}
-                ${renderOptionalNumberField(
-                  host,
-                  ["data_and_learning", "solar_bias", "slot_invalidation", "data_glitch_backfill_max_minutes"],
-                  "editor.fields.bias_correction_slot_invalidation_data_glitch_backfill_max_minutes",
-                  "editor.helpers.bias_correction_slot_invalidation_data_glitch_backfill_max_minutes",
-                  "editor.help.bias_correction_slot_invalidation_data_glitch_backfill_max_minutes",
-                  { min: 0, suffix: "min" },
-                )}
-              </div>
-            `,
-            { initialOpen: false },
-          )}
-        `,
-        { initialOpen: false },
-      ),
-      controller.solarBiasDepthRows(),
-      html`
-        <helman-solar-bias-diagnostics
-          .hass=${host.hass}
-          .job=${controller.trainingJob("solar_bias")}
-        ></helman-solar-bias-diagnostics>
-        ${renderInspectorCard(host, controller, "solar")}
-      `,
-      (open) => controller.handleInspectorDiagnosticsToggle("solar", open),
-    )}
-
-    ${renderTrainingJobSection(
-      host,
-      controller,
-      "appliance_energy",
-      "editor.notes.training_appliance_energy",
-      nothing,
-      applianceDevices.flatMap((device) => device.entities),
-      nothing,
-      undefined,
-      () => renderApplianceEnergyTable(host, controller, applianceDevices),
-    )}
-
+    ${renderTrainingScheduleSection(host, controller)}
+    ${renderHouseConsumptionSection(host, controller)}
+    ${renderSolarBiasSection(host, controller)}
+    ${renderDeviceEnergySection(host, controller)}
     ${renderRecentPowerHistorySection(host)}
   `;
 }
 
-const RECENT_POWER_HISTORY_PATH = ["data_and_learning", "recent_power_history"];
+function renderTrainingScheduleSection(
+  host: HelmanConfigEditorPanel,
+  controller: TrainingTabController,
+): TemplateResult {
+  const timePath: PathSegment[] = ["data_and_learning", "training_time"];
+  const time = stringValue(effectiveValue(host, timePath));
+  return host._renderSectionScope(
+    SECTION_SCOPE_IDS.data_and_learning.training_settings,
+    html`
+      <div class="field-grid field-grid--two">
+        ${renderOptionalTextField(
+          host,
+          timePath,
+          "editor.fields.training_time",
+          "editor.helpers.training_time",
+          "editor.help.training_time",
+        )}
+      </div>
+    `,
+    {
+      initialOpen: false,
+      summary: time ? host._t("editor.summaries.daily_at", { time }) : "",
+      helpKey: "editor.notes.training_settings_what",
+      before: html`<helman-training-status
+        .hass=${host.hass}
+        .status=${controller.status}
+        .disabled=${host.dirty}
+        @helman-training-status-changed=${controller.handleTrainingStatusChanged}
+      ></helman-training-status>`,
+    },
+  );
+}
+
+function renderHouseConsumptionSection(
+  host: HelmanConfigEditorPanel,
+  controller: TrainingTabController,
+): TemplateResult {
+  const depthRows = controller.houseConsumptionDepthRows();
+  const trainingWindow = renderMoreRow(
+    host,
+    {
+      labelKey: "editor.more_settings.training_window",
+      summary: host._t("editor.summaries.days", {
+        days: rangeSummary(
+          host,
+          [...HOUSE_CONSUMPTION_PATH, "min_history_days"],
+          [...HOUSE_CONSUMPTION_PATH, "training_window_days"],
+        ),
+      }),
+      row: "training_window",
+    },
+    html`<div class="field-grid field-grid--two">
+      ${(["min_history_days", "training_window_days"] as const).map((key) =>
+        renderOptionalNumberField(
+          host,
+          [...HOUSE_CONSUMPTION_PATH, key],
+          `editor.fields.house_consumption_${key}`,
+          `editor.helpers.house_consumption_${key}`,
+          `editor.help.house_consumption_${key}`,
+        ),
+      )}
+    </div>`,
+  );
+  return host._renderSectionScope(
+    SECTION_SCOPE_IDS.data_and_learning.house_consumption,
+    html`${renderMoreSettings(host, [trainingWindow])}`,
+    {
+      initialOpen: false,
+      ...trainingJobHeader(host, controller, "house_consumption"),
+      helpKey: ["editor.notes.training_house_consumption_what", "editor.notes.training_house_consumption"],
+      before: renderTrainingJobStatus(host, controller, "house_consumption"),
+      after: renderDiagnosticsRow(host, controller, "house_consumption", {
+        summary: houseDiagnosticsSummary(host, controller, depthRows),
+        depthRows,
+        table: renderTrainingDepthTable(host, controller, depthRows),
+        extra: html`${renderInspectorCard(host, controller, "house")}`,
+        embed: "house",
+      }),
+    },
+  );
+}
+
+/** One of the solar correction's switches, standing on the backend's default while unset. */
+function renderSolarBiasSwitch(host: HelmanConfigEditorPanel, keys: string[], name: string): TemplateResult {
+  const path: PathSegment[] = [...SOLAR_BIAS_PATH, ...keys];
+  return renderToggleRow(host, `editor.fields.${name}`, {
+    checked: effectiveValue(host, path) === true,
+    onChange: (checked) => host.setValue(path, checked),
+    helpKey: `editor.help.${name}`,
+  });
+}
+
+/** The solar correction's folded settings, each row saying what it is set to. */
+function solarBiasRows(host: HelmanConfigEditorPanel): (TemplateResult | typeof nothing)[] {
+  const effective = (...keys: string[]): unknown => effectiveValue(host, [...SOLAR_BIAS_PATH, ...keys]);
+  const numberField = (
+    keys: string[],
+    name: string,
+    options: Parameters<typeof renderOptionalNumberField>[5] = {},
+  ): TemplateResult =>
+    renderOptionalNumberField(
+      host,
+      [...SOLAR_BIAS_PATH, ...keys],
+      `editor.fields.${name}`,
+      `editor.helpers.${name}`,
+      `editor.help.${name}`,
+      options,
+    );
+  // A group's fields are named after it: `bias_correction_<group>_<key>`.
+  const groupFields = (
+    group: string,
+    fields: readonly [key: string, options?: Parameters<typeof renderOptionalNumberField>[5]][],
+  ): TemplateResult[] =>
+    fields.map(([key, options]) => numberField([group, key], `bias_correction_${group}_${key}`, options));
+  const groupSwitch = (group: string): TemplateResult =>
+    renderSolarBiasSwitch(host, [group, "enabled"], `bias_correction_${group}_enabled`);
+  const range = (group: string[], from: string, to: string): string =>
+    rangeSummary(host, [...SOLAR_BIAS_PATH, ...group, from], [...SOLAR_BIAS_PATH, ...group, to]);
+
+  const liveOn = effective("live_day_ratio", "enabled") === true;
+  // Curtailment needs its SoC threshold; a glitch cap is its own field, where 0 is off, or else
+  // comes from the solar maximum power, as stored -- the served power default does not switch it on.
+  const glitchCap =
+    effective("slot_invalidation", "data_glitch_max_slot_wh") ??
+    host.getValue(["energy_nodes", "solar", "max_power"]);
+  const invalidationOn =
+    effective("slot_invalidation", "max_battery_soc_percent") != null ||
+    Number(effective("slot_invalidation", "data_glitch_min_neighbour_forecast_wh")) > 0 ||
+    Number(glitchCap ?? 0) > 0;
+
+  return [
+    renderMoreRow(
+      host,
+      {
+        labelKey: "editor.more_settings.training_window",
+        summary: joinSummary([
+          host._t("editor.summaries.days", { days: range([], "min_history_days", "max_training_window_days") }),
+          host._t("editor.summaries.per_slot", { count: String(effective("min_valid_slot_days") ?? "?") }),
+        ]),
+        row: "training_window",
+      },
+      html`<div class="field-grid field-grid--two">
+        ${numberField(["min_history_days"], "solar_bias_min_history_days")}
+        ${numberField(["max_training_window_days"], "solar_bias_max_training_window_days")}
+        ${numberField(["min_valid_slot_days"], "solar_bias_min_valid_slot_days", {
+          extraKey: "editor.notes.training_solar_bias_min_valid_slot_days",
+        })}
+      </div>`,
+    ),
+    renderMoreRow(
+      host,
+      {
+        labelKey: "editor.more_settings.clamp_and_aggregation",
+        summary: joinSummary([
+          range([], "clamp_min", "clamp_max"),
+          aggregationLabel(host, shownAggregation(host)).toLocaleLowerCase(),
+          countSummary(host, "editor.summaries.slots", Number(effective("max_interpolated_consecutive_slots") ?? 0)),
+        ]),
+        row: "clamp_and_aggregation",
+      },
+      html`<div class="field-grid field-grid--two">
+        ${(["clamp_min", "clamp_max"] as const).map((key) =>
+          renderOptionalNumberField(
+            host,
+            [...SOLAR_BIAS_PATH, key],
+            `editor.fields.bias_correction_${key}`,
+            undefined,
+            `editor.help.bias_correction_${key}`,
+          ),
+        )}
+        ${renderSelectFieldWithDefault(
+          host,
+          [...SOLAR_BIAS_PATH, "aggregation_method"],
+          "editor.fields.bias_correction_aggregation_method",
+          AGGREGATION_METHODS.map((value) => ({ value, label: aggregationLabel(host, value) })),
+          shownAggregation(host),
+          "editor.help.bias_correction_aggregation_method",
+        )}
+        ${numberField(
+          ["max_interpolated_consecutive_slots"],
+          "bias_correction_max_interpolated_consecutive_slots",
+        )}
+      </div>`,
+    ),
+    renderMoreRow(
+      host,
+      {
+        labelKey: "editor.sections.bias_correction_live_day_ratio",
+        summary: liveOn
+          ? joinSummary([
+              onOff(host, true),
+              host._t("editor.summaries.full_trust", {
+                share: String(effective("live_day_ratio", "full_confidence_share") ?? "?"),
+              }),
+              range(["live_day_ratio"], "min_ratio", "max_ratio"),
+            ])
+          : onOff(host, false),
+        row: "live_day_ratio",
+        helpKey: "editor.notes.training_solar_bias_live_day_ratio",
+      },
+      html`${groupSwitch("live_day_ratio")}
+      <div class="field-grid field-grid--two">
+        ${groupFields("live_day_ratio", [
+          ["full_confidence_share", { min: 0.05, max: 1 }],
+          ["min_ratio", { min: 0.05, max: 1 }],
+          ["max_ratio", { min: 1, max: 5 }],
+        ])}
+      </div>`,
+    ),
+    host._getValue(["energy_nodes", "solar", "forecast", "weather_entity_id"])
+      ? renderMoreRow(
+          host,
+          {
+            labelKey: "editor.sections.bias_correction_snow_cover",
+            summary: onOff(host, effective("snow_cover", "enabled") === true),
+            row: "snow_cover",
+            helpKey: "editor.notes.training_solar_bias_snow_cover",
+          },
+          html`${groupSwitch("snow_cover")}
+          <div class="field-grid field-grid--two">
+            ${groupFields("snow_cover", [
+              ["snow_temperature_c", { min: -10, max: 5, suffix: "°C" }],
+              ["full_cover_snowfall_mm", { min: 0.1, max: 50, suffix: "mm" }],
+              ["melt_per_degree_hour", { min: 0, max: 1 }],
+              ["clearing_per_sun_hour", { min: 0, max: 5 }],
+            ])}
+          </div>`,
+        )
+      : nothing,
+    renderMoreRow(
+      host,
+      {
+        labelKey: "editor.sections.bias_correction_slot_invalidation",
+        summary: onOff(host, invalidationOn),
+        row: "slot_invalidation",
+        helpKey: "editor.notes.training_solar_bias_slot_invalidation",
+      },
+      html`<div class="field-grid field-grid--two">
+        ${groupFields("slot_invalidation", [
+          ["max_battery_soc_percent", { min: 0, max: 100, suffix: "%" }],
+          ["curtailment_max_export_w", { min: 0, suffix: "W" }],
+          ["curtailment_max_actual_forecast_ratio", { min: 0, max: 1 }],
+          ["data_glitch_max_slot_wh", { min: 0, suffix: "Wh" }],
+          ["data_glitch_min_neighbour_forecast_wh", { min: 0, suffix: "Wh" }],
+          ["data_glitch_backfill_max_minutes", { min: 0, suffix: "min" }],
+        ])}
+      </div>`,
+    ),
+  ];
+}
+
+function renderSolarBiasSection(
+  host: HelmanConfigEditorPanel,
+  controller: TrainingTabController,
+): TemplateResult {
+  const depthRows = controller.solarBiasDepthRows();
+  return host._renderSectionScope(
+    SECTION_SCOPE_IDS.data_and_learning.solar_bias,
+    html`
+      ${renderSolarBiasSwitch(host, ["enabled"], "bias_correction_enabled")}
+      ${host._renderEntityGroup(
+        [...SOLAR_BIAS_PATH, "total_energy_entity_id"],
+        "editor.fields.bias_correction_total_energy_entity",
+        {
+          includeDomains: ["sensor"],
+          sensorKind: "energy",
+          helpKey: "editor.help.bias_correction_total_energy_entity",
+        },
+      )}
+      ${renderMoreSettings(host, solarBiasRows(host))}
+    `,
+    {
+      initialOpen: false,
+      ...trainingJobHeader(host, controller, "solar_bias"),
+      helpKey: ["editor.notes.training_solar_bias_what", "editor.notes.training_solar_bias"],
+      before: renderTrainingJobStatus(host, controller, "solar_bias"),
+      after: renderDiagnosticsRow(host, controller, "solar_bias", {
+        summary: solarDiagnosticsSummary(host, controller),
+        depthRows,
+        table: renderTrainingDepthTable(host, controller, depthRows),
+        extra: html`
+          <helman-solar-bias-diagnostics
+            .hass=${host.hass}
+            .job=${controller.trainingJob("solar_bias")}
+          ></helman-solar-bias-diagnostics>
+          ${renderInspectorCard(host, controller, "solar")}
+        `,
+        embed: "solar",
+      }),
+    },
+  );
+}
+
+/** Device energy: status and diagnostics only -- its settings are on each device. */
+function renderDeviceEnergySection(
+  host: HelmanConfigEditorPanel,
+  controller: TrainingTabController,
+): TemplateResult {
+  const devices = controller.applianceEnergyDepthDevices();
+  const depthRows = devices.flatMap((device) => device.entities);
+  const hasIssues = (controller.trainingJob("appliance_energy")?.issues.length ?? 0) > 0;
+  const labelKey = "editor.sections.appliance_energy";
+  return renderSimpleSection(
+    host._t(labelKey),
+    html`
+      ${renderTrainingJobStatus(host, controller, "appliance_energy")}
+      ${renderMoreSettings(host, [
+        devices.length || hasIssues
+          ? renderDiagnosticsRow(host, controller, "appliance_energy", {
+              summary: countSummary(host, "editor.summaries.devices", devices.length),
+              depthRows,
+              table: renderApplianceEnergyTable(host, controller, devices),
+            })
+          : nothing,
+      ])}
+    `,
+    {
+      open: false,
+      icon: TRAINING_JOB_ICONS.appliance_energy,
+      help: renderHelpIcon(host, labelKey, "editor.notes.training_appliance_energy"),
+      ...trainingJobHeader(host, controller, "appliance_energy"),
+    },
+  );
+}
 
 /**
- * The live power sampling settings, with how much history they keep. The
- * duration is computed from the effective values -- stored, else the backend
- * default -- and left out while either draft value is not a positive integer.
+ * The live power sampling settings. The summary says how often it samples and
+ * how much history that keeps, and nothing while either draft value is not a
+ * positive integer.
  */
 function renderRecentPowerHistorySection(host: HelmanConfigEditorPanel): TemplateResult {
-  const effective = (key: string): unknown => {
-    const path = [...RECENT_POWER_HISTORY_PATH, key];
-    return host.getValue(path) ?? configDefaultValue(host.configDefaults, path);
-  };
-  const interval = effective("sampling_interval_seconds");
-  const samples = effective("samples");
+  const interval = effectiveValue(host, [...RECENT_POWER_HISTORY_PATH, "sampling_interval_seconds"]);
+  const samples = effectiveValue(host, [...RECENT_POWER_HISTORY_PATH, "samples"]);
   const valid = (value: unknown): value is number =>
     typeof value === "number" && Number.isInteger(value) && value > 0;
   return host._renderSectionScope(
     SECTION_SCOPE_IDS.data_and_learning.recent_power_history,
     html`
-      <helman-info-callout
-        .hass=${host.hass}
-        .text=${host._t("editor.notes.recent_power_history")}
-      ></helman-info-callout>
-      <div class="field-grid">
+      <div class="field-grid field-grid--two">
         ${renderOptionalNumberField(
           host,
           [...RECENT_POWER_HISTORY_PATH, "sampling_interval_seconds"],
@@ -1266,14 +1275,17 @@ function renderRecentPowerHistorySection(host: HelmanConfigEditorPanel): Templat
           { min: 1 },
         )}
       </div>
-      ${valid(interval) && valid(samples)
-        ? html`<p class="inline-note recent-power-history-duration">
-            ${host._t("editor.notes.recent_power_history_duration", {
-              duration: formatSeconds(interval * samples, host.hass?.language),
-            })}
-          </p>`
-        : nothing}
     `,
-    { initialOpen: false },
+    {
+      initialOpen: false,
+      summary:
+        valid(interval) && valid(samples)
+          ? host._t("editor.summaries.recent_power_history", {
+              interval,
+              duration: formatSeconds(interval * samples, host.hass?.language),
+            })
+          : "",
+      helpKey: "editor.notes.recent_power_history",
+    },
   );
 }

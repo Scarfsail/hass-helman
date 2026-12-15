@@ -3,6 +3,7 @@ import { customElement, property } from "lit/decorators.js";
 import { nothing } from "lit-html";
 import type { ForecastHealthDTO, ForecastPayload } from "../helman-api";
 import type { LocalizeFunction } from "../localize/localize";
+import { formatAge } from "./format";
 
 /**
  * The one warning strip a card shows when the data behind it is not healthy.
@@ -51,26 +52,9 @@ function healthMessage(health: ForecastHealthDTO, localize: LocalizeFunction): s
     }
 }
 
-/** How long ago the snapshot was built, at the coarsest useful unit. */
-function formatAge(generatedAt: string | null, nowMs: number, localize: LocalizeFunction): string | null {
-    if (!generatedAt) {
-        return localize("forecast_health.age.never");
-    }
-
-    const generatedMs = Date.parse(generatedAt);
-    if (Number.isNaN(generatedMs)) {
-        return null;
-    }
-
-    const minutes = Math.max(0, Math.round((nowMs - generatedMs) / 60_000));
-    if (minutes < 60) {
-        return `${minutes} ${localize("forecast_health.age.minutes")}`;
-    }
-    const hours = Math.floor(minutes / 60);
-    if (hours < 48) {
-        return `${hours} ${localize("forecast_health.age.hours")}`;
-    }
-    return `${Math.floor(hours / 24)} ${localize("forecast_health.age.days")}`;
+/** How long ago the snapshot was built. */
+function snapshotAge(generatedAt: string | null, nowMs: number, localize: LocalizeFunction): string | null {
+    return generatedAt ? formatAge(generatedAt, nowMs, localize) : localize("forecast_health.age.never");
 }
 
 /**
@@ -155,7 +139,7 @@ export class HelmanForecastHealthBanner extends LitElement {
                 <span class="icon" aria-hidden="true">⚠</span>
                 <div class="messages">
                     ${unhealthy.map((item) => {
-                        const age = formatAge(item.health.generatedAt, nowMs, localize);
+                        const age = snapshotAge(item.health.generatedAt, nowMs, localize);
                         return html`
                             <div class="message" title=${item.health.generatedAt ?? ""}>
                                 <span class="source">${item.label}:</span>

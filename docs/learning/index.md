@@ -6,6 +6,8 @@ Helman trains three models on your own recorded history. Everything it predicts 
 
 Training runs **once a night** at the training time (03:00 by default), because it reads a lot of Recorder history. Each model can also be trained on demand with **Train now**. Changing a model's settings retrains it right away. The results are stored, so a restart does not recompute them.
 
+Each model is one section. Its header says when the result in use was trained and whether it is healthy; open, it shows the result in use and the last attempt with **Train now** beside them. Settings you rarely change are rows under **More settings** that show their values and open in place. **Diagnostics** is the last row. The **?** beside a title explains what the model does.
+
 ## Solar forecast correction
 
 Learns how your forecast provider is wrong for your array, per 15-minute time of day. Why and how: [Forecasts → Solar](../concepts/forecasts.md#solar-your-providers-forecast-corrected-for-your-roof).
@@ -14,21 +16,22 @@ Learns how your forecast provider is wrong for your array, per 15-minute time of
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| Minimum / maximum training window days | 10 / 90 | Fewer usable days than the minimum: no correction. Older than the maximum: ignored |
-| Minimum valid days per slot | 5 | A time of day is corrected only with this many usable days for it |
-| Min / max forecast clamp | 0 / 3 | Bounds for a correction factor |
-| Max interpolated consecutive slots | 2 | Short gaps between corrected slots are interpolated |
+| **Bias correction** | on | Trains the correction and applies it. Off: the raw forecast is used as it is |
+| **Training window**: minimum / maximum training window days | 10 / 90 | Fewer usable days than the minimum: no correction. Older than the maximum: ignored |
+| **Training window**: minimum valid days per slot | 5 | A time of day is corrected only with this many usable days for it |
+| **Clamp and aggregation**: min / max forecast clamp | 0 / 3 | Bounds for a correction factor |
+| **Clamp and aggregation**: max interpolated consecutive slots | 2 | Short gaps between corrected slots are interpolated |
 | **Live day ratio** | on | Scales the rest of today by how today is going. Fully trusted after half of the day's forecast; bounded 0.3–2. Its effect shows as **Live** in the [forecast corrections](../using/node-details.md#forecast-corrections) |
 | **Snow cover** | on, with a weather entity | Scales the forecast by the snow on the panels and keeps snow slots out of training. See [Snow cover](#snow-cover) |
-| **Invalidate training slot data** | curtailment off | Setting *Max battery SoC %* turns curtailment detection on: a slot with the battery at or above it, export within the 50 W deadband and production below 0.8 × forecast is excluded. Meter glitches (spikes, false zeros) are excluded too |
+| **Slot invalidation** | curtailment off | Setting *Max battery SoC %* turns curtailment detection on: a slot with the battery at or above it, export within the 50 W deadband and production below 0.8 × forecast is excluded. Meter glitches (spikes, false zeros) are excluded too |
 
-The diagnostics show the factors, how many slots were omitted or invalidated, and the inspector with the correction lines on.
+**Diagnostics** shows the factors, how many slots were omitted or invalidated, and the inspector with the correction lines on.
 
 When you tune these settings, the [forecast corrections](../using/node-details.md#forecast-corrections) in the diagnostics' inspector and in the solar detail show each layer's effect in its own row: **Slots** for the learned profile, **Snow** for the snow cover, **Live** for the live day ratio.
 
 ### Snow cover
 
-Shown once a weather entity is set under **Energy nodes → Solar**, and on by default. What it does: [Forecasts → Snow on the panels](../concepts/forecasts.md#snow-on-the-panels).
+A row under **More settings**, shown once a weather entity is set under **Energy nodes → Solar**, and on by default. What it does: [Forecasts → Snow on the panels](../concepts/forecasts.md#snow-on-the-panels).
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
@@ -57,7 +60,7 @@ Learns what the household consumes in each hour of the week. It learns the **bas
 | Minimum training window days | 14 | Less history than this: no forecast |
 | Maximum training window days | 56 | How far back the fit reads. The largest driver of the nightly training cost |
 
-The diagnostics list every meter the model reads, with how much detailed and long-term history it has.
+**Diagnostics** lists every meter the model reads, with how much detailed and long-term history it has.
 
 ## Device energy
 
