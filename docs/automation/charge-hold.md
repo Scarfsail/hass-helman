@@ -14,7 +14,7 @@ Charge hold turns this around. On days with enough sun, it keeps the battery fro
 
 For each day it runs:
 
-1. **Size the need.** The energy needed to bring the battery from its forecast SoC at the window start to the **target SoC**, plus the **margin %** (20 % by default) in case the solar forecast is short.
+1. **Size the need.** The energy needed to bring the battery from its forecast SoC at the window start to the **target SoC**, plus the **charge energy margin** (20 % by default) in case the solar forecast is short.
 2. **Rank the slots.** Every slot from the window start to the end of the day, by export price, cheapest first.
 3. **Pick the charge set.** The cheapest slots whose forecast surplus together covers the need.
 4. **Hold the rest.** Every slot *inside the window* that is not in the charge set gets **No charging**. Its surplus is exported.
@@ -27,9 +27,9 @@ Slots after the window end are never held, but they count in the ranking. That w
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | **Window start / end** | 06:00–14:00 | Where the optimizer may hold. Outside the window it never writes. |
-| **Target SoC %** | 100 | What the battery must reach by the end of the charge set |
-| **Charge energy margin %** | 20 | Extra surplus to reserve beyond the need. 20 = slots covering 120 % of it |
-| **Min SoC %** | 0 (off) | Never hold while the forecast SoC entering a slot is below this. Such slots charge regardless of price |
+| **Target SoC** | 100 | What the battery must reach by the end of the charge set |
+| **Charge energy margin** | 20 | Extra surplus to reserve beyond the need. 20 = slots covering 120 % of it |
+| **Min SoC** | 0 (off) | Never hold while the forecast SoC entering a slot is below this. Such slots charge regardless of price |
 | **Run on days** | Surplus | The [day types](../concepts/day-types.md) on which it runs |
 
 ## Good to know

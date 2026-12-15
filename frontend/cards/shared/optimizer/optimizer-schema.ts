@@ -1,6 +1,8 @@
 import { callHelman } from "../data/helman-commands";
-import type { nothing, TemplateResult } from "lit";
+import type { TemplateResult } from "lit";
+import type { FormFieldHost } from "../config/form-fields";
 import type { JsonObject, JsonValue, PathSegment } from "../config/types";
+import type { HomeAssistant } from "../../../types/ha";
 import { getLocalizeFunction } from "../../localize/localize";
 
 /**
@@ -129,55 +131,26 @@ export async function fetchOptimizerSchema(
     }
 }
 
+export interface ControllablePickerOptions {
+    /** What the unset option says. */
+    blankKey: string;
+    controllableKinds?: string[];
+    excludeIds?: ReadonlySet<string>;
+}
+
 /**
- * The editor capabilities the schema-driven renderers need.
+ * The editor capabilities the schema-driven renderers need, on top of the
+ * form primitives' own.
  *
  * An interface rather than a subclass so the renderers stay plain functions —
  * they are about turning schema nodes into the form primitives the editor
  * already has, not about owning editor state.
  */
-export interface OptimizerEditorHost {
-    /** Translate a key. Falls back visibly, so a new field cannot ship unnamed. */
-    t(key: string, values?: Record<string, string | number>): string;
-    getValue(path: PathSegment[]): unknown;
-    setValue(path: PathSegment[], value: JsonValue | undefined): void;
-
-    renderRequiredTextField(
-        path: PathSegment[],
-        labelKey: string,
-        explicitValue?: unknown,
-        helpKey?: string,
-    ): TemplateResult;
-    renderRequiredNumberField(
-        path: PathSegment[],
-        labelKey: string,
-        explicitValue?: unknown,
-        step?: string,
-        helpKey?: string,
-    ): TemplateResult;
-    renderOptionalNumberField(
-        path: PathSegment[],
-        labelKey: string,
-        helperKey?: string,
-        helpKey?: string,
-        options?: { min?: number; max?: number; step?: string; suffix?: string },
-    ): TemplateResult;
-    /** A ``choices`` field. The blank option unsets it, which is what an
-     * optional condition's "absent means unconstrained" needs. */
-    renderOptionalSelectField(
-        path: PathSegment[],
-        labelKey: string,
-        options: { value: string; label: string }[],
-        helpKey?: string,
-    ): TemplateResult;
-    renderHelpIcon(labelKey: string, ...contentKeys: (string | undefined)[]): TemplateResult | typeof nothing;
-    renderSvgIcon(path: string, className: string): TemplateResult;
-    renderDayClassificationField(
-        path: PathSegment[],
-        labelKey: string,
-        helpKey: string,
-    ): TemplateResult;
-    /** A picker of the other controllables in the draft, of `controllableKinds`
+export interface OptimizerEditorHost extends FormFieldHost {
+    hass?: HomeAssistant;
+    /** The name of a controllable in the draft, else its id. */
+    controllableName(id: string): string;
+    /** A select of the other controllables in the draft, of `options.controllableKinds`
      * (the appliance kinds when omitted): the `requires_appliance` provider and
      * the `ev_chargers` rows. A host method for the same reason the target
      * picker is one — the options come from the draft document, which a static
@@ -185,9 +158,7 @@ export interface OptimizerEditorHost {
     renderControllablePicker(
         path: PathSegment[],
         labelKey: string,
-        helpKey: string,
-        controllableKinds?: string[],
-        excludeIds?: ReadonlySet<string>,
+        options: ControllablePickerOptions,
     ): TemplateResult;
     /** The target picker, which needs draft and live state the schema cannot carry. */
     renderControllableTargetFields(

@@ -26,17 +26,17 @@ If the battery cannot be brought up enough (capacity, charge power or a charge c
 
 ## Settings
 
-Reserve settings live in the condition group, so different groups can carry different reserves. The last two are optimizer settings, which a group can change under *Override settings for this group*.
+Reserve settings live in the condition group, so different [groups](condition-groups.md) can carry different reserves. The solar dip settings are folded under *Before solar recovery*. The last two, under *Charging*, are optimizer settings, which a group can change under *Overrides* once there are two groups.
 
 | Setting | Meaning |
 | --- | --- |
-| **Reserve floor SoC %** | The outage reserve. Held in cheap windows and planned for through expensive ones |
-| **Expensive-window buffer %** | Headroom above the reserve when sizing the cheap charge, in case the forecast is too optimistic. The battery still discharges down to the reserve inside the window |
+| **Reserve floor SoC** | The outage reserve. Held in cheap windows and planned for through expensive ones |
+| **Expensive-window buffer** | Headroom above the reserve when sizing the cheap charge, in case the forecast is too optimistic. The battery still discharges down to the reserve inside the window |
 | **Hold reserve in expensive windows** | If the battery would still fall below the reserve inside an expensive window, stop discharging from that slot and import instead. Keeps the reserve, at the expensive price |
-| **Solar dip floor SoC %** | A lower floor allowed inside an expensive window when the forecast says solar refills the battery to the reserve before the window ends. Avoids buying grid energy for a dip the sun will fix |
-| **Solar dip buffer %** | Headroom above the solar dip floor, same idea as the expensive-window buffer |
-| **Charge start margin slots** | Extra 15-minute charge opportunities included, without raising the target (default 2) |
-| **Max grid charge SoC %** | Highest SoC the cheap-window grid charge may target, 1–100. The lower of this and the inverter's Battery Charge Upper SoC applies. It caps only the charge Battery reserve buys: solar can still fill the battery to the inverter's ceiling. Empty (the default) means no cap beyond the inverter's |
+| **Solar dip floor SoC** | A lower floor allowed inside an expensive window when the forecast says solar refills the battery to the reserve before the window ends. Avoids buying grid energy for a dip the sun will fix |
+| **Solar dip buffer** | Headroom above the solar dip floor, same idea as the expensive-window buffer |
+| **Charge start margin** | Extra 15-minute charge opportunities included, without raising the target (default 2) |
+| **Max grid charge SoC** | Highest SoC the cheap-window grid charge may target, 1–100. The lower of this and the inverter's Battery Charge Upper SoC applies. It caps only the charge Battery reserve buys: solar can still fill the battery to the inverter's ceiling. Empty (the default) means no cap beyond the inverter's |
 
 !!! example "Reserve 20 %, buffer 10, dip floor 12 %"
     Before an evening expensive window the plan charges so that the forecast minimum is **30 %**. If the forecast is right, the battery still discharges to 20 % in the window, and the 10 points absorb a forecast miss. For a morning window that the sun will refill, the plan only makes sure the battery stays above **12 %**.
@@ -44,7 +44,7 @@ Reserve settings live in the condition group, so different groups can carry diff
 !!! example "Away tomorrow: leave the top 10 % for solar"
     You will be away tomorrow, so the house will use much less than the forecast expects. Tonight's charge, sized for a normal day, could reach 100 %, and tomorrow's sun would find the battery full and export the surplus. Create an `input_boolean.away_tomorrow` helper and give Battery reserve two groups:
 
-    1. **Away.** A custom condition *`input_boolean.away_tomorrow` is on*, and under *Override settings for this group* **Max grid charge SoC 90**.
+    1. **Away.** A custom condition *`input_boolean.away_tomorrow` is on*, and under *Overrides* **Max grid charge SoC 90**.
     2. **Default.** The same reserve, no override.
 
     With the inverter's ceiling at 100 %, turning the helper on re-plans at once: a planned 100 % charge becomes 90 %, and the sun fills the last 10 points tomorrow. A charge that only needed 75 % stays at 75 %; the cap never raises a target. Turn the helper off when you are back and the default group plans without a cap again.

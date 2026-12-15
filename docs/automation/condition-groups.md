@@ -4,7 +4,11 @@ Conditions say **when** an optimizer may act. They are organised in groups:
 
 - **Within a group, every condition must hold** (AND).
 - **Across groups, one matching group is enough** (OR). Groups are evaluated first to last.
-- **A group can override parameters.** Under *Override settings for this group*, a group can set its own window, target SoC, price limit, grid-charge cap and so on. The first group that matches decides the parameters.
+- **A group can override parameters.** Under *Overrides*, a group can set its own window, target SoC, grid-charge cap and so on. The first group that matches decides the parameters.
+
+**One group is the usual case.** Its conditions are then shown directly under **Runs when**. Press **+ Split into condition groups** to add a second group; from then on each group is a row of its own, with a summary of what it requires. Drag the rows to change the order, and use the pencil to name a group. Removing groups down to the last one brings the flat view back, and a group always keeps its name and its settings.
+
+**Overrides** appear once there are two groups, for the optimizer kinds that have a setting to override. A single group needs none: change the optimizer's own setting instead. If a single group still holds overrides, for example after you removed the others, they keep applying and the row stays visible until you clear them.
 
 This is how one optimizer covers several situations. The pool heat pump below has three groups: run when the price is nearly free, run on solar when the pool is cool, and run on any surplus when the pool is cold.
 
@@ -23,7 +27,7 @@ These are Helman's own conditions, evaluated per slot or per day against the for
 | **Min battery SoC in slot** (`min_soc_pct`) | The projected battery SoC stays at or above the value for the whole slot | Appliance runtime |
 | **Min slot solar coverage** (`min_solar_coverage_pct`) | Solar surplus covers at least this share of the appliance's demand | Appliance runtime |
 | **Self-sustainability tolerance** (`ensure_self_sustainability`) | Running the appliance costs at most this share of battery capacity per day | Appliance runtime |
-| **When solar below** (`when_solar_below_w`) | Solar power is below the value | Battery hold while EV charges |
+| **Only when solar is below** (`when_solar_below_w`) | Solar power is below the value | Battery hold while EV charges |
 | **Reserve floor SoC** and its qualifiers | — they set the reserve, see the page | Battery reserve |
 
 Leaving a condition empty means *no restriction*. A value of `0` is a real limit: *Max slot price to run* `0` means *only at zero or negative prices*.

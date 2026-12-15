@@ -1,6 +1,6 @@
 import { callHelman } from "../data/helman-commands";
 import type { HomeAssistant } from "../../../types/ha";
-import { LitElement, css, html, nothing } from "lit-element";
+import { LitElement, css, html, nothing, type TemplateResult } from "lit-element";
 import { property, state } from "lit/decorators.js";
 
 import { getLocalizeFunction, type LocalizeFunction } from "../../localize/localize";
@@ -309,8 +309,11 @@ export class HelmanOptimizerEditDialog extends LitElement {
                             .expanded=${expanded}
                             .hass=${this.hass}
                             .localize=${this._translate}
-                            .listActions=${(basePath: PathSegment[], enabled: boolean) =>
-                                this._renderEnabledToggle(basePath, enabled)}
+                            .listActions=${(
+                                basePath: PathSegment[],
+                                enabled: boolean,
+                                modeToggle: TemplateResult,
+                            ) => this._renderListActions(basePath, enabled, modeToggle)}
                             @optimizer-config-changed=${this._handleConfigChanged}
                         ></helman-optimizer-editor>
                     `)}
@@ -320,9 +323,10 @@ export class HelmanOptimizerEditDialog extends LitElement {
     }
 
     /**
-     * The optimizer's on/off switch, in the card's summary row.
+     * The optimizer's on/off switch and the card's Visual / YAML one, in the
+     * card's summary row.
      *
-     * Only the switch -- not the drag handle and remove the config panel puts
+     * Nothing more -- not the drag handle and remove the config panel puts
      * beside it. Those are *pipeline* operations: they change which optimizers
      * exist and in what order they run, which is the document's business and
      * not something to do from a dialog opened by pressing one lane. Turning an
@@ -330,7 +334,11 @@ export class HelmanOptimizerEditDialog extends LitElement {
      * is the thing a person who just found out a lane is automated most often
      * wants.
      */
-    private _renderEnabledToggle(basePath: PathSegment[], enabled: boolean) {
+    private _renderListActions(
+        basePath: PathSegment[],
+        enabled: boolean,
+        modeToggle: TemplateResult,
+    ): TemplateResult {
         // Both guards, exactly as the config panel wires them: the row lives
         // inside the card's `<summary>`, where an unhandled click is the
         // browser's own "collapse this card".
@@ -352,6 +360,7 @@ export class HelmanOptimizerEditDialog extends LitElement {
                             ),
                     },
                 )}
+                ${modeToggle}
             </div>
         `;
     }

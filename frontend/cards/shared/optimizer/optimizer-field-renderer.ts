@@ -1,7 +1,18 @@
 import { html, nothing, type TemplateResult } from "lit";
 
+import {
+    renderAddLeaf,
+    renderDayClassificationField,
+    renderHelpIcon,
+    renderLabelRow,
+    renderOptionalNumberField,
+    renderRequiredNumberField,
+    renderRequiredTextField,
+    renderToggleRow,
+} from "../config/form-fields";
 import { renderRemoveButton } from "../config/sortable-list";
 import type { JsonObject, PathSegment } from "../config/types";
+import { fieldUnit } from "./optimizer-layout";
 import {
     fieldHelpKey,
     fieldLabelKey,
@@ -12,7 +23,7 @@ import {
 /**
  * Schema node -> the form primitives the editor already has.
  *
- * This sits on top of `_renderRequiredTextField` and friends, so it is a
+ * This sits on top of `renderRequiredTextField` and friends, so it is a
  * re-wiring of the form layer rather than a rewrite of it. Crucially it is the
  * *same* renderer for a kind's master params and for a condition group's
  * override — the override just passes a different base path plus the inherited
@@ -43,28 +54,38 @@ export function renderSchemaFields(
 }
 
 /** A plain on/off switch: a boolean field has no "inherit" state of its own. */
-export function renderBooleanField(
+export function renderSwitchField(
     host: OptimizerEditorHost,
     path: PathSegment[],
     labelKey: string,
     helpKey: string,
     field: SchemaField,
 ): TemplateResult {
-    return html`
-        <div class="field">
-            <div class="field-label-row">
-                <label>${host.t(labelKey)}</label>
-                ${host.renderHelpIcon(labelKey, helpKey)}
-            </div>
-            <span class="summary-toggle"><ha-switch
-                .checked=${(host.getValue(path) ?? field.default) === true}
-                aria-label=${host.t(labelKey)}
-                @change=${(event: Event) => {
-                    host.setValue(path, (event.currentTarget as HTMLInputElement).checked);
-                }}
-            ></ha-switch></span>
-        </div>
-    `;
+    return renderToggleRow(host, labelKey, {
+        checked: (host.getValue(path) ?? field.default) === true,
+        helpKey,
+        onChange: (checked) => host.setValue(path, checked),
+    });
+}
+
+/** A required number. Unset, it shows the default it runs with; cleared, it stays blank. */
+export function renderRequiredNumber(
+    host: OptimizerEditorHost,
+    path: PathSegment[],
+    labelKey: string,
+    helpKey: string,
+    field: SchemaField,
+): TemplateResult {
+    const stored = host.getValue(path);
+    return renderRequiredNumberField(
+        host,
+        path,
+        labelKey,
+        stored === undefined ? field.default : stored,
+        field.type === "integer" ? "1" : "any",
+        helpKey,
+        fieldUnit(host, field.key),
+    );
 }
 
 export function renderSchemaField(
@@ -109,7 +130,7 @@ export function renderSchemaField(
         inheritFrom === undefined ? undefined : host.getValue(inheritFrom);
 
     if (field.type === "boolean") {
-        return renderBooleanField(host, path, labelKey, helpKey, field);
+        return renderSwitchField(host, path, labelKey, helpKey, field);
     }
     // Keyed by field, like `requires_appliance` among the conditions: the rows
     // pick from the draft's EV chargers, which no field facet can express.
@@ -117,7 +138,7 @@ export function renderSchemaField(
         return renderControllableRows(host, field, path, labelKey, helpKey, ["ev_charger"]);
     }
     if (field.type === "day_classifications") {
-        return host.renderDayClassificationField(path, labelKey, helpKey);
+        return renderDayClassificationField(host, path, labelKey, helpKey);
     }
     if (field.type === "time" || field.type === "string") {
         return renderTextField(host, {
@@ -130,19 +151,14 @@ export function renderSchemaField(
     }
     // number | integer. An override, or an optional param, clears to absent.
     if (inheritFrom !== undefined || field.required === false) {
-        return host.renderOptionalNumberField(path, labelKey, undefined, helpKey, {
+        return renderOptionalNumberField(host, path, labelKey, undefined, helpKey, {
             min: field.minimum,
             max: field.maximum,
             step: field.type === "integer" ? "1" : "any",
+            suffix: fieldUnit(host, field.key),
         });
     }
-    return host.renderRequiredNumberField(
-        path,
-        labelKey,
-        undefined,
-        field.type === "integer" ? "1" : "any",
-        helpKey,
-    );
+    return renderRequiredNumber(host, path, labelKey, helpKey, field);
 }
 
 /**
@@ -163,23 +179,28 @@ function renderControllableRows(
     const rows = Array.isArray(value) ? value : [];
     return html`
         <div class="field controllable-targets">
-            <div class="controllable-target-rows">
+            ${renderLabelRow(host, labelKey, helpKey)}
+            <div class="slim-rows">
                 ${rows.map(
                     (_row, rowIndex) => html`
-                        <div class="controllable-target-row">
-                            ${host.renderControllablePicker(
-                                [...path, rowIndex, "controllable_id"],
-                                labelKey,
-                                helpKey,
-                                controllableKinds,
-                                // A charger already chosen in another row would
-                                // be rejected as a duplicate.
-                                new Set(
-                                    rows
-                                        .filter((_other, index) => index !== rowIndex)
-                                        .map((other) => other?.controllable_id),
-                                ),
-                            )}
+                        <div class="slim-row controllable-row">
+                            <div class="field">
+                                ${host.renderControllablePicker(
+                                    [...path, rowIndex, "controllable_id"],
+                                    labelKey,
+                                    {
+                                        blankKey: "editor.values.select_controllable",
+                                        controllableKinds,
+                                        // A charger already chosen in another row would
+                                        // be rejected as a duplicate.
+                                        excludeIds: new Set(
+                                            rows
+                                                .filter((_other, index) => index !== rowIndex)
+                                                .map((other) => other?.controllable_id),
+                                        ),
+                                    },
+                                )}
+                            </div>
                             <div class="list-actions">
                                 ${renderRemoveButton(host, {
                                     onRemove: () =>
@@ -194,13 +215,9 @@ function renderControllableRows(
                     `,
                 )}
             </div>
-            <button
-                type="button"
-                class="add-button"
-                @click=${() => host.setValue(path, [...rows, { controllable_id: "" }])}
-            >
-                ${host.t(`editor.actions.add_${field.key}`)}
-            </button>
+            ${renderAddLeaf(host.t(`editor.actions.add_${field.key}`), () =>
+                host.setValue(path, [...rows, { controllable_id: "" }]),
+            )}
         </div>
     `;
 }
@@ -237,7 +254,7 @@ function renderOptionalGroup(
                     />
                     ${host.t(labelKey)}
                 </label>
-                ${host.renderHelpIcon(labelKey, helpKey)}
+                ${renderHelpIcon(host, labelKey, helpKey)}
             </div>
             ${present ? children : nothing}
         </div>
@@ -265,15 +282,12 @@ function renderTextField(
 ): TemplateResult {
     const { path, labelKey, helpKey, inherited, isOverride } = options;
     if (!isOverride) {
-        return host.renderRequiredTextField(path, labelKey, undefined, helpKey);
+        return renderRequiredTextField(host, path, labelKey, undefined, helpKey);
     }
     const current = host.getValue(path);
     return html`
         <div class="field">
-            <div class="field-label-row">
-                <label>${host.t(labelKey)}</label>
-                ${host.renderHelpIcon(labelKey, helpKey)}
-            </div>
+            ${renderLabelRow(host, labelKey, helpKey)}
             <input
                 .value=${typeof current === "string" ? current : ""}
                 placeholder=${inherited === undefined || inherited === null
@@ -286,13 +300,4 @@ function renderTextField(
             />
         </div>
     `;
-}
-
-/** A group override's "inherited" hint, shown when nothing in it is set. */
-export function renderInheritedNote(
-    host: OptimizerEditorHost,
-    hasOverride: boolean,
-): TemplateResult | typeof nothing {
-    if (hasOverride) return nothing;
-    return html`<div class="helper">${host.t("editor.helpers.group_params_inherited")}</div>`;
 }

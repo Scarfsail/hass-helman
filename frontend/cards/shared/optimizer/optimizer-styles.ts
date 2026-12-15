@@ -9,18 +9,41 @@ import { css } from "lit";
  * render belongs here, and a change to how a field looks belongs there.
  */
 export const optimizerCardStyles = css`
+    details.optimizer-card,
     details.optimizer-card > summary {
-        border: 1px solid transparent;
+        border-radius: 12px;
     }
 
-    details.optimizer-card.optimizer-card--enabled > summary {
-        background: rgba(46, 125, 50, 0.1);
-        border-color: rgba(46, 125, 50, 0.28);
+    details.optimizer-card[open] > summary {
+        border-radius: 12px 12px 0 0;
     }
 
-    details.optimizer-card.optimizer-card--disabled > summary {
-        background: rgba(127, 127, 127, 0.08);
-        border-color: rgba(127, 127, 127, 0.22);
+    details.optimizer-card > summary {
+        padding: 10px 14px;
+    }
+
+    /* It writes nothing, so it steps back from the ones that do. */
+    details.optimizer-card--disabled {
+        opacity: 0.6;
+    }
+
+    /* The title gives way: a long list of appliance names ellipsizes, and the
+       chips and controls keep their place. */
+    details.optimizer-card .appliance-summary-left {
+        flex: 1 1 0;
+    }
+
+    details.optimizer-card .card-title {
+        min-width: 0;
+        gap: 2px;
+        /* The dialog's own line height is taller than the panel's. */
+        line-height: normal;
+    }
+
+    details.optimizer-card .card-title > * {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
     }
 
     /* A requires_appliance provider planned later in the appliance section --
@@ -37,184 +60,156 @@ export const optimizerCardStyles = css`
         white-space: nowrap;
     }
 
-    details.condition-section {
-        border: 1px solid var(--divider-color, rgba(255, 255, 255, 0.12));
-        border-radius: 8px;
-        background: var(--secondary-background-color, rgba(255, 255, 255, 0.04));
+    .summary-chips {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: flex-end;
+        gap: 6px;
     }
 
-    details.condition-section > summary {
-        cursor: pointer;
-        padding: 12px 14px;
-        font-weight: var(--ha-font-weight-medium, 500);
-        list-style: revert;
-    }
-
-    details.condition-section > .condition-body {
-        padding: 0 14px 14px;
-        display: grid;
+    /* The summary's right end: the mounter's controls and the card's own mode
+       switch. */
+    .summary-actions,
+    .summary-actions > .list-actions {
+        display: flex;
+        align-items: center;
+        flex-shrink: 0;
         gap: 10px;
     }
 
-    /* An appliance group spans the card: each row is one member, and the row
-       order is the priority order. */
-    .controllable-targets {
+    .summary-actions .list-actions button.icon {
+        border-color: transparent;
+        background: transparent;
+    }
+
+    /* On a phone the title keeps the first line; the chips and the controls share the next. */
+    @media (max-width: 600px) {
+        details.optimizer-card .appliance-summary-row {
+            flex-wrap: wrap;
+            row-gap: 8px;
+        }
+
+        details.optimizer-card .appliance-summary-left {
+            flex-basis: 100%;
+        }
+
+        .summary-chips {
+            justify-content: flex-start;
+        }
+
+        .summary-actions {
+            margin-left: auto;
+        }
+    }
+
+    details.optimizer-card > .appliance-body {
+        grid-template-columns: minmax(0, 1fr);
+        padding: 14px 16px 16px;
+    }
+
+    /* A switch or a list of appliances takes the whole line. */
+    .field-grid > .toggle-row,
+    .field-grid > .controllable-targets {
         grid-column: 1 / -1;
     }
 
-    /* ha-sortable drags the children of one wrapper, so the rows get one of
-       their own rather than sitting directly in the field. */
-    .controllable-target-rows {
-        display: grid;
-        gap: 8px;
-    }
-
-    /* One member, one line: handle, position, target, mode, remove. The fields
-       wrap onto a second line only when the card is too narrow to hold them,
-       which is why they are flex items with a minimum rather than a grid. */
-    .controllable-target-row {
+    /* "Runs when" and the sections under it. */
+    .optimizer-heading {
         display: flex;
         align-items: center;
-        flex-wrap: wrap;
-        gap: 8px;
-        padding: 6px 10px;
-        border: 1px solid var(--divider-color, rgba(255, 255, 255, 0.12));
-        border-radius: 8px;
-        background: var(--secondary-background-color, rgba(255, 255, 255, 0.04));
+        gap: 6px;
+        min-width: 0;
+        min-height: 24px;
+        font-size: 0.93rem;
     }
 
-    .controllable-target-row > .field {
-        flex: 1 1 200px;
-        min-width: 150px;
+    .optimizer-heading > strong:first-child {
+        flex-shrink: 0;
     }
 
-    .field-compact {
-        gap: 4px;
-    }
-
-    .controllable-target-row .controllable-target-position {
-        flex: 0 0 auto;
-        color: var(--secondary-text-color);
-        font-size: 0.9em;
-    }
-
-    .controllable-target-row > .list-actions {
-        margin-left: auto;
-        flex: 0 0 auto;
-    }
-
-    .condition-groups {
-        display: grid;
+    /* A target and, for a climate appliance, its mode, on one line. */
+    .controllable-target-fields {
+        display: flex;
         gap: 10px;
-        margin-top: 14px;
+    }
+
+    .controllable-target-fields > .field {
+        flex: 1 1 0;
+    }
+
+    .controllable-target-fields > .climate-mode-field {
+        flex: 0 0 140px;
+    }
+
+    @media (max-width: 600px) {
+        .controllable-target-fields {
+            flex-direction: column;
+        }
+
+        .controllable-target-fields > .climate-mode-field {
+            flex-basis: auto;
+        }
+    }
+
+    /* The EV chargers are a set, not an order: no handle to drag them by. */
+    .slim-row.controllable-row {
+        grid-template-columns: minmax(0, 1fr) 36px;
     }
 
     /* One wrapper for the groups, which is what ha-sortable drags the
-       children of -- the head and the add button are not list items. */
+       children of -- the heading and the add button are not list items. */
     .condition-group-list {
         display: grid;
-        gap: 10px;
+        grid-template-columns: minmax(0, 1fr);
+        gap: 12px;
     }
 
-    .condition-groups-head {
-        display: flex;
-        align-items: baseline;
-        gap: 10px;
-        flex-wrap: wrap;
-    }
-
-    /* A flat subheading over one run of a group's conditions -- deliberately
-       not an inner card, so the group does not read as nested in itself. */
-    .condition-section-head {
-        display: grid;
-        gap: 2px;
-    }
-
-    .condition-section-head:not(:first-child) {
-        margin-top: 6px;
-    }
-
-    /* An optional param object: the toggle owns the block, and its fields only
-       exist while it is on, so the indent shows what turning it off removes. */
+    /* An optional param object: its toggle, then the fields that only exist
+       while it is on. */
     .optional-param-group {
         grid-column: 1 / -1;
         display: grid;
         grid-template-columns: subgrid;
-        gap: 10px;
-        padding-left: 12px;
-        border-left: 2px solid var(--divider-color, rgba(255, 255, 255, 0.12));
+        gap: 10px 16px;
     }
 
     .optional-param-group > .field-label-row {
         grid-column: 1 / -1;
     }
 
-    .optional-param-group label {
+    .optional-param-group > .field-label-row label {
         display: flex;
         align-items: center;
         gap: 8px;
+        font-weight: 500;
+        font-size: 0.93rem;
     }
 
-    /* A group reads as one more card in the same visual family as the optimizer
-       card it sits in, so the OR list looks like a list and not like nesting. */
-    details.condition-group,
-    details.param-override {
-        border: 1px solid var(--divider-color, rgba(255, 255, 255, 0.12));
-        border-radius: 8px;
-        background: var(--secondary-background-color, rgba(255, 255, 255, 0.04));
-    }
-
-    details.condition-group > summary,
-    details.param-override > summary {
-        cursor: pointer;
-        padding: 10px 14px;
-        font-weight: var(--ha-font-weight-medium, 500);
-        list-style: revert;
-    }
-
-    /* The group's own chevron, so the marker and the name share one line — the
-       native ::marker sits outside the flex row and drops the name below it. */
-    details.condition-group > summary {
-        list-style: none;
-        user-select: none;
-    }
-
-    details.condition-group > summary::-webkit-details-marker {
-        display: none;
-    }
-
-    details.condition-group[open] > summary .appliance-chevron {
-        transform: rotate(90deg);
+    /* A group's name and its pencil; a long name ellipsizes, the pencil stays. */
+    .condition-group-title {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        min-width: 0;
     }
 
     .condition-group-name {
+        min-width: 0;
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
+        font-weight: var(--ha-font-weight-medium, 500);
+    }
+
+    .rename-condition-group {
+        flex-shrink: 0;
     }
 
     .condition-group-name-input {
         font: inherit;
         font-weight: var(--ha-font-weight-medium, 500);
         padding: 2px 6px;
-        min-width: 12ch;
-    }
-
-    details.condition-group > .condition-group-body,
-    details.param-override > .condition-group-body {
-        padding: 0 14px 14px;
-        display: grid;
-        gap: 12px;
-    }
-
-    /* The summary's right half: the card's own mode switch, then the
-       mounter's pipeline row. One container so the pair stays together
-       against the title rather than being spread across the row. */
-    .summary-actions {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        justify-content: flex-end;
-        gap: 12px;
+        min-width: 0;
+        max-width: 100%;
     }
 `;

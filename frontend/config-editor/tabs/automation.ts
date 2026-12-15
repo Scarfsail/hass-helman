@@ -11,7 +11,10 @@ import {
 import {
   booleanValue,
   preventSummaryToggle,
+  renderAddLeaf,
   renderBooleanField,
+  renderMoreRow,
+  renderMoreSettings,
   renderOptionalNumberField,
   renderToggleRow,
   stringValue,
@@ -31,6 +34,7 @@ import {
   buildControllableSelectionState,
   buildClimateModeFieldState,
 } from "../../cards/shared/optimizer/controllable-target-ui";
+import { configDefaultHint } from "../../cards/shared/config/config-defaults";
 import { callHelman } from "../../cards/shared/data/helman-commands";
 import type {
   ApplianceMetadataResponse,
@@ -40,7 +44,9 @@ import type {
 } from "../../cards/shared/config/types";
 import type { OptimizerConfigChangedDetail } from "../../cards/shared/optimizer/helman-optimizer-editor";
 import "../../cards/shared/optimizer/helman-optimizer-editor";
-import { SECTION_SCOPE_IDS } from "../config-editor-scopes";
+import { getLocalizeFunction } from "../../cards/localize/localize";
+import { optimizerName } from "../../cards/node-detail/node-detail-schedule";
+import { SECTION_SCOPE_IDS, type ScopeId } from "../config-editor-scopes";
 import type { HelmanConfigEditorPanel } from "../helman-config-editor";
 
 /** The two config buckets `automation` splits its optimizers into (#271, P1). */
@@ -82,6 +88,17 @@ export class AutomationTabController implements ReactiveController {
   set liveApplianceMetadata(value: ApplianceMetadataResponse | null) {
     if (this._liveApplianceMetadata === value) return;
     this._liveApplianceMetadata = value;
+    this.host.requestUpdate();
+  }
+
+  /** The bucket whose "Add optimizer" menu is open. */
+  private _addMenuBucket: OptimizerBucket | null = null;
+  get addMenuBucket(): OptimizerBucket | null {
+    return this._addMenuBucket;
+  }
+
+  toggleAddMenu(bucket: OptimizerBucket): void {
+    this._addMenuBucket = this._addMenuBucket === bucket ? null : bucket;
     this.host.requestUpdate();
   }
 
@@ -175,6 +192,7 @@ export class AutomationTabController implements ReactiveController {
   }
 
   addOptimizer(schema: OptimizerSchema): void {
+    this._addMenuBucket = null;
     const bucket = this.bucketKindOf(schema);
     // Ids are unique across both buckets, not just the one being added to --
     // `config_validation.py`'s `_read_optimizer_buckets` rejects a collision
@@ -286,11 +304,12 @@ export function renderOptimizerListActions(
   basePath: PathSegment[],
   index: number,
   enabled: boolean,
+  modeToggle: TemplateResult,
 ): TemplateResult {
   return html`
     <div class="list-actions" @click=${preventSummaryToggle}>
       ${renderDragHandle(host)}
-      ${renderOptimizerEnabledToggle(host, [...basePath, "enabled"], enabled)}
+      ${renderOptimizerEnabledToggle(host, [...basePath, "enabled"], enabled)} ${modeToggle}
       ${renderRemoveButton(host, {
         onRemove: () => host._removeListItem(["automation", bucket], index),
       })}
@@ -308,7 +327,7 @@ export function renderAutomationEnabledField(
     <div class="field automation-enabled-field">
       ${renderToggleRow(host, "editor.fields.automation_enabled", {
         checked,
-        description: host._t("editor.helpers.automation_enabled"),
+        helperKey: "editor.helpers.automation_enabled",
         onChange: (next) => controller.setAutomationEnabled(next),
       })}
     </div>
@@ -332,12 +351,63 @@ export function renderOptimizerEditor(
       .narrow=${host.narrow ?? false}
       .localize=${(key: string, values?: Record<string, string | number>) => host._t(key, values)}
       .warning=${controller.optimizerOrderingWarning(bucket, index)}
-      .listActions=${(basePath: PathSegment[], enabled: boolean) =>
-        renderOptimizerListActions(host, controller, bucket, basePath, index, enabled)}
+      .listActions=${(basePath: PathSegment[], enabled: boolean, modeToggle: TemplateResult) =>
+        renderOptimizerListActions(host, controller, bucket, basePath, index, enabled, modeToggle)}
       @optimizer-config-changed=${controller.handleOptimizerConfigChanged}
     ></helman-optimizer-editor>
   `;
 }
+
+/** The "+ Add optimizer" leaf and, once pressed, the bucket's kinds to choose from. */
+export function renderAddOptimizer(
+  host: HelmanConfigEditorPanel,
+  controller: AutomationTabController,
+  bucket: OptimizerBucket,
+): TemplateResult | typeof nothing {
+  const kinds = (controller.schema?.kinds ?? []).filter((schema) => controller.bucketKindOf(schema) === bucket);
+  if (kinds.length === 0) return nothing;
+  return html`
+    <div class="add-optimizer">
+      ${renderAddLeaf(host._t("editor.actions.add_optimizer"), () => controller.toggleAddMenu(bucket))}
+      ${controller.addMenuBucket === bucket
+        ? html`
+            <div class="add-optimizer-menu">
+              ${kinds.map((schema) => {
+                const { kind } = schema;
+                const descriptionKey = `editor.optimizer_descriptions.${kind}`;
+                return html`
+                  <button type="button" data-add-kind=${kind} @click=${() => controller.addOptimizer(schema)}>
+                    <span>${optimizerName(kind, (key) => host._t(key)) ?? kind}</span>
+                    ${getLocalizeFunction().has(descriptionKey)
+                      ? html`<span class="add-optimizer-description">${host._t(descriptionKey)}</span>`
+                      : nothing}
+                  </button>
+                `;
+              })}
+            </div>
+          `
+        : nothing}
+    </div>
+  `;
+}
+
+const BUCKET_SECTIONS: Record<
+  OptimizerBucket,
+  { scopeId: ScopeId; helpKeys: string[]; emptyKey: string; summaryKey: string }
+> = {
+  system_optimizers: {
+    scopeId: SECTION_SCOPE_IDS.automation.system_optimizer_pipeline,
+    helpKeys: ["editor.helpers.system_optimizer_order", "editor.notes.system_optimizer_pipeline"],
+    emptyKey: "editor.empty.no_system_optimizers",
+    summaryKey: "editor.summaries.system_optimizers",
+  },
+  appliance_optimizers: {
+    scopeId: SECTION_SCOPE_IDS.automation.appliance_optimizer_pipeline,
+    helpKeys: ["editor.notes.appliance_optimizer_pipeline"],
+    emptyKey: "editor.empty.no_appliance_optimizers",
+    summaryKey: "editor.summaries.appliance_optimizers",
+  },
+};
 
 export function renderOptimizerBucketSection(
   host: HelmanConfigEditorPanel,
@@ -345,62 +415,59 @@ export function renderOptimizerBucketSection(
   bucket: OptimizerBucket,
 ): TemplateResult {
   const optimizers = controller.optimizersInBucket(bucket);
-  const scopeId =
-    bucket === "appliance_optimizers"
-      ? SECTION_SCOPE_IDS.automation.appliance_optimizer_pipeline
-      : SECTION_SCOPE_IDS.automation.system_optimizer_pipeline;
-  const noteKey =
-    bucket === "appliance_optimizers"
-      ? "editor.notes.appliance_optimizer_pipeline"
-      : "editor.notes.system_optimizer_pipeline";
-  const emptyKey =
-    bucket === "appliance_optimizers"
-      ? "editor.empty.no_appliance_optimizers"
-      : "editor.empty.no_system_optimizers";
-  const addableKinds = (controller.schema?.kinds ?? []).filter(
-    (schema) => controller.bucketKindOf(schema) === bucket,
+  const { scopeId, helpKeys, emptyKey, summaryKey } = BUCKET_SECTIONS[bucket];
+  return host._renderSectionScope(
+    scopeId,
+    html`
+      ${renderSortableList({
+        items: optimizers,
+        containerClass: "list-stack",
+        renderItem: (_optimizer, index) => renderOptimizerEditor(host, controller, bucket, index),
+        onMove: (oldIndex, newIndex) => host._moveListItem(["automation", bucket], oldIndex, newIndex),
+      })}
+      ${optimizers.length === 0 ? html`<div class="message info">${host._t(emptyKey)}</div>` : nothing}
+      ${renderAddOptimizer(host, controller, bucket)}
+    `,
+    {
+      initialOpen: false,
+      helpKey: helpKeys,
+      summary: host._t(summaryKey, { count: optimizers.length }),
+    },
   );
+}
 
-  return html`
-    ${host._renderSectionScope(
-      scopeId,
-      html`
-        <p class="inline-note">
-          ${bucket === "system_optimizers"
-            ? html`<strong>${host._t("editor.helpers.system_optimizer_order")}</strong><br />`
-            : nothing}
-          ${host._t(noteKey)}
-        </p>
-        ${renderSortableList({
-          items: optimizers,
-          containerClass: "list-stack",
-          renderItem: (_optimizer, index) => renderOptimizerEditor(host, controller, bucket, index),
-          onMove: (oldIndex, newIndex) =>
-            host._moveListItem(["automation", bucket], oldIndex, newIndex),
-        })}
-        ${optimizers.length === 0
-          ? html`
-              <div class="message info">${host._t(emptyKey)}</div>
-            `
-          : nothing}
-        <div class="section-footer">
-          ${addableKinds.map(
-            (schema) => html`
-              <button
-                type="button"
-                class="add-button"
-                data-add-kind=${schema.kind}
-                @click=${() => controller.addOptimizer(schema)}
-              >
-                ${host._t(`editor.actions.add_${schema.kind}_optimizer`)}
-              </button>
-            `,
-          )}
-        </div>
-      `,
-      { initialOpen: false },
-    )}
-  `;
+const DAY_CONTEXT_PATH: PathSegment[] = ["automation", "day_context"];
+
+/** The two day-type thresholds, folded: the defaults suit most homes. */
+export function renderDayClassificationRow(host: HelmanConfigEditorPanel): TemplateResult {
+  const threshold = (key: string): string =>
+    stringValue(host._getValue([...DAY_CONTEXT_PATH, key])) ||
+    configDefaultHint(host.configDefaults, [...DAY_CONTEXT_PATH, key]);
+  return renderMoreRow(
+    host,
+    {
+      labelKey: "editor.card.day_classification",
+      row: "day-classification",
+      summary: host._t("editor.summaries.day_classification", {
+        deficit: threshold("deficit_below_ratio"),
+        surplus: threshold("surplus_above_ratio"),
+      }),
+    },
+    html`
+      <div class="field-grid field-grid--two">
+        ${(["deficit", "surplus"] as const).map((day) =>
+          renderOptionalNumberField(
+            host,
+            [...DAY_CONTEXT_PATH, day === "deficit" ? "deficit_below_ratio" : "surplus_above_ratio"],
+            `editor.fields.day_context_${day}_ratio`,
+            `editor.helpers.day_context_${day}_ratio`,
+            `editor.help.day_context_${day}_ratio`,
+            { min: 0 },
+          ),
+        )}
+      </div>
+    `,
+  );
 }
 
 export function renderAutomationTab(
@@ -411,30 +478,10 @@ export function renderAutomationTab(
     ${host._renderSectionScope(
       SECTION_SCOPE_IDS.automation.settings,
       html`
-        <p class="inline-note">
-          ${host._t("editor.notes.automation")}
-        </p>
-        <div class="field-grid">
-          ${renderAutomationEnabledField(host, controller)}
-          ${renderOptionalNumberField(
-            host,
-            ["automation", "day_context", "deficit_below_ratio"],
-            "editor.fields.day_context_deficit_ratio",
-            "editor.helpers.day_context_deficit_ratio",
-            "editor.help.day_context_deficit_ratio",
-            { min: 0 },
-          )}
-          ${renderOptionalNumberField(
-            host,
-            ["automation", "day_context", "surplus_above_ratio"],
-            "editor.fields.day_context_surplus_ratio",
-            "editor.helpers.day_context_surplus_ratio",
-            "editor.help.day_context_surplus_ratio",
-            { min: 0 },
-          )}
-        </div>
+        ${renderAutomationEnabledField(host, controller)}
+        ${renderMoreSettings(host, [renderDayClassificationRow(host)])}
       `,
-      { initialOpen: false },
+      { initialOpen: false, helpKey: "editor.notes.automation" },
     )}
 
     ${renderOptimizerBucketSection(host, controller, "system_optimizers")}

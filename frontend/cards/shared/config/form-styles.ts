@@ -445,18 +445,30 @@ export const configFormStyles = css`
         max-width: 100%;
     }
 
-    .checkbox-group {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 8px 16px;
-        padding: 4px 0;
+    /* Any number of them can be on, so each one that is carries a tick. */
+    .day-classes button[aria-pressed="true"]::before {
+        content: "✓ ";
     }
 
-    .checkbox-option {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        font-size: 0.92rem;
+    .day-classes button {
+        white-space: nowrap;
+    }
+
+    @media (max-width: 600px) {
+        .day-classes button {
+            padding-inline: 8px;
+        }
+    }
+
+    /* A short fact on an item's header line, such as a device's role or an optimizer's window. */
+    .device-badge,
+    .summary-chip {
+        border-radius: 999px;
+        padding: 2px 8px;
+        font-size: 0.78rem;
+        border: 1px solid var(--divider-color);
+        color: var(--secondary-text-color);
+        white-space: nowrap;
     }
 
     .list-card,
@@ -489,15 +501,6 @@ export const configFormStyles = css`
     .summary-toggle {
         display: inline-flex;
         align-items: center;
-        gap: 8px;
-        padding: 6px 10px;
-        border-radius: 999px;
-        border: 1px solid var(--divider-color);
-        background: var(--card-background-color);
-        color: var(--primary-text-color);
-        font-size: 0.82rem;
-        font-weight: 600;
-        white-space: nowrap;
     }
 
     .summary-toggle ha-switch {
@@ -965,6 +968,31 @@ export const configFormStyles = css`
         transform: rotate(90deg);
     }
 
+    /* On a phone a row with actions has no room for its summary beside the title: it gets its own line under it. */
+    @media (max-width: 600px) {
+        details.more-row > summary:has(.more-row-actions) {
+            flex-wrap: wrap;
+            row-gap: 2px;
+        }
+
+        details.more-row > summary:has(.more-row-actions) .more-row-title {
+            flex: 1 1 0;
+        }
+
+        details.more-row > summary:has(.more-row-actions) .more-row-summary {
+            order: 1;
+            flex: 0 0 100%;
+            width: auto;
+            text-align: left;
+        }
+
+        /* Under the name, not under the drag handle. */
+        details.more-row > summary:has(.sortable-handle):has(.more-row-actions) .more-row-summary {
+            padding-left: 30px;
+            box-sizing: border-box;
+        }
+    }
+
     .more-row-body {
         display: grid;
         grid-template-columns: minmax(0, 1fr);
@@ -1036,7 +1064,8 @@ export const configFormStyles = css`
 
     /* The switch's own label slot names it for a screen reader; the title
        beside it is what the eye reads, so the slot takes no room. */
-    .toggle-row ha-switch::part(label) {
+    .toggle-row ha-switch::part(label),
+    .summary-toggle ha-switch::part(label) {
         margin: 0;
         padding: 0;
     }

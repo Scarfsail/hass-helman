@@ -338,15 +338,6 @@ export const deviceEditorStyles = css`
         margin-left: auto;
     }
 
-    .device-badge {
-        border-radius: 999px;
-        padding: 2px 8px;
-        font-size: 0.78rem;
-        border: 1px solid var(--divider-color);
-        color: var(--secondary-text-color);
-        white-space: nowrap;
-    }
-
     .device-badge[data-badge="schedulable"] {
         border-color: var(--primary-color);
         color: var(--primary-color);

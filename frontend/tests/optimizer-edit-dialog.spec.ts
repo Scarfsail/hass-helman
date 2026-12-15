@@ -333,7 +333,7 @@ async function requestHide(page: Page): Promise<boolean> {
 /** Leave a draft behind, so the dialog has something to guard. */
 async function editThreshold(page: Page, value: string): Promise<void> {
     const threshold = dialog(page)
-        .locator(".optimizer-card .condition-group input[type=number]")
+        .locator(".optimizer-card .appliance-body input[type=number]")
         .first();
     await threshold.fill(value);
     await threshold.blur();
@@ -427,7 +427,7 @@ test.describe("editing the deciding optimizer from the slot diagram", () => {
         // them click the card open would be asking the same question twice.
         const card = dialog(page).locator(".optimizer-card");
         await expect(card).toHaveAttribute("open", "");
-        await expect(card.locator(".card-subtitle")).toHaveText("Export price");
+        await expect(card.locator(".card-title strong")).toHaveText("Export price");
     });
 
     test("the card offers no way to disturb the pipeline it came from", async ({ page }) => {
@@ -440,7 +440,8 @@ test.describe("editing the deciding optimizer from the slot diagram", () => {
         // The on/off switch is the exception, and it is about this optimizer
         // alone.
         const actions = dialog(page).locator(".optimizer-card > summary .list-actions");
-        await expect(actions.locator("button")).toHaveCount(0);
+        await expect(actions.locator("button:not(.mode-toggle button)")).toHaveCount(0);
+        await expect(actions.locator(".sortable-handle")).toHaveCount(0);
         await expect(actions.locator(".summary-toggle ha-switch")).toHaveCount(1);
     });
 
@@ -482,6 +483,15 @@ test.describe("editing the deciding optimizer from the slot diagram", () => {
                 devices: {
                     consumers: [{ kind: "generic", schedulable: true, id: "boiler", name: "Boiler" }],
                 },
+                // A target the kind cannot drive: the one case the picker is on
+                // screen for, since the only inverter needs no choosing.
+                automation: {
+                    ...CONFIG.automation,
+                    system_optimizers: [{
+                        ...CONFIG.automation.system_optimizers[0],
+                        target: { controllable_id: "boiler" },
+                    }],
+                },
             },
         });
         await openDialog(page);
@@ -489,14 +499,14 @@ test.describe("editing the deciding optimizer from the slot diagram", () => {
         const picker = dialog(page).locator("helman-optimizer-editor select").first();
         await expect(picker.locator("option")).toHaveText([
             /Select controllable/,
+            /boiler/,
             /Inverter \(inverter\)/,
         ]);
-        // And the id the schema defaults to is the one shown as chosen, so a
-        // config written before the field existed does not read as unset.
-        await expect(picker).toHaveValue("inverter");
-        // The inverter titles the card like any other target, never the id.
-        await expect(dialog(page).locator(".optimizer-card .card-title strong"))
-            .toHaveText("Inverter");
+        await expect(picker).toHaveValue("boiler");
+        await picker.selectOption("inverter");
+        await expect(picker).toHaveCount(0);
+        await expect(dialog(page).locator(".optimizer-card .card-subtitle"))
+            .toHaveText("Inverter · system");
     });
 
     /** The dependency-picker fixture: one heat pump depending on one provider. */
@@ -609,7 +619,7 @@ test.describe("editing the deciding optimizer from the slot diagram", () => {
         await openDialog(page);
 
         await expect(dependencyPicker(page).locator("option")).toHaveText([
-            "",
+            "None",
             "Filtration (filtration)",
         ]);
         await expect(dependencyPicker(page)).toHaveValue("filtration");
@@ -632,7 +642,7 @@ test.describe("editing the deciding optimizer from the slot diagram", () => {
         // The blank option comes first — `renderOptionalSelectField` renders it
         // ahead of the list — so there is always a visible way to clear it.
         await expect(dependencyPicker(page).locator("option")).toHaveText([
-            "",
+            "None",
             "heatpump (this optimizer's own appliance — pick another)",
             "Filtration (filtration)",
         ]);
@@ -704,7 +714,7 @@ test.describe("editing the deciding optimizer from the slot diagram", () => {
         // The second select on the card: the first is the target picker.
         const picker = dialog(page).locator("helman-optimizer-editor select").nth(1);
         await expect(picker.locator("option")).toHaveText([
-            "",
+            "None",
             /Filtration \(filtration\)/,
         ]);
         await expect(picker).toHaveValue("filtration");
@@ -773,7 +783,7 @@ test.describe("editing the deciding optimizer from the slot diagram", () => {
 
     test("a group is edited as a priority-ordered list of members", async ({ page }) => {
         // The list is the priority order -- the first member takes the surplus
-        // first -- so the editor says so, numbers the rows, and reorders in place.
+        // first -- so the editor says so and reorders in place.
         await mountGroupPanel(page, {
             members: [{ controllable_id: "heatpump" }, { controllable_id: "filtration" }],
             devices: GROUP_CONTROLLABLES,
@@ -782,8 +792,6 @@ test.describe("editing the deciding optimizer from the slot diagram", () => {
 
         await expect(dialog(page).locator(".controllable-targets > .field-label-row label"))
             .toHaveText("Appliances, in priority order");
-        await expect(memberRows(page).locator(".controllable-target-position"))
-            .toHaveText(["#1", "#2"]);
         const pickers = memberRows(page).locator("select.controllable-target-picker");
         await expect(pickers.nth(0)).toHaveValue("heatpump");
         await expect(pickers.nth(1)).toHaveValue("filtration");
@@ -899,7 +907,7 @@ test.describe("editing the deciding optimizer from the slot diagram", () => {
 
         // The third select: the two before it are the members' pickers.
         const picker = dialog(page).locator("helman-optimizer-editor select").nth(2);
-        await expect(picker.locator("option")).toHaveText(["", "Sweeper (sweeper)"]);
+        await expect(picker.locator("option")).toHaveText(["None", "Sweeper (sweeper)"]);
         await expect(picker).toHaveValue("sweeper");
     });
 
@@ -908,7 +916,7 @@ test.describe("editing the deciding optimizer from the slot diagram", () => {
         await openDialog(page);
 
         const card = dialog(page).locator(".optimizer-card");
-        const threshold = card.locator(".condition-group input[type=number]").first();
+        const threshold = card.locator(".appliance-body input[type=number]").first();
         await threshold.fill("2.5");
         await threshold.blur();
 
@@ -996,7 +1004,7 @@ test.describe("editing the deciding optimizer from the slot diagram", () => {
         expect(await requestHide(page)).toBe(false);
         expect(asked).toEqual(["Discard unsaved changes?"]);
         await expect(dialog(page).locator("helman-optimizer-editor")).toHaveCount(1);
-        await expect(dialog(page).locator(".optimizer-card .condition-group input[type=number]").first())
+        await expect(dialog(page).locator(".optimizer-card .appliance-body input[type=number]").first())
             .toHaveValue("2.5");
 
         page.once("dialog", (confirmation) => void confirmation.accept());
@@ -1265,7 +1273,7 @@ test.describe("editing an optimizer as YAML from the dialog", () => {
         });
         await modeButton(page, "Visual").click();
         // Back in the form, showing what the YAML said.
-        await expect(card(page).locator(".condition-group input[type=number]").first())
+        await expect(card(page).locator(".appliance-body input[type=number]").first())
             .toHaveValue("3.5");
 
         await dialog(page).getByText("Save and reload").click();
@@ -1380,9 +1388,16 @@ function mountReserve(
     });
 }
 
-/** The field grid right under one condition section's subheading. */
-function reserveSection(page: Page, section: string) {
-    return dialog(page).locator(`.condition-group .condition-section-head[data-section="${section}"] + .field-grid`);
+/** The lone group's open conditions. */
+function reserveOpen(page: Page) {
+    return dialog(page).locator(".appliance-body > .field-grid").first();
+}
+
+/** Open one of the card's folded rows and return it. */
+async function openRow(page: Page, row: string) {
+    const details = dialog(page).locator(`details.more-row[data-row="${row}"]`);
+    await details.locator(":scope > summary").click();
+    return details;
 }
 
 async function savedReserveGroup(page: Page) {
@@ -1393,43 +1408,41 @@ async function savedReserveGroup(page: Page) {
     return config.automation.system_optimizers[0];
 }
 
-test("battery reserve groups its conditions under titled sections", async ({ page }) => {
+test("battery reserve keeps the reserve open and folds the solar dip and charging", async ({ page }) => {
     await mountReserve(page, { reserve_floor_soc: 20 });
     await openDialog(page);
-    const heads = dialog(page).locator(".condition-group .condition-section-head");
-    await expect(heads.locator("strong")).toHaveText(["Reserve", "Before solar recovery"]);
-    await expect(heads.locator(".helper")).toHaveText([
-        "Kept for a grid outage; topped up with cheap energy ahead of expensive windows.",
-        "A lower minimum inside an expensive window while the forecast says solar brings the battery back to the reserve.",
-    ]);
-    const reserve = reserveSection(page, "outage_reserve");
-    const dip = reserveSection(page, "solar_dip");
-    for (const label of ["Reserve floor SoC %", "Expensive-window buffer %", "Hold reserve in expensive windows"]) {
-        await expect(reserve.getByText(label, { exact: true })).toHaveCount(1);
-        await expect(dip.getByText(label, { exact: true })).toHaveCount(0);
+    const card = dialog(page).locator(".optimizer-card");
+    await expect(card.locator(".optimizer-heading strong")).toHaveText(["Runs when", "Reserve"]);
+    for (const label of ["Reserve floor SoC", "Expensive-window buffer", "Hold reserve in expensive windows"]) {
+        await expect(reserveOpen(page).getByText(label, { exact: true }).first()).toBeVisible();
     }
-    for (const label of ["Solar dip floor SoC %", "Solar dip buffer %"]) {
-        await expect(dip.getByText(label, { exact: true })).toHaveCount(1);
-        await expect(reserve.getByText(label, { exact: true })).toHaveCount(0);
-    }
+    await expect(card.locator("details.more-row > summary .more-row-title"))
+        .toHaveText(["Before solar recovery", "Charging", "Custom conditions"]);
+    await expect(card.locator("details.more-row > summary .more-row-summary"))
+        .toHaveText(["not set", "start 2 slots early · no grid SoC cap", "none"]);
+    const dip = await openRow(page, "solar_dip");
+    await expect(dip.locator("label")).toHaveText(["Solar dip floor SoC", "Solar dip buffer"]);
+    // What the section is about moved behind its ?.
+    await card.locator(".optimizer-heading", { hasText: "Reserve" }).locator(".help-btn").click();
+    await expect(dialog(page).locator(".help-dialog-body"))
+        .toHaveText("Kept for a grid outage; topped up with cheap energy ahead of expensive windows.");
 });
 
-test("an optimizer without condition sections renders its conditions as one flat grid", async ({ page }) => {
+test("an optimizer without condition sections renders its open conditions without subheadings", async ({ page }) => {
     const [kind] = RESERVE_SCHEMA.kinds;
     const { conditionSections: _sections, ...flat } = kind;
     await mountReserve(page, { reserve_floor_soc: 20 }, { ...RESERVE_SCHEMA, kinds: [flat] });
     await openDialog(page);
-    await expect(dialog(page).locator(".condition-section-head")).toHaveCount(0);
-    const grid = dialog(page).locator(".condition-group-body > .field-grid").first();
-    await expect(grid.locator('input[type="number"]')).toHaveCount(4);
-    await expect(grid.locator("ha-switch")).toHaveCount(1);
+    await expect(dialog(page).locator(".optimizer-heading strong")).toHaveText(["Runs when"]);
+    await expect(reserveOpen(page).locator('input[type="number"]')).toHaveCount(2);
+    await expect(reserveOpen(page).locator("ha-switch")).toHaveCount(1);
 });
 
 test("battery reserve hold switch saves both true and false as a group key", async ({ page }) => {
     for (const on of [true, false]) {
         await mountReserve(page, { reserve_floor_soc: 20, hold_reserve_in_expensive_windows: !on });
         await openDialog(page);
-        const toggle = reserveSection(page, "outage_reserve").locator('ha-switch');
+        const toggle = reserveOpen(page).locator('ha-switch');
         await expect(toggle).toHaveCount(1);
         await toggle.evaluate((element, checked) => {
             (element as HTMLElement & { checked: boolean }).checked = checked;
@@ -1442,11 +1455,11 @@ test("battery reserve hold switch saves both true and false as a group key", asy
     }
 });
 
-test("battery reserve dip floor sits beside the reserve floor without inheritance controls", async ({ page }) => {
+test("battery reserve dip floor saves from its folded row without inheritance controls", async ({ page }) => {
     await mountReserve(page, { reserve_floor_soc: 20 });
     await openDialog(page);
-    const reserve = reserveSection(page, "outage_reserve");
-    const dip = reserveSection(page, "solar_dip");
+    const reserve = reserveOpen(page);
+    const dip = await openRow(page, "solar_dip");
     await expect(reserve.locator('input[type="number"]')).toHaveCount(2);
     await expect(dip.locator('input[type="number"]')).toHaveCount(2);
     await expect(reserve.locator('ha-switch')).toHaveJSProperty("checked", false);
@@ -1462,7 +1475,7 @@ test("battery reserve dip floor sits beside the reserve floor without inheritanc
 test("battery reserve clearing the dip floor deletes the key", async ({ page }) => {
     await mountReserve(page, { reserve_floor_soc: 20, solar_dip_floor_soc: 10 });
     await openDialog(page);
-    const input = reserveSection(page, "solar_dip").locator('input[type="number"]').nth(0);
+    const input = (await openRow(page, "solar_dip")).locator('input[type="number"]').nth(0);
     await input.fill("");
     await input.blur();
     const optimizer = await savedReserveGroup(page);
@@ -1473,7 +1486,7 @@ test("battery reserve clearing the dip floor deletes the key", async ({ page }) 
 test("battery reserve solar dip buffer saves as a group key and clearing it deletes the key", async ({ page }) => {
     await mountReserve(page, { reserve_floor_soc: 20, solar_dip_floor_soc: 10 });
     await openDialog(page);
-    let input = reserveSection(page, "solar_dip").locator('input[type="number"]').nth(1);
+    let input = (await openRow(page, "solar_dip")).locator('input[type="number"]').nth(1);
     await input.fill("5");
     await input.blur();
     let optimizer = await savedReserveGroup(page);
@@ -1482,7 +1495,7 @@ test("battery reserve solar dip buffer saves as a group key and clearing it dele
 
     await mountReserve(page, { reserve_floor_soc: 20, solar_dip_floor_soc: 10, solar_dip_buffer_pct: 5 });
     await openDialog(page);
-    input = reserveSection(page, "solar_dip").locator('input[type="number"]').nth(1);
+    input = (await openRow(page, "solar_dip")).locator('input[type="number"]').nth(1);
     await input.fill("");
     await input.blur();
     optimizer = await savedReserveGroup(page);
@@ -1493,7 +1506,7 @@ test("battery reserve solar dip buffer saves as a group key and clearing it dele
 test("battery reserve expensive-window buffer saves as a group key and clearing it deletes the key", async ({ page }) => {
     await mountReserve(page, { reserve_floor_soc: 20 });
     await openDialog(page);
-    let input = reserveSection(page, "outage_reserve").locator('input[type="number"]').nth(1);
+    let input = reserveOpen(page).locator('input[type="number"]').nth(1);
     await input.fill("10");
     await input.blur();
     let optimizer = await savedReserveGroup(page);
@@ -1502,7 +1515,7 @@ test("battery reserve expensive-window buffer saves as a group key and clearing 
 
     await mountReserve(page, { reserve_floor_soc: 20, expensive_window_buffer_pct: 10 });
     await openDialog(page);
-    input = reserveSection(page, "outage_reserve").locator('input[type="number"]').nth(1);
+    input = reserveOpen(page).locator('input[type="number"]').nth(1);
     await input.fill("");
     await input.blur();
     optimizer = await savedReserveGroup(page);
@@ -1510,18 +1523,16 @@ test("battery reserve expensive-window buffer saves as a group key and clearing 
     expect("expensive_window_buffer_pct" in optimizer.conditions[0]).toBe(false);
 });
 
-/** The grid-charge cap's input in the master settings, or in the first group's override form. */
-function gridChargeCap(page: Page, where: "master" | "override") {
-    const scope = where === "master"
-        ? dialog(page).locator(".appliance-body > .field-grid")
-        : dialog(page).locator(".condition-group").first().locator(".param-override");
-    return scope.locator(".field").filter({ hasText: "Max grid charge SoC %" }).locator('input[type="number"]');
+/** The grid-charge cap's input in the optimizer's own settings, or in the group's overrides. */
+async function gridChargeCap(page: Page, where: "charging" | "overrides") {
+    const row = await openRow(page, where);
+    return row.locator(".field").filter({ hasText: "Max grid charge SoC" }).locator('input[type="number"]');
 }
 
 test("battery reserve grid-charge cap is optional in the master settings: set saves it, clear deletes it", async ({ page }) => {
     await mountReserve(page, { reserve_floor_soc: 20 });
     await openDialog(page);
-    let input = gridChargeCap(page, "master");
+    let input = await gridChargeCap(page, "charging");
     await expect(input).toHaveValue("");
     await expect(input).toHaveAttribute("min", "1");
     await expect(input).toHaveAttribute("max", "100");
@@ -1534,7 +1545,7 @@ test("battery reserve grid-charge cap is optional in the master settings: set sa
     await mountReserve(page, { reserve_floor_soc: 20 }, RESERVE_SCHEMA,
         { charge_start_margin_slots: 2, max_grid_charge_soc: 90 });
     await openDialog(page);
-    input = gridChargeCap(page, "master");
+    input = await gridChargeCap(page, "charging");
     await expect(input).toHaveValue("90");
     await input.fill("");
     await input.blur();
@@ -1543,24 +1554,39 @@ test("battery reserve grid-charge cap is optional in the master settings: set sa
     expect("max_grid_charge_soc" in optimizer.params).toBe(false);
 });
 
-test("battery reserve grid-charge cap is overridable per group: set saves it, clear deletes it", async ({ page }) => {
+test("battery reserve grid-charge cap is overridable once there are two groups", async ({ page }) => {
     await mountReserve(page, { reserve_floor_soc: 20 });
     await openDialog(page);
-    await dialog(page).locator(".condition-group").first().locator(".param-override > summary").click();
-    let input = gridChargeCap(page, "override");
+    await expect(dialog(page).locator('details.more-row[data-row="overrides"]')).toHaveCount(0);
+    await dialog(page).getByRole("button", { name: "+ Split into condition groups" }).click();
+    await openRow(page, "group:0");
+    const overrides = dialog(page).locator('[data-row="group:0"] details.more-row[data-row="overrides"]');
+    await overrides.locator(":scope > summary").click();
+    const input = overrides.locator(".field").filter({ hasText: "Max grid charge SoC" }).locator("input");
     await input.fill("90");
     await input.blur();
-    let optimizer = await savedReserveGroup(page);
-    expect(optimizer.conditions[0]).toEqual({ reserve_floor_soc: 20, params: { max_grid_charge_soc: 90 } });
+    const optimizer = await savedReserveGroup(page);
+    expect(optimizer.conditions).toEqual([
+        { reserve_floor_soc: 20, params: { max_grid_charge_soc: 90 } },
+        { when_price_below: 0 },
+    ]);
     expect(optimizer.params).toEqual({ charge_start_margin_slots: 2 });
+});
 
-    await mountReserve(page, { reserve_floor_soc: 20, params: { max_grid_charge_soc: 90 } });
-    await openDialog(page);
-    input = gridChargeCap(page, "override");
-    await expect(input).toHaveValue("90");
-    await input.fill("");
-    await input.blur();
-    optimizer = await savedReserveGroup(page);
-    expect((optimizer.conditions[0].params as Record<string, unknown> | undefined)?.max_grid_charge_soc).toBeUndefined();
-    expect(optimizer.params).toEqual({ charge_start_margin_slots: 2 });
+test("a lone group's stored override is edited and cleared, then saved", async ({ page }) => {
+    const stored = { reserve_floor_soc: 20, params: { max_grid_charge_soc: 90 } };
+    for (const { value, group } of [
+        { value: "80", group: { reserve_floor_soc: 20, params: { max_grid_charge_soc: 80 } } },
+        { value: "", group: { reserve_floor_soc: 20 } },
+    ]) {
+        await mountReserve(page, stored);
+        await openDialog(page);
+        const input = await gridChargeCap(page, "overrides");
+        await expect(input).toHaveValue("90");
+        await input.fill(value);
+        await input.blur();
+        const optimizer = await savedReserveGroup(page);
+        expect(optimizer.conditions[0]).toEqual(group);
+        expect(optimizer.params).toEqual({ charge_start_margin_slots: 2 });
+    }
 });

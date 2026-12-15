@@ -20,10 +20,10 @@ The optimizer writes **No discharging** to the inverter:
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | **EV chargers** | — | The chargers (wallboxes, not cars) whose charging holds the battery. Each needs a power sensor |
-| **Sensor grace seconds** | 60 | How long a charger still counts as charging after its power drops or its sensor goes unavailable. Rides through short dips without switching the inverter |
-| **When solar below** (condition) | empty | Hold only in slots where solar is below this power. Empty holds whatever the sun does |
+| **Sensor grace period** | 60 s | How long a charger still counts as charging after its power drops or its sensor goes unavailable. Rides through short dips without switching the inverter |
+| **Only when solar is below** (condition) | empty | Hold only in slots where solar is below this power. Empty holds whatever the sun does |
 
 ## Good to know
 
-- **Daytime charging on sun.** With *When solar below* set, for example to 2000 W, a sunny midday charge does not hold the battery. Every crossing of the threshold switches the inverter, so passing clouds toggle the hold.
+- **Daytime charging on sun.** With *Only when solar is below* set, for example to 2000 W, a sunny midday charge does not hold the battery. Every crossing of the threshold switches the inverter, so passing clouds toggle the hold.
 - **Order against the reserve.** In the system list, the lower optimizer wins a slot both want. Put this hold *above* [Battery reserve](battery-reserve.md) and a reserve charge replaces the hold. Put it *below* and the hold replaces the charge.
