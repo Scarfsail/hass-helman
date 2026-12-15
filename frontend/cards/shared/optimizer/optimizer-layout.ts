@@ -120,7 +120,7 @@ const CONDITION_TERMS: Record<string, (values: OptimizerValues, value: unknown) 
         say(values, "below", [stringValue(value), priceUnit(values.host)].filter(Boolean).join(" ")),
     when_solar_below_w: (values, value) => say(values, "solar_below", value),
     reserve_floor_soc: (values, value) => say(values, "reserve_floor", value),
-    max_run_price: (values, value) => say(values, "price_below", value),
+    max_run_price: (values, value) => say(values, "price_at_most", value),
     min_soc_pct: (values, value) => say(values, "battery_at_least", value),
     min_solar_coverage_pct: (values, value) => say(values, "solar_at_least", value),
     requires_appliance: (values, value) => say(values, "needs", values.host.controllableName(stringValue(value))),

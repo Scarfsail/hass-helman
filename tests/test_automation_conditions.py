@@ -49,6 +49,7 @@ SLOT_2 = "2026-03-20T21:30:00+01:00"
 def _snapshot(
     *,
     prices: dict[str, float],
+    current_price: float | None = 9.0,
     condition_met=None,
     appliances=(),
     schedule: ScheduleDocument | None = None,
@@ -68,7 +69,10 @@ def _snapshot(
             battery_state=None,
             solar_forecast={"status": "available", "points": []},
             import_price_forecast={"currentPrice": 7.0, "points": []},
-            export_price_forecast={"currentPrice": 9.0, "points": deepcopy(points)},
+            export_price_forecast={
+                "currentPrice": current_price,
+                "points": deepcopy(points),
+            },
             appliance_registry=AppliancesRuntimeRegistry.from_appliances(appliances),
             when_active_hourly_energy_kwh_by_appliance_id={},
             day_contexts=day_contexts or {},
@@ -136,6 +140,18 @@ class OrEvaluationTests(unittest.TestCase):
 
         self.assertIsNone(eligibility.at(SLOT_1))
         self.assertIsNone(eligibility.at(SLOT_2))
+
+    def test_when_price_below_excludes_the_threshold(self) -> None:
+        for forecast_price, current_price in ((0.0, None), (1.0, 0.0)):
+            with self.subTest(forecast_price=forecast_price, current_price=current_price):
+                eligibility = build_eligibility(
+                    _snapshot(
+                        prices={SLOT_0: forecast_price}, current_price=current_price
+                    ),
+                    _config({"when_price_below": 0.0}),
+                )
+
+                self.assertIsNone(eligibility.at(SLOT_0))
 
     def test_the_first_matching_group_wins(self) -> None:
         eligibility = build_eligibility(
@@ -347,15 +363,21 @@ class MaxRunPriceConditionTests(unittest.TestCase):
         self.assertIsNotNone(eligibility.at(SLOT_0))
         self.assertIsNone(eligibility.at(SLOT_1))
 
-    def test_the_threshold_is_exclusive(self) -> None:
-        eligibility = build_eligibility(
-            self._snapshot_with_price_points(
-                {"2026-03-20T21:00:00+01:00": 2.0}, current_price=None
-            ),
-            self._config(2.0),
-        )
+    def test_the_threshold_is_inclusive(self) -> None:
+        for forecast_price, current_price, qualifies in (
+            (0.0, None, True),
+            (1.0, 0.0, True),
+            (0.0001, None, False),
+        ):
+            with self.subTest(forecast_price=forecast_price, current_price=current_price):
+                eligibility = build_eligibility(
+                    self._snapshot_with_price_points(
+                        {SLOT_0: forecast_price}, current_price=current_price
+                    ),
+                    self._config(0.0),
+                )
 
-        self.assertIsNone(eligibility.at(SLOT_0))
+                self.assertEqual(eligibility.at(SLOT_0) is not None, qualifies)
 
     def test_a_missing_bucket_fails_closed(self) -> None:
         eligibility = build_eligibility(

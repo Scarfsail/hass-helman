@@ -254,7 +254,7 @@ def _max_run_price_mask(inputs: MaskInputs) -> MaskResult:
     (:func:`..rails.read_export_price_by_bucket`), so a sparse or hourly feed
     already reaches every 15-minute bucket — no extra handling needed here for
     that. A bucket the feed doesn't cover is absent, and absent fails the
-    slot closed, same as a bucket priced at or above the threshold.
+    slot closed, same as a bucket priced above the threshold.
 
     ``currentPrice`` is authoritative for the bucket containing ``now``, unlike
     the export-side mask's independent-OR treatment: a live sensor reading
@@ -288,7 +288,7 @@ def _max_run_price_mask(inputs: MaskInputs) -> MaskResult:
 
     def _bucket_clears(bucket_start: "datetime") -> bool:
         price = _bucket_price(bucket_start)
-        return price is not None and price < threshold
+        return price is not None and price <= threshold
 
     eligible: set[str] = set()
     actuals: dict[str, Any] = {}
@@ -543,7 +543,7 @@ CONDITION_TYPES: dict[str, ConditionType] = {
             scope=Scope.SLOT,
             field=F.number("max_run_price", required=False),
             build_mask=_max_run_price_mask,
-            operator="<",
+            operator="≤",
         ),
         # Optional and without a default, for the same reason as
         # `when_price_below`: a floor filled in for a group that never asked for

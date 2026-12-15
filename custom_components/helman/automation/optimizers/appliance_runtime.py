@@ -727,8 +727,8 @@ class ApplianceRuntimeOptimizer:
         Two ways a day can come up short, and both feed the same escape hatch:
         no group matched it at all, or a group matched but its slot-scoped
         conditions leave too few slots to cover the deficit. The second is new
-        with ``max_run_price`` — without it, a day whose prices never drop
-        below the threshold would under-run silently and forever, because
+        with ``max_run_price`` — without it, a day whose prices stay
+        above the threshold would under-run silently and forever, because
         forcing would only ever fire for the first case.
         """
         resolved = eligibility.for_day(local_date)
@@ -1362,7 +1362,7 @@ def _trace_unmatched_day(
 
     Usually the day itself was not matched, and the answer is the day's
     classification against the group's ``run_when``. But a *slot*-scoped
-    condition can empty a whole day too — a day whose prices never drop below
+    condition can empty a whole day too — a day whose prices stay above
     the threshold, or an overcast one no slot of which clears
     ``min_solar_coverage_pct``. Either way no group has params for the day, so
     the gate is ``false``; ``failingCondition`` names which condition of the

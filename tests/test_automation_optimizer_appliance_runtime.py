@@ -2756,7 +2756,7 @@ class UncappedModeTests(unittest.TestCase):
     def test_a_window_is_optional(self) -> None:
         appliance = _generic()
         cfg = _uncapped_config(
-            appliance_id=appliance.id, groups=[{"max_run_price": 2.0}]
+            appliance_id=appliance.id, groups=[{"max_run_price": 1.5}]
         )
         cheap = _hour_slots(12)
         snapshot = _make_snapshot(

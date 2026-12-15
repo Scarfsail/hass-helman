@@ -165,7 +165,7 @@
       "charge_margin": "charge margin {value} %",
       "below": "below {value}",
       "solar_below": "solar below {value} W",
-      "price_below": "price < {value}",
+      "price_at_most": "price ≤ {value}",
       "always": "always",
       "battery_at_least": "battery ≥ {value} %",
       "solar_at_least": "solar ≥ {value} %",
