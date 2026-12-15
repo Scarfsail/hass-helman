@@ -1190,10 +1190,10 @@ test.describe("appliance runtime", () => {
         const cases: { group: Record<string, unknown>; summary: string }[] = [
             {
                 group: { run_when: ["surplus", "tight"], max_run_price: 0.5, min_soc_pct: 20, requires_appliance: "pump" },
-                summary: "surplus, tight · price < 0.5 · battery ≥ 20 % · needs Pump",
+                summary: "surplus, tight · price ≤ 0.5 · battery ≥ 20 % · needs Pump",
             },
             // Zero is a limit, an empty day list is "never", an unset one is every day.
-            { group: { run_when: [], max_run_price: 0 }, summary: "no day · price < 0" },
+            { group: { run_when: [], max_run_price: 0 }, summary: "no day · price ≤ 0" },
             { group: {}, summary: "any day" },
             // A condition with no short wording goes by its label.
             { group: { ensure_self_sustainability: 0 }, summary: "any day · self-sustainability tolerance 0 %" },

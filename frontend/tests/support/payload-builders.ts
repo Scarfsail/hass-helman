@@ -201,7 +201,7 @@ export function scheduleSlots({ slotMinutes, start = "2026-01-01T00:00:00.000Z",
 const CONDITION_COLUMNS: Record<string, Omit<ExplanationConditionColumnRow, "key">> = {
     run_when: { operator: "∈" },
     when_price_below: { operator: "<" },
-    max_run_price: { operator: "<" },
+    max_run_price: { operator: "≤" },
     min_soc_pct: { operator: "≥" },
     min_solar_coverage_pct: { operator: "≥" },
     ensure_self_sustainability: { selfGating: true },

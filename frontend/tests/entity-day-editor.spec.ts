@@ -246,7 +246,7 @@ async function mountEditor(
                 kind,
                 phase: 2,
                 status: "ok",
-                conditions: [{ key: "max_run_price", operator: "<" }],
+                conditions: [{ key: "max_run_price", operator: "≤" }],
                 slots: slotIds.map((slotId) => ({
                     slotId,
                     runAt: `${dayOne}T20:15:00Z`,

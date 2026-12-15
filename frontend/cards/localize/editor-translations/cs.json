@@ -165,7 +165,7 @@
       "charge_margin": "přídavek {value} %",
       "below": "pod {value}",
       "solar_below": "slunce pod {value} W",
-      "price_below": "cena < {value}",
+      "price_at_most": "cena ≤ {value}",
       "always": "vždy",
       "battery_at_least": "baterie ≥ {value} %",
       "solar_at_least": "slunce ≥ {value} %",

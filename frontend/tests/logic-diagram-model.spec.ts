@@ -33,7 +33,7 @@ test("derives recorded outcomes and decisive blocks from explanation rows", () =
     expect(diagrams.map((model) => model.customState)).toEqual(["n/a", "false", "n/a"]);
     expect(diagrams[0].blocks.find((block) => block.key === "max_run_price"))
         .toMatchObject({ state: "true", decisive: true,
-            comparison: { actual: "1.50", operator: "<", value: "2" } });
+            comparison: { actual: "1.50", operator: "≤", value: "2" } });
     expect(diagrams[1].blocks.find((block) => block.id === "custom"))
         .toMatchObject({ state: "false", decisive: true });
     expect(diagrams[2].blocks.find((block) => block.key === "blocked_user_owned"))
