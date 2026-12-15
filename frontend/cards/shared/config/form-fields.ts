@@ -296,11 +296,19 @@ export function renderOptionalNumberField(
     labelKey: string,
     helperKey?: string,
     helpKey?: string,
-    options: { min?: number; max?: number; step?: string; suffix?: string; explicitValue?: unknown } = {},
+    options: {
+        min?: number;
+        max?: number;
+        step?: string;
+        suffix?: string;
+        explicitValue?: unknown;
+        /** A further paragraph behind the ?, after `helpKey` and `helperKey`. */
+        extraKey?: string;
+    } = {},
 ): TemplateResult {
     return html`
         <div class="field">
-            ${renderLabelRow(host, labelKey, helpKey, helperKey)}
+            ${renderLabelRow(host, labelKey, helpKey, helperKey, options.extraKey)}
             <div class="number-input-wrap">
                 <input
                     type="number"
@@ -623,12 +631,14 @@ export function renderSectionSummary(label: string, options: SectionHeaderOption
                     <span class="section-summary-label">${label}</span>
                     ${help}
                 </div>
-                <span class="section-summary-value">${summary ?? ""}</span>
-                ${badge && badge !== nothing ? html`<div class="section-summary-badge">${badge}</div>` : nothing}
-                ${controls && controls !== nothing
-                    ? html`<div class="section-summary-controls" @click=${preventSummaryToggle}>${controls}</div>`
-                    : nothing}
-                ${renderSvgIcon(CHEVRON_PATH, "section-chevron")}
+                <div class="section-summary-end">
+                    <span class="section-summary-value">${summary ?? ""}</span>
+                    ${badge && badge !== nothing ? html`<div class="section-summary-badge">${badge}</div>` : nothing}
+                    ${controls && controls !== nothing
+                        ? html`<div class="section-summary-controls" @click=${preventSummaryToggle}>${controls}</div>`
+                        : nothing}
+                    ${renderSvgIcon(CHEVRON_PATH, "section-chevron")}
+                </div>
             </div>
         </summary>
     `;
@@ -683,6 +693,8 @@ export interface MoreRowOptions {
      */
     open?: boolean;
     onToggle?: (open: boolean) => void;
+    /** A mark after the summary text, such as a warning that something inside needs attention. */
+    badge?: TemplateResult | typeof nothing;
     /** Controls in the summary, after the summary text, whose clicks never fold the row. */
     actions?: TemplateResult;
 }
@@ -699,7 +711,7 @@ export function renderMoreRow(
     options: MoreRowOptions,
     content: TemplateResult,
 ): TemplateResult {
-    const { labelKey, title, summary = "", row, helpKey = [], open = false, onToggle, actions } = options;
+    const { labelKey, title, summary = "", row, helpKey = [], open = false, onToggle, badge = nothing, actions } = options;
     const helpKeys = typeof helpKey === "string" ? [helpKey] : helpKey;
     return html`
         <details
@@ -717,6 +729,7 @@ export function renderMoreRow(
                 <span class="more-row-title">${title ?? host.t(labelKey)}</span>
                 ${renderHelpIcon(host, labelKey, ...helpKeys)}
                 <span class="more-row-summary">${summary}</span>
+                ${badge}
                 ${actions
                     ? html`<span class="more-row-actions list-actions" @click=${preventSummaryToggle}>${actions}</span>`
                     : nothing}
@@ -730,6 +743,11 @@ export function renderMoreRow(
 /** A count in a summary: `key`, or `key_one` for a single one, given `{count}`. */
 export function countSummary(host: Pick<FormFieldHost, "t">, key: string, count: number): string {
     return host.t(count === 1 ? `${key}_one` : key, { count });
+}
+
+/** A summary's parts on one line; a blank one is left out. */
+export function joinSummary(parts: string[]): string {
+    return parts.filter(Boolean).join(" · ");
 }
 
 /** The dashed "+ Add …" leaf that ends a list. */

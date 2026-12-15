@@ -127,6 +127,18 @@ test("a grouping row says what it holds and opens from its summary", async ({ pa
     await expect(row.locator("input.grouping-name-input")).toBeVisible();
 });
 
+test("a long grouping name ellipsizes and keeps the row's controls inside it on a phone", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 900 });
+    await mountEditor(page, [{ ...BREAKERS, name: "Circuit breakers of the technical room and the garage" }]);
+    const summary = groupingCard(page, 0).locator(":scope > summary");
+    const right = (await summary.boundingBox())!.x + (await summary.boundingBox())!.width;
+    for (const control of [".remove-grouping", ".more-row-chevron"]) {
+        const box = (await summary.locator(control).boundingBox())!;
+        expect(box.x + box.width).toBeLessThanOrEqual(right);
+    }
+    expect(await summary.locator(".more-row-title").evaluate((title) => title.scrollWidth > title.clientWidth)).toBe(true);
+});
+
 test("a rename changes the name and keeps the id", async ({ page }) => {
     await mountEditor(page);
 

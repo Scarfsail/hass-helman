@@ -1340,7 +1340,7 @@
     "as_of": "as of {time}",
     "unavailable": {
       "no_house_node": "Device reports need the house power sensor (Energy nodes → House → Power). Without it there is no house device tree to report on.",
-      "no_house_meter": "Device reports need the house energy meter (Energy nodes → House → Forecast → Total energy). Without it the house total and every remainder are unknown."
+      "no_house_meter": "Device reports need the house energy meter (Energy nodes → House → Total energy). Without it the house total and every remainder are unknown."
     },
     "quality_title": "Data quality",
     "missing_meters": "Not configured: {meters}. The source colours cannot show what these meters would have measured.",

@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { installFakeHass } from "./support/mock-hass";
 import { configDoc } from "./support/payload-builders";
 import { CARD_BUNDLE, EDITOR_BUNDLE } from "./support/card-page";
-import { openEditorTab } from "./support/config-editor";
+import { editorSettled, openEditorTab } from "./support/config-editor";
 import type { HelmanSolarInspector } from "../cards/helman-solar-inspector/helman-solar-inspector";
 import type { HelmanSolarInspectorCard } from "../cards/helman-solar-inspector/helman-solar-inspector-card";
 
@@ -435,6 +435,33 @@ test("a panel config without the card URL still explains itself", async ({ page 
 
     await expect.poll(() => errorText(page)).toContain("card resource");
     expect(served.cardRequests()).toBe(0);
+    expect(errors).toEqual([]);
+});
+
+test("Entities only neither loads the inspector nor opens the Diagnostics rows it hides", async ({ page }) => {
+    const served = await serve(page);
+    const errors = await mountEditor(page);
+    const setEntitiesOnly = async (on: boolean) => {
+        await page.locator("helman-config-editor-panel ha-switch.entities-only-toggle").evaluate((element, checked) => {
+            (element as HTMLElement & { checked: boolean }).checked = checked;
+            element.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
+        }, on);
+        await editorSettled(page);
+    };
+    const opened = () => page.evaluate(() => [solarDiagnosticsDetails()!.open, houseDiagnosticsDetails()!.open]);
+
+    // Turned off from another tab, so nothing on this one is put back by hand.
+    await setEntitiesOnly(true);
+    expect(await opened()).toEqual([false, false]);
+    await openEditorTab(page, "Energy nodes");
+    await editorSettled(page);
+    await setEntitiesOnly(false);
+    await openEditorTab(page, "Data and learning");
+    await editorSettled(page);
+
+    expect(await opened()).toEqual([false, false]);
+    expect(served.cardRequests()).toBe(0);
+    expect(await page.evaluate(() => !!embeddedCard() || !!houseEmbeddedCard())).toBe(false);
     expect(errors).toEqual([]);
 });
 

@@ -637,6 +637,9 @@ export class HelmanConfigEditorPanel
     if (this._entitiesOnly) {
       for (const section of sections) {
         if (this._sectionOpenBeforeEntitiesOnly.has(section)) continue;
+        // A folded row without an entity group is hidden in this view. Opening it would
+        // show nothing, yet tell its host the reader opened it, which loads an inspector.
+        if (section.matches(".more-row") && !section.querySelector("helman-entity-group")) continue;
         this._sectionOpenBeforeEntitiesOnly.set(section, section.open);
         section.open = true;
       }
@@ -719,19 +722,9 @@ export class HelmanConfigEditorPanel
     `;
   }
 
-  private _scopeAriaLabel(scopeId: ScopeId): string {
-    const scope = getScope(scopeId);
-    const parentId = scope.parentId;
-    const parent = parentId ? getScope(parentId) : undefined;
-    if (scope.kind !== "section" || parent?.kind !== "section") {
-      return this._t(scope.labelKey);
-    }
-    return `${this._t(parent.labelKey)} / ${this._t(scope.labelKey)}`;
-  }
-
   private _renderYamlEditor(scopeId: ScopeId): TemplateResult {
     const scope = getScope(scopeId);
-    const scopeLabel = this._scopeAriaLabel(scopeId);
+    const scopeLabel = this._t(scope.labelKey);
     const helperKey =
       scope.kind === "document"
         ? "editor.yaml.helpers.document"
@@ -1000,11 +993,6 @@ export class HelmanConfigEditorPanel
     const provision = vendorProvision(this._vendors.vendors, path);
     if (provision) return renderProvidedField(this, path, labelKey, provision, slotted, provision.entityId, options.helpKey, options.helperKey);
     return renderEntityGroup(this, this._inspections.results, path, labelKey, options, slotted);
-  }
-
-  public _optionLabel(key: string, fallback: string): string {
-    const t = getLocalizeFunction(this.hass);
-    return t.has(key) ? t(key) : fallback;
   }
 
   // --- Issues & Validation -------------------------------------------------

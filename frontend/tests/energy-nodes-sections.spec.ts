@@ -2,6 +2,7 @@ import type { ConfigEditorPanel } from "./support/elements";
 import { configDoc } from "./support/payload-builders";
 import { test, expect, type Page } from "@playwright/test";
 import { mountConfigEditor, openEditorTab, openSectionCard } from "./support/config-editor";
+import editorEn from "../cards/localize/editor-translations/en.json";
 
 /**
  * The Energy nodes sections' shared shell (#861): each header says what the
@@ -61,7 +62,7 @@ test("a section's header says what it is set to, with its help behind the ? and 
     await page.locator(".help-dialog-close").click();
 
     // The switch sits last, beside the chevron, and clicking it never unfolds the section.
-    const order = await summary.locator(".section-summary-row").evaluate((row) =>
+    const order = await summary.locator(".section-summary-end").evaluate((row) =>
         Array.from(row.children).map((child) => child.getAttribute("class")),
     );
     expect(order.slice(-3)).toEqual(["section-summary-value", "section-summary-controls", "section-chevron"]);
@@ -69,13 +70,25 @@ test("a section's header says what it is set to, with its help behind the ? and 
     expect(await battery.evaluate((details) => (details as HTMLDetailsElement).open)).toBe(false);
 });
 
-test("the battery's forecast settings fold into a Forecast row that sums them up", async ({ page }) => {
+test("the battery's forecast settings are open fields, with nothing under More settings without a profile", async ({ page }) => {
     await mountEditor(page);
     await openSectionCard(page, "Battery");
-    const row = section(page, "Battery").locator('details.more-row[data-row="forecast"]');
+    const battery = section(page, "Battery");
 
-    await expect(row).toHaveJSProperty("open", false);
-    await expect(row.locator(":scope > summary .more-row-summary")).toHaveText("90 % in / 95 % out · 5 kW / not set");
+    for (const [key, value] of [
+        ["charge_efficiency", "0.9"],
+        ["discharge_efficiency", "0.95"],
+        ["max_charge_power_w", "5000"],
+        ["max_discharge_power_w", ""],
+    ] as const) {
+        const field = battery.locator(".field", {
+            has: page.locator("label", { hasText: new RegExp(`^${editorEn.editor.fields[key].replace(/[()]/g, "\\$&")}$`) }),
+        });
+        await expect(field.locator("input")).toBeVisible();
+        await expect(field.locator("input")).toHaveValue(value);
+        await expect(field.locator(".help-btn")).toHaveCount(1);
+    }
+    await expect(battery.locator(".more-settings")).toHaveCount(0);
 });
 
 test("an import price window is added and removed as a slim row", async ({ page }) => {
@@ -97,6 +110,26 @@ test("an import price window is added and removed as a slim row", async ({ page 
     expect((await draft(page)).energy_nodes.grid.forecast.import_price_windows).toEqual(
         CONFIG.energy_nodes.grid.forecast.import_price_windows,
     );
+});
+
+test("on a phone a header's summary and an import window's values are not cut", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 900 });
+    await mountEditor(page);
+    await openSectionCard(page, "Grid");
+    const uncut = (element: Element) => element.clientWidth > 0 && element.scrollWidth <= element.clientWidth;
+
+    const value = section(page, "Battery").locator(":scope > summary .section-summary-value");
+    await expect(value).toHaveText("8 kW · 90 % / 95 %");
+    expect(await value.evaluate(uncut)).toBe(true);
+
+    // Each input keeps to its own column, and its text to the input.
+    const cells = section(page, "Grid").locator(".import-window-row:not(.slim-head) > .field");
+    await expect(cells).toHaveCount(3);
+    for (const cell of await cells.all()) {
+        expect(await cell.evaluate(uncut)).toBe(true);
+        expect(await cell.locator("input").evaluate(uncut)).toBe(true);
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
 });
 
 test("a forecast value edited in the section's YAML keeps its siblings, and invalid YAML keeps the section in YAML", async ({ page }) => {

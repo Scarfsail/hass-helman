@@ -1,11 +1,4 @@
-import {
-  mdiChartTimelineVariant,
-  mdiFilterRemoveOutline,
-  mdiSineWave,
-  mdiSnowflake,
-  mdiStethoscope,
-  mdiWeatherPartlyCloudy,
-} from "@mdi/js";
+import { mdiHistory, mdiSineWave } from "@mdi/js";
 import {
   createDocumentScopeAdapter,
   createPathScopeAdapter,
@@ -36,9 +29,6 @@ export type ScopeId =
   | "section:data_and_learning.training_settings"
   | "section:data_and_learning.house_consumption"
   | "section:data_and_learning.solar_bias"
-  | "section:data_and_learning.solar_bias.live_day_ratio"
-  | "section:data_and_learning.solar_bias.snow_cover"
-  | "section:data_and_learning.solar_bias.slot_invalidation"
   | "section:data_and_learning.recent_power_history"
   | "section:automation.settings"
   | "section:automation.appliance_optimizer_pipeline"
@@ -59,10 +49,7 @@ export interface EditorScope {
 // MDI icon paths for tabs and sections
 const CONFIGURATION_ICON = "M12,15.5A3.5,3.5 0 0,1 8.5,12A3.5,3.5 0 0,1 12,8.5A3.5,3.5 0 0,1 15.5,12A3.5,3.5 0 0,1 12,15.5M19.43,12.97C19.47,12.65 19.5,12.33 19.5,12C19.5,11.67 19.47,11.34 19.43,11L21.54,9.37C21.73,9.22 21.78,8.95 21.66,8.73L19.66,5.27C19.54,5.05 19.27,4.96 19.05,5.05L16.56,6.05C16.04,5.66 15.5,5.32 14.87,5.07L14.5,2.42C14.46,2.18 14.25,2 14,2H10C9.75,2 9.54,2.18 9.5,2.42L9.13,5.07C8.5,5.32 7.96,5.66 7.44,6.05L4.95,5.05C4.73,4.96 4.46,5.05 4.34,5.27L2.34,8.73C2.21,8.95 2.27,9.22 2.46,9.37L4.57,11C4.53,11.34 4.5,11.67 4.5,12C4.5,12.33 4.53,12.65 4.57,12.97L2.46,14.63C2.27,14.78 2.21,15.05 2.34,15.27L4.34,18.73C4.46,18.95 4.73,19.03 4.95,18.95L7.44,17.95C7.96,18.34 8.5,18.68 9.13,18.93L9.5,21.58C9.54,21.82 9.75,22 10,22H14C14.25,22 14.46,21.82 14.5,21.58L14.87,18.93C15.5,18.68 16.04,18.34 16.56,17.95L19.05,18.95C19.27,19.03 19.54,18.95 19.66,18.73L21.66,15.27C21.78,15.05 21.73,14.78 21.54,14.63L19.43,12.97Z";
 
-/** The Diagnostics panels, which are plain panels rather than scopes. */
-export const DIAGNOSTICS_ICON = mdiStethoscope;
-
-/** The Data and learning tab's job panels; their Configuration scopes carry the cog. */
+/** The Data and learning tab's models. */
 export const TRAINING_JOB_ICONS: Record<"solar_bias" | "house_consumption" | "appliance_energy", string> = {
   solar_bias: "M12,2A10,10 0 0,0 2,12A10,10 0 0,0 12,22A10,10 0 0,0 22,12A10,10 0 0,0 12,2M10,16.5H14V18H10V16.5M10,11H14V15H10V11M12,5.5A1.5,1.5 0 0,1 13.5,7A1.5,1.5 0 0,1 12,8.5A1.5,1.5 0 0,1 10.5,7A1.5,1.5 0 0,1 12,5.5Z",
   house_consumption: "M10,20V14H14V20H19V12H22L12,3L2,12H5V20H10Z",
@@ -82,15 +69,10 @@ export const SECTION_ICONS: Record<string, string> = {
   "section:energy_nodes.solar": "M12,7A5,5 0 0,1 17,12A5,5 0 0,1 12,17A5,5 0 0,1 7,12A5,5 0 0,1 12,7M12,9A3,3 0 0,0 9,12A3,3 0 0,0 12,15A3,3 0 0,0 15,12A3,3 0 0,0 12,9M12,2L14.39,5.42C13.65,5.15 12.84,5 12,5C11.16,5 10.35,5.15 9.61,5.42L12,2M3.34,7L7.5,6.65C6.9,7.16 6.36,7.78 5.94,8.5C5.5,9.24 5.25,10 5.11,10.79L3.34,7M3.36,17L5.12,13.23C5.26,14 5.5,14.77 5.95,15.5C6.37,16.24 6.91,16.86 7.5,17.37L3.36,17M20.65,7L18.88,10.79C18.74,10 18.5,9.23 18.06,8.5C17.64,7.78 17.1,7.15 16.5,6.64L20.65,7M20.64,17L16.5,17.36C17.09,16.85 17.63,16.22 18.05,15.5C18.5,14.75 18.73,14 18.87,13.21L20.64,17M12,22L9.59,18.56C10.33,18.83 11.14,19 12,19C12.82,19 13.63,18.83 14.37,18.56L12,22Z",
   "section:energy_nodes.battery": "M15.67,4H14V2H10V4H8.33C7.6,4 7,4.6 7,5.33V20.67C7,21.4 7.6,22 8.33,22H15.67C16.4,22 17,21.4 17,20.67V5.33C17,4.6 16.4,4 15.67,4M13,18H11V16H13V18M13,14H11V9H13V14Z",
   "section:energy_nodes.grid": "M20,14A2,2 0 0,1 22,16V20A2,2 0 0,1 20,22H4A2,2 0 0,1 2,20V16A2,2 0 0,1 4,14H11V12H9V10H11V8H9V6H11V4A2,2 0 0,1 13,4V6H15V8H13V10H15V12H13V14H20M4,16V20H20V16H4M6,17H8V19H6V17M9,17H11V19H9V17M12,17H14V19H12V17Z",
-  "section:data_and_learning.training_settings": CONFIGURATION_ICON,
-  "section:data_and_learning.house_consumption": CONFIGURATION_ICON,
-  // What the panel does is drop slots from the training data, not explain
-  // something: the info icon it carried read as a hint rather than a filter.
-  "section:data_and_learning.solar_bias.slot_invalidation": mdiFilterRemoveOutline,
-  "section:data_and_learning.solar_bias.live_day_ratio": mdiWeatherPartlyCloudy,
-  "section:data_and_learning.solar_bias.snow_cover": mdiSnowflake,
-  "section:data_and_learning.solar_bias": CONFIGURATION_ICON,
-  "section:data_and_learning.recent_power_history": mdiChartTimelineVariant,
+  "section:data_and_learning.training_settings": TAB_ICONS.data_and_learning,
+  "section:data_and_learning.house_consumption": TRAINING_JOB_ICONS.house_consumption,
+  "section:data_and_learning.solar_bias": TRAINING_JOB_ICONS.solar_bias,
+  "section:data_and_learning.recent_power_history": mdiHistory,
   "section:automation.settings": "M12,15.5A3.5,3.5 0 0,1 8.5,12A3.5,3.5 0 0,1 12,8.5A3.5,3.5 0 0,1 15.5,12A3.5,3.5 0 0,1 12,15.5M19.43,12.97C19.47,12.65 19.5,12.33 19.5,12C19.5,11.67 19.47,11.34 19.43,11L21.54,9.37C21.73,9.22 21.78,8.95 21.66,8.73L19.66,5.27C19.54,5.05 19.27,4.96 19.05,5.05L16.56,6.05C16.04,5.66 15.5,5.32 14.87,5.07L14.5,2.42C14.46,2.18 14.25,2 14,2H10C9.75,2 9.54,2.18 9.5,2.42L9.13,5.07C8.5,5.32 7.96,5.66 7.44,6.05L4.95,5.05C4.73,4.96 4.46,5.05 4.34,5.27L2.34,8.73C2.21,8.95 2.27,9.22 2.46,9.37L4.57,11C4.53,11.34 4.5,11.67 4.5,12C4.5,12.33 4.53,12.65 4.57,12.97L2.46,14.63C2.27,14.78 2.21,15.05 2.34,15.27L4.34,18.73C4.46,18.95 4.73,19.03 4.95,18.95L7.44,17.95C7.96,18.34 8.5,18.68 9.13,18.93L9.5,21.58C9.54,21.82 9.75,22 10,22H14C14.25,22 14.46,21.82 14.5,21.58L14.87,18.93C15.5,18.68 16.04,18.34 16.56,17.95L19.05,18.95C19.27,19.03 19.54,18.95 19.66,18.73L21.66,15.27C21.78,15.05 21.73,14.78 21.54,14.63L19.43,12.97Z",
   "section:automation.appliance_optimizer_pipeline": "M4,7H20V9H4V7M4,11H20V13H4V11M4,15H14V17H4V15",
   "section:automation.system_optimizer_pipeline": "M4,7H20V9H4V7M4,11H20V13H4V11M4,15H14V17H4V15",
@@ -135,9 +117,6 @@ export const SECTION_SCOPE_IDS = {
     training_settings: "section:data_and_learning.training_settings",
     house_consumption: "section:data_and_learning.house_consumption",
     solar_bias: "section:data_and_learning.solar_bias",
-    solar_bias_live_day_ratio: "section:data_and_learning.solar_bias.live_day_ratio",
-    solar_bias_snow_cover: "section:data_and_learning.solar_bias.snow_cover",
-    solar_bias_slot_invalidation: "section:data_and_learning.solar_bias.slot_invalidation",
     recent_power_history: "section:data_and_learning.recent_power_history",
   },
   automation: {
@@ -283,7 +262,7 @@ export const EDITOR_SCOPES = {
     kind: "section",
     parentId: TAB_SCOPE_IDS.data_and_learning,
     tabId: "data_and_learning",
-    labelKey: "editor.sections.config",
+    labelKey: "editor.sections.training_settings",
     adapter: createProjectionScopeAdapter(TRAINING_SETTINGS_MEMBERS),
   },
   [SECTION_SCOPE_IDS.data_and_learning.house_consumption]: {
@@ -291,7 +270,7 @@ export const EDITOR_SCOPES = {
     kind: "section",
     parentId: TAB_SCOPE_IDS.data_and_learning,
     tabId: "data_and_learning",
-    labelKey: "editor.sections.config",
+    labelKey: "editor.sections.house_consumption",
     adapter: createPathScopeAdapter(["data_and_learning", "house_consumption"], {
       emptyValue: EMPTY_OBJECT,
       rootKind: "object",
@@ -302,41 +281,8 @@ export const EDITOR_SCOPES = {
     kind: "section",
     parentId: TAB_SCOPE_IDS.data_and_learning,
     tabId: "data_and_learning",
-    labelKey: "editor.sections.config",
+    labelKey: "editor.sections.solar_bias",
     adapter: createPathScopeAdapter(["data_and_learning", "solar_bias"], {
-      emptyValue: EMPTY_OBJECT,
-      rootKind: "object",
-    }),
-  },
-  [SECTION_SCOPE_IDS.data_and_learning.solar_bias_live_day_ratio]: {
-    id: SECTION_SCOPE_IDS.data_and_learning.solar_bias_live_day_ratio,
-    kind: "section",
-    parentId: SECTION_SCOPE_IDS.data_and_learning.solar_bias,
-    tabId: "data_and_learning",
-    labelKey: "editor.sections.bias_correction_live_day_ratio",
-    adapter: createPathScopeAdapter(["data_and_learning", "solar_bias", "live_day_ratio"], {
-      emptyValue: EMPTY_OBJECT,
-      rootKind: "object",
-    }),
-  },
-  [SECTION_SCOPE_IDS.data_and_learning.solar_bias_snow_cover]: {
-    id: SECTION_SCOPE_IDS.data_and_learning.solar_bias_snow_cover,
-    kind: "section",
-    parentId: SECTION_SCOPE_IDS.data_and_learning.solar_bias,
-    tabId: "data_and_learning",
-    labelKey: "editor.sections.bias_correction_snow_cover",
-    adapter: createPathScopeAdapter(["data_and_learning", "solar_bias", "snow_cover"], {
-      emptyValue: EMPTY_OBJECT,
-      rootKind: "object",
-    }),
-  },
-  [SECTION_SCOPE_IDS.data_and_learning.solar_bias_slot_invalidation]: {
-    id: SECTION_SCOPE_IDS.data_and_learning.solar_bias_slot_invalidation,
-    kind: "section",
-    parentId: SECTION_SCOPE_IDS.data_and_learning.solar_bias,
-    tabId: "data_and_learning",
-    labelKey: "editor.sections.bias_correction_slot_invalidation",
-    adapter: createPathScopeAdapter(["data_and_learning", "solar_bias", "slot_invalidation"], {
       emptyValue: EMPTY_OBJECT,
       rootKind: "object",
     }),

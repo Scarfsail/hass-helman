@@ -242,12 +242,13 @@ export const entitiesOnlyStyles = css`
   .entities-only .device-subsection:not(:has(helman-entity-group)),
   .entities-only .device-node:not(:has(helman-entity-group, .scope-yaml)),
   .entities-only .device-subheading,
+  .entities-only helman-training-job-status,
   .entities-only .more-settings:not(:has(helman-entity-group)),
   .entities-only .more-settings-heading,
   .entities-only .add-leaf,
   .entities-only .add-child,
   .entities-only .inline-note,
-  .entities-only helman-info-callout,
+  .entities-only .toggle-row,
   .entities-only .section-footer,
   .entities-only .mode-toggle {
     display: none;
@@ -364,8 +365,8 @@ export const trainingTabStyles = css`
     border-bottom: 1px solid var(--divider-color);
   }
 
-  /* Nested two panels deep since #313 (job panel, then Diagnostics), so a
-     phone has less width to give; tighter cells keep it from scrolling. */
+  /* Inside a section's folded Diagnostics row a phone has less width to
+     give; tighter cells keep it from scrolling. */
   @media (max-width: 600px) {
     .training-depth-table th,
     .training-depth-table td {
@@ -467,7 +468,7 @@ export const trainingTabStyles = css`
     color: inherit;
   }
 
-  /* A collapsed Diagnostics panel's header: something inside is short or
+  /* A folded Diagnostics row's summary: something inside is short or
      reported an issue. An icon, not a count -- the two sources overlap. */
   .training-attention {
     display: flex;

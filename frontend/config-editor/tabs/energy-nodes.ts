@@ -14,6 +14,7 @@ import {
 } from "../../cards/shared/config/devices";
 import {
   countSummary,
+  joinSummary,
   renderAddLeaf,
   renderLabelRow,
   renderMoreRow,
@@ -295,10 +296,6 @@ function percentSummary(host: HelmanConfigEditorPanel, path: PathSegment[]): str
 
 function notSet(host: HelmanConfigEditorPanel, value: string | null): string {
   return value ?? host._t("editor.summaries.not_set");
-}
-
-function joinSummary(parts: string[]): string {
-  return parts.filter(Boolean).join(" · ");
 }
 
 function inverterSummary(host: HelmanConfigEditorPanel): string {
@@ -634,38 +631,19 @@ export function renderEnergyNodesTab(
             { min: 0, suffix: "W" },
           )}
         </div>
-        ${renderMoreSettings(host, [
-          battery.profileRow,
-          renderMoreRow(
-            host,
-            {
-              labelKey: "editor.sections.forecast",
-              summary: joinSummary([
-                host._t("editor.summaries.efficiency", {
-                  charge: percentSummary(host, [...batteryForecastPath, "charge_efficiency"]),
-                  discharge: percentSummary(host, [...batteryForecastPath, "discharge_efficiency"]),
-                }),
-                `${notSet(host, powerSummary(host, [...batteryForecastPath, "max_charge_power_w"]))} / ${notSet(
-                  host,
-                  powerSummary(host, [...batteryForecastPath, "max_discharge_power_w"]),
-                )}`,
-              ]),
-              row: "forecast",
-            },
-            html`<div class="field-grid field-grid--two">
-              ${(
-                [
-                  ["charge_efficiency", "editor.fields.charge_efficiency", "editor.help.battery_charge_efficiency"],
-                  ["discharge_efficiency", "editor.fields.discharge_efficiency", "editor.help.battery_discharge_efficiency"],
-                  ["max_charge_power_w", "editor.fields.max_charge_power_w", "editor.help.battery_max_charge_power_w"],
-                  ["max_discharge_power_w", "editor.fields.max_discharge_power_w", "editor.help.battery_max_discharge_power_w"],
-                ] as const
-              ).map(([key, labelKey, helpKey]) =>
-                renderOptionalNumberField(host, [...batteryForecastPath, key], labelKey, undefined, helpKey),
-              )}
-            </div>`,
-          ),
-        ])}
+        <div class="field-grid field-grid--two">
+          ${(["charge_efficiency", "discharge_efficiency", "max_charge_power_w", "max_discharge_power_w"] as const).map(
+            (key) =>
+              renderOptionalNumberField(
+                host,
+                [...batteryForecastPath, key],
+                `editor.fields.${key}`,
+                undefined,
+                `editor.help.battery_${key}`,
+              ),
+          )}
+        </div>
+        ${renderMoreSettings(host, [battery.profileRow])}
       `,
       {
         initialOpen: false,

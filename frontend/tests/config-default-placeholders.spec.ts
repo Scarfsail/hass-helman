@@ -47,8 +47,8 @@ const CONFIG_DEFAULTS = {
 
 const CLAMP_MIN_LABEL = "Min forecast clamp";
 const CLAMP_MAX_LABEL = "Max forecast clamp";
-const TRAINING_TIME_LABEL = "Training time (HH:MM)";
-const ENABLED_LABEL = "Enable bias correction";
+const TRAINING_TIME_LABEL = "Training time";
+const ENABLED_LABEL = "Bias correction";
 const AGGREGATION_LABEL = "Aggregation method";
 const SAMPLING_INTERVAL_LABEL = "Sampling interval (seconds)";
 const SAMPLES_LABEL = "Samples to keep";
@@ -138,8 +138,8 @@ test("a checkbox and a select stand on the backend default while unset", async (
                 Array.from(root?.querySelectorAll(".field") ?? []).find(
                     (field) => field.querySelector("label")?.textContent?.trim() === label,
                 );
-            const toggle = Array.from(root?.querySelectorAll(".toggle-label") ?? []).find(
-                (toggleLabel) => toggleLabel.textContent?.trim() === labels.enabled,
+            const toggle = Array.from(root?.querySelectorAll(".toggle-row") ?? []).find(
+                (row) => row.querySelector(".toggle-row-title span")?.textContent?.trim() === labels.enabled,
             );
             return {
                 checked:
@@ -161,8 +161,8 @@ test("the live day ratio fields show their backend defaults", async ({ page }) =
     expect(await readField(page, LIVE_MAX_LABEL)).toEqual({ value: "", placeholder: "2" });
     const checked = await page.evaluate((label) => {
         const root = document.querySelector("helman-config-editor-panel")?.shadowRoot;
-        const toggle = Array.from(root?.querySelectorAll(".toggle-label") ?? []).find(
-            (toggleLabel) => toggleLabel.textContent?.trim() === label,
+        const toggle = Array.from(root?.querySelectorAll(".toggle-row") ?? []).find(
+            (row) => row.querySelector(".toggle-row-title span")?.textContent?.trim() === label,
         );
         return (toggle?.querySelector("ha-switch") as (HTMLElement & { checked?: boolean }) | null)?.checked ?? null;
     }, LIVE_ENABLED_LABEL);
@@ -197,12 +197,11 @@ test("saving writes no placeholder into the document", async ({ page }) => {
     expect(saved).not.toHaveProperty("automation");
 });
 
-/** The recent power history duration line, or null when none is shown. */
-function readDuration(page: Page): Promise<string | null> {
-    return page.evaluate(() =>
-        document.querySelector("helman-config-editor-panel")?.shadowRoot
-            ?.querySelector(".recent-power-history-duration")?.textContent?.trim() ?? null,
-    );
+/** What the Recent power history section's header says it is set to. */
+function readHistorySummary(page: Page): Promise<string | null> {
+    return page.locator("details.section-card", {
+        has: page.locator(":scope > summary .section-summary-label", { hasText: "Recent power history" }),
+    }).locator(":scope > summary .section-summary-value").textContent();
 }
 
 /** Type a value into the input under a field label and commit it. */
@@ -223,7 +222,7 @@ test("recent power history shows its defaults as placeholders without writing th
 
     expect(await readField(page, SAMPLING_INTERVAL_LABEL)).toEqual({ value: "", placeholder: "5" });
     expect(await readField(page, SAMPLES_LABEL)).toEqual({ value: "", placeholder: "60" });
-    expect(await readDuration(page)).toBe("Keeps the most recent 5 minutes of power readings.");
+    expect(await readHistorySummary(page)).toBe("sample every 5 s · keeps 5 minutes");
 
     await page.locator("helman-config-editor-panel").getByRole("button", { name: "Save and reload" }).click();
     await expect.poll(async () => (await savedConfigs(page)).length).toBe(1);
@@ -234,22 +233,22 @@ test("the recent power history duration follows the draft", async ({ page }) => 
     await mountEditor(page);
 
     await fillField(page, SAMPLES_LABEL, "6");
-    await expect.poll(() => readDuration(page)).toBe("Keeps the most recent 30 seconds of power readings.");
+    await expect.poll(() => readHistorySummary(page)).toBe("sample every 5 s · keeps 30 seconds");
     await fillField(page, SAMPLES_LABEL, "30");
-    await expect.poll(() => readDuration(page)).toBe("Keeps the most recent 2 min 30 s of power readings.");
+    await expect.poll(() => readHistorySummary(page)).toBe("sample every 5 s · keeps 2 min 30 s");
     await fillField(page, SAMPLING_INTERVAL_LABEL, "10");
-    await expect.poll(() => readDuration(page)).toBe("Keeps the most recent 5 minutes of power readings.");
+    await expect.poll(() => readHistorySummary(page)).toBe("sample every 10 s · keeps 5 minutes");
     await fillField(page, SAMPLING_INTERVAL_LABEL, "5");
     await fillField(page, SAMPLES_LABEL, "720");
-    await expect.poll(() => readDuration(page)).toBe("Keeps the most recent 1 hour of power readings.");
+    await expect.poll(() => readHistorySummary(page)).toBe("sample every 5 s · keeps 1 hour");
     await fillField(page, SAMPLES_LABEL, "1080");
-    await expect.poll(() => readDuration(page)).toBe("Keeps the most recent 1 h 30 min of power readings.");
+    await expect.poll(() => readHistorySummary(page)).toBe("sample every 5 s · keeps 1 h 30 min");
     await fillField(page, SAMPLES_LABEL, "30");
     await fillField(page, SAMPLING_INTERVAL_LABEL, "10");
     await fillField(page, SAMPLING_INTERVAL_LABEL, "0");
-    await expect.poll(() => readDuration(page)).toBeNull();
+    await expect.poll(() => readHistorySummary(page)).toBe("");
     await fillField(page, SAMPLING_INTERVAL_LABEL, "");
-    await expect.poll(() => readDuration(page)).toBe("Keeps the most recent 2 min 30 s of power readings.");
+    await expect.poll(() => readHistorySummary(page)).toBe("sample every 5 s · keeps 2 min 30 s");
 });
 
 test("loaded unknown keys appear as warnings and clear on an edit", async ({ page }) => {
@@ -303,5 +302,5 @@ test("an explicit zero stays visible as a stored recent power history value", as
     await mountEditor(page, configDoc({ data_and_learning: { recent_power_history: { samples: 0 } } }));
 
     expect(await readField(page, SAMPLES_LABEL)).toEqual({ value: "0", placeholder: "60" });
-    expect(await readDuration(page)).toBeNull();
+    expect(await readHistorySummary(page)).toBe("");
 });

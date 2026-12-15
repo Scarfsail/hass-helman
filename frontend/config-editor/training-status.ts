@@ -5,6 +5,7 @@ import { property, state } from "lit/decorators.js";
 import {
   getLocalizeFunction,
 } from "../cards/localize/localize";
+import { formatAge } from "../cards/shared/format";
 import type { DeviceStats } from "../cards/helman-api";
 
 /**
@@ -88,12 +89,21 @@ const trainingStatusStyles = css`
   .container {
     display: grid;
     gap: 12px;
-    margin-bottom: 16px;
   }
 
-  .status-grid {
-    display: grid;
-    gap: 8px;
+  /* The status list with its Train now to the right; a narrow panel puts the button under it. */
+  .status-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 12px 16px;
+  }
+
+  .status-list {
+    flex: 1 1 280px;
+    min-width: 0;
+    border: 1px solid var(--divider-color);
+    border-radius: 12px;
   }
 
   .status-row {
@@ -101,14 +111,16 @@ const trainingStatusStyles = css`
     justify-content: space-between;
     align-items: center;
     gap: 12px;
-    padding: 8px;
-    background: var(--secondary-background-color);
-    border-radius: 6px;
-    border: 1px solid var(--divider-color);
+    padding: 9px 14px;
+  }
+
+  .status-row + .status-row {
+    border-top: 1px solid var(--divider-color);
   }
 
   .status-label {
-    font-weight: 500;
+    flex-shrink: 0;
+    font-size: 0.9rem;
     color: var(--primary-text-color);
   }
 
@@ -128,31 +140,32 @@ const trainingStatusStyles = css`
   }
 
   .badge {
-    display: inline-block;
-    padding: 4px 12px;
-    border-radius: 12px;
-    font-size: 0.85rem;
-    font-weight: 600;
+    display: block;
+    padding: 2px 8px;
+    border: 1px solid color-mix(in srgb, var(--health-color) 50%, transparent);
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--health-color) 15%, transparent);
+    /* Pulled towards the text colour, so the chip reads on a light theme and a dark one. */
+    color: color-mix(in srgb, var(--health-color) 60%, var(--primary-text-color));
+    font-size: 0.76rem;
+    font-weight: 500;
+    white-space: nowrap;
   }
 
   .health-ok {
-    background: rgba(46, 125, 50, 0.2);
-    color: #2e7d32;
+    --health-color: #43a047;
   }
 
   .health-degraded {
-    background: rgba(245, 127, 23, 0.2);
-    color: #f57f17;
+    --health-color: #f57f17;
   }
 
   .health-failed {
-    background: rgba(198, 40, 40, 0.2);
-    color: #c62828;
+    --health-color: #e53935;
   }
 
   .health-idle {
-    background: rgba(33, 150, 243, 0.2);
-    color: #1976d2;
+    --health-color: #2196f3;
   }
 
   .notice {
@@ -194,17 +207,14 @@ const trainingStatusStyles = css`
     font-size: 0.85rem;
   }
 
-  .controls {
-    display: flex;
-    gap: 8px;
-  }
-
   button {
     padding: 8px 16px;
-    border: 1px solid var(--primary-color);
-    border-radius: 6px;
+    border: none;
+    border-radius: 999px;
     background: var(--primary-color);
-    color: white;
+    color: var(--text-primary-color, white);
+    font: inherit;
+    font-size: 0.9rem;
     font-weight: 500;
     cursor: pointer;
   }
@@ -351,9 +361,9 @@ class TrainingStatusBase extends LitElement {
       : nothing;
   }
 
-  protected _renderRow(label: string, value: unknown): TemplateResult {
+  protected _renderRow(label: string, value: unknown, className = ""): TemplateResult {
     return html`
-      <div class="status-row">
+      <div class="status-row ${className}">
         <span class="status-label">${label}</span>
         <span class="status-value">${value}</span>
       </div>
@@ -371,22 +381,21 @@ class TrainingStatusBase extends LitElement {
   protected _formatDate(value: string | null): string {
     if (!value) return this._t("common.not_available");
     const date = new Date(value);
-    return Number.isNaN(date.getTime()) ? value : date.toLocaleString(this._language);
+    return Number.isNaN(date.getTime())
+      ? value
+      : date.toLocaleString(this._language, {
+          year: "numeric",
+          month: "numeric",
+          day: "numeric",
+          hour: "numeric",
+          minute: "2-digit",
+        });
   }
 
   /** The absolute time, then how long ago it was. */
   protected _formatDateWithAge(value: string): string {
-    const date = new Date(value);
-    if (Number.isNaN(date.getTime())) return value;
-    const minutes = Math.round((date.getTime() - Date.now()) / 60000);
-    const format = new Intl.RelativeTimeFormat(this._language, { numeric: "auto" });
-    const age =
-      Math.abs(minutes) < 60
-        ? format.format(minutes, "minute")
-        : Math.abs(minutes) < 48 * 60
-          ? format.format(Math.round(minutes / 60), "hour")
-          : format.format(Math.round(minutes / 1440), "day");
-    return `${this._formatDate(value)} (${age})`;
+    const age = formatAge(value, Date.now(), getLocalizeFunction(this.hass ?? undefined));
+    return age === null ? value : `${this._formatDate(value)} (${age})`;
   }
 
   protected _t(key: string, values?: Record<string, string | number>): string {
@@ -413,24 +422,23 @@ export class HelmanTrainingStatus extends TrainingStatusBase {
     }
     return html`
       <div class="container">
-        <div class="status-grid">
-          ${this._renderRow(this._t("training.training_time"), status.trainingTime)}
-          ${this._renderRow(
-            this._t("training.next_training"),
-            this._formatDate(status.nextScheduledTrainingAt),
-          )}
-          ${this._renderRow(
-            this._t("training.running"),
-            status.isRunning
-              ? html`<span class="running-job">
-                  ${status.currentJob
-                    ? this._jobLabel(status.currentJob)
-                    : this._t("training.starting")}
-                </span>`
-              : this._t("training.not_running"),
-          )}
-        </div>
-        <div class="controls">
+        <div class="status-bar">
+          <div class="status-list">
+            ${this._renderRow(
+              this._t("training.next_training"),
+              this._formatDate(status.nextScheduledTrainingAt),
+            )}
+            ${this._renderRow(
+              this._t("training.running"),
+              status.isRunning
+                ? html`<span class="running-job">
+                    ${status.currentJob
+                      ? this._jobLabel(status.currentJob)
+                      : this._t("training.starting")}
+                  </span>`
+                : this._t("training.not_running"),
+            )}
+          </div>
           <button
             type="button"
             class="train-all"
@@ -467,7 +475,7 @@ export class HelmanTrainingJobStatus extends TrainingStatusBase {
       : "";
     const lastAttempt = [
       job.lastAttemptAt
-        ? this._formatDateWithAge(job.lastAttemptAt)
+        ? this._formatDate(job.lastAttemptAt)
         : this._t("training.not_recorded"),
       ...(outcome ? [outcome] : []),
     ].join(" · ");
@@ -478,33 +486,20 @@ export class HelmanTrainingJobStatus extends TrainingStatusBase {
           : job.health === "failed" && !job.artifactInUse
             ? html`<div class="notice error">${this._t("training.failed_nothing_served")}</div>`
             : nothing}
-        <div class="status-grid">
-          ${job.artifactInUse
-            ? html`<div class="result-in-use">
-                ${this._renderRow(
+        <div class="status-bar">
+          <div class="status-list">
+            ${job.artifactInUse
+              ? this._renderRow(
                   this._t("training.result_in_use"),
                   job.trainedAt ? this._formatDateWithAge(job.trainedAt) : this._t("common.not_available"),
-                )}
-              </div>`
-            : nothing}
-          <div class="last-attempt">
-            ${this._renderRow(
-              this._t("training.last_attempt"),
-              lastAttempt,
-            )}
-          </div>
-          ${job.errorReason
-            ? html`<div class="error-reason">
-                ${this._renderRow(this._t("training.reason"), job.errorReason)}
-              </div>`
-            : nothing}
-          ${job.isStale === true
-            ? html`<div class="stale">${this._t("training.stale")}</div>`
-            : job.isStale === null
-              ? html`<div class="quiet staleness-unknown">${this._t("training.staleness_unknown")}</div>`
+                  "result-in-use",
+                )
               : nothing}
-        </div>
-        <div class="controls">
+            ${this._renderRow(this._t("training.last_attempt"), lastAttempt, "last-attempt")}
+            ${job.errorReason
+              ? this._renderRow(this._t("training.reason"), job.errorReason, "error-reason")
+              : nothing}
+          </div>
           <button
             type="button"
             class="train-job"
@@ -514,6 +509,11 @@ export class HelmanTrainingJobStatus extends TrainingStatusBase {
             ${this._requesting ? this._t("training.training") : this._t("training.train_now")}
           </button>
         </div>
+        ${job.isStale === true
+          ? html`<div class="stale">${this._t("training.stale")}</div>`
+          : job.isStale === null
+            ? html`<div class="quiet staleness-unknown">${this._t("training.staleness_unknown")}</div>`
+            : nothing}
         ${this._renderMessage()}
       </div>
     `;
@@ -575,7 +575,7 @@ export class HelmanSolarBiasDiagnostics extends TrainingStatusBase {
     return html`
       <div class="container">
         <div class="section-title">${this._t("training.diagnostics.title")}</div>
-        <div class="status-grid">
+        <div class="status-list">
           ${this._renderRow(
             this._t("bias_correction.status_panel.training_days_used"),
             this._t("bias_correction.status_panel.training_days_required", {

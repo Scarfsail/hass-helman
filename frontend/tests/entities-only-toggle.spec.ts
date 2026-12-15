@@ -383,10 +383,8 @@ test.describe("entities-only toggle", () => {
         );
         expect(rows).toBe(0);
 
-        // Slot invalidation configures six thresholds and no entity at all. It
-        // sits inside the Solar bias panel (#312), beside the bias meter it
-        // shares a parent with -- so the same rule has to drop the one and keep
-        // the section that holds the other.
+        // Solar correction holds the bias meter, so it stays, without its
+        // status, switch, folded rows or Diagnostics; the other models go.
         await openTab(page, "Data and learning");
         const trainingSections = await page.evaluate(() => {
             const root = document.querySelector("helman-config-editor-panel")?.shadowRoot;
@@ -400,18 +398,16 @@ test.describe("entities-only toggle", () => {
                             ?.textContent?.trim() ?? "",
                 );
         });
-        expect(trainingSections).not.toContain("Invalidate training slot data");
-        expect(trainingSections).toContain("Solar forecast correction");
-
-        // The kept panel's explanation is prose like any inline note, so the
-        // view drops it with them (#313).
-        const callouts = await page.evaluate(() => {
-            const root = document.querySelector("helman-config-editor-panel")?.shadowRoot;
-            return (window as any)
-                .deepQuery(root, "helman-info-callout")
-                .filter((callout: Element) => (window as any).isShown(callout)).length;
-        });
-        expect(callouts).toBe(0);
+        expect(trainingSections).toEqual(["Solar forecast correction"]);
+        const leftovers = await page.evaluate(() =>
+            (window as any)
+                .deepQuery(
+                    document.querySelector("helman-config-editor-panel")?.shadowRoot,
+                    "details.more-row, .toggle-row, .more-settings, helman-training-job-status",
+                )
+                .filter((element: Element) => (window as any).isShown(element)).length,
+        );
+        expect(leftovers).toBe(0);
     });
 
     test("restores the sections' open state when it is switched off", async ({ page }) => {

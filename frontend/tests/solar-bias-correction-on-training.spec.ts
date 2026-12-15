@@ -1,3 +1,4 @@
+import type { ConfigEditorPanel } from "./support/elements";
 import { configDoc } from "./support/payload-builders";
 import { test, expect, type Locator, type Page } from "@playwright/test";
 import { mountConfigEditor, openEditorTab } from "./support/config-editor";
@@ -30,6 +31,7 @@ const CONFIG = configDoc({
             enabled: false,
             clamp_min: 0.5,
             total_energy_entity_id: "sensor.solar_bias_energy",
+            live_day_ratio: { enabled: true, full_confidence_share: 0.6, min_ratio: 0.3, max_ratio: 1.8 },
             slot_invalidation: { max_battery_soc_percent: 90 },
         },
     },
@@ -112,22 +114,9 @@ function section(page: Page, label: string) {
     });
 }
 
-/**
- * The Solar bias panel's Configuration scope (#313): a sub-panel labelled
- * generically, so it is found inside its named parent.
- */
-function solarBiasConfig(
-    page: Page,
-    labels: { solarBias: string; config: string } = { solarBias: "Solar forecast correction", config: "Configuration" },
-): Locator {
-    return section(page, labels.solarBias).locator(
-        ":scope > .section-content > details.section-card",
-        {
-            has: page.locator(":scope > summary .section-summary-label", {
-                hasText: new RegExp(`^${labels.config}$`),
-            }),
-        },
-    );
+/** A folded row of the Solar forecast correction section, by its `data-row`. */
+function biasRow(page: Page, row: string): Locator {
+    return page.locator(`details.section-card:has(helman-training-job-status[data-job="solar_bias"]) details.more-row[data-row="${row}"]`);
 }
 
 async function openSection(page: Page, label: string): Promise<void> {
@@ -137,7 +126,7 @@ async function openSection(page: Page, label: string): Promise<void> {
 async function openCard(card: Locator): Promise<void> {
     await expect(card).toHaveCount(1);
     if (!(await card.evaluate((element) => (element as HTMLDetailsElement).open))) {
-        await card.locator(":scope > summary .section-summary-label").click();
+        await card.locator(":scope > summary .section-summary-label, :scope > summary .more-row-title").click();
     }
     await expect(card).toHaveJSProperty("open", true);
 }
@@ -159,17 +148,15 @@ test("bias correction edited on Data and learning saves under data_and_learning.
     await openEditorTab(page, "Data and learning");
     await openSection(page, "Solar forecast correction");
 
-    // One scope owns the whole solar bias config: no separate correction card.
-    await expect(section(page, "Bias Correction")).toHaveCount(0);
-    const solarBias = solarBiasConfig(page);
-    await openCard(solarBias);
-    await openSection(page, "Invalidate training slot data");
+    // One section owns the whole solar bias config: no nested one in it.
+    const solarBias = section(page, "Solar forecast correction");
+    await expect(solarBias.locator("details.section-card")).toHaveCount(0);
     await expect(solarBias).not.toContainText("energy_nodes.solar.forecast.bias_correction");
+    // The settings used most are open; the clamp and the thresholds open in place.
+    await openCard(biasRow(page, "clamp_and_aggregation"));
+    await openCard(biasRow(page, "slot_invalidation"));
 
-    // The panel's own switch, not the live day ratio's in its nested scope.
-    const enabled = solarBias.locator(":scope > .section-content > .field-grid > .toggle-field", {
-        has: page.locator(".toggle-label"),
-    });
+    const enabled = solarBias.locator(":scope > .section-content > .toggle-row");
     await expect(enabled).toHaveCount(1);
     // On a tab named Data and learning the switch says it gates applying too.
     await expect(enabled.locator(".help-btn")).toHaveCount(1);
@@ -189,6 +176,7 @@ test("bias correction edited on Data and learning saves under data_and_learning.
         enabled: true,
         clamp_min: 0.2,
         total_energy_entity_id: "sensor.solar_bias_energy",
+        live_day_ratio: CONFIG.data_and_learning.solar_bias.live_day_ratio,
         slot_invalidation: { max_battery_soc_percent: 95 },
     });
     expect(saved.energy_nodes.solar.forecast).not.toHaveProperty("bias_correction");
@@ -231,12 +219,25 @@ test("the Solar bias panel's YAML view holds day counts and correction together"
     await mountEditor(page);
     await openEditorTab(page, "Data and learning");
     await openSection(page, "Solar forecast correction");
-    await openCard(solarBiasConfig(page));
-    await setMode(solarBiasConfig(page), "YAML");
+    const solarBias = section(page, "Solar forecast correction");
+    await setMode(solarBias, "YAML");
 
-    expect(await yamlValue(solarBiasConfig(page))).toEqual(
-        CONFIG.data_and_learning.solar_bias,
+    const value = (await yamlValue(solarBias)) as Record<string, any>;
+    expect(value).toEqual(CONFIG.data_and_learning.solar_bias);
+
+    // A live day ratio value edited there and back keeps its siblings.
+    const live = { ...value.live_day_ratio, min_ratio: 0.4 };
+    await solarBias.locator("ha-yaml-editor").evaluate((element, next) => {
+        element.dispatchEvent(
+            new CustomEvent("value-changed", { detail: { value: next, isValid: true }, bubbles: true, composed: true }),
+        );
+    }, { ...value, live_day_ratio: live });
+    await setMode(solarBias, "Visual");
+    await expect(biasRow(page, "live_day_ratio").locator(".more-row-summary")).toHaveText("on · full trust at 0.6 · 0.4–1.8");
+    const draft = await page.evaluate(
+        () => (document.querySelector("helman-config-editor-panel") as ConfigEditorPanel).draftConfig as any,
     );
+    expect(draft.data_and_learning.solar_bias).toEqual({ ...CONFIG.data_and_learning.solar_bias, live_day_ratio: live });
 });
 
 test("the Training tab's YAML view holds the correction settings", async ({ page }) => {
@@ -258,26 +259,18 @@ test("a validation issue on a bias field counts on the Training tab", async ({ p
 });
 
 for (const [language, bundle] of [["en", editorEn], ["cs", editorCs]] as const) {
-    test(`the live day ratio subsection explains itself and each of its fields (${language})`, async ({ page }) => {
+    test(`the live day ratio row explains itself and each of its fields (${language})`, async ({ page }) => {
         const editor = bundle.editor;
         await mountEditor(page, language);
         await openEditorTab(page, editor.tabs.data_and_learning);
         await openSection(page, editor.sections.solar_bias);
-        await openCard(solarBiasConfig(page, { solarBias: editor.sections.solar_bias, config: editor.sections.config }));
-        const live = section(page, editor.sections.bias_correction_live_day_ratio);
+        const live = biasRow(page, "live_day_ratio");
         await openCard(live);
 
-        // Flat: the callout and the fields, no inner card repeating the title.
-        await expect(live.locator(":scope > .section-content details.section-card")).toHaveCount(0);
-        await expect(live.locator(":scope > .section-content > helman-info-callout")).toHaveJSProperty(
-            "text",
-            editor.notes.training_solar_bias_live_day_ratio,
-        );
-
         const help = live.locator(".help-btn");
-        await expect(help).toHaveCount(4);
+        await expect(help).toHaveCount(5);
         const texts: string[] = [];
-        for (let index = 0; index < 4; index += 1) {
+        for (let index = 0; index < 5; index += 1) {
             await help.nth(index).click();
             // The field's help comes first; a field's note, once under it, follows behind the same ?.
             const body = page.locator(".help-dialog-body");
@@ -286,6 +279,8 @@ for (const [language, bundle] of [["en", editorEn], ["cs", editorCs]] as const) 
             await page.locator(".help-dialog-close").click();
             await expect(body).toHaveCount(0);
         }
+        // The row's own ? comes first, with the text that explains the whole setting.
+        expect(texts.shift()).toBe(editor.notes.training_solar_bias_live_day_ratio);
         expect(texts).toEqual(
             ["enabled", "full_confidence_share", "min_ratio", "max_ratio"].map(
                 (key) => editor.help[`bias_correction_live_day_ratio_${key}` as keyof typeof editor.help],
