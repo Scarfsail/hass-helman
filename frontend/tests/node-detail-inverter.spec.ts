@@ -345,7 +345,7 @@ test("the Schedule section's + Schedule… opens the editor on the inverter alon
     await expect.poll(() => editorState(page)).toEqual({ open: true, selected: "inverter", single: true });
     await expect.poll(() => editor(page).locator("ha-dialog").evaluate((dialog: any) => dialog.heading)).toBe("Schedule · Inverter");
     await expect(editor(page).locator("scheduling-entity-day-band .lane")).toHaveCount(1);
-    await editor(page).locator('.edit-panel [data-start-pick="plus_1h"]').click();
+    await editor(page).locator("[data-add-block]").click();
     await editor(page).locator("ha-button[slot=primaryAction]").click();
     await expect.poll(() => editorState(page).then((state) => state.open)).toBe(false);
     await expect(content(page)).toBeVisible();

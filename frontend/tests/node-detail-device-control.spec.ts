@@ -225,7 +225,7 @@ async function openControl(page: Page, name: string): Promise<void> {
 /** From a lane's "+ Schedule…", a manual block from now for an hour with the editor option `mode`. */
 async function override(page: Page, control: ReturnType<typeof controls>, mode: string): Promise<void> {
     await control.locator("[data-add]").click();
-    await editor(page).locator('.edit-panel [data-start-pick="plus_1h"]').click();
+    await editor(page).locator("[data-add-block]").click();
     // The option's radio is visually hidden: a reader presses its chip.
     await editor(page).locator(`.edit-panel label:has(input[value="${mode}"])`).click();
     await editor(page).locator("ha-button[slot=primaryAction]").click();

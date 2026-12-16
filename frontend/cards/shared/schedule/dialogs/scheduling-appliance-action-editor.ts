@@ -3,7 +3,7 @@ import { customElement, property, state } from "lit/decorators.js";
 import { nothing } from "lit-html";
 import type { LocalizeFunction } from "../../../localize/localize";
 import type { ScheduleApplianceMetadata } from "../model/schedule-appliance-metadata";
-import { APPLIANCE_KIND_UI, type ApplianceEditorDetail, type ApplianceOption } from "../model/schedule-appliance-kind-ui";
+import { APPLIANCE_KIND_UI, defaultChargeSettings, type ApplianceEditorDetail, type ApplianceOption } from "../model/schedule-appliance-kind-ui";
 import type { ScheduleActionAuthorshipSummary, ScheduleApplianceAction } from "../schedule-types";
 import type { ScheduleApplianceActionChangeDetail } from "./schedule-appliance-editor-types";
 import { schedulingSharedStyles } from "../styles/scheduling-shared-styles";
@@ -94,9 +94,10 @@ export class SchedulingApplianceActionEditor extends LitElement {
         this._mode = APPLIANCE_KIND_UI[appliance.kind].mode(this.action, appliance);
         if (appliance.kind === "ev_charger") {
             const action = this.action !== null && "charge" in this.action ? this.action : null;
-            this._vehicleId = action?.vehicleId ?? appliance.vehicles[0]?.id ?? "";
-            this._useMode = action?.useMode ?? appliance.metadata.scheduleCapabilities.useModes[0] ?? "Fast";
-            this._ecoGear = action?.ecoGear ?? appliance.metadata.scheduleCapabilities.ecoGears[0] ?? "";
+            const defaults = defaultChargeSettings(appliance);
+            this._vehicleId = action?.vehicleId ?? defaults.vehicleId;
+            this._useMode = action?.useMode ?? defaults.useMode;
+            this._ecoGear = action?.ecoGear ?? defaults.ecoGear;
         }
     }
 

@@ -1,6 +1,10 @@
 import { html, nothing, type TemplateResult } from "lit";
 import type { LocalizeFunction } from "../../../localize/localize";
-import type { ScheduleApplianceDescriptor, ScheduleApplianceMetadata } from "./schedule-appliance-metadata";
+import type {
+    ScheduleApplianceDescriptor,
+    ScheduleApplianceMetadata,
+    ScheduleEvChargerApplianceMetadata,
+} from "./schedule-appliance-metadata";
 import type { ScheduleApplianceAction } from "../schedule-types";
 import {
     isScheduleClimateApplianceAction,
@@ -17,10 +21,14 @@ export type ApplianceOption = {
     tone: "neutral" | "charge" | "stop";
 };
 
-export interface ApplianceEditorDetail {
+/** What an EV charger's charge is set to. */
+export interface ApplianceChargeSettings {
     vehicleId: string;
     useMode: string;
     ecoGear: string;
+}
+
+export interface ApplianceEditorDetail extends ApplianceChargeSettings {
     onVehicleChange: (event: Event) => void;
     onUseModeChange: (event: Event) => void;
     onEcoGearChange: (event: Event) => void;
@@ -30,7 +38,7 @@ type KindUi = {
     describe: (appliance: ScheduleApplianceMetadata) => ScheduleApplianceDescriptor;
     options: (appliance: ScheduleApplianceMetadata, localize: LocalizeFunction) => ApplianceOption[];
     mode: (action: ScheduleApplianceAction | null, appliance: ScheduleApplianceMetadata) => string;
-    action: (mode: string, appliance: ScheduleApplianceMetadata, detail: ApplianceEditorDetail) => {
+    action: (mode: string, appliance: ScheduleApplianceMetadata, settings: ApplianceChargeSettings) => {
         action: ScheduleApplianceAction | null; valid: boolean;
     };
     stateFromAction: (action: ScheduleApplianceAction) => string;
@@ -53,6 +61,16 @@ export function formatScheduleClimateModeLabel(mode: string, localize: LocalizeF
         case "off": return localize("scheduling.appliance.climate.mode.off");
         default: return mode;
     }
+}
+
+/** What a charge starts as until the user picks otherwise: the first vehicle, mode and eco gear. */
+export function defaultChargeSettings(appliance: ScheduleEvChargerApplianceMetadata): ApplianceChargeSettings {
+    const capabilities = appliance.metadata.scheduleCapabilities;
+    return {
+        vehicleId: appliance.vehicles[0]?.id ?? "",
+        useMode: capabilities.useModes[0] ?? "Fast",
+        ecoGear: capabilities.ecoGears[0] ?? "",
+    };
 }
 
 export const APPLIANCE_KIND_UI: Record<ScheduleApplianceMetadata["kind"], KindUi> = {
@@ -114,20 +132,20 @@ export const APPLIANCE_KIND_UI: Record<ScheduleApplianceMetadata["kind"], KindUi
         ],
         mode: (action) => action !== null && isScheduleEvChargerAction(action)
             ? (action.charge ? "charge" : "off") : "none",
-        action: (mode, appliance, detail) => {
+        action: (mode, appliance, settings) => {
             if (mode === "none") return { action: null, valid: true };
             if (mode === "off") return { action: { charge: false }, valid: true };
             if (appliance.kind !== "ev_charger") return { action: null, valid: false };
             const capabilities = appliance.metadata.scheduleCapabilities;
             const valid = (!capabilities.requiresVehicleSelection
-                || appliance.vehicles.some((vehicle) => vehicle.id === detail.vehicleId))
-                && capabilities.useModes.includes(detail.useMode as "Fast" | "ECO")
-                && (detail.useMode !== "ECO" || capabilities.ecoGears.includes(detail.ecoGear));
+                || appliance.vehicles.some((vehicle) => vehicle.id === settings.vehicleId))
+                && capabilities.useModes.includes(settings.useMode as "Fast" | "ECO")
+                && (settings.useMode !== "ECO" || capabilities.ecoGears.includes(settings.ecoGear));
             return {
                 action: valid ? {
-                    charge: true, vehicleId: detail.vehicleId || undefined,
-                    useMode: detail.useMode as "Fast" | "ECO",
-                    ecoGear: detail.useMode === "ECO" ? detail.ecoGear : undefined,
+                    charge: true, vehicleId: settings.vehicleId || undefined,
+                    useMode: settings.useMode as "Fast" | "ECO",
+                    ecoGear: settings.useMode === "ECO" ? settings.ecoGear : undefined,
                 } : null,
                 valid,
             };

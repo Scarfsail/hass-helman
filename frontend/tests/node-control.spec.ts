@@ -209,12 +209,12 @@ async function flushDataChanged(page: Page): Promise<void> {
 
 async function openOverride(page: Page): Promise<void> {
     await control(page).locator("[data-add]").click();
-    await expect(editor(page).locator(".edit-panel")).toBeVisible();
+    await expect(editor(page).locator("[data-add-block]")).toBeVisible();
 }
 
-/** Override from the slot in progress for an hour, with the lane's default action unless `kind` is picked. */
+/** Add an hour from the slot in progress, with the lane's default action unless `kind` is picked. */
 async function overrideHour(page: Page, kind?: string): Promise<void> {
-    await editor(page).locator('.edit-panel [data-start-pick="plus_1h"]').click();
+    await editor(page).locator("[data-add-block]").click();
     // The option's radio is visually hidden: a reader presses its chip.
     if (kind) await editor(page).locator(`scheduling-action-option-card:has(input[value="${kind}"])`).click();
 }
@@ -462,7 +462,7 @@ test.describe("+ Schedule…", () => {
         });
     }
 
-    test("Override from here writes the hour as user slots, keeping another lane's user action and no automation's", async ({ page }) => {
+    test("Add writes the hour as user slots, keeping another lane's user action and no automation's", async ({ page }) => {
         await mount(page, { schedule: plan([
             ["12:00", "12:30", { boiler: { on: true, setBy: "user" } }],
             ["12:00", "14:00", { heater: { on: true, setBy: "automation" } }],
@@ -553,6 +553,7 @@ test.describe("+ Schedule…", () => {
         await overrideHour(page, "stop_export");
         await save(page);
         await expect.poll(() => requests(page, "helman/set_schedule").then((list) => list.length)).toBe(1);
+        await expect(editor(page).locator("[data-add-block]")).toBeDisabled();
         // Escape or the scrim, as the real dialog asks: a cancellable hide, then closed unless refused.
         await editor(page).locator("ha-dialog").evaluate((dialog: any) => {
             if (dialog.dispatchEvent(new CustomEvent("wa-hide", { cancelable: true, bubbles: true, composed: true }))) dialog.close();
@@ -566,7 +567,7 @@ test.describe("+ Schedule…", () => {
         await expect.poll(() => dayEditor(page)).toEqual({ open: true, selected: "inverter", single: true });
     });
 
-    test("Override from here holds what the lane is doing now, and saving claims it from the automation", async ({ page }) => {
+    test("Add holds what the lane is doing now, and saving claims it from the automation", async ({ page }) => {
         await mount(page, { schedule: plan([["12:00", "14:00", { inverter: auto("stop_charging") }]]) });
         await openControl(page);
         await openOverride(page);
