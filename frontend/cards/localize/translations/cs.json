@@ -880,7 +880,7 @@
       "gap_hint": "Klepnutím nebo tažením přidáte blok",
       "remove_block": "Smazat",
       "from": "Od",
-      "to": "Do",
+      "until": "do",
       "save": "Uložit den",
       "schedule_changed": "Rozvrh se mezitím změnil. Uložení přepíše načtené změny pro toto zařízení.",
       "save_failed": "Uložení se nezdařilo:",
@@ -897,14 +897,12 @@
       "explain_hint": "Klepnutím na slot v některém pruhu zobrazíte, proč je naplánovaný takhle.",
       "manual": "Ručně",
       "automation": "Automatika",
-      "when": "Kdy",
       "what": "Co",
       "pick": {
-        "plus_1h": "+1 h",
-        "plus_3h": "+3 h",
+        "now": "Teď",
         "end_of_day": "Konec dne",
         "next_change": "Další plánovaná změna",
-        "price_change": "Do změny ceny · {time}"
+        "price_change": "Změna ceny"
       },
       "replaces": "Nahrazuje",
       "override_range": "Nahradit vlastním",

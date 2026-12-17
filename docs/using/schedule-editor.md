@@ -9,7 +9,7 @@ Open the schedule editor from **+ Schedule…** in a node detail's Schedule sect
 With several lanes on screen, tap the lane of the device you want to change first: **+ Add** and the timeline work on the selected lane.
 
 - **Run a device at a time you choose**: press **+ Add** above the lanes, or tap or drag a free time on the timeline. **+ Add** places a one-hour block at the first time without a manual block, from now on, or from the left edge of the window when you moved it. It may cover an automation block, but it never overwrites one of yours: it stops where your next block starts. Then set the block in the panel:
-    - *When*: **From** and **To**, or a shortcut for the end: *+1 h*, *+3 h*, *End of day*, *Next planned change*, or *Until price changes*, the next time the import price changes (shown when Helman knows the import prices and no other shortcut ends at the same time). A block can run past midnight. *Replaces* lists what the block takes over.
+    - *When*: the panel says it as one sentence, **From** … **until** …, with the length. Tap a time to open its picker: tap an hour, then a minute button if it should not start or end on the hour. Times you can't choose are greyed out. For a block created with **+ Add**, the picker opens on the start and moves on to the end once you choose an hour or a shortcut. Tap the open time again, or anywhere outside the panel, to close it. The start has the shortcuts *Now* and *Price change*, the end *End of day*, *Price change* and *Next planned change*, the next time the saved plan for the device changes. *Price change* is the next change of your **import** tariff, while the chart above the lanes shows **export** prices; it is shown when Helman knows the import prices and no other shortcut is at the same time. A block can run past midnight. Moving the start keeps the end, unless the start passes it: then the block keeps its length. *Replaces* lists what the block takes over.
     - *What*: the action. For the inverter that is a mode (and a target SoC for charging and discharging). For an appliance it is on or off, or a mode; for an EV charger also the vehicle.
 - **Add another block**: press **+ Add** again. The block you were editing stays as you left it.
 - **Change your block**: tap it, then edit it in the panel, or drag its middle or its edges on the timeline.
@@ -17,7 +17,7 @@ With several lanes on screen, tap the lane of the device you want to change firs
 - **Keep a device off when automation wants it on**: tap the blue block and press **Keep off**. The inverter has no such button, as it has no off state.
 - **Give the time back to automation**: tap your block and press **Delete**. Its slots go back to the optimizers and are drawn as *Freed, automation re-plans* until you save.
 
-For example, to charge the car from 22:00 until the price changes: **+ Add**, set **From** to 22:00, press *Until price changes*, check *What*, then **Save**.
+For example, to charge the car from 22:00 until the price changes: **+ Add**, tap *22*, tap *Price change*, check *What*, then **Save**.
 
 **Save** writes the change and Helman re-plans immediately. **Cancel** leaves everything as it was. Your manual actions are never changed by an optimizer: they stay until they pass or you remove them.
 
