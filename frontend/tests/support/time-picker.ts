@@ -1,4 +1,4 @@
-import type { Locator, Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 
 import type { SchedulingTimeRangePicker, TimeRangeEnd } from "../../cards/shared/schedule/components/scheduling-time-range-picker";
 import { elementOf } from "./elements";
@@ -15,20 +15,36 @@ export function hourTile(scope: Page | Locator, startMs: number): Locator {
     return scope.locator(`.edit-panel [data-hour="${startMs}"]`);
 }
 
+/** The button for a minute in the edited end's current hour. */
+export function minuteButton(scope: Page | Locator, minute: number): Locator {
+    return scope.locator(`.edit-panel [data-minute="${minute}"]`);
+}
+
+/** Check which end of the selected block is open, or that both are closed. */
+export async function expectTimeEnd(scope: Page | Locator, openEnd: TimeRangeEnd | null): Promise<void> {
+    for (const end of ["from", "to"] as const) {
+        await expect(timeEnd(scope, end)).toHaveAttribute("aria-expanded", String(end === openEnd));
+    }
+}
+
 /** Open one end's picker, unless it is open already. */
 export async function openTimeEnd(scope: Page | Locator, end: TimeRangeEnd): Promise<void> {
     const button = timeEnd(scope, end);
     if (await button.getAttribute("aria-expanded") !== "true") await button.click();
+    await expectTimeEnd(scope, end);
 }
 
-/** Set one end of the block through the picker, which is left open. */
+/** Set one end through the picker, checking each transition before continuing. */
 export async function pickTime(scope: Page | Locator, end: TimeRangeEnd, atMs: number): Promise<void> {
     const pastHourMs = atMs % HOUR_MS;
     await openTimeEnd(scope, end);
     await hourTile(scope, atMs - pastHourMs).click();
+    await expectTimeEnd(scope, end === "from" ? "to" : null);
     if (pastHourMs !== 0) {
-        await openTimeEnd(scope, end);
-        await scope.locator(`.edit-panel [data-minute="${pastHourMs / 60_000}"]`).click();
+        await timeEnd(scope, end).click();
+        await expectTimeEnd(scope, end);
+        await minuteButton(scope, pastHourMs / 60_000).click();
+        await expectTimeEnd(scope, end === "from" ? "from" : null);
     }
 }
 

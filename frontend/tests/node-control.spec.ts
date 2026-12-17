@@ -4,7 +4,7 @@ import { test, expect, type Page } from "@playwright/test";
 import { prepareNodeDetailPage, mountSimpleCard } from "./support/node-detail-harness";
 import { treeNode, treePayload, uiConfig } from "./support/payload-builders";
 import type { SchedulePayload } from "../cards/helman-api";
-import { hourTile, openTimeEnd, pickTime, readPickedRange, timeEnd } from "./support/time-picker";
+import { hourTile, minuteButton, openTimeEnd, pickTime, readPickedRange, timeEnd } from "./support/time-picker";
 
 /**
  * The Schedule section of the inverter and battery details, on the real simple card against a fake backend.
@@ -639,7 +639,7 @@ test.describe("+ Schedule…", () => {
         await expect(repeated).toHaveCount(2);
         await expect(repeated.nth(0)).toHaveAccessibleName(/02:00.*UTC\+02:00/);
         await expect(repeated.nth(1)).toHaveAccessibleName(/02:00.*UTC\+01:00/);
-        // To the second 02:15: 15 slots, across midnight and both 02:00 hours.
+        // Set the second 02:00, then reopen Until for :15. That makes 15 slots across midnight and both 02:00 hours.
         await pickTime(editor(page), "to", Date.parse("2026-10-25T01:15:00Z"));
         await expect(timeEnd(editor(page), "to")).toContainText("02:15 (UTC+01:00)");
         await save(page);
@@ -671,9 +671,9 @@ test.describe("+ Schedule…", () => {
         const started = timeEnd(editor(page), "from").locator(".end-time");
         const before = await started.textContent();
         await tickAt(page, `${DAY}T12:20:00Z`);
-        const minute = (value: number) => editor(page).locator(`.edit-panel [data-minute="${value}"]`);
-        await expect(minute(0)).toBeDisabled();
-        await expect(minute(0)).toHaveAttribute("aria-pressed", "true");
+        const passedMinute = minuteButton(editor(page), 0);
+        await expect(passedMinute).toBeDisabled();
+        await expect(passedMinute).toHaveAttribute("aria-pressed", "true");
         expect(await started.textContent()).toBe(before);
         // The hour now gives the slot in progress.
         await hourTile(editor(page), Date.parse(`${DAY}T12:00:00Z`)).click();

@@ -1,4 +1,4 @@
-import { LitElement, css, html, unsafeCSS } from "lit-element";
+import { LitElement, css, html, unsafeCSS, type PropertyValues } from "lit-element";
 import { customElement, property } from "lit/decorators.js";
 import { nothing } from "lit-html";
 import type { LocalizeFunction } from "../../../localize/localize";
@@ -108,7 +108,18 @@ export class SchedulingTimeRangePicker extends LitElement {
             color: var(--secondary-text-color);
         }
 
-        .end[aria-expanded="true"] .end-time,
+        /* The end being edited stands out, its name as well as its time. */
+        .end[aria-expanded="true"] .end-label {
+            color: var(--primary-color);
+            font-weight: 700;
+        }
+
+        .end[aria-expanded="true"] .end-time {
+            border-color: var(--primary-color);
+            background: color-mix(in srgb, var(--primary-color) 35%, var(--card-background-color));
+            box-shadow: 0 0 0 1px var(--primary-color);
+        }
+
         .minute[aria-pressed="true"],
         .shortcut[aria-pressed="true"] {
             border-color: var(--primary-color);
@@ -117,19 +128,33 @@ export class SchedulingTimeRangePicker extends LitElement {
 
         .days {
             display: grid;
-            grid-template-columns: auto minmax(0, 1fr);
-            gap: 8px 16px;
+            /* As wide as twelve hours, so the lines between the days end with them. */
+            grid-template-columns: auto minmax(0, 596px);
+            gap: 8px 0;
+            align-self: flex-start;
+            padding: 8px 0;
+            border: solid var(--divider-color);
+            border-width: 1px 0;
+        }
+
+        /* A thin line between the days, across the label and the hours. */
+        .day-label:not(:first-child),
+        .day-label:not(:first-child) + .hours {
+            padding-top: 8px;
+            border-top: 1px solid var(--divider-color);
         }
 
         .day-label {
-            padding-top: 10px;
+            box-sizing: border-box;
+            padding-inline-end: 16px;
+            line-height: 40px;
             color: var(--secondary-text-color);
             font-size: 0.85rem;
         }
 
         .hours {
             display: grid;
-            grid-template-columns: repeat(12, minmax(0, 1fr));
+            grid-template-columns: repeat(12, minmax(0, 46px));
             gap: 4px;
         }
 
@@ -162,8 +187,7 @@ export class SchedulingTimeRangePicker extends LitElement {
         .choices {
             display: flex;
             flex-wrap: wrap;
-            justify-content: space-between;
-            gap: 10px 16px;
+            gap: 10px 24px;
         }
 
         .minutes,
@@ -214,7 +238,8 @@ export class SchedulingTimeRangePicker extends LitElement {
 
             .end[aria-expanded="true"] {
                 border-color: var(--primary-color);
-                background: color-mix(in srgb, var(--primary-color) 20%, var(--card-background-color));
+                background: color-mix(in srgb, var(--primary-color) 35%, var(--card-background-color));
+                box-shadow: 0 0 0 1px var(--primary-color);
             }
 
             .end-label {
@@ -225,10 +250,12 @@ export class SchedulingTimeRangePicker extends LitElement {
                 text-transform: uppercase;
             }
 
-            .end .end-time {
+            .end .end-time,
+            .end[aria-expanded="true"] .end-time {
                 padding: 0;
                 border: none;
                 background: none;
+                box-shadow: none;
                 font-size: 1.1rem;
                 text-align: start;
                 white-space: normal;
@@ -245,11 +272,17 @@ export class SchedulingTimeRangePicker extends LitElement {
 
             .days {
                 grid-template-columns: minmax(0, 1fr);
+                align-self: stretch;
                 gap: 6px;
             }
 
             .day-label {
-                padding-top: 4px;
+                line-height: 1.6;
+            }
+
+            .day-label:not(:first-child) + .hours {
+                padding-top: 0;
+                border-top: none;
             }
 
             .hours {
@@ -275,6 +308,25 @@ export class SchedulingTimeRangePicker extends LitElement {
     @property({ type: String }) public locale = "cs";
     @property({ type: String }) public timeZone = "UTC";
     @property({ attribute: false }) public formatBoundary!: (atMs: number) => string;
+
+    private _endToFocus: TimeRangeEnd | null = null;
+
+    protected willUpdate(changed: PropertyValues<this>): void {
+        const previousEnd = changed.get("openEnd");
+        if (previousEnd && previousEnd !== this.openEnd
+            && this.shadowRoot?.activeElement?.matches("button.hour, button.minute, button.shortcut")) {
+            this._endToFocus = this.openEnd ?? previousEnd;
+        }
+    }
+
+    protected updated(): void {
+        const end = this._endToFocus;
+        this._endToFocus = null;
+        if (end !== null) {
+            this.renderRoot.querySelector<HTMLButtonElement>(`button.end[data-end="${end}"]`)
+                ?.focus({ preventScroll: true });
+        }
+    }
 
     render() {
         return html`

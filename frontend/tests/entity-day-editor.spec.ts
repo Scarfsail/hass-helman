@@ -3,7 +3,7 @@ import type { SchedulingEntityDayBand as EntityDayBand } from "../cards/shared/s
 import type { SchedulingEntityDayEditor as EntityDayEditor } from "../cards/shared/schedule/dialogs/scheduling-entity-day-editor";
 import { test, expect, type Page } from "@playwright/test";
 import { loadBundle } from "./support/card-page";
-import { hourTile, openTimeEnd, pickTime, readPickedRange, timeEnd } from "./support/time-picker";
+import { expectTimeEnd, hourTile, minuteButton, openTimeEnd, pickTime, readPickedRange, timeEnd } from "./support/time-picker";
 
 /**
  * The single-entity day editor, end to end through its own DOM.
@@ -801,23 +801,13 @@ test.describe("entity day editor", () => {
         expect(await readRanges(page)).toEqual(["20:00–22:00"]);
     });
 
-    test("Next planned change ends the block where the saved plan changes, and Replaces lists what End of day takes over", async ({ page }) => {
+    test("Replaces lists what End of day takes over", async ({ page }) => {
         await loadCardBundle(page);
         await mountEditor(page, { offNeighbour: true });
 
         await tapAt(page, at("18:00"));
         await openTimeEnd(page, "to");
-        await expect(page.locator(".edit-panel [data-pick]")).toHaveText([
-            "scheduling.entity_editor.pick.end_of_day",
-            "scheduling.entity_editor.pick.next_change pá 19:00",
-        ]);
-
-        // The saved plan is "on" from 17:00 and changes at 19:00.
-        await page.locator('.edit-panel [data-pick="next_change"]').click();
-        expect(await readPickedRange(page)).toBe(`${at("17:00")}|${at("19:00")}`);
         await page.locator('.edit-panel [data-pick="end_of_day"]').click();
-        expect(await readPickedRange(page)).toBe(`${at("17:00")}|${at("00:00", DAY_TWO)}`);
-        // What the block now replaces is listed under it.
         await expect(page.locator(".edit-panel .replaced-run")).toHaveCount(1);
     });
 
@@ -833,7 +823,7 @@ test.describe("entity day editor", () => {
         }, { dayOne: DAY_ONE, fromHour, toHour });
     }
 
-    test("each end offers its own shortcuts, and each sets the time it names", async ({ page }) => {
+    test("each end offers its own shortcuts and choosing one sets the time and advances or closes the picker", async ({ page }) => {
         await loadCardBundle(page);
         await mountEditor(page);
         // 3 from 13:00 to 06:00 next morning: the same price repeated at every hour is no change.
@@ -857,8 +847,10 @@ test.describe("entity day editor", () => {
             for (const { key, range } of picks) {
                 const pick = page.locator(`.edit-panel [data-pick="${key}"]`);
                 await pick.click();
-                await expect(pick).toHaveAttribute("aria-pressed", "true");
+                await expectTimeEnd(page, end === "from" ? "to" : null);
                 expect(await readPickedRange(page)).toBe(range.join("|"));
+                await timeEnd(page, end).click();
+                await expect(pick).toHaveAttribute("aria-pressed", "true");
             }
         }
     });
@@ -875,86 +867,138 @@ test.describe("entity day editor", () => {
         await expect(page.locator('.edit-panel [data-pick="price_change"]')).toHaveCount(0);
     });
 
-    test("Add opens the picker on From, and choosing the start moves it on to Until once", async ({ page }) => {
+    test("Add opens on From and every From hour advances to Until for new and existing blocks", async ({ page }) => {
         await loadCardBundle(page);
         await mountEditor(page);
-        const expanded = async () => ({
-            from: await timeEnd(page, "from").getAttribute("aria-expanded"),
-            to: await timeEnd(page, "to").getAttribute("aria-expanded"),
-        });
-        const onFrom = { from: "true", to: "false" };
-        const onUntil = { from: "false", to: "true" };
 
-        // By an hour; From tapped again after that stays on From.
         await addButton(page).click();
-        expect(await expanded()).toEqual(onFrom);
-        await hourTile(page, at("13:00")).click();
-        expect(await expanded()).toEqual(onUntil);
-        await timeEnd(page, "from").click();
-        await hourTile(page, at("12:00")).click();
-        expect(await expanded()).toEqual(onFrom);
-        await page.locator(".edit-panel [data-delete]").click();
-
-        // By a shortcut, though it names the start the block already has.
-        await addButton(page).click();
+        await expectTimeEnd(page, "from");
+        // Now names the start the new block already has and still advances.
         await page.locator('.edit-panel [data-pick="now"]').click();
-        expect(await expanded()).toEqual(onUntil);
-        await page.locator('.edit-panel [data-pick="end_of_day"]').click();
-        expect(await readPickedRange(page)).toBe(`${at("10:00")}|${at("00:00", DAY_TWO)}`);
-        expect(await expanded()).toEqual(onUntil);
+        await expectTimeEnd(page, "to");
 
-        // Add pressed with the picker open: it stays until the click, so the
-        // button is still under the pointer at the release, then starts over.
-        await addButton(page).hover();
-        await page.mouse.down();
-        expect(await expanded()).toEqual(onUntil);
-        await page.mouse.up();
-        expect(await readPickedRange(page)).toBe(`${at("00:00", DAY_TWO)}|${at("01:00", DAY_TWO)}`);
-        expect(await expanded()).toEqual(onFrom);
-
-        // A block that is already there opens with the picker closed.
-        await tapAt(page, at("18:00"));
-        expect(await expanded()).toEqual({ from: "false", to: "false" });
+        for (const { existing, hours } of [
+            { existing: false, hours: ["13:00", "12:00"] },
+            { existing: true, hours: ["15:00", "16:00"] },
+        ]) {
+            if (existing) {
+                await tapAt(page, at("18:00"));
+                await expectTimeEnd(page, null);
+            }
+            for (const hour of hours) {
+                await timeEnd(page, "from").click();
+                await expectTimeEnd(page, "from");
+                await hourTile(page, at(hour)).click();
+                await expectTimeEnd(page, "to");
+            }
+        }
     });
 
-    test("an hour takes its first time that can be chosen, and a minute refines it", async ({ page }) => {
+    test("keyboard hour choices focus Until when its picker opens and closes", async ({ page }) => {
         await loadCardBundle(page);
         await mountEditor(page, { halfHourSlots: true });
+        await tapAt(page, at("16:30"));
 
-        // It is 10:30: the slot running now starts then, so 10:00 is not on offer.
-        await addButton(page).click();
-        await hourTile(page, at("12:00")).click();
-        await timeEnd(page, "from").click();
-        await hourTile(page, at("10:00")).click();
-        expect(await readPickedRange(page)).toBe(`${at("10:30")}|${at("13:00")}`);
-        await expect(page.locator('.edit-panel [data-minute="0"]')).toBeDisabled();
+        const until = timeEnd(page, "to");
+        await timeEnd(page, "from").press("Enter");
+        await expectTimeEnd(page, "from");
+        await page.keyboard.press("Tab");
+        await expect(until).toBeFocused();
+        await page.keyboard.press("Tab");
+        await expect(hourTile(page, at("10:00"))).toBeFocused();
+        await page.keyboard.press("Enter");
+        await expectTimeEnd(page, "to");
+        await expect(until).toBeFocused();
 
-        await timeEnd(page, "to").click();
-        // Nothing in the start's own hour lies after it.
-        await expect(hourTile(page, at("10:00"))).toBeDisabled();
-        await hourTile(page, at("14:00")).click();
-        await page.locator('.edit-panel [data-minute="30"]').click();
-        expect(await readPickedRange(page)).toBe(`${at("10:30")}|${at("14:30")}`);
+        const untilHour = hourTile(page, at("11:00"));
+        await page.keyboard.press("Tab");
+        await expect(untilHour).toBeFocused();
+        await page.keyboard.press("Enter");
+        await expectTimeEnd(page, null);
+        await expect(untilHour).toHaveCount(0);
+        await expect(until).toBeFocused();
     });
 
-    test("the picker closes on its own time and on a drag of the block, and stays open on a press in What", async ({ page }) => {
+    test("Add pressed with the picker open waits for the click and opens the new block on From", async ({ page }) => {
+        await loadCardBundle(page);
+        await mountEditor(page);
+        await addButton(page).click();
+        await openTimeEnd(page, "to");
+
+        await addButton(page).hover();
+        await page.mouse.down();
+        await expectTimeEnd(page, "to");
+        await page.mouse.up();
+        expect(await readPickedRange(page)).toBe(`${at("11:00")}|${at("12:00")}`);
+        await expectTimeEnd(page, "from");
+    });
+
+    test("an hour takes its first allowed time, From minutes stay open, and Until hours and minutes close", async ({ page }) => {
+        await loadCardBundle(page);
+        await mountEditor(page, { halfHourSlots: true });
+        await tapAt(page, at("16:30"));
+        await openTimeEnd(page, "from");
+
+        // It is 10:30: the slot running now starts then, so 10:00 is not on offer.
+        await hourTile(page, at("10:00")).click();
+        expect(await readPickedRange(page)).toBe(`${at("10:30")}|${at("17:00")}`);
+        // Nothing in the start's own hour lies after it.
+        await expect(hourTile(page, at("10:00"))).toBeDisabled();
+
+        await timeEnd(page, "from").click();
+        await expect(minuteButton(page, 0)).toBeDisabled();
+        await hourTile(page, at("12:00")).click();
+        await timeEnd(page, "from").click();
+        await minuteButton(page, 30).click();
+        await expectTimeEnd(page, "from");
+        expect(await readPickedRange(page)).toBe(`${at("12:30")}|${at("17:00")}`);
+
+        for (const { choice, time } of [
+            { choice: hourTile(page, at("14:00")), time: "14:00" },
+            { choice: minuteButton(page, 30), time: "14:30" },
+        ]) {
+            await timeEnd(page, "to").click();
+            await choice.click();
+            await expectTimeEnd(page, null);
+            expect(await readPickedRange(page)).toBe(`${at("12:30")}|${at(time)}`);
+        }
+    });
+
+    test("tapping the other time switches the picker and tapping the open time closes it", async ({ page }) => {
         await loadCardBundle(page);
         await mountEditor(page);
         await tapAt(page, at("18:00"));
-        const hours = page.locator(".edit-panel [data-hour]");
-
-        await timeEnd(page, "to").click();
-        await expect(hours).not.toHaveCount(0);
-        await timeEnd(page, "to").click();
-        await expect(hours).toHaveCount(0);
+        await openTimeEnd(page, "to");
 
         await timeEnd(page, "from").click();
+        await expectTimeEnd(page, "from");
+        await timeEnd(page, "from").click();
+        await expectTimeEnd(page, null);
+    });
+
+    test("a press in What takes effect and leaves the time picker open", async ({ page }) => {
+        await loadCardBundle(page);
+        await mountEditor(page);
+        await tapAt(page, at("18:00"));
+        await openTimeEnd(page, "from");
         await page.locator('.edit-panel label:has(input[value="off"])').click();
         await expect(page.locator('.edit-panel input[value="off"]')).toBeChecked();
-        await expect(hours).not.toHaveCount(0);
+        await expectTimeEnd(page, "from");
+    });
 
-        await dragAcross(page, at("18:00"), at("21:00"));
-        await expect(hours).toHaveCount(0);
+    test("the press starting a block drag closes the time picker", async ({ page }) => {
+        await loadCardBundle(page);
+        await mountEditor(page);
+        await tapAt(page, at("18:00"));
+        await openTimeEnd(page, "from");
+
+        const from = await trackPoint(page, at("18:00"));
+        await page.mouse.move(from.x, from.y);
+        await page.mouse.down();
+        await expectTimeEnd(page, null);
+        const to = await trackPoint(page, at("21:00"));
+        await page.mouse.move(to.x, to.y, { steps: 8 });
+        await page.mouse.up();
         expect(await readPickedRange(page)).toBe(`${at("20:00")}|${at("22:00")}`);
     });
 
@@ -970,22 +1014,12 @@ test.describe("entity day editor", () => {
         await expect(page.locator(".edit-panel .replaced-run")).toHaveCount(0);
     });
 
-    /**
-     * End of day is the midnight after the block's start, across the window --
-     * or the horizon's last boundary, when the schedule stops before that.
-     */
-    test("End of day is the start's own midnight, or the horizon's end", async ({ page }) => {
+    test("End of day uses the horizon's end when it stops before the start's midnight", async ({ page }) => {
         await loadCardBundle(page);
         await mountEditor(page, { shortHorizon: true });
 
         await addButton(page).click();
-        await openTimeEnd(page, "to");
-        await page.locator('.edit-panel [data-pick="end_of_day"]').click();
-        expect(await readPickedRange(page)).toBe(`${at("10:00")}|${at("00:00", DAY_TWO)}`);
-
-        // Moved onto day two, which this horizon cuts off at 13:00.
         await pickTime(page, "from", at("02:00", DAY_TWO));
-        await openTimeEnd(page, "to");
         await page.locator('.edit-panel [data-pick="end_of_day"]').click();
         expect(await readPickedRange(page)).toBe(`${at("02:00", DAY_TWO)}|${at("13:00", DAY_TWO)}`);
     });
@@ -1421,16 +1455,16 @@ test.describe("entity day editor", () => {
         expect(await readRanges(page)).toEqual([]);
     });
 
-    test("clicking outside closes the panel and keeps the edit in the draft", async ({ page }) => {
+    test("the first empty-space press closes the picker and the second deselects while keeping the draft", async ({ page }) => {
         await loadCardBundle(page);
         await mountEditor(page);
 
         await tapAt(page, at("18:00"));
         await pickTime(page, "to", at("21:00"));
+        await openTimeEnd(page, "to");
 
-        // The first press closes the time picker and keeps the block selected.
         await page.locator(".window-span").click();
-        await expect(page.locator(".edit-panel [data-hour]")).toHaveCount(0);
+        await expectTimeEnd(page, null);
         expect(await readPickedRange(page)).toBe(`${at("17:00")}|${at("21:00")}`);
         await page.locator(".window-span").click();
         expect(await readPickedRange(page)).toBeNull();

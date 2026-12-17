@@ -331,8 +331,7 @@ export class SchedulingEntityDayEditor extends LitElement {
             .lane-header {
                 display: flex;
                 align-items: center;
-                justify-content: space-between;
-                gap: 10px;
+                gap: 14px;
                 padding: 6px 0;
             }
 
@@ -360,7 +359,6 @@ export class SchedulingEntityDayEditor extends LitElement {
             }
 
             .panel-range {
-                flex: 1 1 130px;
                 font-weight: 600;
                 font-variant-numeric: tabular-nums;
             }
@@ -373,7 +371,6 @@ export class SchedulingEntityDayEditor extends LitElement {
                 display: flex;
                 flex-wrap: wrap;
                 gap: 8px;
-                margin-left: auto;
             }
 
             .panel-body {
@@ -571,8 +568,6 @@ export class SchedulingEntityDayEditor extends LitElement {
     @state() private _editing: EntityScheduleEditSession | null = null;
     /** The end of the block whose time picker is open. */
     @state() private _openEnd: TimeRangeEnd | null = null;
-    /** A new block's start is being chosen: choosing it moves the picker on to the end, once. */
-    private _moveOnToEnd = false;
     /** The automation run selected instead, read only: all it offers is to be replaced or kept off. */
     @state() private _selectedAutomation: EntityScheduleBlock | null = null;
     /**
@@ -1275,7 +1270,6 @@ export class SchedulingEntityDayEditor extends LitElement {
     ): void {
         this._beginEdit(null, range.startMs, range.endMs, this._actionInProgress(day, lane, range.startMs));
         this._openEnd = "from";
-        this._moveOnToEnd = true;
         if (range.startMs >= view.endMs) {
             this._setViewStart(range.startMs);
         }
@@ -2013,9 +2007,8 @@ export class SchedulingEntityDayEditor extends LitElement {
             return;
         }
 
-        // The panel counts as inside: its buttons open sessions, and this
-        // handler runs after theirs -- treating them as outside would close
-        // the session they just opened.
+        // Panel controls handle their own clicks. Keep the picker and selection
+        // in place on pointerdown so the control stays under the pointer.
         const keepsSelection = event.composedPath().some((node) => node instanceof HTMLElement && (
             node.classList.contains("edit-panel")
             || node.localName === "scheduling-entity-day-band"
@@ -2083,30 +2076,29 @@ export class SchedulingEntityDayEditor extends LitElement {
 
     private _closeTimePicker(): void {
         this._openEnd = null;
-        this._moveOnToEnd = false;
     }
 
     private _handleTimeEndToggle(event: CustomEvent<TimeRangeEndToggleDetail>): void {
         event.stopPropagation();
         const { end } = event.detail;
-        const opens = this._openEnd !== end;
-        this._closeTimePicker();
-        if (opens) {
-            this._openEnd = end;
-        }
+        this._openEnd = this._openEnd === end ? null : end;
     }
 
+    /**
+     * Choosing the end is the last step, so it closes the picker. An hour or a
+     * shortcut for the start moves on to the end; a minute only refines it.
+     */
     private _handleTimeSelect(event: CustomEvent<TimeRangeSelectDetail>): void {
         event.stopPropagation();
         const { end, atMs, source } = event.detail;
         if (end === "to") {
             this._setEnd(atMs);
+            this._closeTimePicker();
             return;
         }
 
         this._setStart(atMs);
-        if (this._moveOnToEnd && source !== "minute") {
-            this._closeTimePicker();
+        if (source !== "minute") {
             this._openEnd = "to";
         }
     }
