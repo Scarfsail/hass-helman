@@ -1278,7 +1278,7 @@
       "gap_hint": "Tap a time or drag to add a block",
       "remove_block": "Delete",
       "from": "From",
-      "to": "To",
+      "until": "until",
       "save": "Save",
       "schedule_changed": "The schedule changed in the meantime. Saving overwrites the loaded changes for this device.",
       "save_failed": "Saving failed:",
@@ -1295,14 +1295,12 @@
       "explain_hint": "Click a slot in any lane to see why it is planned that way.",
       "manual": "Manual",
       "automation": "Automation",
-      "when": "When",
       "what": "What",
       "pick": {
-        "plus_1h": "+1 h",
-        "plus_3h": "+3 h",
+        "now": "Now",
         "end_of_day": "End of day",
         "next_change": "Next planned change",
-        "price_change": "Until price changes · {time}"
+        "price_change": "Price change"
       },
       "replaces": "Replaces",
       "override_range": "Replace with mine",

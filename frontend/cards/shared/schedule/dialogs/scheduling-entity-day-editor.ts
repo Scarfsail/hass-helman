@@ -1,7 +1,7 @@
 import type { ScheduleExplanationPayload } from "../../data/helman-commands";
 import { getSharedHelmanStore, type HelmanStore } from "../../data/store";
 import { DialogHistoryController } from "../../dialog-history-controller";
-import { LitElement, css, html, unsafeCSS } from "lit-element";
+import { LitElement, css, html } from "lit-element";
 import { customElement, property, state } from "lit/decorators.js";
 import { nothing } from "lit-html";
 import type { HomeAssistant } from "../../../../types/ha";
@@ -10,6 +10,7 @@ import "../components/scheduling-action-chip";
 import "../components/scheduling-appliance-chip";
 import "../components/scheduling-entity-day-band";
 import "../components/scheduling-explanation-panel";
+import "../components/scheduling-time-range-picker";
 import "./scheduling-entity-action-editor";
 import type {
     EntityDayBandBlockSelectDetail,
@@ -22,6 +23,12 @@ import type {
     EntityDayBandSlotSelectDetail,
     EntityDayBandWindowChangeDetail,
 } from "../components/scheduling-entity-day-band";
+import type {
+    TimeRangeEnd,
+    TimeRangeEndToggleDetail,
+    TimeRangeSelectDetail,
+    TimeRangeShortcut,
+} from "../components/scheduling-time-range-picker";
 import type {
     EntityScheduleAction,
     EntityScheduleBlock,
@@ -57,7 +64,6 @@ import {
 } from "../schedule-types";
 import {
     buildEntityDayBandLanes,
-    formatLaneRunHours,
     resolveLaneRunPresentation,
 } from "../model/entity-lane-source";
 import {
@@ -73,6 +79,7 @@ import { APPLIANCE_KIND_UI, defaultChargeSettings } from "../model/schedule-appl
 import { describeScheduleAppliance, type ScheduleApplianceMetadata } from "../model/schedule-appliance-metadata";
 import {
     formatScheduleSpanTime,
+    getScheduleLocalTimeParts,
     getScheduleRepeatedHourOffset,
     formatScheduleTime,
     formatScheduleWeekdayTime,
@@ -90,7 +97,7 @@ import type {
 } from "../schedule-types";
 import { schedulingSharedStyles } from "../styles/scheduling-shared-styles";
 import type { EntityScheduleActionChangeDetail } from "./scheduling-entity-action-editor";
-import { NARROW_VIEWPORT_PX, isNarrowViewport } from "../../viewport";
+import { isNarrowViewport } from "../../viewport";
 
 const HOUR_MS = 60 * 60 * 1000;
 const DEFAULT_NEW_BLOCK_DURATION_MS = HOUR_MS;
@@ -103,8 +110,8 @@ function defaultWindowHours(): WindowHours {
     return isNarrowViewport() ? 12 : 24;
 }
 
-/** The end picks under a manual block. */
-type EndPick = "plus_1h" | "plus_3h" | "end_of_day" | "next_change" | "price_change";
+/** The shortcuts of a manual block's start and end. */
+type TimePick = "now" | "end_of_day" | "price_change" | "next_change";
 
 /** What the dialog is for right now: authoring the day, or accounting for it. */
 type EntityDayEditorMode = "edit" | "explain";
@@ -324,8 +331,7 @@ export class SchedulingEntityDayEditor extends LitElement {
             .lane-header {
                 display: flex;
                 align-items: center;
-                justify-content: space-between;
-                gap: 10px;
+                gap: 14px;
                 padding: 6px 0;
             }
 
@@ -338,7 +344,7 @@ export class SchedulingEntityDayEditor extends LitElement {
             }
 
             /* The same for every device: which block it is on top, then when it
-               runs beside what it does. */
+               runs, then what it does. */
             .edit-panel {
                 gap: 0;
                 padding: 0;
@@ -349,12 +355,10 @@ export class SchedulingEntityDayEditor extends LitElement {
                 flex-wrap: wrap;
                 align-items: center;
                 gap: 8px 10px;
-                padding: 10px 14px;
-                border-bottom: 1px solid var(--divider-color);
+                padding: 12px 14px 0;
             }
 
             .panel-range {
-                flex: 1 1 130px;
                 font-weight: 600;
                 font-variant-numeric: tabular-nums;
             }
@@ -367,93 +371,21 @@ export class SchedulingEntityDayEditor extends LitElement {
                 display: flex;
                 flex-wrap: wrap;
                 gap: 8px;
-                margin-left: auto;
             }
 
             .panel-body {
                 padding: 14px;
             }
 
-            /* Side by side where both fit, under each other where not. Each
-               section rules its own top and left edge, and the clip drops the
-               ones that lie on the panel's border. */
-            .panel-sections {
-                display: flex;
-                flex-wrap: wrap;
-                overflow: hidden;
-                border-radius: 0 0 11px 11px;
-            }
-
             .panel-section {
-                box-sizing: border-box;
                 display: flex;
-                flex: 2 1 280px;
                 flex-direction: column;
                 gap: 10px;
-                min-width: 0;
-                margin: -1px 0 0 -1px;
                 padding: 14px;
+            }
+
+            .panel-section + .panel-section {
                 border-top: 1px solid var(--divider-color);
-                border-left: 1px solid var(--divider-color);
-            }
-
-            .panel-section.when {
-                flex: 3 1 340px;
-            }
-
-            /* The shortcuts set the end, so they line up with its picker. */
-            .when-grid {
-                display: grid;
-                grid-template-columns: auto minmax(0, 1fr);
-                align-items: center;
-                gap: 10px 14px;
-            }
-
-            .when-grid > .picks {
-                grid-column: 2;
-            }
-
-            @media (max-width: ${unsafeCSS(NARROW_VIEWPORT_PX - 1)}px) {
-                .when-grid > .picks {
-                    grid-column: 1 / -1;
-                }
-            }
-
-            .time-control {
-                display: flex;
-                align-items: center;
-                gap: 10px;
-            }
-
-            .placement-duration {
-                color: var(--secondary-text-color);
-                font-size: 0.85rem;
-                font-variant-numeric: tabular-nums;
-            }
-
-            .picks {
-                display: flex;
-                flex-wrap: wrap;
-                align-items: center;
-                gap: 8px;
-            }
-
-            .pick {
-                min-height: 30px;
-                padding: 2px 12px;
-                border: 1px solid var(--divider-color);
-                border-radius: 999px;
-                background: var(--card-background-color);
-                color: var(--primary-text-color);
-                font: inherit;
-                font-size: 0.85rem;
-                font-weight: 600;
-                cursor: pointer;
-            }
-
-            .pick[aria-pressed="true"] {
-                border-color: var(--primary-color);
-                color: var(--primary-color);
             }
 
             .pill-button {
@@ -575,7 +507,7 @@ export class SchedulingEntityDayEditor extends LitElement {
         EMPTY_SCHEDULE_APPLIANCE_PROJECTION_INDEX;
     /** How the price is denominated, for the forecast rows' tooltips. */
     @property({ type: String }) public priceUnit: string | null = null;
-    /** The import price forecast, whose next change after a block's start is one of its end picks; empty without import prices. */
+    /** The import price forecast, whose next change is one of the time shortcuts; empty without import prices. */
     @property({ attribute: false }) public importPricePoints: readonly ForecastPointDTO[] = [];
     @property({ type: String }) public locale = "cs";
     @property({ type: String }) public timeZone = "UTC";
@@ -634,6 +566,8 @@ export class SchedulingEntityDayEditor extends LitElement {
     @state() private _windowHours: WindowHours = defaultWindowHours();
     /** The manual block being placed, when one is selected. */
     @state() private _editing: EntityScheduleEditSession | null = null;
+    /** The end of the block whose time picker is open. */
+    @state() private _openEnd: TimeRangeEnd | null = null;
     /** The automation run selected instead, read only: all it offers is to be replaced or kept off. */
     @state() private _selectedAutomation: EntityScheduleBlock | null = null;
     /**
@@ -743,6 +677,7 @@ export class SchedulingEntityDayEditor extends LitElement {
         this._splitsBeforeEdit = snapshot.splitsBeforeEdit;
         this._editing = target === snapshot.selectedLaneKey ? snapshot.editing : null;
         this._selectedAutomation = null;
+        this._closeTimePicker();
         this._selectedLaneKey = target;
         this._viewStartMs = null;
         this._restoredDraft = true;
@@ -868,7 +803,8 @@ export class SchedulingEntityDayEditor extends LitElement {
             >
                 <!--
                     Pressing anything that is not the edit panel or the band
-                    ends the selection. The block keeps whatever
+                    closes the time picker, or with none open ends the
+                    selection. The block keeps whatever
                     the session did to it: the draft is the only edit buffer,
                     and Save and Cancel are the only places it is committed or
                     thrown away.
@@ -1188,12 +1124,8 @@ export class SchedulingEntityDayEditor extends LitElement {
     }
 
     private _renderManualPanel(day: EntityScheduleDay, lane: EntityScheduleLane, editing: EntityScheduleEditSession) {
-        const boundaries = buildEntityScheduleBoundaryOptions({
-            day,
-            includeMs: [editing.startMs, editing.endMs],
-        });
-        const ends = boundaries.filter((ms) => ms > editing.startMs);
-        const picks = this._endPicks(day, lane, editing.startMs, ends);
+        const openEnd = this._openEnd;
+        const allowed = openEnd === null ? [] : this._allowedTimes(day, editing, openEnd);
         const replaced = selectEntityScheduleReplacedRuns({
             slots: this._baselineSlots,
             baselineBlocks: this._baselineBlocks(lane),
@@ -1205,7 +1137,6 @@ export class SchedulingEntityDayEditor extends LitElement {
             <div class="panel edit-panel">
                 <div class="panel-head">
                     <span class="authorship-badge user">${this.localize("scheduling.entity_editor.manual")}</span>
-                    <span class="panel-range">${this._renderRange(editing)}</span>
                     <div class="panel-actions">
                         <button class="pill-button delete" type="button" data-delete @click=${this._handleDelete}>
                             ${this.localize("scheduling.entity_editor.remove_block")}
@@ -1213,49 +1144,21 @@ export class SchedulingEntityDayEditor extends LitElement {
                     </div>
                 </div>
                 <div class="panel-sections">
-                    <div class="panel-section when">
-                        <span class="field-label">${this.localize("scheduling.entity_editor.when")}</span>
-                        <div class="when-grid">
-                            <label class="field-label" for="block-from">${this.localize("scheduling.entity_editor.from")}</label>
-                            <div class="time-control">
-                                <!--
-                                    Every boundary but the last is offered, not only the
-                                    ones before the current end: moving a block later is
-                                    a start-first gesture, and the end follows it.
-                                -->
-                                <select id="block-from" class="select-input" data-from @change=${this._handleStartChange}>
-                                    ${boundaries.slice(0, -1).map((ms) => html`
-                                        <option value=${ms} ?selected=${ms === editing.startMs}>
-                                            ${this._formatBoundary(ms)}
-                                        </option>
-                                    `)}
-                                </select>
-                            </div>
-                            <label class="field-label" for="block-to">${this.localize("scheduling.entity_editor.to")}</label>
-                            <div class="time-control">
-                                <select id="block-to" class="select-input" data-to @change=${this._handleEndChange}>
-                                    ${ends.map((ms) => html`
-                                        <option value=${ms} ?selected=${ms === editing.endMs}>
-                                            ${this._formatBoundary(ms)}
-                                        </option>
-                                    `)}
-                                </select>
-                                <span class="placement-duration">${formatLaneRunHours(editing.endMs - editing.startMs, this.locale)}</span>
-                            </div>
-                            ${picks.length === 0 ? nothing : html`
-                                <div class="picks">
-                                    ${picks.map(({ key, ms }) => html`
-                                        <button
-                                            class="pick"
-                                            type="button"
-                                            data-pick=${key}
-                                            aria-pressed=${ms === editing.endMs ? "true" : "false"}
-                                            @click=${() => this._updateEditSession({ ...editing, endMs: ms })}
-                                        >${this._pickLabel(key, ms)}</button>
-                                    `)}
-                                </div>
-                            `}
-                        </div>
+                    <div class="panel-section">
+                        <scheduling-time-range-picker
+                            .range=${editing}
+                            .openEnd=${openEnd}
+                            .boundaries=${openEnd === null ? [] : buildEntityScheduleBoundaryOptions({ day })}
+                            .allowed=${allowed}
+                            .shortcuts=${openEnd === null ? [] : this._timeShortcuts(day, lane, editing, openEnd, allowed)}
+                            .currentDayKey=${getScheduleLocalTimeParts(this.nowMs, this.timeZone)?.dayKey ?? null}
+                            .localize=${this.localize}
+                            .locale=${this.locale}
+                            .timeZone=${this.timeZone}
+                            .formatBoundary=${this._formatBoundary}
+                            @time-range-end-toggle=${this._handleTimeEndToggle}
+                            @time-range-select=${this._handleTimeSelect}
+                        ></scheduling-time-range-picker>
                         ${replaced.length === 0 ? nothing : html`
                             <div class="replaces">
                                 <span class="field-label">${this.localize("scheduling.entity_editor.replaces")}</span>
@@ -1366,6 +1269,7 @@ export class SchedulingEntityDayEditor extends LitElement {
         range: EntityScheduleRange,
     ): void {
         this._beginEdit(null, range.startMs, range.endMs, this._actionInProgress(day, lane, range.startMs));
+        this._openEnd = "from";
         if (range.startMs >= view.endMs) {
             this._setViewStart(range.startMs);
         }
@@ -1376,44 +1280,65 @@ export class SchedulingEntityDayEditor extends LitElement {
         return html`<span class="range-end">${this._formatBoundary(range.startMs)} –</span> <span class="range-end">${this._formatBoundary(range.endMs)}</span>`;
     }
 
-    /** An end pick's label; the price change names its time. */
-    private _pickLabel(key: EndPick, ms: number): string {
-        return key === "price_change"
-            ? fillTemplate(this.localize("scheduling.entity_editor.pick.price_change"), { time: this._formatBoundary(ms) })
-            : this.localize(`scheduling.entity_editor.pick.${key}`);
+    /**
+     * Where an end of the block may be moved: the starts of the slots that can
+     * still be written, or the ends of those after the block's start. Read
+     * from the slots, since after a gap in the schedule a slot's end is not
+     * another one's start.
+     */
+    private _allowedTimes(day: EntityScheduleDay, editing: EntityScheduleEditSession, end: TimeRangeEnd): number[] {
+        return end === "from"
+            ? day.slots.map((slot) => slot.startMs)
+            : day.slots.map((slot) => slot.endMs).filter((ms) => ms > editing.startMs);
     }
 
     /**
-     * Where a manual block starting at `startMs` could end: an hour, three,
-     * the end of the local day it starts on (its midnight, or the horizon's
-     * end when that comes first), the next slot where the saved plan changes,
-     * and the next import price change -- each only when it is one of the
-     * ends the pickers offer.
+     * The named times for one end of the block, each only when it is one of
+     * the times that end may take.
+     *
+     * The start: the first slot that can still be written, and the next import
+     * price change from now. The end: the end of the local day the block
+     * starts on (its midnight, or the horizon's end when that comes first),
+     * and after the start the next import price change and the next slot where
+     * the saved plan changes.
      */
-    private _endPicks(
+    private _timeShortcuts(
         day: EntityScheduleDay,
         lane: EntityScheduleLane,
-        startMs: number,
-        ends: readonly number[],
-    ): { key: EndPick; ms: number }[] {
+        { startMs }: EntityScheduleEditSession,
+        end: TimeRangeEnd,
+        allowed: readonly number[],
+    ): TimeRangeShortcut[] {
+        const candidates: [TimePick, number | undefined][] = end === "from"
+            ? [
+                ["now", day.editableFromMs],
+                ["price_change", this._nextPriceChange(this.nowMs)],
+            ]
+            : [
+                ["end_of_day", Math.min(getScheduleNextLocalDayStartMs(startMs, this.timeZone), allowed[allowed.length - 1] ?? startMs)],
+                ["price_change", this._nextPriceChange(startMs)],
+                ["next_change", this._nextPlannedChange(day, lane, startMs)],
+            ];
+        return candidates
+            .filter((candidate): candidate is [TimePick, number] => candidate[1] !== undefined && allowed.includes(candidate[1]))
+            // The price change adds no shortcut of its own when another is at the same time.
+            .filter(([key, ms], _index, kept) => key !== "price_change" || !kept.some(([other, otherMs]) => other !== key && otherMs === ms))
+            .map(([key, ms]) => ({
+                key,
+                label: this.localize(`scheduling.entity_editor.pick.${key}`),
+                time: key === "price_change" || key === "next_change" ? this._formatBoundary(ms) : null,
+                atMs: ms,
+            }));
+    }
+
+    /** The first slot after `startMs` where the lane's saved plan changes. */
+    private _nextPlannedChange(day: EntityScheduleDay, lane: EntityScheduleLane, startMs: number): number | undefined {
         const daySlots = day.slots.filter((slot) => slot.startMs >= startMs);
         const startAction = daySlots[0] === undefined ? null : readEntityScheduleAction(daySlots[0], lane.target);
-        const nextChange = daySlots.slice(1).find((slot) => !areEntityScheduleActionsEqual(
+        return daySlots.slice(1).find((slot) => !areEntityScheduleActionsEqual(
             readEntityScheduleAction(slot, lane.target),
             startAction,
         ))?.startMs;
-        const candidates: [EndPick, number | undefined][] = [
-            ["plus_1h", startMs + HOUR_MS],
-            ["plus_3h", startMs + 3 * HOUR_MS],
-            ["end_of_day", Math.min(getScheduleNextLocalDayStartMs(startMs, this.timeZone), ends[ends.length - 1] ?? startMs)],
-            ["next_change", nextChange],
-            ["price_change", this._nextPriceChange(startMs)],
-        ];
-        return candidates
-            .filter((candidate): candidate is [EndPick, number] => candidate[1] !== undefined && ends.includes(candidate[1]))
-            // The price change adds no pick of its own when another ends at the same time.
-            .filter(([key, ms], _index, kept) => key !== "price_change" || !kept.some(([other, otherMs]) => other !== key && otherMs === ms))
-            .map(([key, ms]) => ({ key, ms }));
     }
 
     /**
@@ -1553,6 +1478,7 @@ export class SchedulingEntityDayEditor extends LitElement {
         this._blockSplits = {};
         this._draftBeforeEdit = {};
         this._editing = null;
+        this._closeTimePicker();
         this._selectedAutomation = null;
         this._lastActions = {};
         this._elapsedDraftNotice = false;
@@ -1921,8 +1847,16 @@ export class SchedulingEntityDayEditor extends LitElement {
      * Remember the draft at the press that starts a gesture, in case a second
      * finger turns it into a pan. Kept until every pointer of that gesture is
      * up, so a cancel can only ever put back the gesture it belongs to.
+     *
+     * The press also closes the time picker, here because the band stops most
+     * presses from reaching the dialog. Add is left to its click, which opens
+     * the picker anew: closing it on the press shrinks the centred dialog, and
+     * the button would move from under the pointer before the release.
      */
     private readonly _handleBandPressCapture = (event: PointerEvent): void => {
+        if (!event.composedPath().some((node) => node instanceof HTMLElement && node.hasAttribute("data-add-block"))) {
+            this._closeTimePicker();
+        }
         if (this._pressSnapshot === null) {
             this._pressSnapshot = { ...this.snapshotDraftState(), selectedAutomation: this._selectedAutomation };
         }
@@ -2064,7 +1998,8 @@ export class SchedulingEntityDayEditor extends LitElement {
     }
 
     /**
-     * Anything outside the edit panel and the band lets go of the selection.
+     * Anything outside the edit panel and the band closes the time picker, or
+     * with none open lets go of the selection.
      * What the session already wrote into the draft stays there.
      */
     private _handleContentPointerDown(event: PointerEvent): void {
@@ -2072,14 +2007,19 @@ export class SchedulingEntityDayEditor extends LitElement {
             return;
         }
 
-        // The panel counts as inside: its buttons open sessions, and this
-        // handler runs after theirs -- treating them as outside would close
-        // the session they just opened.
+        // Panel controls handle their own clicks. Keep the picker and selection
+        // in place on pointerdown so the control stays under the pointer.
         const keepsSelection = event.composedPath().some((node) => node instanceof HTMLElement && (
             node.classList.contains("edit-panel")
             || node.localName === "scheduling-entity-day-band"
         ));
-        if (!keepsSelection) {
+        if (keepsSelection) {
+            return;
+        }
+
+        if (this._openEnd !== null) {
+            this._closeTimePicker();
+        } else {
             this._clearSelection();
         }
     }
@@ -2122,6 +2062,7 @@ export class SchedulingEntityDayEditor extends LitElement {
                 nowMs: this.nowMs,
             }));
         this._editing = null;
+        this._closeTimePicker();
         this._draftBeforeEdit = {};
     }
 
@@ -2133,12 +2074,41 @@ export class SchedulingEntityDayEditor extends LitElement {
         }
     }
 
+    private _closeTimePicker(): void {
+        this._openEnd = null;
+    }
+
+    private _handleTimeEndToggle(event: CustomEvent<TimeRangeEndToggleDetail>): void {
+        event.stopPropagation();
+        const { end } = event.detail;
+        this._openEnd = this._openEnd === end ? null : end;
+    }
+
+    /**
+     * Choosing the end is the last step, so it closes the picker. An hour or a
+     * shortcut for the start moves on to the end; a minute only refines it.
+     */
+    private _handleTimeSelect(event: CustomEvent<TimeRangeSelectDetail>): void {
+        event.stopPropagation();
+        const { end, atMs, source } = event.detail;
+        if (end === "to") {
+            this._setEnd(atMs);
+            this._closeTimePicker();
+            return;
+        }
+
+        this._setStart(atMs);
+        if (source !== "minute") {
+            this._openEnd = "to";
+        }
+    }
+
     /**
      * Move the block's start, dragging the end with it when it would overtake
      * it, so the block keeps its length instead of collapsing -- as far as the
      * horizon's last boundary. Whatever it lands on is replaced, as a drag does.
      */
-    private _handleStartChange(event: Event): void {
+    private _setStart(startMs: number): void {
         const editing = this._editing;
         const day = this._horizon();
         if (editing === null || day === null) {
@@ -2147,23 +2117,19 @@ export class SchedulingEntityDayEditor extends LitElement {
 
         const boundaries = buildEntityScheduleBoundaryOptions({ day });
         const lastMs = boundaries[boundaries.length - 1] ?? day.endMs;
-        const startMs = Number((event.currentTarget as HTMLSelectElement).value);
         const endMs = startMs < editing.endMs
             ? editing.endMs
             : Math.min(startMs + (editing.endMs - editing.startMs), lastMs);
         this._updateEditSession({ ...editing, startMs, endMs });
     }
 
-    private _handleEndChange(event: Event): void {
+    private _setEnd(endMs: number): void {
         const editing = this._editing;
         if (editing === null) {
             return;
         }
 
-        this._updateEditSession({
-            ...editing,
-            endMs: Number((event.currentTarget as HTMLSelectElement).value),
-        });
+        this._updateEditSession({ ...editing, endMs });
     }
 
     private _handleActionChange(event: CustomEvent<EntityScheduleActionChangeDetail>): void {
@@ -2334,6 +2300,7 @@ export class SchedulingEntityDayEditor extends LitElement {
         }
 
         this._editing = null;
+        this._closeTimePicker();
         this._draftBeforeEdit = {};
     }
 
@@ -2390,7 +2357,7 @@ export class SchedulingEntityDayEditor extends LitElement {
      * the horizon runs past a midnight, since the same hour then occurs twice,
      * and the midnight closing its last day as 24:00.
      */
-    private _formatBoundary(atMs: number): string {
+    private readonly _formatBoundary = (atMs: number): string => {
         this._horizon();
         const clock = this._horizonClock;
         const label = clock === null
@@ -2398,7 +2365,7 @@ export class SchedulingEntityDayEditor extends LitElement {
             : formatScheduleSpanTime(atMs, clock, this.locale, this.timeZone);
         const offset = getScheduleRepeatedHourOffset(atMs, this.timeZone);
         return offset === null ? label : `${label} (UTC${offset})`;
-    }
+    };
 
     private _isDirty(nowMs: number = this.nowMs): boolean {
         return areEntityScheduleLanesDirty(this._baselineSlots, this._laneDrafts(), nowMs);

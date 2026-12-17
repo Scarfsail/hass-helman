@@ -20,6 +20,7 @@ import {
 import {
     formatScheduleDayLabel,
     getScheduleLocalDayStartMs,
+    getScheduleLocalTimeParts,
     getScheduleTimeRangeLabels,
 } from "./schedule-time";
 
@@ -514,20 +515,11 @@ export function selectEntityScheduleDayBlocks(
 }
 
 /**
- * The slot boundaries a block's start and end may be moved to, within one day.
- *
- * Only boundaries the user may still write are offered, plus whatever the block
- * already starts at -- clamping an existing block's start to "now" would move a
- * block the user only meant to shorten at the other end.
+ * The slot boundaries a block's start and end may be moved to, within one day:
+ * only those the user may still write.
  */
-export function buildEntityScheduleBoundaryOptions({
-    day,
-    includeMs,
-}: {
-    day: EntityScheduleDay;
-    includeMs?: readonly number[];
-}): number[] {
-    const boundaries = new Set<number>(includeMs ?? []);
+export function buildEntityScheduleBoundaryOptions({ day }: { day: EntityScheduleDay }): number[] {
+    const boundaries = new Set<number>();
     for (const slot of day.slots) {
         if (slot.startMs >= day.editableFromMs) {
             boundaries.add(slot.startMs);
@@ -539,6 +531,60 @@ export function buildEntityScheduleBoundaryOptions({
     }
 
     return [...boundaries].sort((left, right) => left - right);
+}
+
+/** One hour of the clock, with the slot boundaries that fall in it. */
+export interface EntityScheduleHour {
+    startMs: number;
+    /** 0-23, or 24 for the midnight that closes the schedule. */
+    hour: number;
+    boundaries: { atMs: number; minute: number }[];
+}
+
+export interface EntityScheduleHourDay {
+    dayKey: string;
+    hours: EntityScheduleHour[];
+}
+
+/**
+ * Sorted boundaries as the hours of their local days, in time order.
+ *
+ * An hour the clock shows twice, as when daylight saving ends, is two hours
+ * here. A last boundary at midnight closes its day as hour 24; any other
+ * midnight opens the next day.
+ */
+export function groupEntityScheduleBoundariesByHour(
+    boundaries: readonly number[],
+    timeZone: string,
+): EntityScheduleHourDay[] {
+    const days: EntityScheduleHourDay[] = [];
+    let offset: string | null = null;
+    boundaries.forEach((atMs, index) => {
+        const parts = getScheduleLocalTimeParts(atMs, timeZone);
+        if (parts === null) {
+            return;
+        }
+
+        const closes = index === boundaries.length - 1 && parts.hour === 0 && parts.minute === 0;
+        const dayKey = closes ? getScheduleLocalTimeParts(atMs - 1, timeZone)?.dayKey ?? parts.dayKey : parts.dayKey;
+        const hour = closes ? 24 : parts.hour;
+        let day = days[days.length - 1];
+        if (day?.dayKey !== dayKey) {
+            day = { dayKey, hours: [] };
+            days.push(day);
+        }
+
+        const boundary = { atMs, minute: parts.minute };
+        const last = day.hours[day.hours.length - 1];
+        if (last?.hour === hour && offset === parts.offset) {
+            last.boundaries.push(boundary);
+        } else {
+            day.hours.push({ startMs: atMs - parts.minute * 60_000, hour, boundaries: [boundary] });
+        }
+        offset = parts.offset;
+    });
+
+    return days;
 }
 
 /** A stretch of time on the schedule's own grid, `[startMs, endMs)`. */

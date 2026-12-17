@@ -4,6 +4,7 @@ import { test, expect, type Page } from "@playwright/test";
 import { prepareNodeDetailPage, mountSimpleCard } from "./support/node-detail-harness";
 import { treeNode, treePayload, uiConfig } from "./support/payload-builders";
 import type { SchedulePayload } from "../cards/helman-api";
+import { hourTile, minuteButton, openTimeEnd, pickTime, readPickedRange, timeEnd } from "./support/time-picker";
 
 /**
  * The Schedule section of the inverter and battery details, on the real simple card against a fake backend.
@@ -631,26 +632,52 @@ test.describe("+ Schedule…", () => {
         await openControl(page);
         await openOverride(page);
         await overrideHour(page, "stop_export");
-        const from = editor(page).locator(".edit-panel select[data-from]");
-        const to = editor(page).locator(".edit-panel select[data-to]");
-        await expect(from).toHaveValue(String(Date.parse("2026-10-24T21:30:00Z")));
-        // Both 02:15s are ends of their own, an hour apart.
-        const ends = await to.locator("option").evaluateAll((options) => options.map((option) => [Number((option as HTMLOptionElement).value), option.textContent!.trim()]));
-        expect(ends.filter(([, label]) => String(label).includes("02:15")).map(([ms]) => ms))
-            .toEqual([Date.parse("2026-10-25T00:15:00Z"), Date.parse("2026-10-25T01:15:00Z")]);
-        // The two read differently: each names its UTC offset.
-        const repeated = ends.filter(([, label]) => String(label).includes("02:15")).map(([, label]) => String(label));
-        expect(new Set(repeated).size).toBe(2);
-        expect(repeated[0]).toContain("UTC+02:00");
-        expect(repeated[1]).toContain("UTC+01:00");
-        // To the second 02:15: 15 slots, across midnight and both 02:00 hours.
-        await to.selectOption(String(Date.parse("2026-10-25T01:15:00Z")));
+        expect(await readPickedRange(editor(page))).toBe(`${Date.parse("2026-10-24T21:30:00Z")}|${Date.parse("2026-10-24T22:30:00Z")}`);
+        await openTimeEnd(editor(page), "to");
+        // Both 02:00s are hours of their own, and each names its UTC offset.
+        const repeated = editor(page).locator(".edit-panel [data-hour]", { hasText: "02" });
+        await expect(repeated).toHaveCount(2);
+        await expect(repeated.nth(0)).toHaveAccessibleName(/02:00.*UTC\+02:00/);
+        await expect(repeated.nth(1)).toHaveAccessibleName(/02:00.*UTC\+01:00/);
+        // Set the second 02:00, then reopen Until for :15. That makes 15 slots across midnight and both 02:00 hours.
+        await pickTime(editor(page), "to", Date.parse("2026-10-25T01:15:00Z"));
+        await expect(timeEnd(editor(page), "to")).toContainText("02:15 (UTC+01:00)");
         await save(page);
         await expect.poll(() => setScheduleSlots(page).then((writes) => writes.length)).toBe(1);
         const [slots] = await setScheduleSlots(page);
         expect(slots.map((slot) => slot.id)).toEqual(Array.from({ length: 15 }, (_, i) =>
             new Date(Date.parse("2026-10-24T21:30:00Z") + i * 900_000).toISOString().replace(".000Z", "+00:00")));
         expect(slots.every((slot) => JSON.stringify(slot.controllables) === JSON.stringify({ inverter: { kind: "stop_export" } }))).toBe(true);
+    });
+
+    test("a time before a gap in the schedule ends a block but starts none", async ({ page }) => {
+        // No slots from 14:00 to 15:00: the 13:45 one ends at 14:00, and none starts there.
+        await mount(page, { schedule: plan([], { skip: ["14:00", "14:15", "14:30", "14:45"] }) });
+        await openControl(page);
+        await openOverride(page);
+        await overrideHour(page);
+        const gap = hourTile(editor(page), Date.parse(`${DAY}T14:00:00Z`));
+        await openTimeEnd(editor(page), "from");
+        await expect(gap).toBeDisabled();
+        await openTimeEnd(editor(page), "to");
+        await expect(gap).toBeEnabled();
+    });
+
+    test("a start that has passed still shows but cannot be chosen again", async ({ page }) => {
+        await mount(page);
+        await openControl(page);
+        await openOverride(page);
+        await overrideHour(page);
+        const started = timeEnd(editor(page), "from").locator(".end-time");
+        const before = await started.textContent();
+        await tickAt(page, `${DAY}T12:20:00Z`);
+        const passedMinute = minuteButton(editor(page), 0);
+        await expect(passedMinute).toBeDisabled();
+        await expect(passedMinute).toHaveAttribute("aria-pressed", "true");
+        expect(await started.textContent()).toBe(before);
+        // The hour now gives the slot in progress.
+        await hourTile(editor(page), Date.parse(`${DAY}T12:00:00Z`)).click();
+        expect(await readPickedRange(editor(page))).toBe(`${Date.parse(`${DAY}T12:15:00Z`)}|${Date.parse(`${DAY}T13:00:00Z`)}`);
     });
 
     test("with nothing ahead in the schedule it says so instead of opening", async ({ page }) => {
