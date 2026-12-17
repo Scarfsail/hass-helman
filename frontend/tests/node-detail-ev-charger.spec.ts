@@ -461,7 +461,7 @@ test("charger + Schedule… opens the day editor on the charger alone, saves a c
     await expect.poll(() => editor.locator("ha-dialog").evaluate((dialog: any) => dialog.heading)).toBe("Schedule · Garage EV");
     await expect(editor.locator("scheduling-entity-day-band .lane")).toHaveCount(1);
     await expect(editor.locator(".edit-panel .panel-title")).toHaveCount(0);
-    await editor.locator('.edit-panel [data-start-pick="plus_1h"]').click();
+    await editor.locator("[data-add-block]").click();
     await editor.locator('.edit-panel select:has(option[value="kona"])').selectOption("kona");
     await editor.locator("ha-button[slot=primaryAction]").click();
     await expect.poll(() => editorState().then((state) => state.open)).toBe(false);

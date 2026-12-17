@@ -1,7 +1,7 @@
 import type { ScheduleExplanationPayload } from "../../data/helman-commands";
 import { getSharedHelmanStore, type HelmanStore } from "../../data/store";
 import { DialogHistoryController } from "../../dialog-history-controller";
-import { LitElement, css, html } from "lit-element";
+import { LitElement, css, html, unsafeCSS } from "lit-element";
 import { customElement, property, state } from "lit/decorators.js";
 import { nothing } from "lit-html";
 import type { HomeAssistant } from "../../../../types/ha";
@@ -45,11 +45,16 @@ import {
     isEntityScheduleActionEmpty,
     placeEntityScheduleManualRange,
     readEntityScheduleAction,
+    readEntityScheduleDraftAction,
     sanitizeEntityScheduleAction,
     selectEntityScheduleDayBlocks,
     selectEntityScheduleReplacedRuns,
 } from "../model/entity-day-schedule-model";
-import { isScheduleInverterAction } from "../schedule-types";
+import {
+    getScheduleApplianceOffAction,
+    isScheduleApplianceActionEnabled,
+    isScheduleInverterAction,
+} from "../schedule-types";
 import {
     buildEntityDayBandLanes,
     formatLaneRunHours,
@@ -64,6 +69,7 @@ import {
     type ScheduleApplianceProjectionIndex,
 } from "../model/schedule-appliance-projection";
 import { getScheduleApplianceActionPresentation } from "../model/schedule-appliance-action-presentation";
+import { APPLIANCE_KIND_UI, defaultChargeSettings } from "../model/schedule-appliance-kind-ui";
 import { describeScheduleAppliance, type ScheduleApplianceMetadata } from "../model/schedule-appliance-metadata";
 import {
     formatScheduleSpanTime,
@@ -84,7 +90,7 @@ import type {
 } from "../schedule-types";
 import { schedulingSharedStyles } from "../styles/scheduling-shared-styles";
 import type { EntityScheduleActionChangeDetail } from "./scheduling-entity-action-editor";
-import { isNarrowViewport } from "../../viewport";
+import { NARROW_VIEWPORT_PX, isNarrowViewport } from "../../viewport";
 
 const HOUR_MS = 60 * 60 * 1000;
 const DEFAULT_NEW_BLOCK_DURATION_MS = HOUR_MS;
@@ -156,8 +162,8 @@ export interface EntityScheduleSaveDetail {
  *
  * **Manual always wins, and automation fills whatever is left.** A manual block
  * replaces whatever it covers, however it got there, and deleting one gives its
- * range back to the automation. Automation blocks are never edited: the only
- * thing they offer is to be overridden.
+ * range back to the automation. Automation blocks are never edited: all they
+ * offer is to be replaced by a manual block, or to keep the device off.
  *
  * The whole schedule is drafted locally and written as a single batch on Save, so
  * moving three blocks around is one schedule write and one automation re-run
@@ -196,9 +202,10 @@ export class SchedulingEntityDayEditor extends LitElement {
                 padding-top: 4px;
             }
 
-            /* Nothing selected: the stack is still readable as the day's plan,
-               and this says how to get an editor back. */
-            .select-hint {
+            /* No lane, or no block on it: the stack is still readable as the
+               day's plan, and this says how to get an editor back. */
+            .select-hint,
+            .edit-hint {
                 padding: 6px 2px;
             }
 
@@ -312,68 +319,116 @@ export class SchedulingEntityDayEditor extends LitElement {
                 font-size: 0.82rem;
             }
 
-            /* Fixed whatever the device: where the block is on top, what it
-               does under a divider. The placement controls are the same for
-               every lane, so they stay right under the timeline. */
+            /* The row above the lanes: what they are about, and the one place a
+               block is added from, whatever is selected. */
+            .lane-header {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: 10px;
+                padding: 6px 0;
+            }
+
+            .lane-title {
+                min-width: 0;
+                overflow: hidden;
+                font-weight: 600;
+                text-overflow: ellipsis;
+                white-space: nowrap;
+            }
+
+            /* The same for every device: which block it is on top, then when it
+               runs beside what it does. */
             .edit-panel {
                 gap: 0;
                 padding: 0;
             }
 
-            .placement,
-            .details {
+            .panel-head {
                 display: flex;
-                flex-direction: column;
-                gap: 10px;
+                flex-wrap: wrap;
+                align-items: center;
+                gap: 8px 10px;
+                padding: 10px 14px;
+                border-bottom: 1px solid var(--divider-color);
+            }
+
+            .panel-range {
+                flex: 1 1 130px;
+                font-weight: 600;
+                font-variant-numeric: tabular-nums;
+            }
+
+            .range-end {
+                white-space: nowrap;
+            }
+
+            .panel-actions {
+                display: flex;
+                flex-wrap: wrap;
+                gap: 8px;
+                margin-left: auto;
+            }
+
+            .panel-body {
                 padding: 14px;
             }
 
-            .details {
-                border-top: 1px solid var(--divider-color);
-            }
-
-            .placement-row {
+            /* Side by side where both fit, under each other where not. Each
+               section rules its own top and left edge, and the clip drops the
+               ones that lie on the panel's border. */
+            .panel-sections {
                 display: flex;
                 flex-wrap: wrap;
-                align-items: flex-end;
+                overflow: hidden;
+                border-radius: 0 0 11px 11px;
+            }
+
+            .panel-section {
+                box-sizing: border-box;
+                display: flex;
+                flex: 2 1 280px;
+                flex-direction: column;
+                gap: 10px;
+                min-width: 0;
+                margin: -1px 0 0 -1px;
+                padding: 14px;
+                border-top: 1px solid var(--divider-color);
+                border-left: 1px solid var(--divider-color);
+            }
+
+            .panel-section.when {
+                flex: 3 1 340px;
+            }
+
+            /* The shortcuts set the end, so they line up with its picker. */
+            .when-grid {
+                display: grid;
+                grid-template-columns: auto minmax(0, 1fr);
+                align-items: center;
                 gap: 10px 14px;
             }
 
-            /* Badge, read-only range and duration line up with the selects'
-               boxes rather than with their labels above them. */
-            .placement-row > .authorship-badge,
-            .placement-row > .placement-range,
-            .placement-row > .placement-duration,
-            .placement-row > .lane-name {
-                align-self: center;
+            .when-grid > .picks {
+                grid-column: 2;
             }
 
-            .placement-row.read-only {
+            @media (max-width: ${unsafeCSS(NARROW_VIEWPORT_PX - 1)}px) {
+                .when-grid > .picks {
+                    grid-column: 1 / -1;
+                }
+            }
+
+            .time-control {
+                display: flex;
                 align-items: center;
-            }
-
-            .placement-row .field {
-                gap: 4px;
-            }
-
-            .placement-actions {
-                margin-left: auto;
-                align-self: center;
-            }
-
-            .placement-range {
-                font-weight: 600;
-                font-variant-numeric: tabular-nums;
+                gap: 10px;
             }
 
             .placement-duration {
                 color: var(--secondary-text-color);
                 font-size: 0.85rem;
                 font-variant-numeric: tabular-nums;
-            }
-
-            .lane-name {
-                font-weight: 600;
             }
 
             .picks {
@@ -411,13 +466,25 @@ export class SchedulingEntityDayEditor extends LitElement {
                 cursor: pointer;
             }
 
+            .pill-button:disabled {
+                cursor: default;
+                opacity: 0.5;
+            }
+
             .pill-button.delete {
                 border: 1px solid color-mix(in srgb, var(--error-color, #db4437) 60%, var(--divider-color));
                 background: none;
                 color: var(--error-color, #db4437);
             }
 
-            .pill-button.override {
+            .pill-button.secondary {
+                border: 1px solid var(--divider-color);
+                background: var(--card-background-color);
+                color: var(--primary-text-color);
+            }
+
+            .pill-button.primary {
+                flex: 0 0 auto;
                 border: none;
                 background: var(--primary-color);
                 color: var(--text-primary-color, #fff);
@@ -444,12 +511,8 @@ export class SchedulingEntityDayEditor extends LitElement {
                 opacity: 0.75;
             }
 
-            .details-title {
-                font-weight: 700;
-            }
-
             /* The footer's left side: what the band's marks mean, so the
-               placement controls can sit right under the timeline. */
+               panel can sit right under the timeline. */
             .legend {
                 display: flex;
                 flex-wrap: wrap;
@@ -571,7 +634,7 @@ export class SchedulingEntityDayEditor extends LitElement {
     @state() private _windowHours: WindowHours = defaultWindowHours();
     /** The manual block being placed, when one is selected. */
     @state() private _editing: EntityScheduleEditSession | null = null;
-    /** The automation run selected instead, read only: all it offers is "override". */
+    /** The automation run selected instead, read only: all it offers is to be replaced or kept off. */
     @state() private _selectedAutomation: EntityScheduleBlock | null = null;
     /**
      * The action each lane last placed in this opening, so painting the next
@@ -867,6 +930,9 @@ export class SchedulingEntityDayEditor extends LitElement {
                         .slotGrid=${true}
                         .slotPicks=${explaining}
                         .selectedSlot=${this._explainSelection}
+                        .gapHint=${explaining || this._editing !== null || this._selectedAutomation !== null
+                            ? null
+                            : this.localize("scheduling.entity_editor.gap_hint")}
                         .editingRange=${selection === null || explaining ? null : {
                             startMs: selection.startMs,
                             endMs: selection.endMs,
@@ -882,13 +948,13 @@ export class SchedulingEntityDayEditor extends LitElement {
                         @pointerdown=${{ handleEvent: this._handleBandPressCapture, capture: true }}
                         @entity-day-band-window-change=${this._handleBandWindowChange}
                         @entity-day-band-gesture-cancel=${this._handleBandGestureCancel}
-                    ></scheduling-entity-day-band>
+                    >${explaining ? nothing : this._renderLaneHeader(day, view, selectedLane)}</scheduling-entity-day-band>
 
                     ${explaining ? this._renderExplanation(day) : selectedLane === null ? html`
                         <div class="field-help select-hint">
                             ${this.localize("scheduling.entity_editor.select_entity")}
                         </div>
-                    ` : this._renderEditPanel(day, view, selectedLane, selectedBandLane)}
+                    ` : this._renderEditPanel(day, selectedLane, selectedBandLane)}
 
                     <!--
                         Last in the content, so a refused Save is next to the
@@ -1080,26 +1146,45 @@ export class SchedulingEntityDayEditor extends LitElement {
     }
 
     /**
-     * The panel under the band: placement on top, the action's details below
-     * a divider, in the same layout for every kind of device.
+     * The row above the lanes: whose schedule is being edited, and Add.
+     *
+     * In the band rather than in the panel, so Add stays where it is whatever
+     * is selected, and pressing it does not let go of the selection first.
      */
-    private _renderEditPanel(
-        day: EntityScheduleDay,
-        view: EntityScheduleRange,
-        lane: EntityScheduleLane,
-        bandLane: EntityDayBandLane | null,
-    ) {
-        const editing = this._editing;
-        const automation = this._selectedAutomation;
+    private _renderLaneHeader(day: EntityScheduleDay, view: EntityScheduleRange, lane: EntityScheduleLane | null) {
+        const range = lane === null ? null : this._addRange(day, view, lane);
+        const title = this.single || this.lanes.length <= 1
+            ? this.localize("scheduling.entity_editor.title")
+            : lane?.name ?? this.localize("scheduling.entity_editor.select_device");
         return html`
-            <div class="panel edit-panel">
-                ${editing !== null
-                    ? this._renderManualPanel(day, lane, editing)
-                    : automation !== null && bandLane !== null
-                        ? this._renderAutomationPanel(bandLane, automation)
-                        : this._renderNothingPanel(day, view, lane)}
+            <div slot="lane-header" class="lane-header">
+                <span class="lane-title">${title}</span>
+                <button
+                    class="pill-button primary"
+                    type="button"
+                    data-add-block
+                    ?disabled=${range === null || this.busy || this._editing?.valid === false}
+                    @click=${() => {
+                        if (lane !== null && range !== null) this._addBlock(day, view, lane, range);
+                    }}
+                >${this.localize("scheduling.entity_editor.add")}</button>
             </div>
         `;
+    }
+
+    /** Under the band: the selected block, or how to get one. */
+    private _renderEditPanel(day: EntityScheduleDay, lane: EntityScheduleLane, bandLane: EntityDayBandLane | null) {
+        if (this._editing !== null) {
+            return this._renderManualPanel(day, lane, this._editing);
+        }
+
+        return this._selectedAutomation !== null && bandLane !== null
+            ? this._renderAutomationPanel(bandLane, this._selectedAutomation)
+            : html`
+                <div class="field-help edit-hint">
+                    ${this.localize("scheduling.entity_editor.edit_hint")}
+                </div>
+            `;
     }
 
     private _renderManualPanel(day: EntityScheduleDay, lane: EntityScheduleLane, editing: EntityScheduleEditSession) {
@@ -1117,141 +1202,178 @@ export class SchedulingEntityDayEditor extends LitElement {
             range: editing,
         });
         return html`
-            <div class="placement">
-                <div class="placement-row">
+            <div class="panel edit-panel">
+                <div class="panel-head">
                     <span class="authorship-badge user">${this.localize("scheduling.entity_editor.manual")}</span>
-                    <label class="field">
-                        <span class="field-label">${this.localize("scheduling.entity_editor.from")}</span>
-                        <!--
-                            Every boundary but the last is offered, not only the
-                            ones before the current end: moving a block later is
-                            a start-first gesture, and the end follows it.
-                        -->
-                        <select class="select-input" data-from @change=${this._handleStartChange}>
-                            ${boundaries.slice(0, -1).map((ms) => html`
-                                <option value=${ms} ?selected=${ms === editing.startMs}>
-                                    ${this._formatBoundary(ms)}
-                                </option>
-                            `)}
-                        </select>
-                    </label>
-                    <label class="field">
-                        <span class="field-label">${this.localize("scheduling.entity_editor.to")}</span>
-                        <select class="select-input" data-to @change=${this._handleEndChange}>
-                            ${ends.map((ms) => html`
-                                <option value=${ms} ?selected=${ms === editing.endMs}>
-                                    ${this._formatBoundary(ms)}
-                                </option>
-                            `)}
-                        </select>
-                    </label>
-                    <span class="placement-duration">${formatLaneRunHours(editing.endMs - editing.startMs, this.locale)}</span>
-                    <button class="pill-button delete placement-actions" type="button" data-delete @click=${this._handleDelete}>
-                        ${this.localize("scheduling.entity_editor.remove_block")}
-                    </button>
+                    <span class="panel-range">${this._renderRange(editing)}</span>
+                    <div class="panel-actions">
+                        <button class="pill-button delete" type="button" data-delete @click=${this._handleDelete}>
+                            ${this.localize("scheduling.entity_editor.remove_block")}
+                        </button>
+                    </div>
                 </div>
-                ${picks.length === 0 ? nothing : html`
-                    <div class="picks">
-                        <span class="field-label">${this.localize("scheduling.entity_editor.end")}</span>
-                        ${picks.map(({ key, ms }) => html`
-                            <button
-                                class="pick"
-                                type="button"
-                                data-pick=${key}
-                                aria-pressed=${ms === editing.endMs ? "true" : "false"}
-                                @click=${() => this._updateEditSession({ ...editing, endMs: ms })}
-                            >${this._pickLabel(key, ms)}</button>
-                        `)}
+                <div class="panel-sections">
+                    <div class="panel-section when">
+                        <span class="field-label">${this.localize("scheduling.entity_editor.when")}</span>
+                        <div class="when-grid">
+                            <label class="field-label" for="block-from">${this.localize("scheduling.entity_editor.from")}</label>
+                            <div class="time-control">
+                                <!--
+                                    Every boundary but the last is offered, not only the
+                                    ones before the current end: moving a block later is
+                                    a start-first gesture, and the end follows it.
+                                -->
+                                <select id="block-from" class="select-input" data-from @change=${this._handleStartChange}>
+                                    ${boundaries.slice(0, -1).map((ms) => html`
+                                        <option value=${ms} ?selected=${ms === editing.startMs}>
+                                            ${this._formatBoundary(ms)}
+                                        </option>
+                                    `)}
+                                </select>
+                            </div>
+                            <label class="field-label" for="block-to">${this.localize("scheduling.entity_editor.to")}</label>
+                            <div class="time-control">
+                                <select id="block-to" class="select-input" data-to @change=${this._handleEndChange}>
+                                    ${ends.map((ms) => html`
+                                        <option value=${ms} ?selected=${ms === editing.endMs}>
+                                            ${this._formatBoundary(ms)}
+                                        </option>
+                                    `)}
+                                </select>
+                                <span class="placement-duration">${formatLaneRunHours(editing.endMs - editing.startMs, this.locale)}</span>
+                            </div>
+                            ${picks.length === 0 ? nothing : html`
+                                <div class="picks">
+                                    ${picks.map(({ key, ms }) => html`
+                                        <button
+                                            class="pick"
+                                            type="button"
+                                            data-pick=${key}
+                                            aria-pressed=${ms === editing.endMs ? "true" : "false"}
+                                            @click=${() => this._updateEditSession({ ...editing, endMs: ms })}
+                                        >${this._pickLabel(key, ms)}</button>
+                                    `)}
+                                </div>
+                            `}
+                        </div>
+                        ${replaced.length === 0 ? nothing : html`
+                            <div class="replaces">
+                                <span class="field-label">${this.localize("scheduling.entity_editor.replaces")}</span>
+                                ${replaced.map((run) => html`
+                                    <span class="replaced-run">
+                                        <span class="replaced-action">${this._renderActionChip(lane, run.action)}</span>
+                                        <span>${this.localize(run.authorship === "user"
+                                            ? "scheduling.authorship.set_by_user"
+                                            : "scheduling.authorship.set_by_automation")}</span>
+                                        <span>${this._formatBoundary(run.startMs)}–${this._formatBoundary(run.endMs)}</span>
+                                    </span>
+                                `)}
+                            </div>
+                        `}
                     </div>
-                `}
-                ${replaced.length === 0 ? nothing : html`
-                    <div class="replaces">
-                        <span class="field-label">${this.localize("scheduling.entity_editor.replaces")}</span>
-                        ${replaced.map((run) => html`
-                            <span class="replaced-run">
-                                <span class="replaced-action">${this._renderActionChip(lane, run.action)}</span>
-                                <span>${this.localize(run.authorship === "user"
-                                    ? "scheduling.authorship.set_by_user"
-                                    : "scheduling.authorship.set_by_automation")}</span>
-                                <span>${this._formatBoundary(run.startMs)}–${this._formatBoundary(run.endMs)}</span>
-                            </span>
-                        `)}
+                    <div class="panel-section">
+                        <span class="field-label">${this.localize("scheduling.entity_editor.what")}</span>
+                        <scheduling-entity-action-editor
+                            .localize=${this.localize}
+                            .target=${lane.target}
+                            .appliance=${lane.appliance}
+                            .action=${editing.action}
+                            .sessionKey=${this._editSessionId}
+                            .authorship=${"user"}
+                            .showName=${!this.single}
+                            @entity-action-change=${this._handleActionChange}
+                        ></scheduling-entity-action-editor>
                     </div>
-                `}
-            </div>
-            <div class="details">
-                <scheduling-entity-action-editor
-                    .localize=${this.localize}
-                    .target=${lane.target}
-                    .appliance=${lane.appliance}
-                    .action=${editing.action}
-                    .sessionKey=${this._editSessionId}
-                    .authorship=${"user"}
-                    .showName=${!this.single}
-                    @entity-action-change=${this._handleActionChange}
-                ></scheduling-entity-action-editor>
+                </div>
             </div>
         `;
     }
 
     private _renderAutomationPanel(lane: EntityDayBandLane, block: EntityScheduleBlock) {
+        const offAction = this._keepOffAction(block);
         return html`
-            <div class="placement">
-                <div class="placement-row read-only">
+            <div class="panel edit-panel">
+                <div class="panel-head">
                     <span class="authorship-badge automation">${this.localize("scheduling.entity_editor.automation")}</span>
-                    <span class="placement-range">
-                        ${this._formatBoundary(block.startMs)} – ${this._formatBoundary(block.endMs)}
+                    <span class="panel-range">
+                        ${this._renderRange(block)} · ${resolveLaneRunPresentation(lane, block, this.localize).label}
                     </span>
-                    <span class="placement-duration">${formatLaneRunHours(block.endMs - block.startMs, this.locale)}</span>
-                    <button class="pill-button override placement-actions" type="button" data-override @click=${this._handleOverride}>
-                        ${this.localize("scheduling.entity_editor.override_range")}
-                    </button>
+                    <div class="panel-actions">
+                        ${offAction === null ? nothing : html`
+                            <button
+                                class="pill-button secondary"
+                                type="button"
+                                data-keep-off
+                                ?disabled=${this.busy}
+                                @click=${() => this._handleOverride(offAction)}
+                            >${this.localize("scheduling.entity_editor.keep_off")}</button>
+                        `}
+                        <button
+                            class="pill-button primary"
+                            type="button"
+                            data-override
+                            ?disabled=${this.busy}
+                            @click=${() => this._handleOverride(block.action)}
+                        >${this.localize("scheduling.entity_editor.override_range")}</button>
+                    </div>
                 </div>
-            </div>
-            <div class="details">
-                <div class="details-title">${resolveLaneRunPresentation(lane, block, this.localize).label}</div>
-                <div class="field-help">${this.localize("scheduling.entity_editor.automation_hint")}</div>
+                <div class="panel-body field-help">${this.localize(offAction === null
+                    ? "scheduling.entity_editor.automation_hint"
+                    : "scheduling.entity_editor.automation_hint_keep_off")}</div>
             </div>
         `;
     }
 
+    /** What keeps an automation block's device off, or null when the block does not turn one on. */
+    private _keepOffAction({ action }: EntityScheduleBlock): ScheduleApplianceAction | null {
+        return action !== null && !isScheduleInverterAction(action) && isScheduleApplianceActionEnabled(action) === true
+            ? getScheduleApplianceOffAction(action)
+            : null;
+    }
+
     /**
-     * Nothing selected: a manual block from the window's left edge, one press
-     * away, and how to put one anywhere else. The edge is snapped down to its
-     * slot and held at the first slot that can still be written, so at now it
-     * is the slot running now.
+     * Where Add puts a block: the first time with no manual block, from the
+     * window's left edge on, for an hour or up to the next manual block --
+     * so it never lands on one. Null when the schedule has no such time left.
+     *
+     * The edge is snapped down to its slot and held at the first slot that can
+     * still be written, so at now it is the slot running now.
      */
-    private _renderNothingPanel(day: EntityScheduleDay, view: EntityScheduleRange, lane: EntityScheduleLane) {
+    private _addRange(day: EntityScheduleDay, view: EntityScheduleRange, lane: EntityScheduleLane): EntityScheduleRange | null {
         const stepMs = day.slotMinutes * 60_000;
-        const fromMs = Math.max(
+        const manual = this._dayBlocks(day, lane).filter((block) => block.authorship === "user");
+        let startMs = Math.max(
             day.startMs + Math.floor((view.startMs - day.startMs) / stepMs) * stepMs,
             day.editableFromMs,
         );
-        const ends = buildEntityScheduleBoundaryOptions({ day }).filter((ms) => ms > fromMs);
-        const picks = this._endPicks(day, lane, fromMs, ends).filter(({ key }) => key !== "next_change");
-        return html`
-            <div class="placement">
-                <div class="placement-row read-only">
-                    ${this.single || this.lanes.length <= 1 ? nothing : html`<span class="lane-name">${lane.name}</span>`}
-                    ${picks.length === 0 ? nothing : html`
-                        <div class="picks">
-                            <span class="field-label">${this.localize("scheduling.entity_editor.override_from_here")}</span>
-                            ${picks.map(({ key, ms }) => html`
-                                <button
-                                    class="pick"
-                                    type="button"
-                                    data-start-pick=${key}
-                                    @click=${() => this._beginEdit(null, fromMs, ms, this._actionInProgress(day, lane, fromMs))}
-                                >${key === "end_of_day" ? this.localize("scheduling.entity_editor.pick.until_end_of_day") : this._pickLabel(key, ms)}</button>
-                            `)}
-                        </div>
-                    `}
-                </div>
-            </div>
-            <div class="details">
-                <div class="field-help">${this.localize("scheduling.entity_editor.paint_hint")}</div>
-            </div>
-        `;
+        for (const block of manual) {
+            if (block.startMs <= startMs && block.endMs > startMs) {
+                startMs = block.endMs;
+            }
+        }
+        if (startMs >= day.endMs) {
+            return null;
+        }
+
+        const next = manual.find((block) => block.startMs > startMs);
+        return { startMs, endMs: Math.min(this._resolveDefaultEndMs(day, startMs), next?.startMs ?? day.endMs) };
+    }
+
+    private _addBlock(
+        day: EntityScheduleDay,
+        view: EntityScheduleRange,
+        lane: EntityScheduleLane,
+        range: EntityScheduleRange,
+    ): void {
+        this._beginEdit(null, range.startMs, range.endMs, this._actionInProgress(day, lane, range.startMs));
+        if (range.startMs >= view.endMs) {
+            this._setViewStart(range.startMs);
+        }
+    }
+
+    /** A block's range, which wraps between its ends and never inside one. */
+    private _renderRange(range: EntityScheduleRange) {
+        return html`<span class="range-end">${this._formatBoundary(range.startMs)} –</span> <span class="range-end">${this._formatBoundary(range.endMs)}</span>`;
     }
 
     /** An end pick's label; the price change names its time. */
@@ -2003,11 +2125,11 @@ export class SchedulingEntityDayEditor extends LitElement {
         this._draftBeforeEdit = {};
     }
 
-    /** Put a manual block with the run's own action over it, and select that. */
-    private _handleOverride(): void {
+    /** Put a manual block over the selected automation run, and select that. */
+    private _handleOverride(action: EntityScheduleAction): void {
         const block = this._selectedAutomation;
         if (block !== null) {
-            this._beginEdit(null, block.startMs, block.endMs, block.action, block.continuesBefore);
+            this._beginEdit(null, block.startMs, block.endMs, action, block.continuesBefore);
         }
     }
 
@@ -2224,13 +2346,14 @@ export class SchedulingEntityDayEditor extends LitElement {
     }
 
     /**
-     * What an override from here starts with: what the lane is already set to
-     * do at its start, by whoever set it, so a pick with nothing changed holds
-     * it as a manual action. A lane with nothing there starts as a new block.
+     * What Add starts with: what the timeline shows at that time, unsaved
+     * edits included, so an automation block's action is held as a manual one
+     * and a manual block just deleted does not come back. With nothing planned
+     * there it starts as any new block.
      */
     private _actionInProgress(day: EntityScheduleDay, lane: EntityScheduleLane, startMs: number): EntityScheduleAction {
         const slot = day.slots.find((candidate) => candidate.startMs === startMs);
-        const action = slot === undefined ? null : readEntityScheduleAction(slot, lane.target);
+        const action = slot === undefined ? null : readEntityScheduleDraftAction(slot, lane.target, this._draft);
         return isEntityScheduleActionEmpty(action) ? this._newBlockAction(lane) : action;
     }
 
@@ -2251,7 +2374,7 @@ export class SchedulingEntityDayEditor extends LitElement {
 
         const appliance = lane.appliance;
         if (appliance?.kind === "ev_charger") {
-            return { charge: true };
+            return APPLIANCE_KIND_UI.ev_charger.action("charge", appliance, defaultChargeSettings(appliance)).action;
         }
         if (appliance !== null && appliance.supportsAuthoring && appliance.kind === "climate") {
             const modes: readonly string[] = appliance.metadata.scheduleCapabilities.modes;

@@ -32,6 +32,9 @@ async function loadCardBundle(page: Page): Promise<void> {
  * Two days of hourly slots with the boiler already scheduled twice: a past run
  * the automation owns and an evening run the user owns.
  */
+type DeviceKind = "boiler" | "charger" | "heater" | "inverter";
+interface FixtureRun { fromMs: number; toMs: number; action: object; setBy: "user" | "automation" }
+
 async function mountEditor(
     page: Page,
     options: {
@@ -60,9 +63,13 @@ async function mountEditor(
         shortHorizon?: boolean;
         /** No day two at all: the horizon ends at day one's midnight. */
         oneDay?: boolean;
+        /** Runs laid over the fixture's own, on the edited lane. */
+        runs?: FixtureRun[];
+        /** Edit this kind of device's lane instead of the boiler's. */
+        device?: DeviceKind;
     } = {},
 ): Promise<void> {
-    await page.evaluate(({ dayOne, dayTwo, nowMs, neighbour, offNeighbour, oneSlotGap, halfHourSlots, acrossMidnight, overMidnight, straddling, futureAutomation, multiLane, pruned, explainable, shortHorizon, oneDay }) => {
+    await page.evaluate(({ dayOne, dayTwo, nowMs, neighbour, offNeighbour, oneSlotGap, halfHourSlots, acrossMidnight, overMidnight, straddling, futureAutomation, multiLane, pruned, explainable, shortHorizon, oneDay, runs, device }) => {
         const stepMs = halfHourSlots ? 1_800_000 : 3_600_000;
         const buildSlot = (dayKey: string, index: number) => {
             const startMs = Date.parse(`${dayKey}T00:00:00Z`) + index * stepMs;
@@ -142,6 +149,12 @@ async function mountEditor(
             }
         }
 
+        for (const { fromMs, toMs, action, setBy } of runs) {
+            for (const slot of slots.filter(({ startMs }) => startMs >= fromMs && startMs < toMs)) {
+                slot.assignments[device] = { action, setBy };
+            }
+        }
+
         const saved: unknown[] = [];
         (window as unknown as { savedPatches: unknown[] }).savedPatches = saved;
         document.addEventListener("entity-schedule-save", (event) => {
@@ -167,14 +180,35 @@ async function mountEditor(
             controls: { switch: { entityId: "switch.pump" } },
         };
 
+        const charger = {
+            ...boiler,
+            id: "charger",
+            name: "Charger",
+            kind: "ev_charger",
+            metadata: { icon: "mdi:ev-station", scheduleCapabilities: {
+                requiresVehicleSelection: true, useModes: ["ECO", "Fast"], ecoGears: ["green", "solar"],
+            } },
+            vehicles: ["a", "b"].map((car) => ({
+                id: `car-${car}`, name: `Car ${car.toUpperCase()}`, metadata: { batteryCapacityKwh: 60 },
+            })),
+        };
+        const heater = {
+            ...boiler,
+            id: "heater",
+            name: "Heater",
+            kind: "climate",
+            metadata: { icon: "mdi:radiator", scheduleCapabilities: { modes: ["heat", "cool"] } },
+        };
+        const edited = { boiler, charger, heater, inverter: null }[device];
+
         // The fixture's appliances, lanes and slots are loose literals, not the DTOs.
         const el = document.createElement("scheduling-entity-day-editor") as any;
         el.localize = (key: string) => key;
-        el.target = "boiler";
-        el.appliance = boiler;
+        el.target = device;
+        el.appliance = edited;
         el.lanes = [{
-            key: "boiler", target: "boiler", name: "Boiler", icon: "mdi:water-boiler",
-            appliance: boiler, isAvailable: true, actualSlots: [],
+            key: device, target: device, name: edited?.name ?? "Inverter", icon: edited?.metadata.icon ?? "mdi:solar-power",
+            appliance: edited, isAvailable: true, actualSlots: [],
         }];
         if (multiLane) {
             el.lanes = [
@@ -328,12 +362,19 @@ async function mountEditor(
         explainable: options.explainable ?? false,
         shortHorizon: options.shortHorizon ?? false,
         oneDay: options.oneDay ?? false,
+        runs: options.runs ?? [],
+        device: options.device ?? "boiler",
     });
 
     await page.waitForFunction(() => {
         const el = document.querySelector("scheduling-entity-day-editor") as DayEditor;
-        return !!el?.shadowRoot?.querySelector(".edit-panel");
+        return !!el?.shadowRoot?.querySelector("[data-add-block]");
     });
+}
+
+/** The one button a block is added with, above the lanes. */
+function addButton(page: Page) {
+    return page.locator("scheduling-entity-day-editor [data-add-block]");
 }
 
 /** A lane's runs on the band as `range | authorship | past | dirty`, in order. */
@@ -736,8 +777,7 @@ test.describe("entity day editor", () => {
 
         await tapAt(page, at("18:00"));
         expect(await editingRange(page)).toBeNull();
-        await expect(page.locator("scheduling-entity-day-editor .edit-panel [data-start-pick]"))
-            .not.toHaveCount(0);
+        await expect(page.locator("scheduling-entity-day-editor .edit-panel")).toHaveCount(0);
     });
 
     test("moving a manual block onto another replaces what it lands on", async ({ page }) => {
@@ -850,7 +890,8 @@ test.describe("entity day editor", () => {
         await loadCardBundle(page);
         await mountEditor(page, { shortHorizon: true });
 
-        await page.locator('.edit-panel [data-start-pick="end_of_day"]').click();
+        await addButton(page).click();
+        await page.locator('.edit-panel [data-pick="end_of_day"]').click();
         expect(await editingRange(page)).toBe(`${at("10:00")}|${at("00:00", DAY_TWO)}`);
 
         // Moved onto day two, which this horizon cuts off at 13:00.
@@ -907,7 +948,7 @@ test.describe("entity day editor", () => {
         await page.locator('[data-jump="tomorrow"]').click();
         expect(await readRanges(page)).toEqual([]);
 
-        await page.locator('.edit-panel [data-start-pick="plus_1h"]').click();
+        await addButton(page).click();
         await page.locator(".edit-panel select[data-from]").selectOption(String(at("09:00", DAY_TWO)));
         await page.locator(".edit-panel select[data-to]").selectOption(String(at("11:00", DAY_TWO)));
 
@@ -922,6 +963,169 @@ test.describe("entity day editor", () => {
         ]);
         expect(patches[0].controllables.boiler).toEqual({ on: true });
     });
+
+    for (const { title, options, presses = 1, range } of [
+        {
+            title: "where the last one ends, when pressed again",
+            presses: 2, range: ["11:00", "12:00"],
+        },
+        {
+            title: "after several manual blocks in a row",
+            options: { runs: [
+                { fromMs: at("10:00"), toMs: at("12:00"), action: { on: true }, setBy: "user" },
+                { fromMs: at("12:00"), toMs: at("13:00"), action: { on: false }, setBy: "user" },
+            ] },
+            range: ["13:00", "14:00"],
+        },
+        {
+            title: "and stops short at the next manual block",
+            options: { halfHourSlots: true, runs: [{ fromMs: at("11:00"), toMs: at("12:00"), action: { on: true }, setBy: "user" }] },
+            range: ["10:30", "11:00"],
+        },
+        {
+            title: "over an automation block",
+            options: { runs: [{ fromMs: at("10:00"), toMs: at("12:00"), action: { on: true }, setBy: "automation" }] },
+            range: ["10:00", "11:00"],
+        },
+    ] as { title: string; options?: Parameters<typeof mountEditor>[1]; presses?: number; range: [string, string] }[]) {
+        test(`Add puts a block ${title}`, async ({ page }) => {
+            await loadCardBundle(page);
+            await mountEditor(page, options);
+
+            for (let press = 0; press < presses; press += 1) await addButton(page).click();
+
+            expect(await editingRange(page)).toBe(`${at(range[0])}|${at(range[1])}`);
+            if (presses > 1) expect(await readRanges(page)).toEqual(["10:00–11:00", "11:00–12:00", "17:00–19:00"]);
+        });
+    }
+
+    test("Add moves the window to a block that starts off screen", async ({ page }) => {
+        await loadCardBundle(page);
+        await mountEditor(page, { runs: [{ fromMs: at("10:00"), toMs: at("12:00", DAY_TWO), action: { on: true }, setBy: "user" }] });
+
+        await addButton(page).click();
+        expect(await editingRange(page)).toBe(`${at("12:00", DAY_TWO)}|${at("13:00", DAY_TWO)}`);
+        await expect(page.locator("scheduling-entity-day-band .segment.editing")).toBeInViewport();
+    });
+
+    test("Add is disabled with no lane selected and with no free slot left", async ({ page }) => {
+        await loadCardBundle(page);
+        await mountEditor(page, { multiLane: true, pruned: true, runs: [
+            { fromMs: at("10:00"), toMs: at("00:00", DAY_TWO) + 24 * 3_600_000, action: { on: true }, setBy: "user" },
+        ] });
+        await expect(addButton(page)).toBeDisabled();
+
+        // Another lane has room; letting go of it leaves no lane to add to.
+        await tapAt(page, at("13:00"), "pump");
+        await expect(addButton(page)).toBeEnabled();
+        await page.locator("scheduling-entity-day-band .context-row").first().click();
+        await expect(page.locator(".lane-title")).toHaveText("scheduling.entity_editor.select_device");
+        await expect(addButton(page)).toBeDisabled();
+    });
+
+    test("Add waits for a cleared target SoC, and the saved block survives", async ({ page }) => {
+        await loadCardBundle(page);
+        await mountEditor(page, { device: "inverter", runs: [
+            { fromMs: at("13:00"), toMs: at("15:00"), action: { kind: "charge_to_target_soc", targetSoc: 80 }, setBy: "user" },
+        ] });
+
+        await tapAt(page, at("14:00"));
+        const target = page.locator("scheduling-entity-action-editor .target-field input");
+        await target.fill("");
+        await expect(addButton(page)).toBeDisabled();
+
+        await target.fill("80");
+        await addButton(page).click();
+        expect(await readBlocks(page, "inverter")).toEqual([
+            { range: "10:00–11:00", authorship: "user", past: false, dirty: true },
+            { range: "13:00–15:00", authorship: "user", past: false, dirty: false },
+        ]);
+    });
+
+    test("Add stays where it is whatever is selected", async ({ page }) => {
+        await loadCardBundle(page);
+        await mountEditor(page, { futureAutomation: true });
+        const box = await addButton(page).boundingBox();
+
+        for (const [select, badge] of [["13:30", "automation"], ["18:00", "user"]]) {
+            await tapAt(page, at(select));
+            await expect(page.locator(`.edit-panel .authorship-badge.${badge}`)).toHaveCount(1);
+            expect(await addButton(page).boundingBox()).toEqual(box);
+        }
+    });
+
+    test("Add after deleting a saved manual off starts with the default, not with off", async ({ page }) => {
+        await loadCardBundle(page);
+        await mountEditor(page, { runs: [{ fromMs: at("10:00"), toMs: at("12:00"), action: { on: false }, setBy: "user" }] });
+
+        await tapAt(page, at("11:30"));
+        await page.locator(".edit-panel [data-delete]").click();
+        await addButton(page).click();
+        await page.locator("ha-button[slot=primaryAction]").click();
+
+        const [patches] = await savedPatches(page);
+        expect(patches).toEqual([
+            { id: slotId("10:00"), controllables: { boiler: { on: true } } },
+            { id: slotId("11:00"), controllables: {} },
+        ]);
+    });
+
+    test("Add on an idle charger saves a complete action with What untouched", async ({ page }) => {
+        await loadCardBundle(page);
+        await mountEditor(page, { device: "charger" });
+
+        await addButton(page).click();
+        await page.locator("ha-button[slot=primaryAction]").click();
+
+        const [patches] = await savedPatches(page);
+        expect(patches[0].controllables.charger).toEqual({ charge: true, vehicleId: "car-a", useMode: "ECO", ecoGear: "green" });
+    });
+
+    test("the free track says it can be tapped, and a tap on the words places a block", async ({ page }) => {
+        await loadCardBundle(page);
+        await mountEditor(page);
+
+        const hint = page.locator("scheduling-entity-day-band .gap-hint");
+        // In the widest gap on screen: after the evening run, not before it.
+        const [box, evening] = [await hint.boundingBox(), await trackPoint(page, at("19:00"))];
+        expect(box!.x).toBeGreaterThan(evening.x);
+        await page.mouse.click(box!.x + box!.width / 2, box!.y + box!.height / 2);
+
+        expect(await editingRange(page)).not.toBeNull();
+        await expect(hint).toHaveCount(0);
+    });
+
+    for (const { device, on, off } of [
+        { device: "boiler", on: { on: true }, off: { on: false } },
+        { device: "charger", on: { charge: true, vehicleId: "car-b", useMode: "Fast" }, off: { charge: false } },
+        { device: "heater", on: { mode: "heat" }, off: { mode: "off" } },
+    ] as const) {
+        test(`Keep off saves the ${device}'s off action over the automation block`, async ({ page }) => {
+            await loadCardBundle(page);
+            await mountEditor(page, { device, runs: [{ fromMs: at("12:00"), toMs: at("14:00"), action: on, setBy: "automation" }] });
+
+            await tapAt(page, at("13:00"));
+            await page.locator("[data-keep-off]").click();
+            await page.locator("ha-button[slot=primaryAction]").click();
+
+            const [patches] = await savedPatches(page);
+            expect(patches).toEqual(["12:00", "13:00"].map((time) => ({ id: slotId(time), controllables: { [device]: off } })));
+        });
+    }
+
+    for (const { title, device, action } of [
+        { title: "the inverter", device: "inverter", action: { kind: "stop_export" } },
+        { title: "a block that is already off", device: "boiler", action: { on: false } },
+    ] as const) {
+        test(`Keep off is not offered for ${title}`, async ({ page }) => {
+            await loadCardBundle(page);
+            await mountEditor(page, { device, runs: [{ fromMs: at("12:00"), toMs: at("14:00"), action, setBy: "automation" }] });
+
+            await tapAt(page, at("13:00"));
+            await expect(page.locator("[data-override]")).toHaveCount(1);
+            await expect(page.locator("[data-keep-off]")).toHaveCount(0);
+        });
+    }
 
     test("clicking another block switches the edit session straight over", async ({ page }) => {
         await loadCardBundle(page);
@@ -1166,7 +1370,7 @@ test.describe("entity day editor", () => {
         await loadCardBundle(page);
         await mountEditor(page);
 
-        await page.locator('.edit-panel [data-start-pick="plus_1h"]').click();
+        await addButton(page).click();
 
         // 10:30 sits inside the 10:00 slot, and "start it now" means 10:00 --
         // the backend's write horizon begins at the same floored boundary.
@@ -1190,7 +1394,8 @@ test.describe("entity day editor", () => {
         await mountEditor(page);
 
         // A block from the slot running now (10:00) through 13:00.
-        await page.locator('.edit-panel [data-start-pick="plus_3h"]').click();
+        await addButton(page).click();
+        await page.locator('.edit-panel [data-pick="plus_3h"]').click();
 
         // The wall clock crosses into the next slot. `nowMs` is untouched --
         // that is exactly the window this guards: the card has not ticked yet.
@@ -1207,7 +1412,7 @@ test.describe("entity day editor", () => {
         await loadCardBundle(page);
         await mountEditor(page);
 
-        await page.locator('.edit-panel [data-start-pick="plus_1h"]').click();
+        await addButton(page).click();
         await page.clock.setFixedTime(at("11:30"));
 
         await page.locator("ha-button[slot=primaryAction]").click();
@@ -1468,6 +1673,10 @@ test.describe("entity day editor", () => {
         expect(marked.alongside).toBeGreaterThan(0);
         // Solar, battery and price all light the same hour.
         expect(marked.charts).toBe(3);
+
+        // The row above the lanes is no hour, though it lies over the tracks.
+        await addButton(page).hover();
+        await expect(page.locator("scheduling-entity-day-band").locator(".hovered, .co-hovered")).toHaveCount(0);
     });
 
     /**
@@ -1503,7 +1712,7 @@ test.describe("entity day editor", () => {
                     key: lane.getAttribute("data-lane"),
                     selected: lane.classList.contains("selected"),
                 })),
-                panelLane: el.shadowRoot!.querySelector(".edit-panel .lane-name")
+                title: el.shadowRoot!.querySelector(".lane-title")
                     ?.textContent?.trim() ?? null,
             };
         });
@@ -1518,7 +1727,7 @@ test.describe("entity day editor", () => {
                 { key: "boiler", selected: true },
                 { key: "pump", selected: false },
             ]);
-            expect(state.panelLane).toBe("Boiler");
+            expect(state.title).toBe("Boiler");
         });
 
         /** The selected lane is the control surface, the others shrink to context. */
@@ -1547,7 +1756,7 @@ test.describe("entity day editor", () => {
 
             const state = await laneState(page);
             expect(state.lanes.find((lane) => lane.selected)?.key).toBe("inverter");
-            expect(state.panelLane).toBe("Inverter");
+            expect(state.title).toBe("Inverter");
             expect(await editingRange(page)).toBeNull();
             expect(await readRanges(page, "inverter")).toEqual(["20:00–21:00", "21:00–22:00"]);
         });
@@ -1705,7 +1914,7 @@ test.describe("entity day editor", () => {
 
             const state = await laneState(page);
             expect(state.lanes.find((lane) => lane.selected)?.key).toBe("pump");
-            expect(state.panelLane).toBe("Pump");
+            expect(state.title).toBe("Pump");
         });
     });
 });
@@ -1819,12 +2028,13 @@ test.describe("entity day editor, window", () => {
         await expect(page.locator('[data-jump="now"]')).toHaveAttribute("aria-pressed", "true");
     });
 
-    test("Override from here starts at the window's left edge", async ({ page }) => {
+    test("Add starts at the window's left edge", async ({ page }) => {
         await loadCardBundle(page);
         await mountEditor(page);
 
         await page.locator('[data-jump="tomorrow"]').click();
-        await page.locator('.edit-panel [data-start-pick="plus_3h"]').click();
+        await addButton(page).click();
+        await page.locator('.edit-panel [data-pick="plus_3h"]').click();
         expect(await editingRange(page)).toBe(`${at("00:00", DAY_TWO)}|${at("03:00", DAY_TWO)}`);
     });
 
@@ -2131,7 +2341,7 @@ test.describe("entity day editor, explain mode", () => {
         await mountEditor(page, { multiLane: true, explainable: true });
 
         await expect(editor(page).locator('.mode-button[data-mode="edit"]')).toHaveClass(/selected/);
-        await expect(editor(page).locator(".edit-panel")).toHaveCount(1);
+        await expect(editor(page).locator(".edit-hint")).toHaveCount(1);
         await expect(editor(page).locator("scheduling-explanation-panel")).toHaveCount(0);
     });
 
@@ -2140,9 +2350,9 @@ test.describe("entity day editor, explain mode", () => {
         await mountEditor(page, { multiLane: true, explainable: true });
         await enterExplain(page);
 
-        // Nothing to author here: the panel is the edit mode's whole surface,
-        // and it goes, legend and all.
-        await expect(editor(page).locator(".edit-panel")).toHaveCount(0);
+        // Nothing to author here: the editing surface goes, Add and legend and all.
+        await expect(editor(page).locator(".edit-hint, .edit-panel")).toHaveCount(0);
+        await expect(addButton(page)).toHaveCount(0);
         await expect(editor(page).locator(".legend")).toHaveCount(0);
 
         // The pump's record is null: no optimizer ever touched it, so there is
@@ -2275,10 +2485,10 @@ test.describe("entity day editor, explain mode", () => {
         expect(marked).toEqual([["boiler", `${DAY_ONE}T13:00:00.000Z`]]);
 
         await editor(page).locator('.mode-button[data-mode="edit"]').click();
-        await expect(editor(page).locator(".edit-panel")).toHaveCount(1);
+        await expect(editor(page).locator(".edit-hint")).toHaveCount(1);
         await expect(editor(page).locator("scheduling-explanation-panel")).toHaveCount(0);
         // The lane that was being edited is still the lane being edited.
-        await expect(editor(page).locator(".edit-panel .lane-name")).toHaveText("Boiler");
+        await expect(editor(page).locator(".lane-title")).toHaveText("Boiler");
     });
 
     test("snapshotDraftState captures and restoreDraftState restores unsaved drafts, block splits and lane selection", async ({ page }) => {

@@ -299,3 +299,12 @@ export function isScheduleApplianceActionEnabled(action: ScheduleApplianceAction
 
     return null;
 }
+
+/** The action that holds the same kind of appliance off. */
+export function getScheduleApplianceOffAction(action: ScheduleApplianceAction): ScheduleApplianceAction {
+    if (isScheduleEvChargerAction(action)) {
+        return { charge: false };
+    }
+
+    return isScheduleGenericApplianceAction(action) ? { on: false } : { mode: "off" };
+}

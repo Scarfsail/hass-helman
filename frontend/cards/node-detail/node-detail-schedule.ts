@@ -11,7 +11,7 @@ import {
 import { getScheduleApplianceActionPresentation } from "../shared/schedule/model/schedule-appliance-action-presentation";
 import { getScheduleActionLabel, getScheduleReasonLabel } from "../shared/schedule/model/schedule-labels";
 import { INVERTER_CONTROLLABLE_ID } from "../shared/schedule/schedule-types";
-import { getScheduleControllableActionIdentityKey, isScheduleApplianceActionEnabled, isScheduleInverterAction } from "../shared/schedule/schedule-types";
+import { getScheduleApplianceOffAction, getScheduleControllableActionIdentityKey, isScheduleApplianceActionEnabled, isScheduleInverterAction } from "../shared/schedule/schedule-types";
 import { SLOT_MS } from "../shared/time/slot-time";
 
 /**
@@ -182,10 +182,7 @@ export function nextLaneStart(runs: ScheduleRun<ScheduleControllableActionDTO>[]
 
 export function effectiveLaneAction(action: ScheduleControllableActionDTO, inverterLane = false): ScheduleControllableActionDTO {
     if (isScheduleInverterAction(action)) return action.kind === "empty" && !inverterLane ? action : effectiveAction(action);
-    if (action.conditionMet !== false) return action;
-    if ("on" in action) return { on: false };
-    if ("charge" in action) return { charge: false };
-    return "mode" in action ? { mode: "off" } : action;
+    return action.conditionMet === false ? getScheduleApplianceOffAction(action) : action;
 }
 
 function effectiveLaneKey(action: ScheduleControllableActionDTO): string {

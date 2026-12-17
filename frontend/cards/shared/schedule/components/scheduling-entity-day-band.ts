@@ -63,6 +63,9 @@ const TAP_SLOP_PX = 5;
 const NOW_LABEL_CLEARANCE_PX = 84;
 /** Room the pan hint takes at the axis's right edge. */
 const PAN_HINT_CLEARANCE_PX = 28;
+/** A generous character of the free-track hint, and what its box adds around the text. */
+const GAP_HINT_CHAR_WIDTH_PX = 6.5;
+const GAP_HINT_PADDING_PX = 24;
 /** A pause in the wheel this long ends one scroll, so the next starts from the window again. */
 const WHEEL_IDLE_MS = 250;
 /** Segments narrower than this are move-only: two edge handles would not fit. */
@@ -803,6 +806,25 @@ export class SchedulingEntityDayBand extends LitElement {
                 background: color-mix(in srgb, var(--primary-color) 8%, transparent);
             }
 
+            /* What a press here does, over the grid lines and out of the
+               pointer's way: the gap under it is what gets pressed. */
+            .gap-hint {
+                position: absolute;
+                top: 50%;
+                left: 50%;
+                z-index: 1;
+                padding: 3px 10px;
+                border: 1px dashed color-mix(in srgb, var(--primary-text-color) 45%, transparent);
+                border-radius: 8px;
+                background: var(--card-background-color);
+                color: var(--secondary-text-color);
+                font-size: 0.8rem;
+                line-height: 1.3;
+                white-space: nowrap;
+                transform: translate(-50%, -50%);
+                pointer-events: none;
+            }
+
             .segment {
                 display: flex;
                 align-items: center;
@@ -1259,6 +1281,8 @@ export class SchedulingEntityDayBand extends LitElement {
      * same instant -- a run that began a moment ago -- is not "now".
      */
     @property({ type: Boolean }) public windowAtNow = false;
+    /** What pressing free track does, said in the selected lane's widest gap; null says nothing. */
+    @property({ attribute: false }) public gapHint: string | null = null;
 
     @state() private _drag: DragSession | null = null;
     /**
@@ -1556,6 +1580,8 @@ export class SchedulingEntityDayBand extends LitElement {
                     ${this._renderSocRow()}
                     ${this._renderPriceRow()}
                 ` : nothing}
+                <!-- The host's own row above the lanes; empty, it takes no grid row. -->
+                <slot name="lane-header"></slot>
                 ${this.lanes.map((lane) => this._renderLane(lane))}
                 ${this.showAxis ? html`
                     <div
@@ -2261,10 +2287,11 @@ export class SchedulingEntityDayBand extends LitElement {
         // added from the keyboard still starts on a slot; the end stays the
         // free stretch's own, as the limit a new block may run to.
         const visibleFromMs = this._floorMs(this._windowStartMs);
-        return gaps
+        const visibleGaps = gaps
             .filter((gap) => gap.endMs > this._windowStartMs && gap.startMs < this._windowEndMs)
-            .map((gap) => ({ startMs: Math.max(gap.startMs, visibleFromMs), endMs: gap.endMs }))
-            .map((gap) => html`
+            .map((gap) => ({ startMs: Math.max(gap.startMs, visibleFromMs), endMs: gap.endMs }));
+        const hintedGap = laneSelected ? this._resolveHintedGap(visibleGaps) : null;
+        return visibleGaps.map((gap) => html`
             <button
                 class="gap"
                 type="button"
@@ -2273,8 +2300,23 @@ export class SchedulingEntityDayBand extends LitElement {
                 style=${`left: ${this._toPercent(gap.startMs)}%; width: ${this._toWidthPercent(gap.startMs, gap.endMs)}%`}
                 @pointerdown=${(event: PointerEvent) => this._handleLanePointerDown(event, lane, laneSelected, null, gap)}
                 @click=${(event: MouseEvent) => this._handleKeyboardClick(event, lane, laneSelected, null, gap)}
-            ></button>
+            >${gap === hintedGap ? html`<span class="gap-hint">${this.gapHint}</span>` : nothing}</button>
         `);
+    }
+
+    /** The gap with the most of it on screen, when the hint fits inside it. */
+    private _resolveHintedGap(gaps: readonly EntityScheduleRange[]): EntityScheduleRange | null {
+        if (this.gapHint === null) {
+            return null;
+        }
+
+        const widthPct = (gap: EntityScheduleRange): number => this._toWidthPercent(gap.startMs, gap.endMs);
+        const widest = gaps.reduce<EntityScheduleRange | null>(
+            (best, gap) => best === null || widthPct(gap) > widthPct(best) ? gap : best,
+            null,
+        );
+        const hintWidthPx = this.gapHint.length * GAP_HINT_CHAR_WIDTH_PX + GAP_HINT_PADDING_PX;
+        return widest !== null && (widthPct(widest) / 100) * this._trackWidthPx >= hintWidthPx ? widest : null;
     }
 
     /**
@@ -2811,7 +2853,8 @@ export class SchedulingEntityDayBand extends LitElement {
      * Measured against a track rather than the band, because a label column is
      * not part of the axis: a pointer over an entity's name is not over a time.
      * Any track will do -- they all span the same window -- so the first one
-     * answers for the stack, including for the gaps between rows.
+     * answers for the stack, including for the gaps between rows. The host's
+     * row above the lanes is no time either, wherever on it the pointer is.
      */
     private readonly _handleTimeHover = (event: MouseEvent): void => {
         const rect = this._readTrackRect(this.lanes[0]?.key ?? "");
@@ -2820,7 +2863,8 @@ export class SchedulingEntityDayBand extends LitElement {
         }
 
         const ratio = (event.clientX - rect.left) / rect.width;
-        const atMs = ratio < 0 || ratio > 1
+        const onLaneHeader = event.target instanceof Element && event.target.closest('[slot="lane-header"]') !== null;
+        const atMs = onLaneHeader || ratio < 0 || ratio > 1
             ? null
             : this._windowStartMs + ratio * (this._windowEndMs - this._windowStartMs);
         this._trackHoveredSlot(atMs, event);
