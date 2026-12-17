@@ -377,17 +377,19 @@ export class SchedulingTimeRangePicker extends LitElement {
             .sort((left, right) => left - right);
         const current = hours.find((hour) => holds(hour, atMs));
         return minutes.map((minute) => {
-            const minuteMs = current === undefined ? null : current.startMs + minute * 60_000;
+            const minuteMs = current?.boundaries.find((boundary) => boundary.minute === minute)?.atMs;
+            // A start that has passed can still be displayed as pressed.
+            const labelMs = minuteMs ?? (end === "from" && current?.startMs === atMs - minute * 60_000 ? atMs : undefined);
             return html`
                 <button
                     class="minute"
                     type="button"
                     data-minute=${minute}
-                    aria-label=${minuteMs === null ? nothing : this.formatBoundary(minuteMs)}
-                    aria-pressed=${minuteMs === atMs ? "true" : "false"}
-                    ?disabled=${minuteMs === null || !allowed.has(minuteMs)}
+                    aria-label=${labelMs === undefined ? nothing : this.formatBoundary(labelMs)}
+                    aria-pressed=${labelMs === atMs ? "true" : "false"}
+                    ?disabled=${minuteMs === undefined || !allowed.has(minuteMs)}
                     @click=${() => {
-                        if (minuteMs !== null) this._select(end, minuteMs, "minute");
+                        if (minuteMs !== undefined) this._select(end, minuteMs, "minute");
                     }}
                 >:${pad2(minute)}</button>
             `;
