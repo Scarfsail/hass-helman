@@ -384,6 +384,87 @@ export const entitiesOnlyStyles = css`
  * Styles for the Training tab: depth tables and job status.
  */
 export const trainingTabStyles = css`
+  .house-modes {
+    display: grid;
+    grid-auto-rows: 1fr;
+    border: 1px solid var(--divider-color);
+    border-radius: 12px;
+  }
+
+  .house-mode-row {
+    display: grid;
+    align-items: center;
+    min-height: 48px;
+    padding: 6px 14px;
+  }
+
+  .house-mode-row + .house-mode-row {
+    border-top: 1px solid var(--divider-color);
+  }
+
+  .slim-row.house-mode-row {
+    grid-template-columns: 14px minmax(0, 1fr) minmax(0, 1fr) 32px;
+  }
+
+  .house-mode-swatch {
+    width: 14px;
+    height: 14px;
+    border-radius: 4px;
+  }
+
+  .house-modes .house-mode-name {
+    font-weight: 500;
+  }
+
+  .house-modes input.house-mode-name {
+    min-width: 0;
+    min-height: 32px;
+    padding: 0;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    outline-offset: 2px;
+  }
+
+  .house-modes input:hover {
+    outline: 1px solid var(--secondary-text-color);
+  }
+
+  .house-modes input:focus {
+    outline: 2px solid var(--primary-color);
+  }
+
+  .add-house-mode {
+    border: 0;
+    padding: 6px 0;
+    color: var(--primary-color);
+    font-weight: 500;
+  }
+
+  .add-house-mode:hover {
+    text-decoration: underline;
+  }
+
+  .house-mode-learned {
+    text-align: end;
+    color: var(--secondary-text-color);
+    font-size: 0.9rem;
+  }
+
+  @media (max-width: 600px) {
+    .slim-row.house-mode-row {
+      grid-template-columns: 14px minmax(0, 1fr) 32px;
+      grid-template-rows: minmax(32px, auto) auto;
+      row-gap: 6px;
+    }
+
+    .house-mode-learned {
+      grid-column: 2 / -1;
+      grid-row: 2;
+      text-align: start;
+    }
+  }
+
   /*
    * The training tab's per-entity depth tables.
    *

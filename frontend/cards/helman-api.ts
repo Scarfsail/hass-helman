@@ -1510,6 +1510,30 @@ export interface EnergyImportPreview {
   validation: ValidationReport;
 }
 
+/** One house mode, Normal first. */
+export interface HouseModeDTO {
+  id: string;
+  /** The user's name; null for a built-in mode the frontend names. */
+  name: string | null;
+  /** Null for Normal while no fit has counted its hours. */
+  learnedHours: number | null;
+  /** Whether its own profile forecasts its slots; without it they use Normal's. */
+  inUse: boolean;
+}
+
+/** The house is in `mode` from `start` to `end` (open while null), ISO times in HA's time zone. */
+export interface HouseModePeriodDTO {
+  id: string;
+  mode: string;
+  start: string;
+  end: string | null;
+}
+
+export interface HouseModesPayload {
+  modes: HouseModeDTO[];
+  periods: HouseModePeriodDTO[];
+}
+
 /** One row of the Energy dashboard's individual devices (`device_consumption`). */
 export interface EnergyDeviceRow {
   stat_consumption: string;

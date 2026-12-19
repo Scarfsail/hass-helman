@@ -46,6 +46,7 @@ class TrainingBatch:
         #: The run currently in flight, if any, so a second trigger joins it
         #: instead of starting a competing set of recorder scans.
         self._run_task: asyncio.Task[Any] | None = None
+        self._running_full_batch = False
         #: What each sub-job last reported, for the log line and for tests.
         self.last_outcomes: dict[str, str] = {}
         #: The sub-job running right now. ``None`` between sub-jobs and while a
@@ -90,7 +91,7 @@ class TrainingBatch:
 
     async def async_run(self, *, reason: str) -> None:
         """Run every sub-job. The nightly entry point."""
-        await self._async_single_flight(reason, self._async_run_all)
+        await self._async_single_flight(reason, self._async_run_all, full=True)
 
     async def async_run_house_consumption(self, *, reason: str) -> None:
         """Run only the house consumption fit.
@@ -121,17 +122,23 @@ class TrainingBatch:
         self,
         reason: str,
         run: Callable[[str], Awaitable[None]],
+        *,
+        full: bool = False,
     ) -> None:
-        """Join the run in flight, or start one. Same shape as the forecast
-        refresh: the triggers — the daily timer, startup, a config save — fire
-        independently of each other and must not stack up recorder scans."""
-        in_flight = self._run_task
-        if in_flight is not None and not in_flight.done():
+        """Join the run in flight, or start one.
+
+        A full batch waits out a single job, then checks again in case another
+        trigger started a run while it waited.
+        """
+        while (in_flight := self._run_task) is not None and not in_flight.done():
+            joined = not full or self._running_full_batch
             await asyncio.wait({in_flight})
-            return
+            if joined:
+                return
 
         task = self._create_task(run(reason))
         self._run_task = task
+        self._running_full_batch = full
         try:
             await task
         finally:

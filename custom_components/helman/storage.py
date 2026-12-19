@@ -21,6 +21,8 @@ from .const import (
     MINIMUM_CONFIG_DOCUMENT_VERSION,
     FORECAST_SNAPSHOT_STORAGE_KEY,
     FORECAST_SNAPSHOT_STORAGE_VERSION,
+    HOUSE_MODES_STORAGE_KEY,
+    HOUSE_MODES_STORAGE_VERSION,
     SCHEDULE_STORAGE_KEY,
     SCHEDULE_STORAGE_VERSION,
     SNOW_COVER_STORAGE_KEY,
@@ -514,3 +516,18 @@ class SnowCoverStore:
     async def async_save(self, payload: dict[str, Any]) -> None:
         self._data = payload
         await self._store.async_save(payload)
+
+
+class HouseModesStore:
+    """Persistence for the house mode periods (#874), never pruned."""
+
+    def __init__(self, hass: HomeAssistant) -> None:
+        self._store = storage.Store(
+            hass, HOUSE_MODES_STORAGE_VERSION, HOUSE_MODES_STORAGE_KEY
+        )
+
+    async def async_load(self) -> list[dict[str, Any]]:
+        return (await self._store.async_load() or {}).get("periods", [])
+
+    async def async_save(self, periods: list[dict[str, Any]]) -> None:
+        await self._store.async_save({"periods": periods})

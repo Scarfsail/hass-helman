@@ -6,6 +6,7 @@ import { fillTemplate } from "../localize/localize";
 import {
     type HouseDetailPayload,
     type HouseLoadDTO,
+    type HouseModesPayload,
     type HousePatternSectionPayload,
     type HouseTodaySectionPayload,
     type ScheduleApplianceActionDTO,
@@ -30,6 +31,9 @@ import { historyRow, historySummary, kwhText, sectionNotReady, subTitle } from "
 import { modeStripWindow } from "../shared/mode-strip";
 import type { ApplianceProjectionsPayload } from "../helman-api";
 import { getSharedHelmanStore } from "../shared/data/store";
+import { callHelman } from "../shared/data/helman-commands";
+import { NORMAL_HOUSE_MODE, houseModeColor, houseModeName, learnedDays } from "../shared/house-modes";
+import "./house-mode-section";
 
 /** The consumers the History lists by name; the rest is "everything else". */
 const TOP_CONSUMERS = 3;
@@ -122,6 +126,13 @@ export class NodeDetailHouseContent extends NodeDetailContentBase<HouseDetailPay
         shown: () => this._offers("pattern"),
     });
 
+    /** The house modes and their periods: read on opening, for the House mode header and the chart's shading. */
+    private readonly _houseModes = this._section<HouseModesPayload>("house_modes", {
+        fetch: () => callHelman(this.hass, "helman/get_house_modes", {}),
+        shown: () => true,
+        rolling: true,
+    });
+
     /** The overview's entities, and every subdevice the list reads. */
     protected *_watchedEntities(payload: HouseDetailPayload): Iterable<string | null | undefined> {
         yield* Object.values(payload.entities);
@@ -171,6 +182,25 @@ export class NodeDetailHouseContent extends NodeDetailContentBase<HouseDetailPay
         return `var(--helman-${source[0]})`;
     }
 
+
+    // House mode --------------------------------------------------------------
+
+    protected _renderBelowSchedule() {
+        return html`<helman-house-mode-section .hass=${this.hass} .localize=${this.localize}
+            .state=${this._houseModes.state} .slotStart=${Math.floor(Date.now() / SLOT_MS) * SLOT_MS}
+            @house-modes-reload=${() => void this._houseModes.load()}></helman-house-mode-section>`;
+    }
+
+    /** The periods of another mode, for the chart to shade. */
+    private _modeAreas() {
+        const { modes, periods } = this._houseModes.payload ?? { modes: [], periods: [] };
+        return periods.map((period) => ({
+            start: Date.parse(period.start),
+            end: period.end === null ? Infinity : Date.parse(period.end),
+            color: houseModeColor(modes, period.mode),
+            label: houseModeName(modes, period.mode, this.localize),
+        }));
+    }
 
     // Forecast ----------------------------------------------------------------
 
@@ -224,6 +254,7 @@ export class NodeDetailHouseContent extends NodeDetailContentBase<HouseDetailPay
                         points: predicted },
                 ],
                 spans: runs.map((run) => ({ start: run.startMs, end: run.endMs ?? end, color: RUN_COLOR })),
+                areas: this._modeAreas(),
                 formatValue: (value) => formatPower(value * 1000).display,
                 entities: overview.entities.power ? [overview.entities.power] : [],
             })}
@@ -324,10 +355,15 @@ export class NodeDetailHouseContent extends NodeDetailContentBase<HouseDetailPay
         const slot = forecast?.currentSlot;
         const unmeasured = this._today.payload?.consumers?.unmeasuredKwh ?? null;
         const t = (key: string) => this.localize(`node_detail.shared.technical.${key}`);
+        const modes = this._houseModes.payload?.modes ?? [];
+        const learnedModes = modes.filter((mode) => mode.id !== NORMAL_HOUSE_MODE && mode.inUse).map((mode) => fillTemplate(this._t("next.mode_history_value"), {
+            mode: houseModeName(modes, mode.id, this.localize), days: learnedDays(mode.learnedHours ?? 0, this._locale) }));
         return html`<div class="rows">
             ${this._row(t("forecast_status"), forecast ? this._t(`next.status_${forecast.status}`) : "—", "forecast-status")}
-            ${this._row(t("learned_from"), forecast ? fillTemplate(this._t("next.history_value"), {
-                days: String(forecast.historyDaysAvailable), window: String(forecast.trainingWindowDays) }) : "—", "learned-from")}
+            ${this._row(t("learned_from"), forecast ? [
+                fillTemplate(this._t("next.history_value"), { days: String(forecast.historyDaysAvailable), window: String(forecast.trainingWindowDays) }),
+                ...learnedModes,
+            ].join(" · ") : "—", "learned-from")}
             ${this._row(t("usual_range"), slot ? `${formatKwh(slot.nonDeferrable.lower)}–${kwhText(slot.nonDeferrable.upper)}` : "—", "usual-range")}
             ${this._row(t("unmeasured_today"), unmeasured === null ? "—" : kwhText(unmeasured), "unmeasured")}
         </div>`;

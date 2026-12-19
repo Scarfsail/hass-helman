@@ -328,7 +328,9 @@ export class HelmanConfigEditorPanel
   constructor() {
     super();
     new DataChangedController(this, () => this.hass, {}, (kinds, { configRevision }) => {
-      if (kinds.has("training") || kinds.has("config")) void this._trainingTab.loadTrainingStatus();
+      const trained = kinds.has("training") || kinds.has("config");
+      if (trained) void this._trainingTab.loadTrainingStatus();
+      if (trained || kinds.has("house_modes")) void this._trainingTab.loadHouseModes();
       this._handleDataChanged(configRevision);
     });
   }
@@ -382,6 +384,7 @@ export class HelmanConfigEditorPanel
       this._hasLoadedOnce = true;
       void this._loadConfig({ showMessage: false });
       void this._trainingTab.loadTrainingStatus();
+      void this._trainingTab.loadHouseModes();
     }
     // Every update while the toggle is on, and once more on the update that
     // turns it off -- see `_applyEntitiesOnlyOpenState` for why "every".
@@ -535,7 +538,10 @@ export class HelmanConfigEditorPanel
                 this._activeTab = tab.id;
                 // No event announces a run starting elsewhere, so the tab
                 // asks once on opening rather than showing a stale state.
-                if (tab.id === "data_and_learning") void this._trainingTab.loadTrainingStatus();
+                if (tab.id === "data_and_learning") {
+                  void this._trainingTab.loadTrainingStatus();
+                  void this._trainingTab.loadHouseModes();
+                }
                 // The data and learning tab's depth table and the devices tab's
                 // name and icon placeholders ask about paths no mounted
                 // `helman-entity-group` announces -- nothing else triggers a

@@ -48,18 +48,23 @@ from .battery_state import (
     read_battery_soc_bounds_config,
 )
 from .const import (
+    DATA_CHANGED_KIND_HOUSE_MODES,
     DATA_CHANGED_KIND_PLAN,
     DATA_CHANGED_KIND_SCHEDULE,
     DATA_CHANGED_KIND_SOLAR_BIAS,
     DATA_CHANGED_KIND_TRAINING,
     DEFAULT_FORECAST_DAYS,
     EVENT_DATA_CHANGED,
+    HOUSE_MODE_MIN_LEARNED_HOURS,
+    HOUSE_MODE_NORMAL,
     SCHEDULE_SLOT_MINUTES,
     SIGNAL_FORECAST_PUBLISHED,
+    SLOT_ALIGNED_REFRESH_REASON,
     entry_signal,
 )
 from .consumption_forecast_builder import (
     read_house_forecast_request,
+    read_house_modes,
 )
 from .controllables.config import (
     CONTROLLABLE_ID_INVERTER,
@@ -87,6 +92,7 @@ from .forecast.assembly import (
 )
 from .forecast.service import _LIVE_STATE_UNSET, ForecastService
 from .house_device_consumers import extract_house_device_consumers
+from .house_modes import HouseModesService, HouseModeTimeline, last_whole_hour
 from .live_power import LivePowerTracker
 from .scheduling.actual_history import build_entity_actual_histories
 from .scheduling.normal_state import (
@@ -111,7 +117,7 @@ from .snow_cover.model import read_snow_cover_config
 from .snow_cover.service import SnowCoverService
 from .solar_inspector.service import SolarInspector
 from .span_history_model import SpanMeters, read_span_meters, recorder_tail_start
-from .storage import HelmanStorage
+from .storage import HelmanStorage, HouseModesStore
 from .today_slot_readers import (
     TodaySlotBoundaryStateReader,
     TodaySlotEnergyReader,
@@ -302,6 +308,10 @@ class HelmanCoordinator:
         self.snow_cover: SnowCoverService | None = None
         self._solar_inspector: SolarInspector | None = None
         self._training_batch: TrainingBatch | None = None
+        #: The periods the house spends away from normal (#874).
+        self.house_modes = HouseModesService(
+            HouseModesStore(hass), on_changed=self._on_house_modes_changed
+        )
         #: The training artifacts store and the house profile, appliance
         #: estimates and shared-meter weights adopted from it.
         self.training = TrainingArtifacts(
@@ -316,6 +326,7 @@ class HelmanCoordinator:
             training_batch=lambda: self._training_batch,
             run_when_started=self._run_when_started,
             on_adopted=self._async_on_training_adopted,
+            read_house_modes=lambda: self.house_modes.timeline,
         )
         #: The live power tick, its history buffers and the derived live values.
         self.live = LivePowerTracker(
@@ -355,9 +366,8 @@ class HelmanCoordinator:
             appliance_runtime_history=self._appliance_runtime_history,
             bias_provider=lambda: self._solar_bias_service,
             snow_cover_provider=lambda: self.snow_cover,
-            publish=lambda reason: async_dispatcher_send(
-                self._hass, self._forecast_published_signal, reason
-            ),
+            house_modes_provider=lambda: self.house_modes.timeline,
+            publish=self._on_forecast_published,
             request_replan=self._automation_triggers.request_debounced,
             ev_hold=self.ev_hold,
         )
@@ -508,6 +518,7 @@ class HelmanCoordinator:
             live_sources=self,
             bias_service=self._solar_bias_service,
         )
+        await self.house_modes.async_load()
         await self.training.async_load()
         # Unconditionally, outside any bias enable gate: with bias correction
         # off, a gated batch would never fit the house consumption profile and
@@ -1149,7 +1160,100 @@ class HelmanCoordinator:
         """Rebuild at once once a training job's result has been adopted."""
         if self._unloaded:
             return
-        await self._async_refresh_forecast(reason=reason)
+        # Fresh: a rebuild in flight may have read the previous result already.
+        await self._async_refresh_forecast(reason=reason, fresh=True)
+
+    def get_house_modes(self) -> dict[str, Any]:
+        """The house modes, what each has learned, and every period."""
+        profile = self.training.house_profile
+        modes = [
+            {
+                "id": HOUSE_MODE_NORMAL,
+                "name": None,
+                "learnedHours": None if profile is None else profile.learned_hours,
+                "inUse": profile is not None and not profile.lost_to_modes,
+            }
+        ]
+        for mode, name in read_house_modes(self._active_config).items():
+            fitted = None if profile is None else profile.modes.get(mode)
+            modes.append(
+                {
+                    "id": mode,
+                    "name": name,
+                    "learnedHours": 0 if fitted is None else fitted.learned_hours,
+                    "inUse": self._house_mode_in_use(mode),
+                }
+            )
+        return {
+            "modes": modes,
+            "periods": [
+                period.to_local_dict() for period in self.house_modes.timeline.periods
+            ],
+        }
+
+    def _house_mode_in_use(self, mode: str) -> bool:
+        profile = self.training.house_profile
+        return profile is not None and profile.mode_profile(mode) is not None
+
+    @callback
+    def _on_house_modes_changed(
+        self, before: HouseModeTimeline, after: HouseModeTimeline
+    ) -> None:
+        """Follow a saved edit of the periods, without holding up its reply."""
+        if self._unloaded:
+            return
+        now = dt_util.utcnow()
+        self._create_tracked_refresh_task(
+            self._async_apply_house_modes(
+                refit_until=(
+                    last_whole_hour(now)
+                    if before.history(now) != after.history(now)
+                    else None
+                )
+            )
+        )
+
+    async def _async_apply_house_modes(self, *, refit_until: datetime | None) -> None:
+        """Rebuild the forecast on the new periods, announce it, then refit.
+
+        The refit is asked for only when the edit changed the mode of time that
+        has passed. The forecast uses the current profiles until it is done.
+        """
+        try:
+            await self._async_refresh_forecast(reason="house_modes_changed", fresh=True)
+        except Exception:
+            _LOGGER.exception("Forecast refresh after a house mode edit failed")
+        self._fire_data_changed(DATA_CHANGED_KIND_HOUSE_MODES)
+        if refit_until is not None:
+            await self.training.async_request_house_refit(
+                refit_until, reason="house_modes_edited"
+            )
+
+    @callback
+    def _on_forecast_published(self, reason: str) -> None:
+        async_dispatcher_send(self._hass, self._forecast_published_signal, reason)
+        if reason == SLOT_ALIGNED_REFRESH_REASON:
+            self._refit_running_house_mode()
+
+    def _refit_running_house_mode(self) -> None:
+        """Refit once the running mode has enough whole hours for its own profile.
+
+        Otherwise the first vacation would be forecast as normal until the next
+        nightly run.
+        """
+        now = dt_util.utcnow()
+        mode = self.house_modes.timeline.mode_at(now)
+        if mode == HOUSE_MODE_NORMAL or self._house_mode_in_use(mode):
+            return
+        learnable_from = self.house_modes.timeline.nth_hour_end(
+            mode, HOUSE_MODE_MIN_LEARNED_HOURS, now=now
+        )
+        if learnable_from is not None:
+            self._create_tracked_refresh_task(
+                self.training.async_request_house_refit(
+                    learnable_from, reason="house_mode_learnable"
+                )
+            )
 
     async def async_mark_snow_cover(self, covered: bool) -> None:
         """The snow buttons: cover every string or clear them, then rebuild.
@@ -1585,6 +1689,7 @@ class HelmanCoordinator:
             unsub()
         self._unsub_listeners.clear()
         self.live.unload()
+        await self.house_modes.async_unload()
         await self.forecast.async_unload()
         await self._async_cancel_refresh_tasks()
         training_batch = self._training_batch

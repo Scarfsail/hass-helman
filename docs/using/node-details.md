@@ -19,7 +19,7 @@ Tap any icon on the flow card, or any device in the inspector or a report, and i
 | **Solar** | Production now | Forecast section: the production chart, today's [forecast corrections](#forecast-corrections), the day's total, peak and end of production, and the next days. While snow lies on the panels, the [snow cover](#snow-on-the-panels) |
 | **Battery** | State of charge | Time to full or empty *at the recent rate*. The plan-based estimate is in Forecast. The battery is controlled through the inverter: it shows the inverter's mode tiles and a link to the inverter |
 | **Grid** | Import or export now | Per-phase bars when phase sensors exist; prices and planned import/export in Forecast |
-| **House** | Consumption now | The largest subdevices as bars; the forecast with planned appliance runs drawn on it |
+| **House** | Consumption now | The largest subdevices as bars; the forecast with planned appliance runs drawn on it; the [house mode](#house-mode) |
 | **Inverter** | Power through the inverter, with its load against the rated power | Two gauges: what flows into it (solar, battery, grid charging the battery) and out of it (house, battery, grid). Its mode tiles sit under the headline, and *Inverter reports* (✓ when the registers match the last command, ✗ when not) closes the Overview. The full *Did the inverter do what the plan asked?* chain (Plan → Helman sent → Inverter reports) is in Technical details, above the register table; Technical details is shown to admins only |
 | **Device** | Power now | A breadcrumb back to its parent, subdevices, the switch tile (and a climate device's modes), its schedule and its learned usage |
 | **EV charger** | Charging state | Connection, car SoC and limit, the use mode (and eco gear in ECO) as tiles under the headline, and the charging ledger in History |
@@ -61,6 +61,21 @@ While snow covers the current slot or a later one, the **Forecast** section show
 - **Without snow**, a faint dashed line in the production chart from now on: the same forecast with only the snow cut removed, so the gap between the two lines is what snow takes.
 - **Next days.** Each day's bar gets a hatched remainder for the energy snow takes from it. The kWh figure stays the snow-aware forecast the plan uses.
 - *❄ Snow takes about 21 kWh over the next 2 days*: the sum of the hatched parts, counted from tomorrow to the last day snow takes energy from.
+
+## House mode
+
+Tell Helman when the house is used differently, for example empty during a vacation, so it plans for that time and does not learn it as normal. Why and how: [Forecasts → House modes](../concepts/forecasts.md#house-modes).
+
+The **House mode** section of the house detail sits between Schedule and Forecast. Its summary says which mode runs and until when, else the next period, else *Normal*. Open it for all periods, newest first:
+
+- **Add period** asks for the mode, the start and the end. Both can be in the past or in the future, on quarter hours, in Home Assistant's time zone.
+- **End not known yet** leaves the period open: the whole coming forecast uses its mode until you enter an end. Don't forget to: until then, normal days are learned as that mode. Entering the right end later corrects that.
+- **Tap a period** to change or delete it.
+- **Periods cannot overlap.** Saving one that does names the period in the way. One period may start exactly where another ends.
+
+In the **Forecast** section the chart shades the hours of another mode in the mode's colour and names it.
+
+Any Home Assistant user can edit periods. The list of modes is part of the configuration: see [House modes](../learning/index.md#house-modes).
 
 ## Switching by hand
 

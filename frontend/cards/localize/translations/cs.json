@@ -155,7 +155,7 @@
         "solar_days": "Další dny",
         "house_summary": "ještě {kwh} dnes",
         "house_chart": "Spotřeba · dnes → zítra v poledne",
-        "house_help": "Celková spotřeba domu včetně spotřebičů. Předpověď vychází z posledních {n} dní pro tento den v týdnu a hodinu a z plánovaných běhů spotřebičů; zaznamenané předpovědi lze porovnat se skutečnou spotřebou.",
+        "house_help": "Celková spotřeba domu včetně spotřebičů. Předpověď vychází z posledních {n} dní pro tento den v týdnu a hodinu a z plánovaných běhů spotřebičů. Doba označená jiným režimem domu se do ní nepočítá; podbarvená část grafu je v tomto režimu a vychází z toho, co se režim naučil ze své vlastní doby. Zaznamenané předpovědi lze porovnat se skutečnou spotřebou.",
         "house_run_legend": "plánovaný běh spotřebiče",
         "house_rest": "Zbytek dneška",
         "house_busiest": "Nejvytíženější hodina",
@@ -529,7 +529,8 @@
         "status_unavailable": "zatím nedostupná",
         "status_insufficient_history": "zatím málo historie",
         "status_not_configured": "nenastavená",
-        "history_value": "{days} dní historie (okno {window} dní)"
+        "history_value": "{days} dní historie (okno {window} dní)",
+        "mode_history_value": "{mode}: {days} dní"
       },
       "exception": {
         "off_grid": "Střídač hlásí provoz mimo síť ({state}): dům běží z baterie a FV.",
@@ -1301,6 +1302,7 @@
     "reason": {
       "stale_forecast": "se neobnovila déle než hodinu — obnovovací smyčka je pravděpodobně rozbitá",
       "house_profile_insufficient_history": "zatím nemá dost historie v rekordéru na sestavení profilu spotřeby",
+      "house_profile_lost_to_modes": "nemá dost údajů pro učení v režimu Normální, protože téměř celý zaznamenaný čas je označený jiným režimem domu",
       "house_profile_entity_missing": "nelze přetrénovat — nastavená entita spotřeby domu už neexistuje",
       "house_profile_training_failed": "se nepodařilo přetrénovat — zkontrolujte log Home Assistanta",
       "unknown": "hlásí problém"
@@ -1443,5 +1445,43 @@
     "waiting": "čeká",
     "not_found": "„{target}“ není v konfiguraci Helmanu. Možná byl přejmenován nebo odstraněn.",
     "no_target": "Vyberte pro tuto kartu zařízení nebo energetický uzel."
+  },
+  "house_mode": {
+    "title": "Režim domu",
+    "names": {
+      "normal": "Normální",
+      "vacation": "Dovolená"
+    },
+    "running": "{mode} do {time}",
+    "running_open": "{mode}, konec zatím není znám",
+    "next": "Další: {mode} {time}",
+    "today": "dnes {time}",
+    "tomorrow": "zítra {time}",
+    "tag_now": "nyní",
+    "tag_next": "další",
+    "tag_planned": "naplánováno",
+    "tag_past": "minulé",
+    "open": "konec zatím není znám",
+    "empty": "Zatím žádná období. Označte, kdy se dům používá nebo používal jinak, například o dovolené: tato doba dostane vlastní předpověď a do té normální se nezapočítá.",
+    "no_modes": "Není z čeho vybírat. Režim přidáte v panelu Helman v části Data a učení → Predikce spotřeby domácnosti.",
+    "add": "Přidat období",
+    "mode": "Režim",
+    "from": "Od",
+    "to": "Do",
+    "date": "datum",
+    "time": "čas",
+    "end_unknown": "Konec zatím není znám",
+    "delete": "Smazat",
+    "cancel": "Zrušit",
+    "save": "Uložit",
+    "overlap": "Překrývá se s obdobím {mode}, {range}.",
+    "errors": {
+      "unknown_mode": "Tento režim už v seznamu není. Vyberte jiný.",
+      "unknown_period": "Toto období už neexistuje.",
+      "invalid_time": "Zadejte datum a čas na čtvrthodinu (:00, :15, :30, :45).",
+      "skipped_time": "Tento čas neexistuje: hodiny ho při přechodu na letní čas přeskočí.",
+      "end_before_start": "Konec musí být po začátku.",
+      "failed": "Nepodařilo se uložit. Zkuste to znovu."
+    }
   }
 }

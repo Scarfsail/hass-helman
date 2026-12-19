@@ -12,10 +12,12 @@ from homeassistant.util import dt as dt_util
 
 from ..consumption_forecast_profiles import (
     ConsumerHistoryData,
-    fit_house_profile,
+    fit_house_modes,
     profile_to_dict,
     rows_to_dict,
 )
+from ..const import HOUSE_MODE_NORMAL
+from ..house_modes import HouseModeTimeline, last_whole_hour, merge_spans
 from ..recorder_statistics_span import query_spliced_hourly_energy
 from ..storage import TrainingArtifactsStore
 
@@ -31,6 +33,16 @@ class HouseTrainingRequest:
     min_history_days: int
     consumers_config: list[dict[str, Any]]
     config_fingerprint: str
+
+
+@dataclass(frozen=True)
+class _Attempt:
+    """What one run read, fixed as it starts."""
+
+    local_now: datetime
+    timeline: HouseModeTimeline
+    #: The end of the last hour read, as a UTC instant.
+    cutoff: datetime
 
 
 class HouseConsumptionTrainingJob:
@@ -54,14 +66,39 @@ class HouseConsumptionTrainingJob:
         *,
         read_request: Callable[[], HouseTrainingRequest],
         on_trained: Callable[[], Awaitable[None]],
+        read_modes: Callable[[], HouseModeTimeline] = HouseModeTimeline,
     ) -> None:
         self._hass = hass
         self._store = store
         self._read_request = read_request
         self._on_trained = on_trained
+        self._read_modes = read_modes
+        #: The latest run, whether it succeeded or not.
+        self._last_attempt: _Attempt | None = None
+
+    def forget_last_attempt(self) -> None:
+        """A superseded coordinator replaced the result of this attempt."""
+        self._last_attempt = None
+
+    def has_attempted(self, cutoff: datetime) -> bool:
+        """Has a run read the current periods up to ``cutoff`` or later?
+
+        A failed run counts, so that asking for a refit never repeats it.
+        """
+        attempt = self._last_attempt
+        return (
+            attempt is not None
+            and attempt.cutoff >= cutoff
+            and attempt.timeline.history(attempt.cutoff)
+            == self._read_modes().history(attempt.cutoff)
+        )
 
     async def async_train(self) -> str:
         """Fit and store the profile. Returns the ``last_outcome`` recorded."""
+        local_now = dt_util.now()
+        attempt = self._last_attempt = _Attempt(
+            local_now, self._read_modes(), last_whole_hour(local_now)
+        )
         # Inside the guard: building the request reads live config and can
         # raise, and a failure there is as much a failed run as a failed fit.
         try:
@@ -69,12 +106,12 @@ class HouseConsumptionTrainingJob:
         except Exception as err:  # noqa: BLE001 - recorded, not propagated
             outcome = await self._async_record_training_failed(err)
         else:
-            outcome = await self._async_train(request)
+            outcome = await self._async_train(request, attempt)
 
         await self._on_trained()
         return outcome
 
-    async def _async_train(self, request: HouseTrainingRequest) -> str:
+    async def _async_train(self, request: HouseTrainingRequest, attempt: _Attempt) -> str:
         if request.total_energy_entity_id is None:
             outcome = "not_configured"
             await self._store.async_record_house_consumption_failure(
@@ -99,7 +136,7 @@ class HouseConsumptionTrainingJob:
             )
             return outcome
         try:
-            return await self._async_fit_and_store(request)
+            return await self._async_fit_and_store(request, attempt)
         except Exception as err:  # noqa: BLE001 - recorded, not propagated
             return await self._async_record_training_failed(err)
 
@@ -113,31 +150,63 @@ class HouseConsumptionTrainingJob:
         )
         return outcome
 
-    async def _async_fit_and_store(self, request: HouseTrainingRequest) -> str:
-        local_now = dt_util.now()
+    async def _async_fit_and_store(
+        self, request: HouseTrainingRequest, attempt: _Attempt
+    ) -> str:
+        timeline = attempt.timeline
+        window_start = dt_util.as_utc(
+            attempt.local_now.replace(hour=0, minute=0, second=0, microsecond=0)
+            - timedelta(days=request.training_window_days)
+        )
+        spans_by_mode = {
+            mode: timeline.training_spans(
+                mode,
+                window_start=window_start,
+                cutoff=attempt.cutoff,
+                min_history_days=request.min_history_days,
+            )
+            for mode in (
+                HOUSE_MODE_NORMAL,
+                *dict.fromkeys(period.mode for period in timeline.periods),
+            )
+        }
         # One read for the house meter and every carved device together. They share a
         # window and a grid, and the tail of that window is a single statistics
         # query for the whole set -- so asking per entity would multiply the
         # expensive half of the read by the number of consumers to get the same
         # rows back.
-        rows_by_entity = await self._async_query_hourly_history(
-            list(
-                dict.fromkeys(
-                    (
-                        request.total_energy_entity_id,
-                        *(consumer["energy_entity_id"] for consumer in request.consumers_config),
-                    )
+        entity_ids = list(
+            dict.fromkeys(
+                (
+                    request.total_energy_entity_id,
+                    *(consumer["energy_entity_id"] for consumer in request.consumers_config),
                 )
-            ),
-            request.training_window_days,
-            reference_time=local_now,
+            )
         )
-        house_rows = rows_by_entity.get(request.total_energy_entity_id) or []
+        window_rows = await self._async_query_hourly_history(
+            entity_ids, window_start, attempt.cutoff
+        )
+        # The older hours the modes need, read one stretch after another; the
+        # gaps between them are never read.
+        older_rows: dict[str, list[dict]] = {entity_id: [] for entity_id in entity_ids}
+        for span in merge_spans(
+            span for spans in spans_by_mode.values() for span in spans.older
+        ):
+            rows_by_entity = await self._async_query_hourly_history(
+                entity_ids, span.start, span.end
+            )
+            for entity_id, rows in rows_by_entity.items():
+                older_rows[entity_id].extend(rows)
         consumer_histories = [
             ConsumerHistoryData(
                 entity_id=consumer["energy_entity_id"],
                 label=consumer["label"],
-                values_by_ts=rows_to_dict(rows_by_entity.get(consumer["energy_entity_id"]) or []),
+                values_by_ts=rows_to_dict(
+                    [
+                        *older_rows[consumer["energy_entity_id"]],
+                        *window_rows[consumer["energy_entity_id"]],
+                    ]
+                ),
                 # The read either happened for all of them or for none: a
                 # failure raises out of ``async_train``, which records
                 # ``training_failed`` and keeps the previous profile.
@@ -147,10 +216,16 @@ class HouseConsumptionTrainingJob:
         ]
         profile = await self._hass.async_add_executor_job(
             functools.partial(
-                fit_house_profile,
-                house_rows,
+                fit_house_modes,
+                window_rows[request.total_energy_entity_id],
+                older_rows[request.total_energy_entity_id],
                 consumer_histories,
-                today_local=local_now.date(),
+                timeline=timeline,
+                spans_by_mode=spans_by_mode,
+                shortened_by_modes=timeline.shortens_normal(
+                    window_start=window_start, cutoff=attempt.cutoff
+                ),
+                today_local=attempt.local_now.date(),
             )
         )
         # Stored either way: ``assemble`` derives the insufficient_history
@@ -159,11 +234,17 @@ class HouseConsumptionTrainingJob:
         # "unavailable".
         outcome = (
             "insufficient_history"
-            if profile.history_days < request.min_history_days
+            if profile.history_days < request.min_history_days or profile.lost_to_modes
             else "profile_trained"
         )
         await self._store.async_record_house_consumption(
-            data=profile_to_dict(profile),
+            data={
+                **profile_to_dict(profile),
+                # What the fit answers, in the data so a failed run keeps it:
+                # see ``is_out_of_date``.
+                "trained_until": attempt.cutoff.isoformat(),
+                "periods": timeline.history(attempt.cutoff),
+            },
             fingerprint=request.config_fingerprint,
             trained_at=dt_util.now().isoformat(),
             last_outcome=outcome,
@@ -173,11 +254,10 @@ class HouseConsumptionTrainingJob:
     async def _async_query_hourly_history(
         self,
         entity_ids: Sequence[str],
-        training_window_days: int,
-        *,
-        reference_time,
+        start: datetime,
+        end: datetime,
     ) -> dict[str, list[dict]]:
-        """Every entity's hourly energy over the training window, as raw rows.
+        """Every entity's hourly energy over one stretch of whole hours, as raw rows.
 
         The window is spliced -- raw states for the recent part, hourly
         long-term statistics for whatever the recorder has already purged --
@@ -186,17 +266,11 @@ class HouseConsumptionTrainingJob:
         ``purge_keep_days``. The row shape is unchanged: ``fit_house_profile``
         cannot tell which table an hour came from, and must not have to.
         """
-        local_current_hour = reference_time.replace(
-            minute=0,
-            second=0,
-            microsecond=0,
-        )
-        local_midnight = local_current_hour.replace(hour=0)
         energy_by_entity = await query_spliced_hourly_energy(
             self._hass,
             entity_ids,
-            local_start=local_midnight - timedelta(days=training_window_days),
-            local_end=local_current_hour,
+            local_start=dt_util.as_local(start),
+            local_end=dt_util.as_local(end),
         )
         return {
             entity_id: [
@@ -208,6 +282,18 @@ class HouseConsumptionTrainingJob:
             ]
             for entity_id, values_by_hour in energy_by_entity.items()
         }
+
+
+def is_out_of_date(data: dict[str, Any], timeline: HouseModeTimeline) -> bool:
+    """Was this fit made from other periods than the current ones, up to its own end?
+
+    Time passing never makes it so, nor does an open or a future period. A fit
+    stored before house modes knew no periods.
+    """
+    trained_until = data.get("trained_until")
+    if trained_until is None:
+        return bool(timeline.history(dt_util.utcnow()))
+    return timeline.history(datetime.fromisoformat(trained_until)) != data["periods"]
 
 
 def health_for(section: dict[str, Any] | None) -> str:

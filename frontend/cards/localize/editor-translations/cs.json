@@ -493,7 +493,7 @@
       "custom_conditions": "Kombinují se (AND) se systémovými podmínkami skupiny. Když selžou jen ony, akce se naplánují jako kandidáti, ale nikdy se neprovedou.",
       "consumption_energy_entity": "Kumulativní senzor energie (kWh) tohoto zařízení.",
       "house_consumption_min_history_days": "Kolik dní historie musí sestavení nakonec mít. Pod touto hranicí predikce hlásí nedostatek dat, místo aby predikovala z příliš mála.",
-      "house_consumption_training_window_days": "Jak daleko do minulosti trénování sahá. Starší dny se vůbec nenačítají, takže tato hodnota zároveň omezuje minimum výše.",
+      "house_consumption_training_window_days": "Jak daleko do minulosti trénování sahá. Režim domu, který má v tomto okně méně času než minimum, se učí i ze své starší doby. Tato hodnota zároveň omezuje minimum výše.",
       "device_name": "Volitelné. Když pole necháte prázdné, použije se název odvozený z entit zařízení.",
       "device_icon": "Volitelné. Když pole necháte prázdné, použije se ikona entity výkonu zařízení.",
       "parent": "Podřízená zařízení mohou mít jen zařízení s vlastním elektroměrem, která nejsou plánovatelná. Zařízení se přesune se vším, co je pod ním.",
@@ -832,6 +832,18 @@
     "units": {
       "slots": "slotů",
       "days": "dní"
+    },
+    "house_modes": {
+      "title": "Režimy domu",
+      "name": "Název režimu",
+      "add": "Přidat režim",
+      "built_in": "vestavěný",
+      "learned": "naučeno {days} dní",
+      "periods": "{count} období",
+      "periods_one": "{count} období",
+      "uses_normal": "naučeno méně než 12 hodin · používá Normální",
+      "remove_used": "Tento režim má ještě období. Nejdřív je smažte v detailu domu.",
+      "help": "Když se dům několik dní používá jinak, třeba o dovolené nebo při návštěvě, nemá to měnit, co se Helman učí o běžných dnech. Každý režim se učí jen ze své vlastní doby a má vlastní předpověď. Dobu označíte v detailu domu v části Režim domu. Od 12 naučených hodin používá režim svou předpověď, do té doby jeho hodiny používají Normální. Režim, který má ještě období, nelze odebrat."
     }
   },
   "common": {

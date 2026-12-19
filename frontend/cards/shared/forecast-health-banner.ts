@@ -42,6 +42,7 @@ function healthMessage(health: ForecastHealthDTO, localize: LocalizeFunction): s
     switch (health.reason) {
         case "stale_forecast":
         case "house_profile_insufficient_history":
+        case "house_profile_lost_to_modes":
         case "house_profile_entity_missing":
         case "house_profile_training_failed":
             return localize(`forecast_health.reason.${health.reason}`);

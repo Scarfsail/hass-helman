@@ -265,7 +265,7 @@ export abstract class NodeDetailContentBase<O extends NodeDetailOverview> extend
 
     /**
      * The detail's body: the Overview, then the Schedule section the dialog
-     * slots in, then the node's own Forecast, History & statistics and
+     * slots in, then the node's own section below it, Forecast, History & statistics and
      * Technical details sections.
      */
     render() {
@@ -273,6 +273,7 @@ export abstract class NodeDetailContentBase<O extends NodeDetailOverview> extend
         return html`
             <div class="overview">${this._renderNotReady() ?? this._renderOverview(overview!)}</div>
             <slot name="schedule"></slot>
+            ${this._renderBelowSchedule()}
             ${overview ? this._renderForecast(overview) : nothing}
             ${overview ? this._renderHistory(overview) : nothing}
             ${overview ? renderTechnicalSection(this.hass, this.localize, this._technicalOpen, (open) => { this._technicalOpen = open; },
@@ -285,6 +286,11 @@ export abstract class NodeDetailContentBase<O extends NodeDetailOverview> extend
 
     /** The Overview, once the overview landed. */
     protected abstract _renderOverview(overview: O): TemplateResult;
+
+    /** A section of the node's own between Schedule and Forecast, there even without the overview or a forecast; none by default. */
+    protected _renderBelowSchedule(): TemplateResult | typeof nothing {
+        return nothing;
+    }
 
     /** The Forecast section; none by default, and none while there is nothing to show. */
     protected _renderForecast(_overview: O): TemplateResult | typeof nothing {

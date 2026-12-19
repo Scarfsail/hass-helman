@@ -392,6 +392,27 @@ class TrainingBatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(house_job.calls, 1)
         self.assertEqual(bias_service.calls, 1)
 
+    async def test_full_runs_wait_for_a_house_refit_then_run_one_batch(self) -> None:
+        order: list[str] = []
+        bias_service = _FakeBiasService()
+        appliance_job = _StubApplianceEnergyJob()
+        batch = self._make_batch(
+            bias_service=bias_service,
+            house_job=self._make_recording_house_job(order),
+            appliance_energy_job=appliance_job,
+        )
+
+        await asyncio.gather(
+            batch.async_run_house_consumption(reason="house_mode_learnable"),
+            batch.async_run(reason="scheduled"),
+            batch.async_run(reason="manual"),
+        )
+
+        self.assertEqual(list(self.finished[0]), ["house_consumption"])
+        self.assertEqual(order, ["house_start", "house_end"] * 2)
+        self.assertEqual(bias_service.calls, 1)
+        self.assertEqual(appliance_job.calls, 1)
+
     async def test_house_only_run_leaves_the_bias_job_alone(self) -> None:
         """Startup and config-save refits want the profile, not a bias
         re-train: the bias fingerprint is untouched by a forecast config
@@ -447,7 +468,7 @@ class TrainingBatchTests(unittest.IsolatedAsyncioTestCase):
         first = asyncio.ensure_future(batch.async_run_solar_bias(reason="manual"))
         await started.wait()
         self.assertTrue(batch.is_running)
-        second = asyncio.ensure_future(batch.async_run(reason="scheduled"))
+        second = asyncio.ensure_future(batch.async_run_house_consumption(reason="startup"))
         await asyncio.sleep(0)
         release.set()
         await asyncio.gather(first, second)

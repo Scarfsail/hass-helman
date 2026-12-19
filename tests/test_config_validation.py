@@ -163,6 +163,30 @@ class ConfigValidationTests(unittest.TestCase):
                 [("data_and_learning.house_consumption.min_history_days", "invalid_relation")],
                 None,
             ),
+            *(
+                (
+                    {"data_and_learning.house_consumption.modes": modes},
+                    [(f"data_and_learning.house_consumption.modes{path}", code)],
+                    None,
+                )
+                for modes, path, code in (
+                    ({"id": "guests"}, "", "invalid_type"),
+                    (["guests"], "[0]", "invalid_type"),
+                    ([{"id": " ", "name": "Guests"}], "[0].id", "required"),
+                    ([{"id": "guests", "name": ""}], "[0].name", "required"),
+                    ([{"id": "normal", "name": "Usual"}], "[0].id", "duplicate_house_mode_id"),
+                    (
+                        [{"id": "guests", "name": "Guests"}, {"id": "guests", "name": "Other"}],
+                        "[1].id",
+                        "duplicate_house_mode_id",
+                    ),
+                    (
+                        [{"id": "guests", "name": "Guests"}, {"id": "other", "name": "Guests"}],
+                        "[1].name",
+                        "duplicate_house_mode_name",
+                    ),
+                )
+            ),
             ({"training_time": "03:00"}, [("training_time", "relocated_config_key")], None),
             (
                 {"data_and_learning.training_time": "3am"},
@@ -207,6 +231,13 @@ class ConfigValidationTests(unittest.TestCase):
                 "data_and_learning.house_consumption.min_history_days": 8,
             },
             {"data_and_learning.training_time": "03:00"},
+            {"data_and_learning.house_consumption.modes": []},
+            {
+                "data_and_learning.house_consumption.modes": [
+                    {"id": "vacation", "name": "Vacation"},
+                    {"id": "guests", "name": "Guests"},
+                ]
+            },
         )
         for changes in cases:
             with self.subTest(changes=changes):
