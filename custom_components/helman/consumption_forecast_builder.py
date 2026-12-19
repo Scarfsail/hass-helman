@@ -4,6 +4,7 @@ import functools
 import hashlib
 import json
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -16,6 +17,7 @@ from .const import (
     HOUSE_FORECAST_DEFAULT_MIN_HISTORY_DAYS,
     HOUSE_FORECAST_DEFAULT_TRAINING_WINDOW_DAYS,
     HOUSE_FORECAST_MODEL_ID,
+    HOUSE_MODE_VACATION,
     MAX_FORECAST_DAYS,
 )
 from .consumption_forecast_profiles import (
@@ -26,6 +28,7 @@ from .consumption_forecast_profiles import (
 )
 from .consumption_forecast_statistics import ForecastBand
 from .controllables.config import read_carved_meters
+from .house_modes import HouseModeTimeline
 from .slot_grid import (
     SLOT,
     SLOT_MINUTES,
@@ -62,6 +65,19 @@ def read_house_training_window_config(config: dict[str, Any]) -> tuple[int, int]
         HOUSE_FORECAST_DEFAULT_TRAINING_WINDOW_DAYS,
     )
     return (min_history_days, training_window_days)
+
+
+def read_house_modes(config: dict[str, Any]) -> dict[str, str | None]:
+    """The configured house modes besides normal, in order: id to name.
+
+    Without the key there is the one built-in mode, which the frontend names;
+    an empty list means none.
+    """
+    data_and_learning = read_mapping(config.get("data_and_learning"))
+    modes = read_mapping(data_and_learning.get("house_consumption")).get("modes")
+    if modes is None:
+        return {HOUSE_MODE_VACATION: None}
+    return {mode["id"]: mode["name"] for mode in modes}
 
 
 @dataclass(frozen=True)
@@ -118,6 +134,7 @@ class ConsumptionForecastBuilder:
         trained_at: str | None = None,
         last_outcome: str | None = None,
         forecast_days: int = MAX_FORECAST_DAYS,
+        timeline: HouseModeTimeline = HouseModeTimeline(),
     ) -> dict[str, Any]:
         """Assemble the payload from an already-fitted profile.
 
@@ -171,6 +188,7 @@ class ConsumptionForecastBuilder:
                 config_fingerprint=config_fingerprint,
                 trained_at=trained_at,
                 last_outcome=last_outcome,
+                timeline=timeline,
             )
         )
 
@@ -187,18 +205,22 @@ class ConsumptionForecastBuilder:
         config_fingerprint: str,
         trained_at: str | None = None,
         last_outcome: str | None = None,
+        timeline: HouseModeTimeline = HouseModeTimeline(),
     ) -> dict[str, Any]:
         """Assemble the forecast payload from an already-fitted profile.
 
         Pure CPU: runs in a worker thread via ``async_add_executor_job`` and
         MUST NOT touch ``self._hass`` or perform any I/O.
         """
-        if profile.history_days < min_history_days:
+        if profile.history_days < min_history_days or profile.lost_to_modes:
             _LOGGER.warning(
                 "House consumption forecast insufficient_history: "
-                "%d days available, %d required",
+                "%d days available, %d required%s",
                 profile.history_days,
                 min_history_days,
+                ", nearly all of them in another house mode"
+                if profile.lost_to_modes
+                else "",
             )
             return self._make_payload(
                 status="insufficient_history",
@@ -227,23 +249,27 @@ class ConsumptionForecastBuilder:
                 ", ".join(missing_series),
             )
 
+        modes = read_house_modes(self._config)
+
+        def profile_at(slot_start: datetime) -> HouseConsumptionProfile:
+            mode = timeline.mode_at(slot_start)
+            return (profile.mode_profile(mode) if mode in modes else None) or profile
+
         current_slot_start = get_local_current_slot_start(
             local_now,
             interval_minutes=SLOT_MINUTES,
         )
         current_slot = self._build_forecast_entry(
             current_slot_start,
-            non_deferrable_bands=profile.non_deferrable,
+            profile=profile_at(current_slot_start),
             consumers_config=consumers_config,
-            consumer_bands=profile.consumers,
             interval_minutes=SLOT_MINUTES,
         )
 
         series = self._build_series(
             current_slot_start=current_slot_start,
-            non_deferrable_bands=profile.non_deferrable,
+            profile_at=profile_at,
             consumers_config=consumers_config,
-            consumer_bands=profile.consumers,
             forecast_days=forecast_days,
         )
 
@@ -409,9 +435,8 @@ class ConsumptionForecastBuilder:
     def _build_forecast_entry(
         forecast_dt: datetime,
         *,
-        non_deferrable_bands: list[ForecastBand],
+        profile: HouseConsumptionProfile,
         consumers_config: list[dict[str, Any]],
-        consumer_bands: dict[str, list[ForecastBand]],
         interval_minutes: int,
     ) -> dict[str, Any]:
         slot = HourOfWeekWinsorizedMeanProfile.slot_index(
@@ -420,14 +445,14 @@ class ConsumptionForecastBuilder:
         )
         scale = interval_minutes / 60
         non_deferrable_band = ConsumptionForecastBuilder._scale_band(
-            non_deferrable_bands[slot].to_dict(),
+            profile.non_deferrable[slot].to_dict(),
             scale=scale,
         )
 
         deferrable_list: list[dict[str, Any]] = []
         for consumer in consumers_config:
             eid = consumer["energy_entity_id"]
-            bands = consumer_bands.get(eid)
+            bands = profile.consumers.get(eid)
             consumer_band = ConsumptionForecastBuilder._scale_band(
                 (bands[slot] if bands is not None else ZERO_BAND).to_dict(),
                 scale=scale,
@@ -448,9 +473,8 @@ class ConsumptionForecastBuilder:
         self,
         *,
         current_slot_start: datetime,
-        non_deferrable_bands: list[ForecastBand],
+        profile_at: Callable[[datetime], HouseConsumptionProfile],
         consumers_config: list[dict[str, Any]],
-        consumer_bands: dict[str, list[ForecastBand]],
         forecast_days: int,
     ) -> list[dict[str, Any]]:
         series: list[dict[str, Any]] = []
@@ -462,9 +486,8 @@ class ConsumptionForecastBuilder:
             series.append(
                 self._build_forecast_entry(
                     forecast_dt,
-                    non_deferrable_bands=non_deferrable_bands,
+                    profile=profile_at(forecast_dt),
                     consumers_config=consumers_config,
-                    consumer_bands=consumer_bands,
                     interval_minutes=SLOT_MINUTES,
                 )
             )

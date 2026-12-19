@@ -190,6 +190,10 @@ export async function installMockHass(page: Page): Promise<void> {
         const defaults: Record<string, unknown> = {
             "helman/get_appliances": { appliances: [] },
             "helman/get_node_history": { unavailable: "no_house_node" },
+            "helman/get_house_modes": {
+                modes: [{ id: "normal", name: null, learnedHours: 1344, inUse: true }, { id: "vacation", name: null, learnedHours: 0, inUse: false }],
+                periods: [],
+            },
             "helman/get_automation_coverage": { masterEnabled: true, controllables: {} },
             "helman/get_optimizer_schema": { version: 29, kinds: [], applianceKinds: ["climate", "ev_charger", "generic"] },
             "helman/get_node_detail": (request: MockRequest) => {

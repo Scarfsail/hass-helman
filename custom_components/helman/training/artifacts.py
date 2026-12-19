@@ -4,18 +4,24 @@ from __future__ import annotations
 
 import functools
 from collections.abc import Awaitable, Callable, Coroutine
+from datetime import datetime
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
 from ..consumption_forecast_profiles import HouseConsumptionProfile, profile_from_dict
+from ..house_modes import HouseModeTimeline, last_whole_hour
 from ..storage import TrainingArtifactsStore
 from .appliance_energy import (
     ApplianceEnergyTrainingJob,
     ApplianceEnergyTrainingRequest,
 )
-from .house_consumption import HouseConsumptionTrainingJob, HouseTrainingRequest
+from .house_consumption import (
+    HouseConsumptionTrainingJob,
+    HouseTrainingRequest,
+    is_out_of_date,
+)
 
 if TYPE_CHECKING:
     from .batch import TrainingBatch
@@ -24,6 +30,9 @@ if TYPE_CHECKING:
 # the batch runs nightly, so anything under two days is a slipped timer rather
 # than a fault, and the profile keeps being served either way.
 _HOUSE_PROFILE_STALE_AFTER_SECONDS = 48 * 3600
+
+#: Why a stored house fit made from other house mode periods is due for a refit.
+_HOUSE_MODES_CHANGED = "house_modes_changed"
 
 
 class _Adoption(NamedTuple):
@@ -61,12 +70,14 @@ class TrainingArtifacts:
         training_batch: Callable[[], TrainingBatch | None],
         run_when_started: Callable[[Callable[[], Coroutine[Any, Any, Any]]], None],
         on_adopted: Callable[[str], Awaitable[None]],
+        read_house_modes: Callable[[], HouseModeTimeline] = HouseModeTimeline,
     ) -> None:
         self.store = TrainingArtifactsStore(hass)
         #: What each fit should answer, read live per run.
         self.read_house_request = read_house_request
         #: Adoption needs only the fingerprint, not a whole request.
         self._read_house_fingerprint = read_house_fingerprint
+        self._read_house_modes = read_house_modes
         self.read_appliance_request = read_appliance_request
         self._training_batch = training_batch
         self._run_when_started = run_when_started
@@ -104,6 +115,7 @@ class TrainingArtifacts:
             self.store,
             read_request=read_house_request,
             on_trained=functools.partial(self._async_on_trained, self._house),
+            read_modes=read_house_modes,
         )
         self.appliance_energy_job = ApplianceEnergyTrainingJob(
             hass,
@@ -136,13 +148,31 @@ class TrainingArtifacts:
         return self._adopt_and_refit(self._appliance)
 
     async def async_reload(self) -> None:
-        """Re-read the store and adopt both sections, scheduling no refit.
+        """Re-read the store and adopt both sections.
 
-        For artifacts a superseded entry's run wrote after this one loaded.
+        For artifacts a superseded entry's run wrote after this one loaded. The
+        one refit it schedules is for a house fit made from periods that have
+        changed since that run read them.
         """
         await self.store.async_load()
-        self._house.adopt()
+        reason = self._house.adopt()
+        if reason == _HOUSE_MODES_CHANGED:
+            self.house_consumption_job.forget_last_attempt()
+            self._schedule_refit(self._house, reason)
         self._appliance.adopt()
+
+    async def async_request_house_refit(self, cutoff: datetime, *, reason: str) -> None:
+        """Refit the house profile unless a run has read the periods up to ``cutoff``.
+
+        The one way to ask because of house modes. A run in flight is joined,
+        and it may be another job's or have read the periods before they
+        changed, so whether the request is met is checked again after each.
+        """
+        while not self.house_consumption_job.has_attempted(cutoff):
+            batch = self._training_batch()
+            if batch is None:
+                return
+            await batch.async_run_house_consumption(reason=reason)
 
     def _adopt_and_refit(self, adoption: _Adoption) -> str | None:
         reason = adoption.adopt()
@@ -172,7 +202,13 @@ class TrainingArtifacts:
         batch = self._training_batch()
         if batch is None:
             return
-        self._run_when_started(functools.partial(adoption.refit(batch), reason=reason))
+        if reason == _HOUSE_MODES_CHANGED:
+            refit = functools.partial(
+                self.async_request_house_refit, last_whole_hour(dt_util.utcnow())
+            )
+        else:
+            refit = adoption.refit(batch)
+        self._run_when_started(functools.partial(refit, reason=reason))
 
     async def _async_on_trained(self, adoption: _Adoption) -> None:
         """Adopt what the job just wrote, then let the forecast rebuild.
@@ -188,13 +224,15 @@ class TrainingArtifacts:
     def _apply_house_consumption_policy(self) -> str | None:
         """Adopt the stored house profile; return why a refit is due, or None.
 
-        Three cases, and they are not the same case:
+        Four cases, and they are not the same case:
 
         * missing (or unreadable) — nothing to serve, refit;
         * fingerprint-stale — the stored profile answers a question the user
           has since changed, so it is blanked to make the change visible;
         * older than 48 h — keep serving it, a 56-day fit does not become
-          wrong because it missed a night, and refit in the background.
+          wrong because it missed a night, and refit in the background;
+        * made from other house mode periods — keep serving it as well, the
+          forecast must stay available while the refit runs.
 
         The fingerprint is the house forecast request's, the very one the
         persisted forecast snapshot is checked against, so the profile and the
@@ -224,6 +262,8 @@ class TrainingArtifacts:
         self.house_profile_trained_at = (
             trained_at if isinstance(trained_at, str) else None
         )
+        if is_out_of_date(section["data"], self._read_house_modes()):
+            return _HOUSE_MODES_CHANGED
         if _is_house_profile_expired(self.house_profile_trained_at):
             return "profile_expired"
         return None

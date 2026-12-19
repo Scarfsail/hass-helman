@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import unittest
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -18,6 +19,7 @@ from custom_components.helman import (
     today_slot_readers,
 )
 from custom_components.helman.controllables.config import read_carved_meters
+from custom_components.helman.house_modes import HouseModeTimeline, HousePeriod
 
 REFERENCE_TIME = datetime.fromisoformat("2026-03-20T21:07:00+01:00")
 TZ = ZoneInfo("Europe/Prague")
@@ -223,6 +225,58 @@ class ConsumptionForecastBuilderTests(unittest.IsolatedAsyncioTestCase):
             min_history_days=14,
             config_fingerprint="fingerprint",
         )
+
+    def _assemble_across_a_vacation(self, *, learned_hours: int) -> list[dict]:
+        """The current slot and the day after it, a vacation running 23:15 to 05:00."""
+        _module, _recorder_module, builder = self._make_builder()
+        band = consumption_forecast_builder.ForecastBand
+        vacation = replace(
+            _flat_profile(),
+            non_deferrable=[band(0.4, 0.4, 0.4)] * 168,
+            consumers={"sensor.washer_energy": [band(0.0, 0.0, 0.0)] * 168},
+            learned_hours=learned_hours,
+        )
+        payload = builder.assemble(
+            replace(_flat_profile(), learned_hours=600, modes={"vacation": vacation}),
+            local_now=dt_util.as_local(REFERENCE_TIME),
+            consumers_config=[
+                {"energy_entity_id": "sensor.washer_energy", "label": "Washer"}
+            ],
+            actual_history=[],
+            forecast_days=1,
+            training_window_days=56,
+            min_history_days=14,
+            config_fingerprint="fingerprint",
+            timeline=HouseModeTimeline(
+                (
+                    HousePeriod(
+                        "p1",
+                        "vacation",
+                        datetime(2026, 3, 20, 23, 15, tzinfo=TZ).astimezone(UTC),
+                        datetime(2026, 3, 21, 5, 0, tzinfo=TZ).astimezone(UTC),
+                    ),
+                )
+            ),
+        )
+        return [payload["currentSlot"], *payload["series"]]
+
+    def test_the_profile_changes_at_the_period_boundaries(self) -> None:
+        slots = self._assemble_across_a_vacation(learned_hours=12)
+
+        away = [slot for slot in slots if slot["nonDeferrable"]["value"] == 0.1]
+        self.assertEqual(away[0]["timestamp"], "2026-03-20T23:15:00+01:00")
+        self.assertEqual(away[-1]["timestamp"], "2026-03-21T04:45:00+01:00")
+        self.assertEqual(len(away), 23)
+        # The consumer bands come from the same profile.
+        self.assertEqual({slot["deferrableConsumers"][0]["value"] for slot in away}, {0.0})
+        home = [slot for slot in slots if slot not in away]
+        self.assertEqual({slot["nonDeferrable"]["value"] for slot in home}, {1.0})
+        self.assertEqual({slot["deferrableConsumers"][0]["value"] for slot in home}, {0.5})
+
+    def test_a_mode_under_twelve_hours_uses_normal(self) -> None:
+        slots = self._assemble_across_a_vacation(learned_hours=11)
+
+        self.assertEqual({slot["nonDeferrable"]["value"] for slot in slots}, {1.0})
 
     async def test_build_reports_insufficient_history_below_the_minimum(self) -> None:
         """A profile fitted from three days against a 14-day minimum: no model,

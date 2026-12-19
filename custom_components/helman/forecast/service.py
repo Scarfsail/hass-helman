@@ -80,6 +80,7 @@ from ..grid_price_forecast_builder import (
 )
 from ..grid_price_forecast_response import build_grid_price_forecast_response
 from ..house_forecast_response import build_house_forecast_response
+from ..house_modes import HouseModeTimeline
 from ..point_forecast_response import build_solar_forecast_response
 from ..scheduling.schedule import (
     ScheduleControlConfig,
@@ -168,6 +169,15 @@ def _last_series_timestamp(series: list[Any]) -> str:
 def _build_house_profile_health(snapshot: dict[str, Any]) -> tuple[str, str] | None:
     last_outcome = snapshot.get("lastOutcome")
     if last_outcome == "insufficient_history":
+        days = snapshot.get("historyDaysAvailable") or 0
+        if days >= (snapshot.get("requiredHistoryDays") or 0):
+            return (
+                "house_profile_lost_to_modes",
+                (
+                    "Nearly all recorded time is marked as another house mode, "
+                    "so too little normal time is left to learn from."
+                ),
+            )
         return (
             "house_profile_insufficient_history",
             (
@@ -456,6 +466,7 @@ class ForecastService:
         request_replan: Callable[..., Coroutine[Any, Any, None]],
         ev_hold: EvHoldWatcher,
         snow_cover_provider: Callable[[], SnowCoverService | None] = lambda: None,
+        house_modes_provider: Callable[[], HouseModeTimeline] = HouseModeTimeline,
     ) -> None:
         self._hass = hass
         self._storage = storage
@@ -470,6 +481,7 @@ class ForecastService:
         self._appliance_runtime_history = appliance_runtime_history
         self._bias_provider = bias_provider
         self._snow_cover_provider = snow_cover_provider
+        self._house_modes_provider = house_modes_provider
         self._publish = publish
         self._request_replan = request_replan
         self._ev_hold = ev_hold
@@ -1616,6 +1628,7 @@ class ForecastService:
                 trained_at=self.training.house_profile_trained_at,
                 last_outcome=self.training.house_profile_last_outcome,
                 forecast_days=MAX_FORECAST_DAYS,
+                timeline=self._house_modes_provider(),
             )
             if self._unloaded:
                 return _ForecastRefreshResult(False, False)
@@ -1736,6 +1749,11 @@ class ForecastService:
         house_forecast: dict[str, Any],
         raw_forecast: dict[str, Any],
     ) -> bool:
+        if house_forecast.get("status") == "insufficient_history":
+            # Unlike a failed rebuild, this is an answer: there is no forecast
+            # to plan from, so automation must not go on using the last one.
+            self._automation_input_bundle = None
+            return False
         try:
             bundle = await self._async_build_automation_input_bundle(
                 reference_time=reference_time,

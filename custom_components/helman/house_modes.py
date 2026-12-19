@@ -1,0 +1,338 @@
+"""House modes (#874): the periods the house spends away from normal.
+
+A period puts the house in a mode from one instant to another; unmarked time is
+``normal``. The house consumption fit learns each mode from its own time only,
+and the forecast uses the profile of the mode each slot falls in. Every caller
+asks :class:`HouseModeTimeline`; none compares times itself.
+
+Periods are half-open (``start <= t < end``) and hold UTC instants, so a length
+across a clock change is the time that really passed.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import uuid
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import TYPE_CHECKING, Any, NamedTuple
+
+from homeassistant.util import dt as dt_util
+
+from .const import HOUSE_MODE_NORMAL
+from .slot_grid import SLOT_MINUTES, floor_to_slot, wall_time_exists
+
+if TYPE_CHECKING:
+    from .storage import HouseModesStore
+
+_HOUR = timedelta(hours=1)
+
+
+class HouseModesError(ValueError):
+    """A period that cannot be saved or found; ``code`` is the websocket error."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+@dataclass(frozen=True)
+class HousePeriod:
+    """One period the house spends in a mode; ``end`` is None while it is open."""
+
+    id: str
+    mode: str
+    start: datetime
+    end: datetime | None
+
+    def overlaps(self, other: HousePeriod) -> bool:
+        return (other.end is None or self.start < other.end) and (
+            self.end is None or other.start < self.end
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "mode": self.mode,
+            "start": self.start.isoformat(),
+            "end": None if self.end is None else self.end.isoformat(),
+        }
+
+    def to_local_dict(self) -> dict[str, Any]:
+        """The period as the frontend gets it, in Home Assistant's time zone."""
+        return {
+            **self.to_dict(),
+            "start": dt_util.as_local(self.start).isoformat(),
+            "end": None if self.end is None else dt_util.as_local(self.end).isoformat(),
+        }
+
+
+class Span(NamedTuple):
+    """Whole hours of one mode, ``start`` inclusive and ``end`` exclusive."""
+
+    start: datetime
+    end: datetime
+
+
+class ModeSpans(NamedTuple):
+    """The hours one mode learns from."""
+
+    #: Inside the training window.
+    window: list[Span]
+    #: Before it, when the window holds too little of the mode.
+    older: list[Span]
+
+    def covers(self, instant: datetime) -> bool:
+        return any(span.start <= instant < span.end for span in (*self.older, *self.window))
+
+
+@dataclass(frozen=True)
+class HouseModeTimeline:
+    """Which mode the house is in at any instant. Immutable, so a worker thread may hold one."""
+
+    #: Sorted by start, never overlapping.
+    periods: tuple[HousePeriod, ...] = ()
+
+    def mode_at(self, instant: datetime) -> str:
+        period = self.period_at(instant)
+        return HOUSE_MODE_NORMAL if period is None else period.mode
+
+    def period_at(self, instant: datetime) -> HousePeriod | None:
+        instant = dt_util.as_utc(instant)
+        return next(
+            (
+                period
+                for period in self.periods
+                if period.start <= instant and (period.end is None or instant < period.end)
+            ),
+            None,
+        )
+
+    def mode_of_hour(self, start: datetime) -> str | None:
+        """The mode of the hour from ``start``; None when a boundary lies inside it."""
+        start = dt_util.as_utc(start)
+        end = start + _HOUR
+        for period in self.periods:
+            if start < period.start < end or (
+                period.end is not None and start < period.end < end
+            ):
+                return None
+        return self.mode_at(start)
+
+    def history(self, until: datetime) -> list[dict[str, Any]]:
+        """The periods cut at ``until``, JSON-safe: equal for equal histories.
+
+        What follows ``until`` -- a future period, whether a running one has an
+        end -- leaves no trace.
+        """
+        until = dt_util.as_utc(until)
+        return [
+            {
+                "mode": period.mode,
+                "start": period.start.isoformat(),
+                "end": (
+                    until if period.end is None else min(period.end, until)
+                ).isoformat(),
+            }
+            for period in self.periods
+            if period.start < until
+        ]
+
+    def training_spans(
+        self,
+        mode: str,
+        *,
+        window_start: datetime,
+        cutoff: datetime,
+        min_history_days: int,
+    ) -> ModeSpans:
+        """The hours ``mode`` learns from: its window time, then older time if short.
+
+        Older time is added newest first until there is enough. Normal reaches
+        back only when marked time took hours from its window: a window that
+        daylight saving alone made short stays as it is.
+        """
+        window = self._whole_hours(mode, window_start, cutoff)
+        missing = timedelta(days=min_history_days) - _total(window)
+        if missing <= timedelta(0) or (
+            mode == HOUSE_MODE_NORMAL
+            and not self.shortens_normal(window_start=window_start, cutoff=cutoff)
+        ):
+            return ModeSpans(window, [])
+
+        # Everything before the first period is normal, so one minimum before
+        # it is as far as any mode can need to look.
+        reach = min([window_start, *(period.start for period in self.periods)])
+        older: list[Span] = []
+        for span in reversed(
+            self._whole_hours(mode, reach - timedelta(days=min_history_days) - _HOUR, window_start)
+        ):
+            start = max(span.start, span.end - missing)
+            older.insert(0, Span(start, span.end))
+            missing -= span.end - start
+            if missing <= timedelta(0):
+                break
+        return ModeSpans(window, older)
+
+    def shortens_normal(self, *, window_start: datetime, cutoff: datetime) -> bool:
+        """Does marked time take hours from normal between these instants?"""
+        normal = self._whole_hours(HOUSE_MODE_NORMAL, window_start, cutoff)
+        return _total(normal) < cutoff - window_start
+
+    def nth_hour_end(self, mode: str, count: int, *, now: datetime) -> datetime | None:
+        """When ``mode``'s ``count``-th whole hour ended, or None if it has not yet."""
+        if not self.periods:
+            return None
+        left = count * _HOUR
+        for span in self._whole_hours(mode, self.periods[0].start, dt_util.as_utc(now)):
+            if span.end - span.start >= left:
+                return span.start + left
+            left -= span.end - span.start
+        return None
+
+    def _whole_hours(self, mode: str, start: datetime, end: datetime) -> list[Span]:
+        """``mode``'s time in ``[start, end)``, shrunk to local whole hours, oldest first."""
+        pieces: list[tuple[str, datetime, datetime]] = []
+        cursor = start
+        for period in self.periods:
+            period_start = max(period.start, start)
+            period_end = end if period.end is None else min(period.end, end)
+            if period_end <= period_start:
+                continue
+            pieces.append((HOUSE_MODE_NORMAL, cursor, period_start))
+            pieces.append((period.mode, period_start, period_end))
+            cursor = period_end
+        pieces.append((HOUSE_MODE_NORMAL, cursor, end))
+
+        spans = []
+        for piece_mode, piece_start, piece_end in pieces:
+            if piece_mode != mode:
+                continue
+            first = last_whole_hour(piece_start)
+            if first < piece_start:
+                first += _HOUR
+            last = last_whole_hour(piece_end)
+            if first < last:
+                spans.append(Span(first, last))
+        return spans
+
+
+def last_whole_hour(instant: datetime) -> datetime:
+    """The local hour ``instant`` falls in, as its UTC start."""
+    return dt_util.as_utc(floor_to_slot(instant, interval_minutes=60))
+
+
+def merge_spans(spans: Iterable[Span]) -> list[Span]:
+    """``spans`` sorted, with touching ones joined."""
+    merged: list[Span] = []
+    for span in sorted(spans):
+        if merged and span.start <= merged[-1].end:
+            merged[-1] = Span(merged[-1].start, max(merged[-1].end, span.end))
+        else:
+            merged.append(span)
+    return merged
+
+
+def _total(spans: Iterable[Span]) -> timedelta:
+    return sum((span.end - span.start for span in spans), timedelta(0))
+
+
+def parse_wall_time(value: str) -> datetime:
+    """A form's ``YYYY-MM-DDTHH:MM`` in Home Assistant's time zone, as a UTC instant.
+
+    The first of a repeated autumn hour; a time the spring change skips is refused.
+    """
+    try:
+        wall = datetime.strptime(value, "%Y-%m-%dT%H:%M")
+    except ValueError:
+        raise HouseModesError(
+            "invalid_time", "Times must use the YYYY-MM-DDTHH:MM format"
+        ) from None
+    if wall.minute % SLOT_MINUTES:
+        raise HouseModesError(
+            "invalid_time", f"Times must be on the {SLOT_MINUTES}-minute grid"
+        )
+    local = wall.replace(tzinfo=dt_util.DEFAULT_TIME_ZONE)
+    if not wall_time_exists(local):
+        raise HouseModesError(
+            "skipped_time", f"{value.replace('T', ' ')} does not exist: the clocks skip it"
+        )
+    return dt_util.as_utc(local)
+
+
+class HouseModesService:
+    """Owns the list of periods: checks each edit, saves it, then serves it."""
+
+    def __init__(
+        self,
+        store: HouseModesStore,
+        *,
+        on_changed: Callable[[HouseModeTimeline, HouseModeTimeline], None],
+    ) -> None:
+        self._store = store
+        #: Called with the list before and after each saved edit.
+        self._on_changed = on_changed
+        self._lock = asyncio.Lock()
+        self._unloaded = False
+        self.timeline = HouseModeTimeline()
+
+    async def async_load(self) -> None:
+        self.timeline = HouseModeTimeline(
+            tuple(
+                HousePeriod(
+                    id=raw["id"],
+                    mode=raw["mode"],
+                    start=datetime.fromisoformat(raw["start"]),
+                    end=None if raw["end"] is None else datetime.fromisoformat(raw["end"]),
+                )
+                for raw in await self._store.async_load()
+            )
+        )
+
+    async def async_unload(self) -> None:
+        """Let an edit being saved finish, and refuse later ones.
+
+        The next coordinator reads the store once, so nothing may be written to
+        it from here after that.
+        """
+        async with self._lock:
+            self._unloaded = True
+
+    async def async_save_period(
+        self, *, mode: str, start: str, end: str | None, period_id: str | None = None
+    ) -> HousePeriod | None:
+        """Add a period, or edit the one with ``period_id``.
+
+        Returns the period in the way when they overlap, and saves nothing then.
+        """
+        start_at = parse_wall_time(start)
+        end_at = None if end is None else parse_wall_time(end)
+        if end_at is not None and end_at <= start_at:
+            raise HouseModesError("end_before_start", "The end must be after the start")
+        async with self._lock:
+            others = self._without(period_id) if period_id is not None else self.timeline.periods
+            period = HousePeriod(period_id or uuid.uuid4().hex, mode, start_at, end_at)
+            conflict = next((other for other in others if period.overlaps(other)), None)
+            if conflict is None:
+                await self._async_replace((*others, period))
+            return conflict
+
+    async def async_delete_period(self, period_id: str) -> None:
+        async with self._lock:
+            await self._async_replace(self._without(period_id))
+
+    def _without(self, period_id: str) -> tuple[HousePeriod, ...]:
+        others = tuple(p for p in self.timeline.periods if p.id != period_id)
+        if len(others) == len(self.timeline.periods):
+            raise HouseModesError("unknown_period", "The period no longer exists")
+        return others
+
+    async def _async_replace(self, periods: tuple[HousePeriod, ...]) -> None:
+        if self._unloaded:
+            raise HouseModesError("not_loaded", "Helman is restarting; try again")
+        before = self.timeline
+        after = HouseModeTimeline(tuple(sorted(periods, key=lambda period: period.start)))
+        await self._store.async_save([period.to_dict() for period in after.periods])
+        self.timeline = after
+        self._on_changed(before, after)

@@ -22,11 +22,13 @@ from .automation.spec import OPTIMIZER_SPECS
 from .controllables.spec import appliance_controllable_kinds
 from .config_defaults import CONFIG_FIELD_DEFAULTS
 from .config_validation import ValidationReport, validate_config_document
+from .consumption_forecast_builder import read_house_modes
 from .device_reports.reports import REPORTS, ReportQuery
+from .house_modes import HouseModesError
 from .span_buckets import BUCKETS
 from .entity_inspection import inspect_targets
 from .node_details import NodeDetailContext, NodeDetailError, async_get_node_detail
-from .ws_common import get_coordinator, map_errors, validate_dates, validate_report_dates
+from .ws_common import get_coordinator, loaded_coordinator, map_errors, validate_dates, validate_report_dates
 from .solar_bias_correction.websocket import (
     ws_get_solar_bias_day_aggregates,
     ws_get_solar_bias_explainability,
@@ -102,6 +104,9 @@ def async_register_websocket_commands(hass: HomeAssistant) -> None:
     async_register_command(hass, ws_get_schedule)
     async_register_command(hass, ws_set_schedule)
     async_register_command(hass, ws_set_schedule_execution)
+    async_register_command(hass, ws_get_house_modes)
+    async_register_command(hass, ws_save_house_mode_period)
+    async_register_command(hass, ws_delete_house_mode_period)
     async_register_command(hass, ws_get_automation_coverage)
     async_register_command(hass, ws_get_entity_actual_history)
     async_register_command(hass, ws_get_appliances)
@@ -439,7 +444,31 @@ def _validate_with_vendors(
             code=issue.code,
             message=issue.message,
         )
+    if report.valid:
+        _refuse_removing_used_house_modes(hass, resolved, report)
     return resolved, report
+
+
+def _refuse_removing_used_house_modes(
+    hass: HomeAssistant, config: dict, report: ValidationReport
+) -> None:
+    """A house mode that still has periods stays in the list."""
+    coordinator = loaded_coordinator(hass)
+    if coordinator is None:
+        return
+    kept = read_house_modes(config)
+    used = {period.mode for period in coordinator.house_modes.timeline.periods}
+    for mode, name in read_house_modes(coordinator.config).items():
+        if mode in used and mode not in kept:
+            report.add_error(
+                section="data_and_learning",
+                path="data_and_learning.house_consumption.modes",
+                code="house_mode_in_use",
+                message=(
+                    f"The house mode '{name or mode}' still has periods; "
+                    "delete them in the House detail first"
+                ),
+            )
 
 
 @websocket_api.websocket_command({
@@ -671,6 +700,93 @@ async def ws_set_schedule_execution(
         return
 
     connection.send_result(msg["id"], schedule)
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "helman/get_house_modes",
+})
+@callback
+def ws_get_house_modes(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict,
+) -> None:
+    """The house modes with what each has learned, and every period."""
+    coordinator = get_coordinator(hass, connection, msg)
+    if coordinator is None:
+        return
+
+    connection.send_result(msg["id"], coordinator.get_house_modes())
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "helman/save_house_mode_period",
+    vol.Optional("period_id"): str,
+    vol.Required("mode"): str,
+    vol.Required("start"): str,
+    vol.Optional("end"): str,
+})
+@websocket_api.async_response
+async def ws_save_house_mode_period(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict,
+) -> None:
+    """Add a house mode period, or edit the one ``period_id`` names.
+
+    Not admin-gated, like the schedule. Times are wall-clock in Home Assistant's
+    time zone; without ``end`` the period stays open. An overlap is a normal
+    result that carries the period in the way.
+    """
+    coordinator = get_coordinator(hass, connection, msg)
+    if coordinator is None:
+        return
+
+    if msg["mode"] not in read_house_modes(coordinator.config):
+        connection.send_error(
+            msg["id"], "unknown_mode", f"Unknown house mode '{msg['mode']}'"
+        )
+        return
+    try:
+        conflict = await coordinator.house_modes.async_save_period(
+            mode=msg["mode"],
+            start=msg["start"],
+            end=msg.get("end"),
+            period_id=msg.get("period_id"),
+        )
+    except HouseModesError as err:
+        map_errors(connection, msg, err)
+        return
+
+    connection.send_result(
+        msg["id"],
+        {"success": True}
+        if conflict is None
+        else {"success": False, "conflict": conflict.to_local_dict()},
+    )
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "helman/delete_house_mode_period",
+    vol.Required("period_id"): str,
+})
+@websocket_api.async_response
+async def ws_delete_house_mode_period(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict,
+) -> None:
+    coordinator = get_coordinator(hass, connection, msg)
+    if coordinator is None:
+        return
+
+    try:
+        await coordinator.house_modes.async_delete_period(msg["period_id"])
+    except HouseModesError as err:
+        map_errors(connection, msg, err)
+        return
+
+    connection.send_result(msg["id"], {"success": True})
 
 
 @websocket_api.websocket_command({

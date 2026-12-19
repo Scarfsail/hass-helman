@@ -30,6 +30,8 @@ async function renderBanner(
                 "forecast_health.reason.stale_forecast": "has not refreshed for over an hour",
                 "forecast_health.reason.house_profile_training_failed":
                     "could not be retrained — check the Home Assistant log",
+                "forecast_health.reason.house_profile_lost_to_modes":
+                    "has too little time in Normal to learn from because nearly all recorded time is marked as another house mode",
                 "forecast_health.reason.unknown": "reported a problem",
                 "forecast_health.age.minutes": "min ago",
                 "forecast_health.age.hours": "h ago",
@@ -123,22 +125,23 @@ test.describe("helman-forecast-health-banner", () => {
         expect(text).toContain("never built");
     });
 
-    test("a house profile that failed to refit is localized, not shown as its hint", async ({ page }) => {
-        // The refit failing is the case that needs the user: the snapshot
-        // itself is minutes old, so the age rule would have said nothing.
-        const text = await renderBanner(page, [
-            {
+    test("house profile warnings use the localized reason even for a fresh snapshot", async ({ page }) => {
+        for (const [reason, wording] of [
+            ["house_profile_training_failed", "could not be retrained"],
+            ["house_profile_lost_to_modes", "too little time in Normal"],
+        ]) {
+            const text = await renderBanner(page, [{
                 label: "House consumption forecast",
                 health: {
                     generatedAt: new Date(Date.now() - 5 * 60_000).toISOString(),
                     isStale: true,
-                    reason: "house_profile_training_failed",
-                    hint: "House consumption profile training failed. Check the Home Assistant log.",
+                    reason,
+                    hint: "Backend hint",
                 },
-            },
-        ]);
+            }]);
 
-        expect(text).toContain("could not be retrained");
-        expect(text).not.toContain("Check the Home Assistant log.");
+            expect(text).toContain(wording);
+            expect(text).not.toContain("Backend hint");
+        }
     });
 });

@@ -23,9 +23,9 @@ DAY_CLASSIFICATION_TIGHT = "tight"
 DAY_CLASSIFICATION_DEFICIT = "deficit"
 
 # Fired whenever something a helman card draws has been rewritten: the schedule
-# document, the plan, the config, the solar bias model, or a training job's
-# result (once per finished job, never on start). Deliberately coarse —
-# the payload's ``kind`` is advisory, and a subscriber is expected to reload
+# document, the plan, the config, the solar bias model, the house mode periods,
+# or a training job's result (once per finished job, never on start).
+# Deliberately coarse — the payload's ``kind`` is advisory, and a subscriber is expected to reload
 # everything it renders regardless of which kind arrived. One event type means a
 # new write path cannot be added that forgets to announce itself.
 EVENT_DATA_CHANGED = f"{DOMAIN}_data_changed"
@@ -34,6 +34,7 @@ DATA_CHANGED_KIND_PLAN = "plan"
 DATA_CHANGED_KIND_CONFIG = "config"
 DATA_CHANGED_KIND_SOLAR_BIAS = "solar_bias"
 DATA_CHANGED_KIND_TRAINING = "training"
+DATA_CHANGED_KIND_HOUSE_MODES = "house_modes"
 
 # Dispatcher signals from the coordinator to its own entities, each suffixed
 # with the config entry id by `entry_signal`. ``SIGNAL_FORECAST_PUBLISHED``
@@ -262,6 +263,16 @@ SNOW_COVER_DEFAULT_CLEARING_PER_SUN_HOUR = 0.25
 SNOW_COVER_SENSOR_ENTITY_ID = "sensor.helman_solar_snow_cover"
 SNOW_COVER_SET_BUTTON_ENTITY_ID = "button.helman_solar_snow_set"
 SNOW_COVER_CLEAR_BUTTON_ENTITY_ID = "button.helman_solar_snow_clear"
+
+# House modes (#874): the periods the house spends away from normal, and how
+# much of a mode must be learned before the forecast uses its own profile.
+HOUSE_MODES_STORAGE_KEY = f"{DOMAIN}.house_modes"
+HOUSE_MODES_STORAGE_VERSION = 1
+#: The built-in mode of all unmarked time; no configured mode may take its id.
+HOUSE_MODE_NORMAL = "normal"
+#: The one mode there is until the list is edited. The frontend names it.
+HOUSE_MODE_VACATION = "vacation"
+HOUSE_MODE_MIN_LEARNED_HOURS = 12
 
 #: `devices.energy_dashboard_sync`: off, so a Save never writes Energy unasked.
 ENERGY_DASHBOARD_SYNC_DEFAULT = False

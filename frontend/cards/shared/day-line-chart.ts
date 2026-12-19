@@ -48,6 +48,14 @@ export interface DayLineSpan {
     color: string;
 }
 
+/** A labeled stretch of time, shaded over the plot's whole height behind the lines. */
+export interface DayLineArea {
+    start: number;
+    end: number;
+    color: string;
+    label: string;
+}
+
 /** A labeled range of values, shaded behind the lines. */
 export interface DayLineBand {
     from: number;
@@ -107,6 +115,13 @@ export class HelmanDayLineChart extends LitElement {
         .band {
             fill: var(--secondary-text-color);
             opacity: 0.08;
+        }
+        .area {
+            opacity: 0.18;
+        }
+        .area-label {
+            font-size: 11px;
+            font-weight: 600;
         }
         .reference-label {
             fill: var(--secondary-text-color);
@@ -169,6 +184,7 @@ export class HelmanDayLineChart extends LitElement {
     @property({ attribute: false }) public bands: DayLineBand[] = [];
     @property({ attribute: false }) public markers: DayLineMarker[] = [];
     @property({ attribute: false }) public spans: DayLineSpan[] = [];
+    @property({ attribute: false }) public areas: DayLineArea[] = [];
     /** Each point holds its value for a bucket: drawn as steps, as a price or a planned power is. */
     @property({ type: Boolean }) public step = false;
     /** The moment now, epoch ms: a vertical line labelled {@link nowLabel}, when inside the window. */
@@ -287,6 +303,15 @@ export class HelmanDayLineChart extends LitElement {
         const selectedT = this._selected !== null ? this._times[this._selected] : null;
         return html`
             <svg viewBox="0 0 ${this._width} ${HEIGHT}" aria-hidden="true">
+                ${this.areas.filter((area) => area.start < this.end && area.end > this.start).map((area) => {
+                    const left = x(Math.max(area.start, this.start));
+                    const width = x(Math.min(area.end, this.end)) - left;
+                    return svg`
+                        <rect class="area" data-area x=${left} width=${width} y=${PAD.top} height=${bottom - PAD.top} fill=${area.color}></rect>
+                        ${width > area.label.length * 7 ? svg`<text class="area-label" x=${left + 6} y=${PAD.top + 13}
+                            style="fill: color-mix(in srgb, ${area.color} 70%, var(--primary-text-color))">${area.label}</text>` : nothing}
+                    `;
+                })}
                 ${this.bands.map((band) => svg`
                     <rect class="band" x=${PAD.left} width=${Math.max(0, this._width - PAD.left - PAD.right)}
                         y=${y(Math.max(band.from, band.to))} height=${Math.abs(y(band.from) - y(band.to))}></rect>

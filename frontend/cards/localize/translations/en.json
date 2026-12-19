@@ -274,7 +274,7 @@
         "solar_days": "Next days",
         "house_summary": "{kwh} more today",
         "house_chart": "Use · today → tomorrow noon",
-        "house_help": "Total house demand, including appliances. Forecast learned from the last {n} days for this weekday and hour, plus planned appliance runs; elapsed predictions are recorded alongside measured use.",
+        "house_help": "Total house demand, including appliances. Forecast learned from the last {n} days for this weekday and hour, plus planned appliance runs. Time marked with a house mode is left out of it; a shaded part of the chart is in that mode and uses what the mode learned from its own time. Elapsed predictions are recorded alongside measured use.",
         "house_run_legend": "planned appliance run",
         "house_rest": "Rest of today",
         "house_busiest": "Busiest hour",
@@ -753,7 +753,8 @@
         "status_unavailable": "not available yet",
         "status_insufficient_history": "not enough history yet",
         "status_not_configured": "not configured",
-        "history_value": "{days} days of history (window {window} days)"
+        "history_value": "{days} days of history (window {window} days)",
+        "mode_history_value": "{mode}: {days} days"
       },
       "exception": {
         "off_grid": "The inverter reports off-grid operation ({state}): the house runs from the battery and solar.",
@@ -852,6 +853,7 @@
     "reason": {
       "stale_forecast": "has not refreshed for over an hour — the background refresh may be broken",
       "house_profile_insufficient_history": "does not have enough recorder history yet to fit a consumption profile",
+      "house_profile_lost_to_modes": "has too little time in Normal to learn from because nearly all recorded time is marked as another house mode",
       "house_profile_entity_missing": "cannot be refitted — the configured house energy entity no longer exists",
       "house_profile_training_failed": "could not be retrained — check the Home Assistant log",
       "unknown": "reported a problem"
@@ -1443,5 +1445,43 @@
     "waiting": "waiting",
     "not_found": "\"{target}\" is not in Helman's configuration. It may have been renamed or removed.",
     "no_target": "Pick a device or an energy node for this card."
+  },
+  "house_mode": {
+    "title": "House mode",
+    "names": {
+      "normal": "Normal",
+      "vacation": "Vacation"
+    },
+    "running": "{mode} until {time}",
+    "running_open": "{mode}, end not known yet",
+    "next": "Next: {mode} {time}",
+    "today": "today {time}",
+    "tomorrow": "tomorrow {time}",
+    "tag_now": "now",
+    "tag_next": "next",
+    "tag_planned": "planned",
+    "tag_past": "past",
+    "open": "end not known yet",
+    "empty": "No periods yet. Mark when the house is or was used differently, for example during a vacation: that time gets its own forecast and stays out of the normal one.",
+    "no_modes": "There is no other mode to choose. Add one in the Helman panel under Data and learning → House consumption forecast.",
+    "add": "Add period",
+    "mode": "Mode",
+    "from": "From",
+    "to": "To",
+    "date": "date",
+    "time": "time",
+    "end_unknown": "End not known yet",
+    "delete": "Delete",
+    "cancel": "Cancel",
+    "save": "Save",
+    "overlap": "Overlaps {mode}, {range}.",
+    "errors": {
+      "unknown_mode": "This mode is no longer in the list. Choose another one.",
+      "unknown_period": "This period no longer exists.",
+      "invalid_time": "Enter a date and a time on a quarter hour (:00, :15, :30, :45).",
+      "skipped_time": "This time does not exist: the clock skips it when daylight saving time starts.",
+      "end_before_start": "The end must be after the start.",
+      "failed": "Could not be saved. Try again."
+    }
   }
 }

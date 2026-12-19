@@ -35,7 +35,7 @@ export interface DataChangedHost {
 type HelmanConnection = DataChangedConnection;
 
 /** The kinds the backend currently emits. Advisory — see the listener contract. */
-export type DataChangedKind = "schedule" | "plan" | "config" | "solar_bias" | "training";
+export type DataChangedKind = "schedule" | "plan" | "config" | "solar_bias" | "training" | "house_modes";
 
 /**
  * Called once per collapsed batch, with every kind seen in that batch.

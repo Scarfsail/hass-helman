@@ -7,7 +7,7 @@ import { powerUnitFactor } from "../shared/power-reading";
 import { formatScheduleTime, getScheduleSlotStartMs } from "../shared/schedule/model/schedule-time";
 import { modeStripWindow } from "../shared/mode-strip";
 import { SLOT_MS } from "../shared/time/slot-time";
-import type { DayLineMarker, DayLinePoint, DayLineReference, DayLineSeries, DayLineSpan } from "../shared/day-line-chart";
+import type { DayLineArea, DayLineMarker, DayLinePoint, DayLineReference, DayLineSeries, DayLineSpan } from "../shared/day-line-chart";
 import { dayKey, todayAndTomorrow } from "./node-detail-schedule";
 import { hassLocale, timeZone, type SectionHost, type SectionOptions } from "./section-resource";
 import "../shared/day-line-chart";
@@ -59,6 +59,7 @@ export interface ForecastChart {
     ticks?: number[];
     markers?: DayLineMarker[];
     spans?: DayLineSpan[];
+    areas?: DayLineArea[];
     step?: boolean;
     /** The entities behind the actual series, for the Show more link; none without one. */
     entities?: string[];
@@ -76,6 +77,7 @@ export function renderForecastChart(context: ForecastChartContext, chart: Foreca
             .ticks=${chart.ticks ?? null}
             .markers=${chart.markers ?? []}
             .spans=${chart.spans ?? []}
+            .areas=${chart.areas ?? []}
             .step=${chart.step ?? false}
             .start=${start}
             .end=${end}

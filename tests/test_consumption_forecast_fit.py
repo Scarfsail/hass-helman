@@ -15,12 +15,14 @@ from __future__ import annotations
 
 import json
 import unittest
-from datetime import datetime
+from dataclasses import replace
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from custom_components.helman.consumption_forecast_profiles import (
     ConsumerHistoryData,
     HourOfWeekWinsorizedMeanProfile,
+    fit_house_modes,
     fit_house_profile,
     profile_from_dict,
     profile_to_dict,
@@ -31,8 +33,10 @@ from custom_components.helman.consumption_forecast_statistics import (
     summarize_winsorized_values,
     winsorized_mean,
 )
+from custom_components.helman.house_modes import HouseModeTimeline, HousePeriod
 
 TZ = ZoneInfo("Europe/Prague")
+UTC = ZoneInfo("UTC")
 
 
 def _ts(year: int, month: int, day: int, hour: int) -> float:
@@ -154,6 +158,16 @@ class HourOfWeekProfileTests(unittest.TestCase):
 
         self.assertEqual(profile.forecast(4, 3), ForecastBand(0.0, 0.0, 0.0))
 
+    def test_an_unseen_hour_averages_all_values_when_asked_to(self) -> None:
+        profile = HourOfWeekWinsorizedMeanProfile(average_unseen_hours=True)
+        for hour, value in enumerate((1.0, 3.0, 5.0, 7.0)):
+            profile.add(0, hour, value)
+
+        # Another day's seen hour still pools its own hour only.
+        self.assertEqual(profile.forecast(4, 0), ForecastBand(1.0, 1.0, 1.0))
+        # summarize([1, 3, 5, 7])
+        self.assertEqual(profile.forecast(4, 12), ForecastBand(4.0, 1.6, 6.4))
+
 
 class HouseFitTests(unittest.TestCase):
     def test_fit_buckets_rows_by_local_weekday_and_hour(self) -> None:
@@ -232,6 +246,99 @@ class HouseFitTests(unittest.TestCase):
         self.assertEqual(result.history_days, 0)
 
 
+class HouseModeFitTests(unittest.TestCase):
+    """Each hour trains the mode it was spent in, and only that one."""
+
+    WINDOW_START = datetime(2026, 3, 1, tzinfo=TZ)
+    CUTOFF = datetime(2026, 3, 22, tzinfo=TZ)
+    #: The house used 0.5 kWh an hour here, and 2 kWh otherwise.
+    AWAY = (datetime(2026, 3, 10, tzinfo=TZ), datetime(2026, 3, 12, tzinfo=TZ))
+
+    def _fit(self, *periods: tuple[str, datetime, datetime], older_rows=()):
+        timeline = HouseModeTimeline(
+            tuple(
+                HousePeriod(mode, mode, start.astimezone(UTC), end.astimezone(UTC))
+                for mode, start, end in periods
+            )
+        )
+        window = {"window_start": self.WINDOW_START.astimezone(UTC),
+                  "cutoff": self.CUTOFF.astimezone(UTC)}
+        rows = []
+        hour = self.WINDOW_START
+        while hour < self.CUTOFF:
+            away = self.AWAY[0] <= hour < self.AWAY[1]
+            rows.append({"start": hour.timestamp(), "change": 0.5 if away else 2.0})
+            hour += timedelta(hours=1)
+        return fit_house_modes(
+            rows,
+            list(older_rows),
+            [],
+            timeline=timeline,
+            spans_by_mode={
+                mode: timeline.training_spans(mode, **window, min_history_days=14)
+                for mode in ("normal", *(period[0] for period in periods))
+            },
+            shortened_by_modes=timeline.shortens_normal(**window),
+            today_local=self.CUTOFF.date(),
+        ), rows
+
+    def test_without_periods_the_fit_is_the_plain_one(self) -> None:
+        profile, rows = self._fit()
+
+        self.assertEqual(
+            profile, fit_house_profile(rows, [], today_local=self.CUTOFF.date())
+        )
+
+    def test_a_marked_period_moves_its_hours_to_its_mode(self) -> None:
+        unmarked, _rows_ = self._fit()
+        marked, _rows_ = self._fit(("vacation", *self.AWAY))
+
+        # 10 March 2026 is a Tuesday.
+        tuesday_noon = _slot(1, 12)
+        self.assertLess(unmarked.non_deferrable[tuesday_noon].value, 2.0)
+        self.assertEqual(marked.non_deferrable[tuesday_noon].value, 2.0)
+        self.assertEqual(
+            marked.modes["vacation"].non_deferrable, [ForecastBand(0.5, 0.5, 0.5)] * 168
+        )
+        self.assertEqual(marked.modes["vacation"].learned_hours, 48)
+        self.assertEqual(marked.learned_hours, unmarked.learned_hours - 48)
+        # Marking time does not shorten the recorded history.
+        self.assertEqual(marked.history_days, unmarked.history_days)
+
+    def test_an_hour_with_a_boundary_inside_trains_no_mode(self) -> None:
+        unmarked, _rows_ = self._fit()
+        start, end = self.AWAY
+        marked, _rows_ = self._fit(
+            ("vacation", start - timedelta(minutes=15), end + timedelta(minutes=15))
+        )
+
+        self.assertEqual(marked.modes["vacation"].learned_hours, 48)
+        self.assertEqual(marked.learned_hours, unmarked.learned_hours - 50)
+
+    def test_older_hours_train_their_mode_but_are_no_days_of_history(self) -> None:
+        older = datetime(2026, 1, 5, tzinfo=TZ)
+        rows = [
+            {"start": (older + timedelta(hours=hour)).timestamp(), "change": 0.5}
+            for hour in range(24)
+        ]
+
+        profile, _rows_ = self._fit(
+            ("vacation", older, older + timedelta(days=1)), older_rows=rows
+        )
+
+        self.assertEqual(profile.modes["vacation"].learned_hours, 24)
+        self.assertEqual(profile.history_days, 21)
+
+    def test_normal_is_lost_only_when_marked_time_took_it(self) -> None:
+        nearly_all = ("vacation", self.WINDOW_START - timedelta(days=60),
+                      self.CUTOFF - timedelta(hours=5))
+        self.assertTrue(self._fit(nearly_all)[0].lost_to_modes)
+        self.assertFalse(self._fit(("vacation", *self.AWAY))[0].lost_to_modes)
+        self.assertFalse(
+            fit_house_profile([], [], today_local=self.CUTOFF.date()).lost_to_modes
+        )
+
+
 class ProfileSerializationTests(unittest.TestCase):
     def _profile(self):
         return fit_house_profile(
@@ -246,6 +353,24 @@ class ProfileSerializationTests(unittest.TestCase):
         restored = profile_from_dict(profile_to_dict(profile))
 
         self.assertEqual(restored, profile)
+
+    def test_round_trip_preserves_the_modes(self) -> None:
+        profile = replace(
+            self._profile(), shortened_by_modes=True, modes={"vacation": self._profile()}
+        )
+
+        self.assertEqual(profile_from_dict(profile_to_dict(profile)), profile)
+
+    def test_a_profile_stored_before_house_modes_is_still_served(self) -> None:
+        raw = profile_to_dict(self._profile())
+        for key in ("learned_hours", "shortened_by_modes", "modes"):
+            del raw[key]
+
+        restored = profile_from_dict(raw)
+
+        self.assertEqual(restored.non_deferrable, self._profile().non_deferrable)
+        self.assertFalse(restored.lost_to_modes)
+        self.assertIsNone(restored.mode_profile("vacation"))
 
     def test_serialized_form_is_json_safe(self) -> None:
         raw = profile_to_dict(self._profile())

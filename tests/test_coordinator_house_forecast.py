@@ -172,15 +172,16 @@ class ForecastStalenessTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(staleness["reason"])
 
     async def test_each_failing_outcome_has_its_own_localizable_reason(self) -> None:
-        for last_outcome, expected_reason in (
-            ("insufficient_history", "house_profile_insufficient_history"),
-            ("entity_missing", "house_profile_entity_missing"),
-            ("training_failed", "house_profile_training_failed"),
+        for last_outcome, days, expected_reason in (
+            ("insufficient_history", 3, "house_profile_insufficient_history"),
+            ("insufficient_history", 14, "house_profile_lost_to_modes"),
+            ("entity_missing", 3, "house_profile_entity_missing"),
+            ("training_failed", 3, "house_profile_training_failed"),
         ):
-            with self.subTest(last_outcome=last_outcome):
+            with self.subTest(last_outcome=last_outcome, days=days):
                 # A fresh snapshot: the failing outcome wins over its age.
                 staleness = await self._house_staleness(
-                    lastOutcome=last_outcome, historyDaysAvailable=3
+                    lastOutcome=last_outcome, historyDaysAvailable=days
                 )
 
                 self.assertTrue(staleness["isStale"])

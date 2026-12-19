@@ -52,6 +52,7 @@ from .scheduling.schedule import (
     describe_schedule_control_config_issue,
 )
 from .const import (
+    HOUSE_MODE_NORMAL,
     RETIRED_ENERGY_NODE_TEXT_KEYS,
     RETIRED_UI_TEXT_KEYS,
     SOLAR_BIAS_AGGREGATION_METHODS,
@@ -418,7 +419,7 @@ def _validate_data_and_learning_config(
         )
         if house_consumption_map is not None:
             _warn_unknown_keys(house_consumption_map, path="data_and_learning.house_consumption",
-                               section=section, allowed={"min_history_days", "training_window_days"}, report=report)
+                               section=section, allowed={"min_history_days", "training_window_days", "modes"}, report=report)
             _validate_optional_positive_int(
                 report,
                 section,
@@ -439,6 +440,7 @@ def _validate_data_and_learning_config(
                 window=house_consumption_map.get("training_window_days"),
                 window_path="data_and_learning.house_consumption.training_window_days",
             )
+            _validate_house_modes(house_consumption_map.get("modes"), section, report)
 
     solar_bias = data_and_learning.get("solar_bias")
     if solar_bias is not None:
@@ -501,6 +503,49 @@ def _validate_data_and_learning_config(
                     f"data_and_learning.recent_power_history.{key}",
                     history_map.get(key),
                 )
+
+
+def _validate_house_modes(raw: object, section: str, report: ValidationReport) -> None:
+    """The house modes besides normal: an id that periods refer to, and a name."""
+    path = "data_and_learning.house_consumption.modes"
+    if raw is None:
+        return
+    if not isinstance(raw, list):
+        report.add_error(
+            section=section, path=path, code="invalid_type", message=f"{path} must be a list"
+        )
+        return
+    seen: dict[str, set[str]] = {"id": {HOUSE_MODE_NORMAL}, "name": set()}
+    for index, raw_mode in enumerate(raw):
+        mode_path = f"{path}[{index}]"
+        mode = _require_mapping(raw_mode, mode_path, section, report)
+        if mode is None:
+            continue
+        _warn_unknown_keys(
+            mode, path=mode_path, section=section, allowed={"id", "name"}, report=report
+        )
+        for key, taken in seen.items():
+            value = mode.get(key)
+            if not _is_non_empty_string(value):
+                report.add_error(
+                    section=section,
+                    path=f"{mode_path}.{key}",
+                    code="required",
+                    message=f"{mode_path}.{key} must be a non-empty string",
+                )
+            elif value.strip() in taken:
+                report.add_error(
+                    section=section,
+                    path=f"{mode_path}.{key}",
+                    code=f"duplicate_house_mode_{key}",
+                    message=(
+                        f"'{value}' is reserved for the built-in mode"
+                        if key == "id" and value == HOUSE_MODE_NORMAL
+                        else f"two house modes have the {key} '{value}'"
+                    ),
+                )
+            else:
+                taken.add(value.strip())
 
 
 def _validate_window_covers_minimum(

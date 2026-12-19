@@ -41,6 +41,20 @@ The profile describes the **baseline**: the house total minus every schedulable 
 
 ![House forecast](../assets/images/detail-house-forecast.png){ .shot .shot--narrow }
 
+### House modes
+
+A week's vacation breaks a learned profile twice: the plan expects a normal, occupied house while nobody is home, and afterwards the empty days are learned as normal ones. **House modes** keep the two apart. You mark a period, ahead or afterwards, in which the house is in another mode, such as **Vacation**. Every other hour is **Normal**.
+
+- **Each mode learns only from its own time.** A marked hour leaves Normal's profile and goes to its mode's. An hour that contains the start or the end of a period trains neither, because the training data is hourly.
+- **Each mode has its own forecast.** A forecast slot uses the profile of the mode it falls in, so the line changes exactly where a period starts or ends. The battery projection, the grid figures, the day types and the automation read this forecast, so the whole plan follows.
+- **A new mode starts on Normal.** Its own profile is used from 12 learned hours on. When a mode reaches them during its first period, Helman retrains once right away instead of waiting for the night. An hour of the day the mode has never seen uses the mode's average.
+- **Old periods still count.** A mode learns from its time in the training window (the last 56 days by default). If that is less than the minimum history (14 days by default), its older time is added, newest first, until there is enough.
+- **An edit takes effect at once.** The forecast is rebuilt after every change of a period. A change that touches the past also retrains the house model in the background.
+
+Marking a past period changes what is learned, not the recorded forecasts the inspector shows for those days. Typical days and runs per day of single devices still include marked time. If marking leaves Normal with under 12 learned hours, there is no house forecast until it has more.
+
+Mark periods in the [House detail](../using/node-details.md#house-mode); name modes under [Data and learning](../learning/index.md#house-modes).
+
 ## Battery: where the state of charge goes
 
 The battery projection simulates the battery slot by slot from its live state of charge: forecast solar minus forecast demand, with each planned action applied, bounded by the battery's min and max SoC, maximum charge and discharge power and efficiencies. It is recomputed when a slot is edited, so the battery curve moves the moment you change the plan.
