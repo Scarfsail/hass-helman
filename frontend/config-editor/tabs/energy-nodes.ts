@@ -50,6 +50,7 @@ import { entityName } from "../../cards/node-detail/node-detail-readings";
 import type { PathSegment } from "../../cards/shared/config/types";
 import { SECTION_SCOPE_IDS } from "../config-editor-scopes";
 import type { HelmanConfigEditorPanel } from "../helman-config-editor";
+import { renderHouseModes } from "./house-modes";
 
 /**
  * Which sign a power sensor uses to carry its quantity, per power device.
@@ -558,7 +559,7 @@ export function renderEnergyNodesTab(
       SECTION_SCOPE_IDS.energy_nodes.house,
       html`
         ${house.open.length ? html`<div class="field-grid field-grid--two">${house.open}</div>` : nothing}
-        ${renderMoreSettings(host, [house.profileRow])}
+        ${renderMoreSettings(host, [renderHouseModes(host, host._houseModes), house.profileRow])}
       `,
       {
         initialOpen: false,

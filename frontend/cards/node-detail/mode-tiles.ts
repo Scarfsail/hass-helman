@@ -69,6 +69,8 @@ export class HelmanModeTiles extends LitElement {
         .tiles { display: flex; flex-wrap: wrap; gap: 10px; min-width: 0; }
         .headline-tile { --tile-on: var(--primary-color); min-width: 56px; max-width: 100%; overflow-wrap: anywhere; min-height: 52px; height: auto; border-radius: 12px; color: var(--primary-text-color); font-size: 13px; }
         .headline-tile.on { color: var(--tile-on); }
+        .headline-tile:has(ha-icon) { min-width: 72px; min-height: 68px; }
+        ha-icon { --mdc-icon-size: 22px; }
         .error { margin: 0; color: var(--error-color, #c62828); font-size: 12px; line-height: 1.4; }
     `];
 
@@ -76,6 +78,9 @@ export class HelmanModeTiles extends LitElement {
     @property({ attribute: false }) public entityId = "";
     @property({ attribute: false }) public options: string[] = [];
     @property({ attribute: false }) public optionLabel: (option: string) => string = (option) => option;
+    /** An icon above the label, and the colour a live option is lit in; plain tiles without. */
+    @property({ attribute: false }) public optionIcon?: (option: string) => string;
+    @property({ attribute: false }) public optionColor?: (option: string) => string;
     /** What the options set, named to assistive technology. */
     @property({ attribute: false }) public name = "";
     /** Shown before the tiles, for a row beside another. */
@@ -112,8 +117,9 @@ export class HelmanModeTiles extends LitElement {
                 ${this.heading === null ? nothing : html`<span class="heading">${this.heading}</span>`}
                 <div class="tiles" role="group" aria-label=${this.name}>
                     ${this.options.map((option) => html`<button type="button" class=${`headline-tile ${option === current ? "on" : ""}`}
+                        style=${this.optionColor ? `--tile-on: ${this.optionColor(option)}` : nothing}
                         data-option=${option} aria-pressed=${String(option === current)} ?disabled=${disabled}
-                        @click=${() => this._pick(option)}>${this.optionLabel(option)}</button>`)}
+                        @click=${() => this._pick(option)}>${this.optionIcon ? html`<ha-icon .icon=${this.optionIcon(option)}></ha-icon>` : nothing}${this.optionLabel(option)}</button>`)}
                 </div>
             </div>
             ${this._error ? html`<p class="error" role="alert" data-error>${this._error}</p>` : nothing}

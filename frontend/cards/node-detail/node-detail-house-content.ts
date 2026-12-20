@@ -32,7 +32,7 @@ import { modeStripWindow } from "../shared/mode-strip";
 import type { ApplianceProjectionsPayload } from "../helman-api";
 import { getSharedHelmanStore } from "../shared/data/store";
 import { callHelman } from "../shared/data/helman-commands";
-import { NORMAL_HOUSE_MODE, houseModeColor, houseModeName, learnedDays } from "../shared/house-modes";
+import { NORMAL_HOUSE_MODE, houseModeColor, houseModeIcon, houseModeName, learnedDays } from "../shared/house-modes";
 import "./house-mode-section";
 import "./mode-tiles";
 import type { HomeAssistant } from "../../types/ha";
@@ -169,6 +169,7 @@ export class NodeDetailHouseContent extends NodeDetailContentBase<HouseDetailPay
 
     protected _renderOverview(overview: HouseDetailPayload) {
         const modes = this._houseModes.payload?.modes ?? [];
+        const modeOf = (option: string) => modes.find((mode) => mode.option === option)!;
         const power = this._powerNow();
         const flows = this.params.flows;
         return html`
@@ -182,7 +183,9 @@ export class NodeDetailHouseContent extends NodeDetailContentBase<HouseDetailPay
                 ${modes.length ? html`<helman-mode-tiles .hass=${this.hass} .name=${this.localize("house_mode.switch")}
                     .entityId=${overview.entities.house_mode ?? ""}
                     .options=${modes.map((mode) => mode.option)}
-                    .optionLabel=${(option: string) => houseModeName(modes, modes.find((mode) => mode.option === option)!.id, this.localize)}
+                    .optionLabel=${(option: string) => houseModeName(modes, modeOf(option).id, this.localize)}
+                    .optionIcon=${(option: string) => houseModeIcon(modeOf(option))}
+                    .optionColor=${(option: string) => houseModeColor(modes, modeOf(option).id)}
                 ></helman-mode-tiles>` : nothing}
                 <helman-flow-gauge of="house" direction="from" .localize=${this.localize}
                     .items=${flows && power !== null && power > IDLE_W ? [

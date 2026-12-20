@@ -187,6 +187,7 @@
       "climates_one": "klimatizace: {count}"
     },
     "notes": {
+      "house_modes_moved": "Režimy domu a jejich vlastní předpovědi se nastavují v části Energetické uzly → Dům.",
       "device_groupings": "Seskupte zařízení podle rozvaděče, místnosti nebo režimu. Každé seskupení je na kartě jedním čipem; zařízení patří nejvýše do jedné skupiny každého seskupení: přetáhněte ho mezi skupinami a „Nezařazená“. Zařízení patří do skupiny jen vlastním přiřazením, které nastaví i řádek „Další nastavení“ → „Skupiny a fáze“ v jeho editoru. Zkratka je odznak, který členské zařízení zobrazí. Odstranění skupiny nebo seskupení ji odebere i ze všech zařízení. Id je to, na co odkazují zařízení a akce helman.group_action / helman.get_group_entities; zařízení změnu id následují, automatizace používající staré id ne. Řádek Fáze domu přetažením nastaví vlastní fázi každého zařízení, stejně jako pole „Fáze v domě“ v jeho editoru. Jednotlivě se zapojují a v řádku se zobrazují jen zařízení nejvyšší úrovně a zařízení pod třífázovým zařízením; ostatní přebírají fázi nadřazeného zařízení.",
       "battery_entities": "Remaining energy, capacity, min SoC a max SoC fungují jako jedna skupina bateriových entit. Pokud zapnete predikci baterie, nastavte je společně.",
       "grid_import_windows": "Okna cen importu musí pokrývat celý den bez mezer nebo překryvů.",
@@ -528,6 +529,11 @@
       "config_saved_energy_sync_failed": "Konfigurace byla uložena, ale panel Energie nebyl aktualizován: {error}",
       "save_rejected": "Uložení bylo odmítnuto, protože backendová validace našla chyby.",
       "save_failed": "Nepodařilo se uložit konfiguraci Helman.",
+      "save_errors": {
+        "config_not_stored": "Nastavení se nepodařilo zapsat na disk. Nic se neuložilo.",
+        "config_not_stored_periods_removed": "Nastavení se nepodařilo zapsat na disk a neuložilo se, ale období smazaných režimů domu už jsou pryč.",
+        "house_mode_periods_not_removed": "Období smazaných režimů domu se nepodařilo odstranit. Nic se neuložilo."
+      },
       "load_ha_form_failed": "Nepodařilo se načíst formulářové komponenty Home Assistantu.",
       "load_ha_yaml_editor_failed": "Nepodařilo se načíst YAML editor Home Assistantu.",
       "fix_yaml_errors_first": "Před validací nebo uložením opravte chyby v YAML.",
@@ -751,7 +757,7 @@
       "battery_hold_while_ev_charging_when_solar_below_w": "Držet jen ve slotech, kde je výkon ze slunce pod touto hodnotou, ve W. Budoucí sloty čtou předpověď výroby, aktuální slot živý výkon ze slunce. Neznámá výroba (pro slot chybí předpověď nebo je senzor nedostupný déle než tolerance) baterii drží. Každé překročení hranice střídač přepne, takže přechod mraků při denním nabíjení držení zapíná a vypíná. Prázdné drží bez ohledu na slunce.",
       "recent_power_history_sampling_interval_seconds": "Jak často (v sekundách) Helman odečítá výkon do nedávné historie výkonu. Historie se drží jen v paměti: nejde o uchovávání dat v rekordéru ani o období, ze kterého čte trénování. Neměřený výkon se vyhlazuje mediánem přes pevné 15sekundové okno, tedy round(15 / interval) vzorků, takže interval nad 10 sekund toto vyhlazení vypne. Pokud není nastaveno, použije se výchozí hodnota.",
       "recent_power_history_samples": "Kolik odečtů nedávná historie výkonu uchovává, jen v paměti. Spolu s intervalem vzorkování určuje, jak daleko do minulosti historie sahá; délka je uvedená vedle názvu sekce. Nejde o uchovávání dat v rekordéru ani o období, ze kterého čte trénování. Pokud není nastaveno, použije se výchozí hodnota.",
-      "house_section": "Uzel domu je spotřeba celé domácnosti: její senzor výkonu a celkový měřič energie, ze kterého se učí předpověď spotřeby. Obojí může poskytnout hardwarový profil.",
+      "house_section": "Uzel domu je spotřeba celé domácnosti: její senzor výkonu a celkový měřič energie, ze kterého se učí předpověď spotřeby. Obojí může poskytnout hardwarový profil. Jsou tu také režimy domu, třeba Noc nebo Dovolená.",
       "grid_section": "Uzel sítě: jeho senzor výkonu, limity exportu a importu a ceny, se kterými plánovač počítá, tedy entita prodejní ceny a cenová okna importu."
     },
     "device_filter": {
@@ -835,15 +841,29 @@
     },
     "house_modes": {
       "title": "Režimy domu",
+      "count": "Režimů: {count}",
+      "count_one": "{count} režim",
       "name": "Název režimu",
+      "icon": "Ikona",
+      "color": "Barva",
       "add": "Přidat režim",
-      "built_in": "vestavěný",
+      "built_in": "Vestavěný, vždy první",
+      "own_forecast": "Vlastní předpověď spotřeby",
+      "counts_as_normal": "počítá se jako Normální",
       "learned": "naučeno {days} dní",
+      "uses_normal": "naučeno méně než 12 hodin · používá Normální",
       "periods": "{count} období",
       "periods_one": "{count} období",
-      "uses_normal": "naučeno méně než 12 hodin · používá Normální",
-      "remove_used": "Tento režim má ještě období. Nejdřív je smažte v detailu domu.",
-      "help": "Když se dům několik dní používá jinak, třeba o dovolené nebo při návštěvě, nemá to měnit, co se Helman učí o běžných dnech. Každý režim se učí jen ze své vlastní doby a má vlastní předpověď. Dobu označíte v detailu domu v části Režim domu. Od 12 naučených hodin používá režim svou předpověď, do té doby jeho hodiny používají Normální. Režim, který má ještě období, nelze odebrat."
+      "help": "Režim domu říká, jak se dům používá: Noc, Pryč, Dovolená. Přepnete ho nebo označíte jeho období v detailu domu. Přetažením režimy seřadíte tak, jak se mají zobrazovat.\n\nBez vlastní předpovědi spotřeby se hodiny režimu při učení i v předpovědi počítají jako Normální. To se hodí pro režim, který používáte každý den. Vlastní předpověď zapněte pro dobu, která nemá měnit, co se Helman učí o běžných dnech, třeba pro dovolenou: režim se pak učí jen ze své vlastní doby a od 12 naučených hodin mají jeho hodiny vlastní předpověď.",
+      "delete": {
+        "title": "Smazat „{name}“?",
+        "with_forecast": "Odstraní se i {periods} a {days} dní naučené spotřeby. Tyto hodiny se budou počítat jako Normální, takže se normální předpověď může změnit.",
+        "without_forecast": "Odstraní se i {periods}. Tyto hodiny se počítají jako Normální, stejně jako teď.",
+        "no_periods": "Nemá žádná období, takže se o žádnou historii nepřijde.",
+        "on_save": "Stane se to, až nastavení uložíte.",
+        "confirm": "Smazat s historií",
+        "confirm_empty": "Smazat"
+      }
     }
   },
   "common": {

@@ -119,7 +119,7 @@ async function mountEditor(page: Page, legacyBackend = false, holdLoadValidation
                     const succeeded = window.__saveSucceeds;
                     const valid = window.__saveValid;
                     if (valid) {
-                        stored = { ...(request.config as Record<string, unknown>), config_version: 33 };
+                        stored = { ...(request.config as Record<string, unknown>), config_version: 34 };
                         if (window.__compactRecentPowerHistory) {
                             const compacted = { ...(stored as Record<string, unknown>) };
                             delete compacted.data_and_learning;
@@ -353,7 +353,7 @@ for (const reloadSucceeds of [true, false]) for (const editDuringSave of [true, 
             const callWS = host.hass.callWS;
             host.hass = { ...host.hass, callWS: async (request: any) => {
                 if (request.type !== "helman/save_config") return callWS(request);
-                const config = { ...request.config, config_version: 33 };
+                const config = { ...request.config, config_version: 34 };
                 const response = { success, config, revision: window.__configRevision(config), validation: { valid: true, errors: [], warnings: [] } };
                 await new Promise<void>((resolve) => { window.__releaseSave = resolve; });
                 return response;

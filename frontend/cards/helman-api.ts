@@ -1519,6 +1519,11 @@ export interface HouseModeOption {
   id: string;
   /** The user's name; null for a built-in mode the frontend names. */
   name: string | null;
+  /** Null for Normal and where none was picked: see `shared/house-modes.ts`. */
+  icon: string | null;
+  color: string | null;
+  /** Learns from its own time and forecasts it; otherwise it counts as Normal. */
+  ownForecast: boolean;
 }
 
 export interface HouseModeDTO extends HouseModeOption {

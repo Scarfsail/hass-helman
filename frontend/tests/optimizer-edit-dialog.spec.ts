@@ -240,7 +240,7 @@ async function mountPanel(page: Page, options: MountOptions = {}): Promise<void>
                         if (request.expected_revision !== window.__configRevision(currentConfig)) {
                             return { success: false, conflict: true, config: currentConfig, revision: window.__configRevision(currentConfig) };
                         }
-                        eventConfig = { ...(request.config as object), config_version: 33 };
+                        eventConfig = { ...(request.config as object), config_version: 34 };
                         currentConfig = eventConfig;
                         return save;
                     }
@@ -1312,7 +1312,7 @@ for (const external of [false, true]) {
             const callWS = host.hass.callWS;
             host.hass = { ...host.hass, callWS: async (request: any) => {
                 if (request.type !== "helman/save_config") return callWS(request);
-                const config = { ...request.config, config_version: 33 };
+                const config = { ...request.config, config_version: 34 };
                 (window as any).__savedRevision = window.__configRevision(config);
                 await new Promise<void>((resolve) => { (window as any).__releaseSave = resolve; });
                 return { success: false, config, revision: window.__configRevision(config), validation: { valid: true, errors: [], warnings: [] } };

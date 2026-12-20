@@ -64,22 +64,22 @@ While snow covers the current slot or a later one, the **Forecast** section show
 
 ## House mode
 
-Tell Helman when the house is used differently, for example empty during a vacation, so it plans for that time and does not learn it as normal. Why and how: [Forecasts → House modes](../concepts/forecasts.md#house-modes).
+Tell Helman when the house is used differently, for example empty during a vacation, so it can plan for that time and not learn it as normal. Why and how: [Forecasts → House modes](../concepts/forecasts.md#house-modes).
 
-When you leave, tap **Vacation** below the House power reading. Tap **Normal** when you return, even if you had planned to stay away longer. These buttons and the [House mode select](../reference/entities.md#control) save the exact switch time. The highlighted button follows the select. If the entity is unavailable, you can still edit periods below.
+Below the House power reading is a button for each mode, with the mode's icon, in the order of the settings. The active one is lit in the mode's colour. When you leave, tap **Vacation**. Tap **Normal** when you return, even if you had planned to stay away longer. These buttons and the [House mode select](../reference/entities.md#control) save the exact switch time. The lit button follows the select. If the entity is unavailable, you can still edit periods below.
 
 Switching ends the current period permanently. Normal leaves a gap. A new mode stays open until you switch again unless another booking already exists. In that case the new period ends at that booking’s start, even if you later move the booking. Choosing the current mode again leaves its end unchanged.
 
-The **House mode** section of the house detail sits between Schedule and Forecast. Its summary says which mode runs and until when, else the next period, else *Normal*. Open it for all periods, newest first:
+The **House mode** section of the house detail sits between Schedule and Forecast. Its summary says which mode runs and until when, else the next period, else *Normal*. Open it for the periods, newest first: everything running or planned and the 10 latest past ones. **Show all** adds the older ones.
 
 - **Add period** asks for the mode, the start and the end. Both can be in the past or in the future, on quarter hours, in Home Assistant's time zone.
 - **End not known yet** leaves the period open until you switch or enter an end. If you check it by mistake, uncheck it before saving to restore the previous end.
 - **Tap a period** to change or delete it. Untouched times keep their exact precision. Changing just the date suggests the nearest quarter hour, possibly midnight the following day. Check both fields before saving. **Save** is disabled while a required date is blank.
 - **Periods cannot overlap.** Saving one that does names the period in the way. One period may start exactly where another ends.
 
-In the **Forecast** section the chart shades the hours of another mode in the mode's colour and names it.
+In the **Forecast** section the chart shades the hours of a mode with its own consumption forecast in the mode's colour and names it. Other modes count as Normal there.
 
-Any Home Assistant user can edit periods. The list of modes is part of the configuration: see [House modes](../learning/index.md#house-modes).
+Any Home Assistant user can edit periods. The list of modes, their icons and colours are part of the configuration: see [House modes](../devices/index.md#house-modes).
 
 ## Switching by hand
 

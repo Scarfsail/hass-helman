@@ -19,8 +19,19 @@ from _fakes import (
     make_coordinator,
 )
 from custom_components.helman import websockets
-from custom_components.helman.const import HOUSE_MODES_STORAGE_KEY
-from custom_components.helman.house_modes import HouseModeTimeline, HousePeriod, merge_spans
+from custom_components.helman.const import (
+    CONFIG_DOCUMENT_VERSION,
+    DOMAIN,
+    HOUSE_MODES_STORAGE_KEY,
+    STORAGE_KEY,
+)
+from custom_components.helman.house_modes import (
+    HouseMode,
+    HouseModeTimeline,
+    HousePeriod,
+    merge_spans,
+)
+from custom_components.helman.storage import HelmanStorage, config_revision
 
 PRAGUE = ZoneInfo("Europe/Prague")
 UTC = ZoneInfo("UTC")
@@ -189,6 +200,27 @@ def test_older_stretches_that_touch_are_one_read():
     ]
 
 
+def test_nights_in_a_mode_without_its_own_forecast_stay_normal_time():
+    nights = _timeline(
+        *(
+            ("night", f"{start:%Y-%m-%dT%H:%M}", f"{start + timedelta(hours=8):%Y-%m-%dT%H:%M}")
+            for start in (datetime(2026, 6, 7, 23) + timedelta(days=day) for day in range(42))
+        )
+    )
+    window = {"window_start": _at("2026-06-08T00:00"), "cutoff": _at(CUTOFF)}
+
+    def normal_window(own_forecast: bool) -> list:
+        mode = HouseMode("night", "Night", None, None, own_forecast)
+        return (
+            nights.own_forecast({"night": mode})
+            .training_spans("normal", **window, min_history_days=MIN_DAYS)
+            .window
+        )
+
+    assert normal_window(False) == [(window["window_start"], window["cutoff"])]
+    assert len(normal_window(True)) == 42
+
+
 # --- the websocket commands --------------------------------------------------
 
 
@@ -209,9 +241,9 @@ class _Commands:
 
     def __init__(self, config: dict | None = None) -> None:
         self.hass = FakeHass()
-        self.coordinator = make_coordinator(
-            _hass=self.hass, _storage=FakeStorage(config=config)
-        )
+        storage = FakeStorage(config=config)
+        self.hass.data[DOMAIN] = {"storage": storage}
+        self.coordinator = make_coordinator(_hass=self.hass, _storage=storage)
         self.hass.config_entries = loaded_config_entries(self.coordinator)
 
     async def call(self, name: str, **msg):
@@ -375,9 +407,7 @@ def test_an_edit_after_unload_is_refused(documents):
 
 def _modes_config(*modes: tuple[str, str]) -> dict:
     return {
-        "data_and_learning": {
-            "house_consumption": {"modes": [{"id": id, "name": name} for id, name in modes]}
-        }
+        "energy_nodes": {"house": {"modes": [{"id": id, "name": name} for id, name in modes]}}
     }
 
 
@@ -397,6 +427,18 @@ def test_the_modes_come_from_the_config(documents, config, expected):
 
     assert [(mode["id"], mode["name"]) for mode in modes] == expected
     assert not any(mode["inUse"] for mode in modes)
+
+
+def test_each_mode_carries_its_look_and_whether_it_has_its_own_forecast(documents):
+    def look(config: dict) -> list[tuple]:
+        modes = asyncio.run(_Commands(config).call("get_house_modes"))["modes"]
+        return [(mode["icon"], mode["color"], mode["ownForecast"]) for mode in modes]
+
+    night = {"id": "night", "name": "Night", "icon": "mdi:sleep", "color": "#6366f1"}
+    assert look({}) == [(None, None, True), ("mdi:beach", "#f97316", True)]
+    assert look(
+        {"energy_nodes": {"house": {"modes": [night, {"id": "guests", "name": "Guests"}]}}}
+    ) == [(None, None, True), ("mdi:sleep", "#6366f1", False), (None, None, False)]
 
 
 def test_a_mode_with_periods_cannot_be_removed(documents):
@@ -427,6 +469,230 @@ def test_a_mode_with_periods_cannot_be_removed(documents):
     assert len(removed) == 1
     assert "Guests" in removed[0][1]
     assert renamed == []
+
+
+class _Saves(_Commands):
+    """The commands over the real config storage; a reload starts a new coordinator."""
+
+    AWAY = _modes_config(("vacation", "Away"))
+    BOTH = _modes_config(("vacation", "Away"), ("guests", "Guests"))
+
+    @classmethod
+    async def start(cls, documents: dict) -> _Saves:
+        documents[STORAGE_KEY] = {**cls.BOTH, "config_version": CONFIG_DOCUMENT_VERSION}
+        saves = cls()
+        saves.storage = HelmanStorage(saves.hass)
+        await saves.storage.async_load()
+        saves.hass.data[DOMAIN] = {"storage": saves.storage}
+        await saves._reload()
+        saves.hass.config_entries.async_reload = saves._reload
+        assert await saves.save("2026-07-19T18:00", mode="guests") == {"success": True}
+        assert await saves.save("2026-07-01T18:00", "2026-07-02T18:00") == {"success": True}
+        return saves
+
+    async def _reload(self, _entry_id: str | None = None) -> bool:
+        await self.coordinator.house_modes.async_unload()
+        self.coordinator = make_coordinator(_hass=self.hass, _storage=self.storage)
+        await self.coordinator.house_modes.async_load()
+        self.hass.config_entries.entries[0].runtime_data = self.coordinator
+        return True
+
+    def send(self, command: str, config: dict, **msg):
+        """One of the two admin commands that take a config."""
+        connection = _AdminConnection()
+        handler = getattr(websockets, f"ws_{command}").__wrapped__
+        outcome = getattr(handler, "__wrapped__", handler)(
+            self.hass, connection, {"id": 1, "config": config, **msg}
+        )
+        return outcome, connection
+
+    async def save_config(self, config: dict, **msg):
+        """The reply, or its error's code."""
+        outcome, connection = self.send("save_config", config, **msg)
+        await outcome
+        return connection.errors[0][1] if connection.errors else connection.results[0][1]
+
+    async def modes_with_periods(self) -> list[str]:
+        return [period["mode"] for period in await self.periods()]
+
+    def stored_modes(self, documents: dict) -> list[str]:
+        assert self.storage.config == documents[STORAGE_KEY]
+        return [mode["id"] for mode in self.storage.config["energy_nodes"]["house"]["modes"]]
+
+
+def _lose_writes(monkeypatch, key: str) -> None:
+    """Writes of ``key`` fail as on a full disk: Home Assistant only logs them."""
+    from homeassistant.helpers.storage import Store
+
+    save = Store.async_save
+
+    async def async_save(store, data):
+        if store.key != key:
+            await save(store, data)
+
+    monkeypatch.setattr(Store, "async_save", async_save)
+
+
+def test_deleting_a_confirmed_mode_takes_only_its_periods(documents):
+    async def run():
+        saves = await _Saves.start(documents)
+        assert saves.coordinator.house_modes.timeline.mode_at(NOW) == "guests"
+
+        refused = await saves.save_config(saves.AWAY)
+        assert not refused["success"]
+        assert await saves.modes_with_periods() == ["vacation", "guests"]
+        # A mode the draft keeps is not removed, whatever was confirmed.
+        kept = await saves.save_config(saves.BOTH, remove_house_modes=["guests"])
+        assert kept["success"]
+        assert await saves.modes_with_periods() == ["vacation", "guests"]
+
+        _, checked = saves.send("validate_config", saves.AWAY, remove_house_modes=["guests"])
+        assert checked.results[0][1]["valid"]
+        saved = await saves.save_config(saves.AWAY, remove_house_modes=["guests"])
+        assert saved["success"]
+        assert await saves.modes_with_periods() == ["vacation"]
+        assert saves.stored_modes(documents) == ["vacation"]
+        assert saves.coordinator.house_modes.timeline.mode_at(NOW) == "normal"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("confirmation", [{}, {"remove_house_modes": ["guests"]}])
+def test_no_mode_can_be_dropped_while_the_coordinator_is_unloaded(documents, confirmation):
+    async def run():
+        saves = await _Saves.start(documents)
+        await saves.coordinator.house_modes.async_unload()
+        saves.hass.config_entries.entries[0].runtime_data = None
+
+        assert await saves.save_config(saves.AWAY, **confirmation) == "not_loaded"
+        assert saves.stored_modes(documents) == ["vacation", "guests"]
+        periods = documents[HOUSE_MODES_STORAGE_KEY]["periods"]
+        assert [p["mode"] for p in periods] == ["vacation", "guests"]
+
+    asyncio.run(run())
+
+
+def test_a_save_during_reload_does_not_repeat_the_first_deletion(documents, monkeypatch):
+    async def run():
+        saves = await _Saves.start(documents)
+        entries = saves.hass.config_entries
+        reload = entries.async_reload
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def hold_reload(entry_id):
+            entered.set()
+            await release.wait()
+            return await reload(entry_id)
+
+        async with asyncio.timeout(5):
+            with monkeypatch.context() as patched:
+                patched.setattr(entries, "async_reload", hold_reload)
+                renamed = _modes_config(("vacation", "Holiday"))
+                first = asyncio.create_task(
+                    saves.save_config(renamed, remove_house_modes=["guests"])
+                )
+                await entered.wait()
+            _, checked = saves.send("validate_config", _modes_config())
+            assert "Holiday" in checked.results[0][1]["errors"][0]["message"]
+            second = await saves.save_config(saves.AWAY)
+            release.set()
+            assert (await first)["success"]
+            assert second["success"]
+        assert await saves.modes_with_periods() == ["vacation"]
+
+    asyncio.run(run())
+
+
+def test_nothing_is_saved_when_the_periods_cannot_be_removed(documents, monkeypatch):
+    async def run():
+        saves = await _Saves.start(documents)
+        with monkeypatch.context() as patched:
+            _lose_writes(patched, HOUSE_MODES_STORAGE_KEY)
+            reply = await saves.save_config(saves.AWAY, remove_house_modes=["guests"])
+        assert reply == "house_mode_periods_not_removed"
+        assert await saves.modes_with_periods() == ["vacation", "guests"]
+        assert saves.stored_modes(documents) == ["vacation", "guests"]
+        assert await saves.save("2026-06-01T18:00", "2026-06-02T18:00") == {"success": True}
+
+    asyncio.run(run())
+
+
+def test_a_config_that_cannot_be_stored_says_the_periods_are_gone(documents, monkeypatch):
+    async def run():
+        saves = await _Saves.start(documents)
+        with monkeypatch.context() as patched:
+            _lose_writes(patched, STORAGE_KEY)
+            more = _modes_config(("vacation", "Away"), ("guests", "Guests"), ("trip", "Trip"))
+            assert await saves.save_config(more) == "config_not_stored"
+            reply = await saves.save_config(saves.AWAY, remove_house_modes=["guests"])
+        assert reply == "config_not_stored_periods_removed"
+        assert await saves.modes_with_periods() == ["vacation"]
+        assert saves.stored_modes(documents) == ["vacation", "guests"]
+        # Reloaded, so the periods can be edited again.
+        assert await saves.save("2026-08-01T18:00", mode="guests") == {"success": True}
+
+    asyncio.run(run())
+
+
+def _hold_writes(monkeypatch, key: str) -> tuple[asyncio.Event, asyncio.Event]:
+    """Park writes of ``key`` until the second event; the first says one is parked."""
+    from homeassistant.helpers.storage import Store
+
+    save, entered, release = Store.async_save, asyncio.Event(), asyncio.Event()
+
+    async def async_save(store, data):
+        if store.key == key:
+            entered.set()
+            await release.wait()
+        await save(store, data)
+
+    monkeypatch.setattr(Store, "async_save", async_save)
+    return entered, release
+
+
+def test_a_second_save_of_the_same_revision_waits_and_conflicts(documents, monkeypatch):
+    async def run():
+        saves = await _Saves.start(documents)
+        entered, release = _hold_writes(monkeypatch, STORAGE_KEY)
+        revision = config_revision(saves.storage.config)
+        first = asyncio.create_task(
+            saves.save_config(
+                saves.AWAY, remove_house_modes=["guests"], expected_revision=revision
+            )
+        )
+        await entered.wait()
+        second = asyncio.create_task(
+            saves.save_config(_modes_config(), expected_revision=revision)
+        )
+        release.set()
+        async with asyncio.timeout(5):
+            assert (await first)["success"]
+            assert (await second)["conflict"]
+        assert saves.stored_modes(documents) == ["vacation"]
+
+    asyncio.run(run())
+
+
+def test_a_period_being_saved_keeps_its_unconfirmed_mode(documents, monkeypatch):
+    """The config was valid when checked; the period lands before the removal."""
+
+    async def run():
+        saves = await _Saves.start(documents)
+        for period in await saves.periods():
+            if period["mode"] == "guests":
+                await saves.call("delete_house_mode_period", period_id=period["id"])
+        entered, release = _hold_writes(monkeypatch, HOUSE_MODES_STORAGE_KEY)
+        period = asyncio.create_task(saves.save("2026-08-01T18:00", mode="guests"))
+        await entered.wait()
+        config = asyncio.create_task(saves.save_config(saves.AWAY))
+        release.set()
+        async with asyncio.timeout(5):
+            assert await period == {"success": True}
+            assert await config == "house_mode_in_use"
+        assert await saves.modes_with_periods() == ["vacation", "guests"]
+        assert saves.stored_modes(documents) == ["vacation", "guests"]
+
+    asyncio.run(run())
 
 
 def test_switches_share_precise_boundaries_and_keep_future_bookings(documents, freeze_now):

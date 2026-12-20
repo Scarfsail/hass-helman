@@ -58,20 +58,17 @@ Learns what the household consumes in each hour of the week. It learns the **bas
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | Minimum training window days | 14 | Less history than this: no forecast |
-| Maximum training window days | 56 | How far back the fit reads. A [house mode](#house-modes) with less time in it than the minimum also reads its older time. The largest driver of the nightly training cost |
-| **House modes** | Vacation | The modes a period can put the house in, besides the built-in Normal |
+| Maximum training window days | 56 | How far back the fit reads. A [house mode with its own forecast](#house-modes) that has less time in it than the minimum also reads its older time. The largest driver of the nightly training cost |
 
 **Diagnostics** lists every meter the model reads, with how much detailed and long-term history it has.
 
 ### House modes
 
-A house used differently for days should not change what Helman learns about normal days, so each mode has a profile of its own. Why and how: [Forecasts → House modes](../concepts/forecasts.md#house-modes).
+A house used differently for days should not change what Helman learns about normal days. A [house mode](../devices/index.md#house-modes) with **Own consumption forecast** on has a profile of its own and leaves Normal's alone. A mode without it counts as Normal: its hours train Normal's profile. Why and how: [Forecasts → House modes](../concepts/forecasts.md#house-modes).
 
-Switch from [House detail](../using/node-details.md#house-mode) or the House mode select. Helman learns whole hours, including hours shared by touching periods in the same mode. A switch partway through an hour excludes that hour. Renaming a mode keeps its history and automation option.
+Helman learns whole hours, including hours shared by touching periods in the same mode. A switch partway through an hour between Normal and a mode with its own forecast, or between two such modes, excludes that hour. Changing **Own consumption forecast** retrains the house model on save only if it changes the period history covered by the last fit.
 
-**Vacation** is ready to use and has no effect until a period uses it. **Add mode** adds your own, such as *Guests*; a mode can be renamed at any time. Each row says how many days the mode has learned and from how many periods. *Under 12 hours learned · uses Normal* means its periods still use the Normal forecast.
-
-Periods are marked in the [House detail](../using/node-details.md#house-mode), not here. A mode that still has periods cannot be removed: delete its periods first.
+The modes, the switch and what each mode has learned are in **Energy nodes → House**, not here.
 
 ## Device energy
 

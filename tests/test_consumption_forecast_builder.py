@@ -19,7 +19,7 @@ from custom_components.helman import (
     today_slot_readers,
 )
 from custom_components.helman.controllables.config import read_carved_meters
-from custom_components.helman.house_modes import HouseModeTimeline, HousePeriod
+from custom_components.helman.house_modes import HouseMode, HouseModeTimeline, HousePeriod
 
 REFERENCE_TIME = datetime.fromisoformat("2026-03-20T21:07:00+01:00")
 TZ = ZoneInfo("Europe/Prague")
@@ -226,7 +226,9 @@ class ConsumptionForecastBuilderTests(unittest.IsolatedAsyncioTestCase):
             config_fingerprint="fingerprint",
         )
 
-    def _assemble_across_a_vacation(self, *, learned_hours: int) -> list[dict]:
+    def _assemble_across_a_vacation(
+        self, *, learned_hours: int, own_forecast: bool = True
+    ) -> list[dict]:
         """The current slot and the day after it, a vacation running 23:15 to 05:00."""
         _module, _recorder_module, builder = self._make_builder()
         band = consumption_forecast_builder.ForecastBand
@@ -256,6 +258,8 @@ class ConsumptionForecastBuilderTests(unittest.IsolatedAsyncioTestCase):
                         datetime(2026, 3, 21, 5, 0, tzinfo=TZ).astimezone(UTC),
                     ),
                 )
+            ).own_forecast(
+                {"vacation": HouseMode("vacation", "Away", None, None, own_forecast)}
             ),
         )
         return [payload["currentSlot"], *payload["series"]]
@@ -295,10 +299,12 @@ class ConsumptionForecastBuilderTests(unittest.IsolatedAsyncioTestCase):
         short = HousePeriod("c", "guests", start, start + timedelta(minutes=3))
         self.assertFalse(HouseModeTimeline((short,)).forecast().periods)
 
-    def test_a_mode_under_twelve_hours_uses_normal(self) -> None:
-        slots = self._assemble_across_a_vacation(learned_hours=11)
+    def test_a_mode_under_twelve_hours_or_without_its_own_forecast_uses_normal(self) -> None:
+        for case in ({"learned_hours": 11}, {"learned_hours": 12, "own_forecast": False}):
+            with self.subTest(case=case):
+                slots = self._assemble_across_a_vacation(**case)
 
-        self.assertEqual({slot["nonDeferrable"]["value"] for slot in slots}, {1.0})
+                self.assertEqual({slot["nonDeferrable"]["value"] for slot in slots}, {1.0})
 
     async def test_build_reports_insufficient_history_below_the_minimum(self) -> None:
         """A profile fitted from three days against a 14-day minimum: no model,

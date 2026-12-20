@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from hashlib import sha256
@@ -30,11 +30,30 @@ if TYPE_CHECKING:
 _HOUR = timedelta(hours=1)
 
 
-def mode_metadata(modes: dict[str, str | None]) -> list[dict[str, Any]]:
-    """Reserve a namespace for IDs that cannot be literal HA states."""
+@dataclass(frozen=True)
+class HouseMode:
+    """One configured mode besides normal; the frontend fills in what is None."""
+
+    id: str
+    name: str | None
+    icon: str | None
+    color: str | None
+    #: Learns from its own time and forecasts it; otherwise it counts as normal.
+    own_forecast: bool
+
+
+_NORMAL = HouseMode(HOUSE_MODE_NORMAL, None, None, None, own_forecast=True)
+
+
+def mode_metadata(modes: Mapping[str, HouseMode]) -> list[dict[str, Any]]:
+    """What the frontend needs to show each mode, normal first.
+
+    ``option`` is the mode's select option: a namespace is reserved for ids
+    that cannot be literal Home Assistant states.
+    """
     result = []
-    for mode, name in {HOUSE_MODE_NORMAL: None, **modes}.items():
-        option = mode
+    for item in (_NORMAL, *modes.values()):
+        mode = option = item.id
         if (
             mode in {"unknown", "unavailable"}
             or mode.startswith("helman_id_")
@@ -42,7 +61,16 @@ def mode_metadata(modes: dict[str, str | None]) -> list[dict[str, Any]]:
             or mode.strip() != mode
         ):
             option = "helman_id_" + sha256(mode.encode()).hexdigest()
-        result.append({"id": mode, "name": name, "option": option})
+        result.append(
+            {
+                "id": mode,
+                "name": item.name,
+                "option": option,
+                "icon": item.icon,
+                "color": item.color,
+                "ownForecast": item.own_forecast,
+            }
+        )
     return result
 
 
@@ -129,6 +157,19 @@ class HouseModeTimeline:
                 if period.start <= instant and (period.end is None or instant < period.end)
             ),
             None,
+        )
+
+    def own_forecast(self, modes: Mapping[str, HouseMode]) -> HouseModeTimeline:
+        """Only the periods of ``modes`` with their own forecast; the rest is normal time.
+
+        What learning, refits, the forecast and its shading all read.
+        """
+        return HouseModeTimeline(
+            tuple(
+                period
+                for period in self.periods
+                if period.mode in modes and modes[period.mode].own_forecast
+            )
         )
 
     def forecast(self) -> HouseModeTimeline:
@@ -385,6 +426,30 @@ class HouseModesService:
         async with self._lock:
             await self._async_replace(self._without(period_id), dt_util.utcnow())
 
+    async def async_remove_modes(
+        self, dropped: Mapping[str, HouseMode], *, confirmed: Collection[str]
+    ) -> bool:
+        """Delete every period of the ``dropped`` modes; says whether there were any.
+
+        The config that drops them is stored next and the entry reloaded, so a
+        success refuses later edits, like :meth:`async_unload`, and tells
+        nobody. Refused while a mode that is not ``confirmed`` has periods.
+        """
+        async with self._lock:
+            self._check_loaded()
+            for period in self.timeline.periods:
+                if period.mode in dropped and period.mode not in confirmed:
+                    name = dropped[period.mode].name or period.mode
+                    raise HouseModesError(
+                        "house_mode_in_use", f"The house mode '{name}' has periods"
+                    )
+            kept = tuple(p for p in self.timeline.periods if p.mode not in dropped)
+            removed = len(kept) < len(self.timeline.periods)
+            if removed:
+                await self._async_store(HouseModeTimeline(kept))
+            self._unloaded = True
+            return removed
+
     def _without(self, period_id: str) -> tuple[HousePeriod, ...]:
         others = tuple(p for p in self.timeline.periods if p.id != period_id)
         if len(others) == len(self.timeline.periods):
@@ -399,6 +464,9 @@ class HouseModesService:
         self._check_loaded()
         before = self.timeline
         after = HouseModeTimeline(tuple(sorted(periods, key=lambda period: period.start)))
-        await self._store.async_save([period.to_dict() for period in after.periods])
-        self.timeline = after
+        await self._async_store(after)
         self._on_changed(before, after, now)
+
+    async def _async_store(self, timeline: HouseModeTimeline) -> None:
+        await self._store.async_save([period.to_dict() for period in timeline.periods])
+        self.timeline = timeline

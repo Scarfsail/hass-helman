@@ -165,8 +165,8 @@ class ConfigValidationTests(unittest.TestCase):
             ),
             *(
                 (
-                    {"data_and_learning.house_consumption.modes": modes},
-                    [(f"data_and_learning.house_consumption.modes{path}", code)],
+                    {"energy_nodes.house.modes": modes},
+                    [(f"energy_nodes.house.modes{path}", code)],
                     None,
                 )
                 for modes, path, code in (
@@ -185,7 +185,25 @@ class ConfigValidationTests(unittest.TestCase):
                         "[1].name",
                         "duplicate_house_mode_name",
                     ),
+                    *(
+                        (
+                            [{"id": "guests", "name": "Guests", key: value}],
+                            f"[0].{key}",
+                            code,
+                        )
+                        for key, value, code in (
+                            ("icon", "hass:home", "invalid_format"),
+                            ("color", "red", "invalid_format"),
+                            ("color", "#12345", "invalid_format"),
+                            ("own_forecast", "yes", "invalid_type"),
+                        )
+                    ),
                 )
+            ),
+            (
+                {"data_and_learning.house_consumption.modes": []},
+                [("data_and_learning.house_consumption.modes", "retired_config_key")],
+                "energy_nodes.house.modes",
             ),
             ({"training_time": "03:00"}, [("training_time", "relocated_config_key")], None),
             (
@@ -231,10 +249,16 @@ class ConfigValidationTests(unittest.TestCase):
                 "data_and_learning.house_consumption.min_history_days": 8,
             },
             {"data_and_learning.training_time": "03:00"},
-            {"data_and_learning.house_consumption.modes": []},
+            {"energy_nodes.house.modes": []},
             {
-                "data_and_learning.house_consumption.modes": [
-                    {"id": "vacation", "name": "Vacation"},
+                "energy_nodes.house.modes": [
+                    {
+                        "id": "vacation",
+                        "name": "Vacation",
+                        "icon": "mdi:beach",
+                        "color": "#F97316",
+                        "own_forecast": True,
+                    },
                     {"id": "guests", "name": "Guests"},
                 ]
             },

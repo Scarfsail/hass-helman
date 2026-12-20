@@ -70,7 +70,7 @@ SLOT_ALIGNED_REFRESH_REASON = "slot_refresh"
 
 # Version of the stored config document. Bumped when a stored shape changes in
 # a way that needs migrating on load; absent means version 1 (pre-unification).
-CONFIG_DOCUMENT_VERSION = 33
+CONFIG_DOCUMENT_VERSION = 34
 # The oldest stored document the load path still accepts. An older one is
 # refused with a repair issue, left untouched on disk.
 MINIMUM_CONFIG_DOCUMENT_VERSION = 32
@@ -276,6 +276,9 @@ HOUSE_MODE_ENTITY_ID = "select.helman_house_mode"
 HOUSE_MODE_NORMAL = "normal"
 #: The one mode there is until the list is edited. The frontend names it.
 HOUSE_MODE_VACATION = "vacation"
+#: How it looks then; the editor writes the same out on the list's first edit.
+HOUSE_MODE_VACATION_ICON = "mdi:beach"
+HOUSE_MODE_VACATION_COLOR = "#f97316"
 HOUSE_MODE_MIN_LEARNED_HOURS = 12
 
 #: `devices.energy_dashboard_sync`: off, so a Save never writes Energy unasked.

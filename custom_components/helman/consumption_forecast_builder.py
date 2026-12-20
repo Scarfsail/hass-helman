@@ -18,6 +18,8 @@ from .const import (
     HOUSE_FORECAST_DEFAULT_TRAINING_WINDOW_DAYS,
     HOUSE_FORECAST_MODEL_ID,
     HOUSE_MODE_VACATION,
+    HOUSE_MODE_VACATION_COLOR,
+    HOUSE_MODE_VACATION_ICON,
     MAX_FORECAST_DAYS,
 )
 from .consumption_forecast_profiles import (
@@ -28,7 +30,7 @@ from .consumption_forecast_profiles import (
 )
 from .consumption_forecast_statistics import ForecastBand
 from .controllables.config import read_carved_meters
-from .house_modes import HouseModeTimeline
+from .house_modes import HouseMode, HouseModeTimeline
 from .slot_grid import (
     SLOT,
     SLOT_MINUTES,
@@ -67,17 +69,34 @@ def read_house_training_window_config(config: dict[str, Any]) -> tuple[int, int]
     return (min_history_days, training_window_days)
 
 
-def read_house_modes(config: dict[str, Any]) -> dict[str, str | None]:
-    """The configured house modes besides normal, in order: id to name.
+def read_house_modes(config: dict[str, Any]) -> dict[str, HouseMode]:
+    """The configured house modes besides normal, by id, in order.
 
     Without the key there is the one built-in mode, which the frontend names;
     an empty list means none.
     """
-    data_and_learning = read_mapping(config.get("data_and_learning"))
-    modes = read_mapping(data_and_learning.get("house_consumption")).get("modes")
+    energy_nodes = read_mapping(config.get("energy_nodes"))
+    modes = read_mapping(energy_nodes.get("house")).get("modes")
     if modes is None:
-        return {HOUSE_MODE_VACATION: None}
-    return {mode["id"]: mode["name"] for mode in modes}
+        return {
+            HOUSE_MODE_VACATION: HouseMode(
+                HOUSE_MODE_VACATION,
+                None,
+                HOUSE_MODE_VACATION_ICON,
+                HOUSE_MODE_VACATION_COLOR,
+                own_forecast=True,
+            )
+        }
+    return {
+        mode["id"]: HouseMode(
+            mode["id"],
+            mode["name"],
+            mode.get("icon"),
+            mode.get("color"),
+            own_forecast=mode.get("own_forecast", False),
+        )
+        for mode in modes
+    }
 
 
 @dataclass(frozen=True)
@@ -250,11 +269,9 @@ class ConsumptionForecastBuilder:
             )
 
         timeline = timeline.forecast()
-        modes = read_house_modes(self._config)
 
         def profile_at(slot_start: datetime) -> HouseConsumptionProfile:
-            mode = timeline.mode_at(slot_start)
-            return (profile.mode_profile(mode) if mode in modes else None) or profile
+            return profile.mode_profile(timeline.mode_at(slot_start)) or profile
 
         current_slot_start = get_local_current_slot_start(
             local_now,

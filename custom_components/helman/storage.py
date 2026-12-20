@@ -1,4 +1,5 @@
 from __future__ import annotations
+import asyncio
 import hashlib
 import json
 import logging
@@ -55,9 +56,21 @@ def config_revision(config: dict[str, Any]) -> str:
     return hashlib.sha1(encoded).hexdigest()
 
 
+async def _async_save_or_raise(store: storage.Store, data: dict[str, Any]) -> None:
+    """Save ``data``, raising when it did not reach the store.
+
+    Home Assistant's ``Store`` only logs a failed write, so it is read back.
+    """
+    await store.async_save(data)
+    if await store.async_load() != data:
+        raise OSError(f"Could not write {store.key}")
+
+
 class HelmanStorage:
     def __init__(self, hass: HomeAssistant) -> None:
         self._hass = hass
+        #: Held by a config save from its revision check until it is stored.
+        self.config_save_lock = asyncio.Lock()
         self._store = storage.Store(hass, STORAGE_VERSION, STORAGE_KEY)
         self._config: dict[str, Any] = {}
         self._snapshot_store = storage.Store(
@@ -177,8 +190,9 @@ class HelmanStorage:
             **compact_recent_power_history(new_config),
             "config_version": CONFIG_DOCUMENT_VERSION,
         }
+        # A write that fails leaves the previous config served.
+        await _async_save_or_raise(self._store, canonical)
         self._config = canonical
-        await self._store.async_save(canonical)
 
     async def async_save_snapshots(
         self,
@@ -530,4 +544,4 @@ class HouseModesStore:
         return (await self._store.async_load() or {}).get("periods", [])
 
     async def async_save(self, periods: list[dict[str, Any]]) -> None:
-        await self._store.async_save({"periods": periods})
+        await _async_save_or_raise(self._store, {"periods": periods})

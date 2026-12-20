@@ -66,7 +66,7 @@ export function configDoc(): ConfigDocument;
 export function configDoc(overrides: Partial<ConfigDocument> = {}): ConfigDocument {
     return {
         // CONFIG_DOCUMENT_VERSION in custom_components/helman/const.py: the backend refuses anything older.
-        config_version: 33,
+        config_version: 34,
         ...overrides,
     };
 }
