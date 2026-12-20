@@ -10,7 +10,7 @@ from homeassistant.core import HomeAssistant
 
 from .config_read import read_entity_id, read_mapping
 from .consumption_forecast_builder import read_house_modes
-from .entity import house_mode_entity_id, registered_entity_id
+from .entity import house_mode_devices_entity_id, house_mode_entity_id, registered_entity_id
 from .house_modes import mode_metadata
 from .const import (
     BATTERY_DEFAULT_MAX_POWER_W,
@@ -26,6 +26,7 @@ from .controllables.config import (
     Device,
     device_groups,
     device_energy_entity,
+    device_off_in_modes,
     device_phase,
     device_power_entity,
     entity_friendly_name,
@@ -229,6 +230,8 @@ class TreeItemDTO:
     # wiring the house detail estimates per-phase load from; ``None`` when
     # unassigned and for every other item.
     phase: str | None = None
+    # The house modes a house device is off in; empty when no mode switches it.
+    off_in_modes: list[str] = field(default_factory=list)
     # What the cards read off an energy node, resolved from the active config
     # by ``energy_node_fields``; ``None`` on every node a field does not apply
     # to. ``power`` is a battery's or grid's sensor with the sign that reads it
@@ -244,6 +247,9 @@ class TreeItemDTO:
     today_import_entity_id: str | None = None
     today_export_entity_id: str | None = None
     house_mode_entity_id: str | None = None
+    # The switch that pauses the house modes' device switching; its attributes
+    # carry the progress and the devices that did not switch.
+    house_mode_devices_entity_id: str | None = None
     house_modes: list[dict] | None = None
     snow_cover_entity_id: str | None = None
 
@@ -278,6 +284,7 @@ class TreeItemDTO:
             "isEstimated": self.is_estimated,
             "deviceId": self.device_id,
             "phase": self.phase,
+            "offInModes": self.off_in_modes,
             "power": self.power,
             "maxPowerW": self.max_power_w,
             "socEntityId": self.soc_entity_id,
@@ -288,6 +295,7 @@ class TreeItemDTO:
             "todayImportEntityId": self.today_import_entity_id,
             "todayExportEntityId": self.today_export_entity_id,
             "houseModeEntityId": self.house_mode_entity_id,
+            "houseModeDevicesEntityId": self.house_mode_devices_entity_id,
             "houseModes": self.house_modes,
             "snowCoverEntityId": self.snow_cover_entity_id,
         }
@@ -351,6 +359,7 @@ class HelmanTreeBuilder:
             house_node = TreeItemDTO(
                 id="house",
                 house_mode_entity_id=house_mode_entity_id(self._hass),
+                house_mode_devices_entity_id=house_mode_devices_entity_id(self._hass),
                 house_modes=mode_metadata(read_house_modes(self._config)),
                 display_name="",
                 power_sensor_id=house_config.get("entities", {}).get("power"),
@@ -549,6 +558,7 @@ class HelmanTreeBuilder:
                 energy_entity_id=energy_entity_id,
                 is_estimated=estimated,
                 device_id=device_id,
+                off_in_modes=device_off_in_modes(device),
             )
             apply_groups_and_phase(item, device)
             devices[id(device)] = item

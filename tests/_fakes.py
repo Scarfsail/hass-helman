@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import selectors
 from collections.abc import Iterator
 from copy import deepcopy
 from contextlib import ExitStack, asynccontextmanager, contextmanager
@@ -88,6 +89,9 @@ class FakeStates:
     def set(self, entity_id: str, state: FakeState) -> None:
         """Replace an entity's state, as a state change would."""
         self._states[entity_id] = state
+
+    def remove(self, entity_id: str) -> None:
+        self._states.pop(entity_id, None)
 
 
 class FakeStateTracker:
@@ -274,6 +278,119 @@ class FakeServices:
             state.state = data["option"]
 
 
+class FakeDevices(FakeServices):
+    """Service calls that switch devices, each reporting its new state on its own.
+
+    Each call is recorded with its context; the device then reports its new
+    state soon after, as a Zigbee2MQTT device does. A call on a ``failing``
+    entity raises after it is recorded. The first ``drops[entity]`` calls of an
+    entity are lost, and its first ``hangs[entity]`` calls return only once
+    ``release`` is set. ``reports[entity]`` is the state its device reports
+    instead of the one asked for, ``delays[entity]`` the seconds its next reports
+    take; ``on_call[entity]()`` runs, awaited if it is async, inside the call. ``sent`` is every
+    call as ``(loop time, entity id, service)``.
+    """
+
+    def __init__(self, hass: FakeHass, failing: set[str] = frozenset()) -> None:
+        super().__init__(hass)
+        self.contexts: list[object] = []
+        self.sent: list[tuple[float, str, str]] = []
+        self._failing = failing
+        self.tracker = FakeStateTracker(hass)
+        self.drops: dict[str, float] = {}
+        self.hangs: dict[str, float] = {}
+        self.release = asyncio.Event()
+        self.reports: dict[str, str] = {}
+        self.delays: dict[str, list[float]] = {}
+        self.on_call: dict[str, object] = {}
+
+    async def async_call(self, domain, service, data, *, blocking, context=None) -> None:
+        from homeassistant.exceptions import HomeAssistantError
+
+        loop = asyncio.get_running_loop()
+        entity_id = data["entity_id"]
+        self.calls.append((domain, service, data, blocking))
+        self.contexts.append(context)
+        self.sent.append((loop.time(), entity_id, service))
+        if entity_id in self.on_call:
+            result = self.on_call[entity_id]()
+            if asyncio.iscoroutine(result):
+                await result
+        if entity_id in self._failing:
+            raise HomeAssistantError("boom")
+        if self.hangs.get(entity_id, 0) > 0:
+            self.hangs[entity_id] -= 1
+            await self.release.wait()
+        if self.drops.get(entity_id, 0) > 0:
+            self.drops[entity_id] -= 1
+            return
+        current = self._hass.states.get(entity_id)
+        if service == "toggle":
+            off = current is not None and current.state == "off"
+            service = "turn_on" if off else "turn_off"
+        reported = self.reports.get(entity_id) or (
+            "off" if service == "turn_off" else "heat" if domain == "climate" else "on"
+        )
+        delays = self.delays.get(entity_id)
+        loop.call_later(
+            delays.pop(0) if delays else 0, self.tracker.change, entity_id, reported
+        )
+
+
+class FakePointTimers:
+    """Stands in for ``async_track_point_in_utc_time``: timers a test fires itself.
+
+    ``patched(module)`` routes the module's timers here; ``instants`` are the
+    armed ones in order, and ``fire(at)`` runs the one armed for ``at``.
+    """
+
+    def __init__(self) -> None:
+        self._timers: list[tuple[datetime, Any]] = []
+
+    @property
+    def instants(self) -> list[datetime]:
+        return sorted(at for at, _action in self._timers)
+
+    def track(self, _hass: Any, action: Any, at: datetime) -> Any:
+        timer = (at, action)
+        self._timers.append(timer)
+        return lambda: self._timers.remove(timer) if timer in self._timers else None
+
+    def fire(self, at: datetime) -> None:
+        [timer] = [timer for timer in self._timers if timer[0] == at]
+        self._timers.remove(timer)
+        timer[1](at)
+
+    @contextmanager
+    def patched(self, module: Any) -> Iterator[None]:
+        with patch.object(module, "async_track_point_in_utc_time", self.track):
+            yield
+
+
+def run_in_fake_time(coro: Any) -> Any:
+    """``asyncio.run`` on a loop whose clock jumps to the next timer instead of waiting."""
+
+    class JumpingSelector(selectors.DefaultSelector):
+        def select(self, timeout=None):
+            events = super().select(None if timeout is None else 0)
+            if not events and timeout:
+                loops[0].now += timeout
+            return events
+
+    class FakeTimeLoop(asyncio.SelectorEventLoop):
+        now = 0.0
+
+        def __init__(self) -> None:
+            loops.append(self)
+            super().__init__(JumpingSelector())
+
+        def time(self) -> float:
+            return self.now
+
+    loops: list[FakeTimeLoop] = []
+    return asyncio.run(coro, loop_factory=FakeTimeLoop)
+
+
 class FakeConfigEntry:
     """A Helman config entry; ``runtime_data`` is set only when given."""
 
@@ -332,6 +449,9 @@ class FakeEntityRegistry:
     def async_get(self, entity_id: str) -> SimpleNamespace | None:
         return self._entries.get(entity_id)
 
+    def async_get_entity_id(self, _domain: str, _platform: str, _unique_id: str) -> None:
+        """Nothing is registered by unique id: every reader gets its default."""
+
 
 class FakeHass:
     """Home Assistant's core object; ``config_dir`` is where a real ``Store`` reads and writes."""
@@ -369,7 +489,7 @@ class FakeHass:
     def async_create_task(self, coro):
         return asyncio.create_task(coro)
 
-    def async_create_background_task(self, coro, name):
+    def async_create_background_task(self, coro, name, eager_start=True):
         return asyncio.create_task(coro, name=name)
 
     async def async_add_executor_job(self, func, *args):

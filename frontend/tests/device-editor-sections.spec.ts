@@ -213,9 +213,10 @@ test("More settings folds what is set once, each row saying what it is set to", 
     await mountEditor(page, [HEATER, BREAKER, WALLBOX]);
     const custom = { row: "profile", title: "Hardware profile", summary: "Custom", open: false };
     const topLevel = { row: "parent", title: "Parent device", summary: "None (top level)", open: false };
+    const modes = { row: "house_modes", title: "House modes", summary: "no modes", open: false };
     const ungrouped = { row: "groups", title: "Groups and phase", summary: "Unassigned · no groups", open: false };
 
-    expect(await rows(card(page, "heater"))).toEqual([custom, topLevel, ungrouped]);
+    expect(await rows(card(page, "heater"))).toEqual([custom, topLevel, modes, ungrouped]);
     expect(await rows(card(page, "breaker"))).toEqual([
         custom,
         topLevel,

@@ -122,6 +122,22 @@ class TestTypedFields(unittest.TestCase):
         self.assertIsNone(children["sensor.light_energy"]["climateEntityId"])
         self.assertIsNone(house["climateEntityId"])
 
+    def test_a_device_carries_the_house_modes_it_is_off_in(self):
+        config = {
+            "energy_nodes": {"house": {"entities": {"power": "sensor.house_power"}}},
+            "devices": {"consumers": [
+                {"id": "tv", "off_in_modes": ["night"],
+                 "consumption": {"energy_entity_id": "sensor.tv_energy"}},
+                {"id": "light", "consumption": {"energy_entity_id": "sensor.light_energy"}},
+            ]},
+        }
+        tree = asyncio.run(HelmanTreeBuilder(_Hass(), config).build()).tree
+        self.assertEqual(
+            {node["deviceId"]: node["offInModes"] for node in tree["consumers"][0]["children"]
+             if node["deviceId"]},
+            {"tv": ["night"], "light": []},
+        )
+
     def test_the_stored_config_is_not_shipped(self):
         for key, node in _nodes(_build(FULL)).items():
             with self.subTest(node=key):
@@ -136,7 +152,11 @@ class TestTypedFields(unittest.TestCase):
         hass.data = {
             er.DATA_REGISTRY: SimpleNamespace(
                 async_get_entity_id=lambda domain, platform, unique_id: (
-                    {"entry1_solar_snow_cover": "sensor.snow", "entry1_house_mode": "select.trip"}.get(unique_id)
+                    {
+                        "entry1_solar_snow_cover": "sensor.snow",
+                        "entry1_house_mode": "select.trip",
+                        "entry1_house_mode_devices": "switch.trip",
+                    }.get(unique_id)
                 )
             )
         }
@@ -144,7 +164,9 @@ class TestTypedFields(unittest.TestCase):
             HelmanTreeBuilder(hass, {"energy_nodes": FULL}).build()
         ).tree
 
-        self.assertEqual(_nodes(tree)["consumers:house"]["houseModeEntityId"], "select.trip")
+        house = _nodes(tree)["consumers:house"]
+        self.assertEqual(house["houseModeEntityId"], "select.trip")
+        self.assertEqual(house["houseModeDevicesEntityId"], "switch.trip")
         self.assertEqual(_nodes(tree)["sources:solar"]["snowCoverEntityId"], "sensor.snow")
 
     def test_each_node_carries_its_resolved_fields(self):

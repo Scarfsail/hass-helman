@@ -163,7 +163,10 @@ class EntityIdentityTests(unittest.TestCase):
 
         self.assertEqual(
             _ids(added),
-            {("switch.helman_ev_charging_garage_ev", "helman_ev_charging_garage-ev")},
+            {
+                ("switch.helman_ev_charging_garage_ev", "helman_ev_charging_garage-ev"),
+                ("switch.helman_house_mode_devices", f"{ENTRY_ID}_house_mode_devices"),
+            },
         )
 
 

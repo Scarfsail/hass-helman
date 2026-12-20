@@ -22,6 +22,8 @@ from .const import (
     MINIMUM_CONFIG_DOCUMENT_VERSION,
     FORECAST_SNAPSHOT_STORAGE_KEY,
     FORECAST_SNAPSHOT_STORAGE_VERSION,
+    HOUSE_MODE_DEVICES_STORAGE_KEY,
+    HOUSE_MODE_DEVICES_STORAGE_VERSION,
     HOUSE_MODES_STORAGE_KEY,
     HOUSE_MODES_STORAGE_VERSION,
     SCHEDULE_STORAGE_KEY,
@@ -545,3 +547,21 @@ class HouseModesStore:
 
     async def async_save(self, periods: list[dict[str, Any]]) -> None:
         await _async_save_or_raise(self._store, {"periods": periods})
+
+
+class HouseModeDevicesStore:
+    """Persistence for what the house modes' device switching is still to do (#881).
+
+    One document, the shape ``HouseModeDevices._document`` writes.
+    """
+
+    def __init__(self, hass: HomeAssistant) -> None:
+        self._store = storage.Store(
+            hass, HOUSE_MODE_DEVICES_STORAGE_VERSION, HOUSE_MODE_DEVICES_STORAGE_KEY
+        )
+
+    async def async_load(self) -> dict[str, Any] | None:
+        return await self._store.async_load()
+
+    async def async_save(self, document: dict[str, Any]) -> None:
+        await _async_save_or_raise(self._store, document)

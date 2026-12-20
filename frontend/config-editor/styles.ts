@@ -486,6 +486,87 @@ export const houseModesStyles = css`
     cursor: pointer;
   }
 
+  .house-mode > .house-mode-devices {
+    grid-column: 2 / -1;
+  }
+
+  .house-mode-devices {
+    min-width: 0;
+    grid-template-columns: minmax(0, 1fr);
+    display: grid;
+    gap: 8px;
+    font-size: 0.93rem;
+  }
+
+  .house-mode-devices .member-chip {
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+
+  .house-mode-devices .member-chip-glyph {
+    flex-shrink: 0;
+  }
+
+  .member-modes {
+    display: flex;
+    flex: none;
+    max-width: 45%;
+    flex-wrap: wrap;
+    gap: 4px;
+    --mdc-icon-size: 16px;
+  }
+
+  .house-mode .member-chip {
+    padding-right: 4px;
+  }
+
+  .house-mode-devices .member-name {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .remove-mode-device {
+    padding: 4px;
+    border: 0;
+    border-radius: 999px;
+    background: none;
+    color: var(--secondary-text-color);
+    font: inherit;
+    cursor: pointer;
+  }
+
+  .house-mode .remove-mode-device ha-icon {
+    --mdc-icon-size: 14px;
+    display: flex;
+    color: inherit;
+  }
+
+  .remove-mode-device:hover {
+    color: var(--primary-text-color);
+  }
+
+  .remove-mode-device:focus-visible {
+    outline: 2px solid var(--primary-color);
+  }
+
+  .house-mode-delay {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 10px;
+  }
+
+  .house-mode-delay .field {
+    grid-template-columns: auto 130px;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .house-mode-delay .field input:not([type="checkbox"]) {
+    min-height: 40px;
+    padding-block: 6px;
+  }
+
   .house-mode-forecast-text {
     display: flex;
     flex-wrap: wrap;

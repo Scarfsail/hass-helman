@@ -213,6 +213,6 @@ def test_setup_adds_a_switch_per_charger_and_drops_stale_ones():
             )
         )
 
-    [entity] = added
+    [_house_mode_devices, entity] = added
     assert entity.unique_id == "helman_ev_charging_garage-ev"
     registry.async_remove.assert_called_once_with("switch.b")

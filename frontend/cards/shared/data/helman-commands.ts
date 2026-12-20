@@ -187,6 +187,8 @@ export interface HelmanCommands {
     /** Local wall-clock times, `YYYY-MM-DDTHH:MM`; "keep" preserves a stored endpoint on edits. Without `end` the period stays open. */
     "helman/save_house_mode_period": { req: { period_id?: string; mode: string; start: string; end?: string }; res: { success: true } | { success: false; conflict: Api.HouseModePeriodDTO } };
     "helman/delete_house_mode_period": { req: { period_id: string }; res: { success: true } };
+    /** Tries the devices again that did not follow the house mode. */
+    "helman/retry_house_mode_devices": { req: Record<string, never>; res: { success: true } };
     "helman/get_automation_coverage": { req: Record<string, never>; res: Api.AutomationCoveragePayload };
     "helman/get_entity_actual_history": { req: Record<string, never>; res: Api.EntityActualHistoryPayload };
     "helman/get_appliances": { req: Record<string, never>; res: Api.AppliancesPayload };

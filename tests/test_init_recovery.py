@@ -37,6 +37,7 @@ class _FakeCoordinator:
     def __init__(self, _hass, storage, entry) -> None:
         self.storage = storage
         self.entry = entry
+        self.house_mode_devices = SimpleNamespace(async_stop_for_reload=lambda: True)
 
     async def async_setup(self) -> None:
         if type(self).fail_setup:

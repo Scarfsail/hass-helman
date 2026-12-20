@@ -107,6 +107,7 @@ def async_register_websocket_commands(hass: HomeAssistant) -> None:
     async_register_command(hass, ws_get_house_modes)
     async_register_command(hass, ws_save_house_mode_period)
     async_register_command(hass, ws_delete_house_mode_period)
+    async_register_command(hass, ws_retry_house_mode_devices)
     async_register_command(hass, ws_get_automation_coverage)
     async_register_command(hass, ws_get_entity_actual_history)
     async_register_command(hass, ws_get_appliances)
@@ -605,8 +606,9 @@ async def _async_store_config(
 
     dropped = _dropped_house_modes(stor.config, config)
     periods_removed = False
+    coordinator = loaded_coordinator(hass)
+    stopped = coordinator is not None and coordinator.house_mode_devices.async_stop_for_reload()
     if dropped:
-        coordinator = loaded_coordinator(hass)
         if coordinator is None:
             connection.send_error(
                 msg["id"], "not_loaded", "Helman is not running, so no house mode can be deleted"
@@ -617,9 +619,13 @@ async def _async_store_config(
                 dropped, confirmed=confirmed
             )
         except HouseModesError as err:
+            if stopped:
+                coordinator.house_mode_devices.async_resume()
             map_errors(connection, msg, err)
             return None
         except Exception:
+            if stopped:
+                coordinator.house_mode_devices.async_resume()
             _LOGGER.exception("Deleting the periods of removed house modes failed")
             connection.send_error(
                 msg["id"],
@@ -635,6 +641,8 @@ async def _async_store_config(
         if dropped:
             # The period list refuses edits by now; a reload opens it again.
             await _async_reload_entry(hass)
+        elif stopped:
+            coordinator.house_mode_devices.async_resume()
         if periods_removed:
             connection.send_error(
                 msg["id"],
@@ -862,6 +870,27 @@ async def ws_delete_house_mode_period(
         map_errors(connection, msg, err)
         return
 
+    connection.send_result(msg["id"], {"success": True})
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "helman/retry_house_mode_devices",
+})
+@callback
+def ws_retry_house_mode_devices(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict,
+) -> None:
+    """Try the devices that did not follow the house mode again.
+
+    Not admin-gated, like the mode's periods.
+    """
+    coordinator = get_coordinator(hass, connection, msg)
+    if coordinator is None:
+        return
+
+    coordinator.house_mode_devices.async_retry()
     connection.send_result(msg["id"], {"success": True})
 
 

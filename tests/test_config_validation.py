@@ -16,6 +16,84 @@ from custom_components.helman.storage import HelmanStorage
 
 
 class ConfigValidationTests(unittest.TestCase):
+    def test_off_in_modes_needs_known_modes_and_a_control_to_switch(self) -> None:
+        def device(id: str, modes, entity_id: str | None = None, control="switch", **extra):
+            return {
+                "id": id,
+                "consumption": {"energy_entity_id": f"sensor.{id}"},
+                "controls": {control: {"entity_id": entity_id}} if entity_id else {},
+                "off_in_modes": modes,
+                **extra,
+            }
+
+        tv = device("tv", ["night"], "media_player.tv")
+        twin = device("twin", ["night"], "media_player.tv")
+        for devices, code in (
+            ([tv], None),
+            ([device("ac", ["night", "away"], "climate.ac", "climate", kind="climate")], None),
+            ([device("ev", ["away"], "switch.ev", "charge", kind="ev_charger")], None),
+            ([device("gate", [], "cover.gate", "cover")], None),
+            ([tv, twin], None),
+            ([device("tv", ["vacation"], "switch.tv")], "unknown_house_mode"),
+            ([device("tv", ["normal"], "switch.tv")], "unknown_house_mode"),
+            ([device("tv", "night", "switch.tv")], "invalid_type"),
+            ([device("tv", [1], "switch.tv")], "invalid_type"),
+            ([device("tv", ["night"])], "off_in_modes_without_control"),
+            ([device("gate", ["night"], "cover.gate", "cover")], "off_in_modes_without_control"),
+            *(
+                ([device("ac", ["night"], entity_id, "climate")], "off_in_modes_without_control")
+                for entity_id in ("cover.gate", "sensor.ac")
+            ),
+            ([tv, twin | {"off_in_modes": ["away"]}], "off_in_modes_conflict"),
+            ([tv, twin | {"off_in_modes": None}], "off_in_modes_conflict"),
+        ):
+            with self.subTest(devices=devices):
+                report = validate_config_document(
+                    {
+                        "energy_nodes": {
+                            "house": {
+                                "modes": [
+                                    {"id": "night", "name": "Night"},
+                                    {"id": "away", "name": "Away"},
+                                ]
+                            }
+                        },
+                        "devices": {"consumers": devices},
+                    }
+                )
+                self.assertEqual(
+                    [issue.code for issue in report.errors], [] if code is None else [code]
+                )
+
+    def test_bad_delay_does_not_hide_an_unknown_mode(self) -> None:
+        report = validate_config_document({
+            "energy_nodes": {"house": {"mode_switch_delay_ms": -1}},
+            "devices": {"consumers": [{
+                "id": "tv",
+                "consumption": {"energy_entity_id": "sensor.tv"},
+                "controls": {"switch": {"entity_id": "switch.tv"}},
+                "off_in_modes": ["missing"],
+            }]},
+        })
+        self.assertEqual({issue.code for issue in report.errors}, {"invalid_range", "unknown_house_mode"})
+
+    def test_a_schedulable_device_takes_no_off_in_modes(self) -> None:
+        config = _valid_config()
+        config["devices"]["consumers"] = [_generic_appliance() | {"off_in_modes": ["vacation"]}]
+
+        self.assertEqual(
+            [issue.code for issue in validate_config_document(config).errors],
+            ["off_in_modes_schedulable"],
+        )
+
+    def test_the_time_between_devices_is_a_whole_number_from_zero(self) -> None:
+        for value, valid in ((0, True), (500, True), (-1, False), (0.5, False), ("500", False)):
+            with self.subTest(value=value):
+                report = validate_config_document(
+                    {"energy_nodes": {"house": {"mode_switch_delay_ms": value}}}
+                )
+                self.assertEqual(report.valid, valid)
+
     def test_bounded_unknown_keys_warn_without_blocking(self) -> None:
         config = _valid_config()
         config["data_and_learning"].update({"old_training": 1})
@@ -86,6 +164,11 @@ class ConfigValidationTests(unittest.TestCase):
                 None,
             ),
             ({"energy_nodes.inverter": []}, [("energy_nodes.inverter", "invalid_type")], None),
+            (
+                {"energy_nodes.inverter.off_in_modes": ["vacation"]},
+                [("energy_nodes.inverter.off_in_modes", "off_in_modes_not_allowed")],
+                None,
+            ),
             (
                 {"energy_nodes.inverter.groups": {"rooms": "garage"}},
                 [("energy_nodes.inverter.groups", "groups_not_allowed")],

@@ -46,6 +46,8 @@ SIGNAL_FORECAST_PUBLISHED = f"{DOMAIN}_forecast_published"
 SIGNAL_LIVE_TICK = f"{DOMAIN}_live_tick"
 # Tell the House select to read the saved periods before the forecast rebuild.
 SIGNAL_HOUSE_MODES = f"{DOMAIN}_house_modes"
+#: Per entry: the switching of devices by house mode was paused, resumed or got further.
+SIGNAL_HOUSE_MODE_DEVICES = f"{DOMAIN}_house_mode_devices"
 
 
 def entry_signal(signal: str, entry_id: str) -> str:
@@ -280,6 +282,12 @@ HOUSE_MODE_VACATION = "vacation"
 HOUSE_MODE_VACATION_ICON = "mdi:beach"
 HOUSE_MODE_VACATION_COLOR = "#f97316"
 HOUSE_MODE_MIN_LEARNED_HOURS = 12
+# Switching devices by house mode (#881): what it is still to do, the switch
+# that pauses it, and the gap between two devices' commands.
+HOUSE_MODE_DEVICES_STORAGE_KEY = f"{DOMAIN}.house_mode_devices"
+HOUSE_MODE_DEVICES_STORAGE_VERSION = 1
+HOUSE_MODE_DEVICES_ENTITY_ID = "switch.helman_house_mode_devices"
+HOUSE_MODE_SWITCH_DELAY_MS_DEFAULT = 500
 
 #: `devices.energy_dashboard_sync`: off, so a Save never writes Energy unasked.
 ENERGY_DASHBOARD_SYNC_DEFAULT = False

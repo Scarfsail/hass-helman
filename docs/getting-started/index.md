@@ -4,7 +4,7 @@ Helman reads and writes ordinary Home Assistant entities. It never talks to hard
 
 1. **Install** the integration. It brings the cards and a config editor panel along. → [Install](install.md)
 2. **Point Helman at your entities**: the inverter, the four energy nodes (solar, battery, grid, house), prices and your devices. → [First setup](first-setup.md)
-3. **Let it learn, then let it act.** Training needs a few days of history. Planning starts immediately, but Helman only touches hardware after you switch execution on. → [First setup, step 6](first-setup.md#6-turn-on-automation-then-execution)
+3. **Let it learn, then let it act.** Training needs a few days of history. Planning starts immediately. Scheduled actions wait until you turn on **Execute actions**. The separate **House modes control devices** switch is on by default for [devices assigned to modes](../devices/house-mode-devices.md). → [First setup, step 6](first-setup.md#6-turn-on-automation-then-execution)
 
 ## Before you start
 

@@ -46,6 +46,8 @@ A slot can be set by **you** or by an **optimizer**. You always win:
 Planning and execution are separate on purpose:
 
 - **Planning** always runs. The cards show what Helman would do.
-- **Execution** (the **Execute actions** switch) decides whether the plan is applied to hardware. With it off, Helman changes nothing, and the forecast curves show the house as it will actually run: without the planned actions.
+- **Execution** (the **Execute actions** switch) decides whether the plan is applied to hardware. With it off, Helman skips scheduled actions and the forecast curves exclude them.
+
+[House modes](../devices/house-mode-devices.md) can still switch assigned devices. Their separate **House modes control devices** switch is on by default.
 
 Just before applying a slot, Helman checks it against reality once more. If a [custom condition](../automation/condition-groups.md#custom-conditions) no longer holds, for example "only while the car is plugged in", the slot is not executed and Helman asks for a new plan.

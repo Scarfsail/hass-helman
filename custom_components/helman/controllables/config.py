@@ -370,6 +370,25 @@ def running_signal(device: Device) -> tuple[str, str] | None:
     return None
 
 
+def mode_control_entity(device: Device) -> str | None:
+    """The entity a house mode switches this device with, ``None`` when it cannot.
+
+    Its :func:`running_signal` unless that is a cover. A schedulable device has
+    none: its schedule decides when it runs.
+    """
+    signal = None if is_schedulable(device) else running_signal(device)
+    if signal is None or signal[1] == "cover":
+        return None
+    domain = signal[0].partition(".")[0]
+    return signal[0] if domain in (*SWITCH_CONTROL_DOMAINS, CONTROLLABLE_KIND_CLIMATE) else None
+
+
+def device_off_in_modes(device: Device) -> list[str]:
+    """The house modes this device is off in; it is on in the others. Empty: left alone."""
+    modes = device.get("off_in_modes")
+    return modes if isinstance(modes, list) else []
+
+
 #: The running activity each running-signal control reports: ``switch`` and an
 #: EV charger's ``charge`` are switches, ``climate`` is a climate entity, and
 #: ``cover`` is a cover. The one definition —

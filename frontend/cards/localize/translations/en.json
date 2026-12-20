@@ -1484,6 +1484,23 @@
       "skipped_time": "This time does not exist: the clock skips it when daylight saving time starts.",
       "end_before_start": "The end must be after the start.",
       "failed": "Could not be saved. Try again."
+    },
+    "devices": {
+      "control": "House modes control devices",
+      "progress_turn_off": "Turning off {number} of {total}…",
+      "progress_turn_on": "Turning on {number} of {total}…",
+      "pending_turn_off": "{count} of {total} devices are not off yet",
+      "pending_turn_off_one": "{count} of {total} devices is not off yet",
+      "pending_turn_on": "{count} of {total} devices are not on yet",
+      "pending_turn_on_one": "{count} of {total} devices is not on yet",
+      "failed_turn_off": "{name} is still on",
+      "failed_turn_on": "{name} is still off",
+      "waiting": "{name} is unavailable",
+      "retry": "Try again",
+      "off_in": "Off in {mode}",
+      "still_on": "still on",
+      "still_off": "still off",
+      "unavailable": "unavailable"
     }
   }
 }

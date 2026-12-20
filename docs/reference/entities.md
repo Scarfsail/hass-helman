@@ -52,7 +52,8 @@ Keep both in Recorder: the inspector and the reports read past prices from their
 
 | Entity | Meaning |
 | --- | --- |
-| `select.helman_house_mode` | [Switch house mode now](../using/node-details.md#house-mode) or read the current mode, including scheduled periods |
+| `select.helman_house_mode` | [Switch house mode now](../using/node-details.md#house-mode) or read the current mode, including scheduled periods. Changing it also [switches the mode's devices](../devices/house-mode-devices.md) |
+| `switch.helman_house_mode_devices` | **House modes control devices**: off pauses the [switching of devices by house mode](../devices/house-mode-devices.md#pausing-it), on gives every assigned device the current mode's state. Attributes: `progress` (`target`, `done`, `total`) while a change runs, `waiting` and `failed` (each `device_id` and `target`), and `totals` |
 | `select.helman_inverter_mode` | With the SolaX inverter profile: the inverter mode, one option per schedule action |
 | `switch.helman_ev_charging_<device>` | With the SolaX EV charger profile: starts and stops charging |
 
@@ -68,4 +69,4 @@ data:
   option: vacation
 ```
 
-Use the option from the select’s `options` attribute in Developer Tools → States. Options stay stable across renames. The native dropdown may show the original ID while Helman shows your configured name. IDs reserved by Home Assistant such as `unknown` use a generated option.
+Only one mode is active at a time, so guard an automation that sets a mode with a condition on the current one: [One mode at a time](../devices/house-mode-devices.md#one-mode-at-a-time). Use the option from the select’s `options` attribute in Developer Tools → States. Options stay stable across renames. The native dropdown may show the original ID while Helman shows your configured name. IDs reserved by Home Assistant such as `unknown` use a generated option.

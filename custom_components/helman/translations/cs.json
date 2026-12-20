@@ -151,6 +151,9 @@
       }
     },
     "switch": {
+      "house_mode_devices": {
+        "name": "Režimy domu ovládají zařízení"
+      },
       "ev_charging": {
         "name": "Nabíjení EV"
       },

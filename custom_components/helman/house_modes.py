@@ -19,6 +19,8 @@ from datetime import datetime, timedelta
 from hashlib import sha256
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers.event import async_track_point_in_utc_time
 from homeassistant.util import dt as dt_util
 
 from .const import HOUSE_MODE_NORMAL
@@ -346,17 +348,29 @@ def parse_wall_time(value: str) -> datetime:
 
 
 class HouseModesService:
-    """Owns the list of periods: checks each edit, saves it, then serves it."""
+    """Owns the list of periods: checks each edit, saves it, then serves it.
+
+    The one place that knows the current mode: it follows every saved edit and
+    every planned start and end.
+    """
 
     def __init__(
         self,
+        hass: HomeAssistant,
         store: HouseModesStore,
         *,
         on_changed: Callable[[HouseModeTimeline, HouseModeTimeline, datetime], None],
+        on_mode_changed: Callable[[], None],
     ) -> None:
+        self._hass = hass
         self._store = store
         #: Called with the list before and after each saved edit.
         self._on_changed = on_changed
+        #: Called when ``mode`` has become another one.
+        self._on_mode_changed = on_mode_changed
+        #: The mode the house is in now.
+        self.mode = HOUSE_MODE_NORMAL
+        self._cancel_boundary: Callable[[], None] | None = None
         self._lock = asyncio.Lock()
         self._unloaded = False
         self.timeline = HouseModeTimeline()
@@ -373,6 +387,7 @@ class HouseModesService:
                 for raw in await self._store.async_load()
             )
         )
+        self._follow()
 
     async def async_unload(self) -> None:
         """Let an edit being saved finish, and refuse later ones.
@@ -381,7 +396,46 @@ class HouseModesService:
         it from here after that.
         """
         async with self._lock:
-            self._unloaded = True
+            self._close()
+
+    @callback
+    def _close(self) -> None:
+        self._unloaded = True
+        if self._cancel_boundary is not None:
+            self._cancel_boundary()
+            self._cancel_boundary = None
+
+    @callback
+    def _follow(self) -> bool:
+        """Read the current mode and wait for the next planned start or end; was it new?"""
+        if self._cancel_boundary is not None:
+            self._cancel_boundary()
+            self._cancel_boundary = None
+        now = dt_util.utcnow()
+        boundary = next(
+            (
+                at
+                for period in self.timeline.periods
+                for at in (period.start, period.end)
+                if at is not None and at > now
+            ),
+            None,
+        )
+        if boundary is not None:
+            self._cancel_boundary = async_track_point_in_utc_time(
+                self._hass, self._on_boundary, boundary
+            )
+        before, self.mode = self.mode, self.timeline.mode_at(now)
+        return self.mode != before
+
+    @callback
+    def _on_boundary(self, _now: datetime) -> None:
+        self._announce()
+
+    @callback
+    def _announce(self) -> None:
+        if self._follow():
+            self._on_mode_changed()
 
     async def async_switch(self, mode: str, allowed: Iterable[str]) -> None:
         async with self._lock:
@@ -447,7 +501,7 @@ class HouseModesService:
             removed = len(kept) < len(self.timeline.periods)
             if removed:
                 await self._async_store(HouseModeTimeline(kept))
-            self._unloaded = True
+            self._close()
             return removed
 
     def _without(self, period_id: str) -> tuple[HousePeriod, ...]:
@@ -465,6 +519,7 @@ class HouseModesService:
         before = self.timeline
         after = HouseModeTimeline(tuple(sorted(periods, key=lambda period: period.start)))
         await self._async_store(after)
+        self._announce()
         self._on_changed(before, after, now)
 
     async def _async_store(self, timeline: HouseModeTimeline) -> None:
