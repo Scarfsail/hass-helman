@@ -801,6 +801,28 @@ def test_config_write_stops_queued_commands_and_failure_resumes_them(run, monkey
     run(scenario)
 
 
+def test_refused_unload_after_config_save_resumes_switching(run, monkeypatch):
+    async def scenario(house):
+        entries = house.hass.config_entries
+
+        async def reload(entry_id):
+            return await async_unload_entry(house.hass, entries.async_get_entry(entry_id))
+
+        async def refuse(*args):
+            return False
+
+        monkeypatch.setattr(entries, "async_reload", reload)
+        monkeypatch.setattr(entries, "async_unload_platforms", refuse, raising=False)
+        reply = await house.save_config(_config())
+        assert not reply["reloadSucceeded"] and reply["reloadError"] is None
+
+        await house.select("night")
+        await house.settled()
+        assert house.take() == _turned("off", SOCKET, TV)
+
+    run(scenario)
+
+
 @pytest.mark.parametrize("platforms", [True, False])
 def test_unload_stops_the_queue_before_waiting_for_platforms_or_periods(run, monkeypatch, platforms):
     async def scenario(house):
