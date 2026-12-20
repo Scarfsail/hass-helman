@@ -1,3 +1,5 @@
+import { houseModeBadge } from "../shared/house-modes";
+import { getLocalizeFunction } from "../localize/localize";
 import { LitElement, TemplateResult, css, html, nothing } from "lit-element";
 import { customElement, property } from "lit/decorators.js";
 import type { HomeAssistant } from "../../types/ha";
@@ -213,7 +215,7 @@ export class HelmanTreeItemIcon extends LitElement {
                 : this._fireToggleChildren;
             return html`
                 <div class="node-icon" @click=${clickHandler}>
-                    <simple-card-house
+                    <simple-card-house .badge=${houseModeBadge(device, this.hass, getLocalizeFunction(this.hass))}
                         .power=${power}
                         .sourceColor=${sourceColor}
                         ?compact=${true}

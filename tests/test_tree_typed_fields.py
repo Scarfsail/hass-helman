@@ -136,7 +136,7 @@ class TestTypedFields(unittest.TestCase):
         hass.data = {
             er.DATA_REGISTRY: SimpleNamespace(
                 async_get_entity_id=lambda domain, platform, unique_id: (
-                    "sensor.snow" if unique_id == "entry1_solar_snow_cover" else None
+                    {"entry1_solar_snow_cover": "sensor.snow", "entry1_house_mode": "select.trip"}.get(unique_id)
                 )
             )
         }
@@ -144,6 +144,7 @@ class TestTypedFields(unittest.TestCase):
             HelmanTreeBuilder(hass, {"energy_nodes": FULL}).build()
         ).tree
 
+        self.assertEqual(_nodes(tree)["consumers:house"]["houseModeEntityId"], "select.trip")
         self.assertEqual(_nodes(tree)["sources:solar"]["snowCoverEntityId"], "sensor.snow")
 
     def test_each_node_carries_its_resolved_fields(self):

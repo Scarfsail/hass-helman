@@ -14,19 +14,41 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
+from hashlib import sha256
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from homeassistant.util import dt as dt_util
 
 from .const import HOUSE_MODE_NORMAL
-from .slot_grid import SLOT_MINUTES, floor_to_slot, wall_time_exists
+from .slot_grid import SLOT, SLOT_MINUTES, floor_to_slot, wall_time_exists
 
 if TYPE_CHECKING:
     from .storage import HouseModesStore
 
 _HOUR = timedelta(hours=1)
+
+
+def mode_metadata(modes: dict[str, str | None]) -> list[dict[str, Any]]:
+    """Reserve a namespace for IDs that cannot be literal HA states."""
+    result = []
+    for mode, name in {HOUSE_MODE_NORMAL: None, **modes}.items():
+        option = mode
+        if (
+            mode in {"unknown", "unavailable"}
+            or mode.startswith("helman_id_")
+            or len(mode) > 255
+            or mode.strip() != mode
+        ):
+            option = "helman_id_" + sha256(mode.encode()).hexdigest()
+        result.append({"id": mode, "name": name, "option": option})
+    return result
+
+
+def nearest_slot(instant: datetime) -> datetime:
+    start = dt_util.as_utc(floor_to_slot(instant))
+    return start if instant - start < SLOT / 2 else start + SLOT
 
 
 class HouseModesError(ValueError):
@@ -109,11 +131,32 @@ class HouseModeTimeline:
             None,
         )
 
+    def forecast(self) -> HouseModeTimeline:
+        periods = []
+        for period in self.periods:
+            start = nearest_slot(period.start)
+            end = None if period.end is None else nearest_slot(period.end)
+            if end is None or start < end:
+                periods.append(replace(period, start=start, end=end))
+        return HouseModeTimeline(tuple(periods))
+
+    def _continuous(self) -> Iterable[HousePeriod]:
+        previous = None
+        for period in self.periods:
+            if previous and previous.mode == period.mode and previous.end == period.start:
+                previous = replace(previous, end=period.end)
+            else:
+                if previous:
+                    yield previous
+                previous = period
+        if previous:
+            yield previous
+
     def mode_of_hour(self, start: datetime) -> str | None:
-        """The mode of the hour from ``start``; None when a boundary lies inside it."""
+        """The mode of the hour from ``start``; None when the mode changes inside it."""
         start = dt_util.as_utc(start)
         end = start + _HOUR
-        for period in self.periods:
+        for period in self._continuous():
             if start < period.start < end or (
                 period.end is not None and start < period.end < end
             ):
@@ -195,7 +238,7 @@ class HouseModeTimeline:
         """``mode``'s time in ``[start, end)``, shrunk to local whole hours, oldest first."""
         pieces: list[tuple[str, datetime, datetime]] = []
         cursor = start
-        for period in self.periods:
+        for period in self._continuous():
             period_start = max(period.start, start)
             period_end = end if period.end is None else min(period.end, end)
             if period_end <= period_start:
@@ -268,7 +311,7 @@ class HouseModesService:
         self,
         store: HouseModesStore,
         *,
-        on_changed: Callable[[HouseModeTimeline, HouseModeTimeline], None],
+        on_changed: Callable[[HouseModeTimeline, HouseModeTimeline, datetime], None],
     ) -> None:
         self._store = store
         #: Called with the list before and after each saved edit.
@@ -299,6 +342,23 @@ class HouseModesService:
         async with self._lock:
             self._unloaded = True
 
+    async def async_switch(self, mode: str, allowed: Iterable[str]) -> None:
+        async with self._lock:
+            self._check_loaded()
+            if mode != HOUSE_MODE_NORMAL and mode not in allowed:
+                raise HouseModesError("unknown_mode", f"Unknown house mode '{mode}'")
+            now = dt_util.utcnow()
+            current = self.timeline.period_at(now)
+            if mode == (current.mode if current else HOUSE_MODE_NORMAL):
+                return
+            periods = [p for p in self.timeline.periods if p is not current]
+            if current and current.start < now:
+                periods.append(replace(current, end=now))
+            if mode != HOUSE_MODE_NORMAL:
+                end = next((p.start for p in periods if p.start > now), None)
+                periods.append(HousePeriod(uuid.uuid4().hex, mode, now, end))
+            await self._async_replace(tuple(periods), now)
+
     async def async_save_period(
         self, *, mode: str, start: str, end: str | None, period_id: str | None = None
     ) -> HousePeriod | None:
@@ -306,21 +366,24 @@ class HouseModesService:
 
         Returns the period in the way when they overlap, and saves nothing then.
         """
-        start_at = parse_wall_time(start)
-        end_at = None if end is None else parse_wall_time(end)
-        if end_at is not None and end_at <= start_at:
-            raise HouseModesError("end_before_start", "The end must be after the start")
         async with self._lock:
             others = self._without(period_id) if period_id is not None else self.timeline.periods
+            old = next((p for p in self.timeline.periods if p.id == period_id), None)
+            start_at = old.start if old and start == "keep" else parse_wall_time(start)
+            end_at = old.end if old and end == "keep" else (
+                None if end is None else parse_wall_time(end)
+            )
+            if end_at is not None and end_at <= start_at:
+                raise HouseModesError("end_before_start", "The end must be after the start")
             period = HousePeriod(period_id or uuid.uuid4().hex, mode, start_at, end_at)
             conflict = next((other for other in others if period.overlaps(other)), None)
             if conflict is None:
-                await self._async_replace((*others, period))
+                await self._async_replace((*others, period), dt_util.utcnow())
             return conflict
 
     async def async_delete_period(self, period_id: str) -> None:
         async with self._lock:
-            await self._async_replace(self._without(period_id))
+            await self._async_replace(self._without(period_id), dt_util.utcnow())
 
     def _without(self, period_id: str) -> tuple[HousePeriod, ...]:
         others = tuple(p for p in self.timeline.periods if p.id != period_id)
@@ -328,11 +391,14 @@ class HouseModesService:
             raise HouseModesError("unknown_period", "The period no longer exists")
         return others
 
-    async def _async_replace(self, periods: tuple[HousePeriod, ...]) -> None:
+    def _check_loaded(self) -> None:
         if self._unloaded:
             raise HouseModesError("not_loaded", "Helman is restarting; try again")
+
+    async def _async_replace(self, periods: tuple[HousePeriod, ...], now: datetime) -> None:
+        self._check_loaded()
         before = self.timeline
         after = HouseModeTimeline(tuple(sorted(periods, key=lambda period: period.start)))
         await self._store.async_save([period.to_dict() for period in after.periods])
         self.timeline = after
-        self._on_changed(before, after)
+        self._on_changed(before, after, now)

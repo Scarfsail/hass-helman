@@ -1,3 +1,4 @@
+import type { EnergyCard } from "./support/elements";
 import { expect, test, type Page } from "@playwright/test";
 import type { ForecastPayload, HouseModePeriodDTO, HouseModesPayload } from "../cards/helman-api";
 import { mountSimpleCard, prepareNodeDetailPage } from "./support/node-detail-harness";
@@ -11,27 +12,31 @@ import { mockRequests } from "./support/mock-hass";
  */
 
 const MODES: HouseModesPayload["modes"] = [
-    { id: "normal", name: null, learnedHours: 1344, inUse: true },
-    { id: "vacation", name: null, learnedHours: 237, inUse: true },
-    { id: "guests", name: "Guests", learnedHours: 0, inUse: false },
+    { id: "normal", option: "normal", name: null, learnedHours: 1344, inUse: true },
+    { id: "vacation", option: "vacation", name: null, learnedHours: 237, inUse: true },
+    { id: "unknown", option: "helman_id_test", name: "Very long house mode name", learnedHours: 0, inUse: false },
+    { id: "guests", option: "guests", name: "Guests", learnedHours: 0, inUse: false },
 ];
 const period = (id: string, mode: string, start: string, end: string | null): HouseModePeriodDTO =>
     ({ id, mode, start: `${start}:00+02:00`, end: end && `${end}:00+02:00` });
 
-async function openHouse(page: Page, periods: HouseModePeriodDTO[], forecast: ForecastPayload | "error" = "error"): Promise<void> {
-    await prepareNodeDetailPage(page);
+async function openHouse(page: Page, periods: HouseModePeriodDTO[], forecast: ForecastPayload | "error" = "error", timers = false): Promise<void> {
+    await prepareNodeDetailPage(page, { timers });
+    if (timers) await page.clock.pauseAt(new Date("2026-10-21T12:00:10Z"));
     await page.evaluate(({ modes, periods, forecast, tree }) => {
         const stored = { modes, periods };
         window.__configureNodeDetail({
             tree, forecast, timeZone: "Europe/Prague",
-            states: { "sensor.house": window.__nodeDetailState("400", "W") },
-            overviews: { house: { node: "house", asOf: "2026-10-21T12:00:00+00:00", profile: null, entities: { power: "sensor.house" }, sections: [], phasePowerPolarity: null, condition: null } },
+            states: { "select.trip": window.__nodeDetailState("normal"), "sensor.house": window.__nodeDetailState("400", "W") },
+            overviews: { house: { node: "house", asOf: "2026-10-21T12:00:00+00:00", profile: null, entities: { house_mode: "select.trip", power: "sensor.house" }, sections: [], phasePowerPolarity: null, condition: null } },
             replies: {
-                "helman/get_house_modes": () => structuredClone(stored),
+                "helman/get_house_modes": () => structuredClone({ ...stored, forecastPeriods: stored.periods.map((p) => p.id === "rounded" ? { ...p, start: "2026-10-21T18:00:00+02:00" } : p) }),
                 "helman/save_house_mode_period": (request: any) => {
                     const id = request.period_id ?? `new-${stored.periods.length + 1}`;
+                    const old = stored.periods.find((p) => p.id === id);
                     stored.periods = [...stored.periods.filter((entry) => entry.id !== id),
-                        { id, mode: request.mode, start: `${request.start}:00+02:00`, end: request.end ? `${request.end}:00+02:00` : null }];
+                        { id, mode: request.mode, start: request.start === "keep" ? old!.start : `${request.start}:00+02:00`,
+                            end: request.end === "keep" ? old!.end : request.end ? `${request.end}:00+02:00` : null }];
                     return { success: true };
                 },
                 "helman/delete_house_mode_period": (request: any) => {
@@ -137,7 +142,7 @@ test("the forecast chart shades the hours of another mode, an open end to the ch
     const base = forecastPayload();
     await openHouse(page, [
         period("over", "guests", "2026-10-19T09:00", "2026-10-20T09:00"),
-        period("trip", "vacation", "2026-10-21T18:00", null),
+        period("rounded", "vacation", "2026-10-21T18:07", null),
     ], { ...base, house_consumption: {
         ...base.house_consumption, status: "available", trainingWindowDays: 56, historyDaysAvailable: 42,
         actualHistory: [], currentSlot: slot(0), series: Array.from({ length: 100 }, (_, i) => slot(i + 1)),
@@ -161,4 +166,131 @@ test("the forecast chart shades the hours of another mode, an open end to the ch
     // 18:00 of the 36 hours from midnight to tomorrow noon.
     expect(share.from).toBeCloseTo(0.5, 2);
     expect(share.to).toBeCloseTo(1, 2);
+});
+
+for (const [original, time, date, rounded] of [
+    ["2026-10-20", "10:37:12", "2026-10-22", "10:30"],
+    ["2026-10-20", "10:15:30", "2026-10-22", "10:15"],
+    ["2026-10-20", "23:55:00", "2026-10-23", "00:00"],
+    ["2026-10-23", "23:55:10", "2026-10-23", "00:00"],
+]) {
+    test(`changing the date suggests a quarter hour for ${time}`, async ({ page }) => {
+        await openHouse(page, [{ id: "trip", mode: "vacation", start: `${original}T${time}.000123+02:00`, end: null }]);
+        await toggle(page);
+        await section(page).locator("[data-period]").click();
+        await field(page, "start-date").fill("2026-10-22");
+        await expect(field(page, "start-time")).toHaveValue(rounded);
+        await expect(field(page, "start-date")).toHaveValue(date);
+        await press(page, "Save");
+        expect(await sent(page, "helman/save_house_mode_period")).toEqual([
+            { period_id: "trip", mode: "vacation", start: `${date}T${rounded}`, end: "keep" },
+        ]);
+    });
+}
+
+test("clearing a date requires a replacement and preserves the quarter-hour suggestion", async ({ page }) => {
+    await openHouse(page, [{ id: "trip", mode: "vacation", start: "2026-10-20T10:37:12+02:00", end: null }]);
+    await toggle(page);
+    await section(page).locator("[data-period]").click();
+    await field(page, "start-date").fill("");
+    await expect(section(page).getByRole("button", { name: "Save" })).toBeDisabled();
+    await field(page, "start-date").fill("2026-10-22");
+    await expect(field(page, "start-time")).toHaveValue("10:30");
+    await press(page, "Save");
+    expect((await sent(page, "helman/save_house_mode_period"))[0].start).toBe("2026-10-22T10:30");
+});
+
+test("cancelling an open end restores the exact switch time", async ({ page }) => {
+    await openHouse(page, [{ id: "trip", mode: "vacation", start: "2026-10-20T10:00:00+02:00", end: "2026-10-21T14:02:13+02:00" }]);
+    await toggle(page);
+    await section(page).locator("[data-period]").click();
+    await field(page, "open-end").check();
+    await field(page, "open-end").uncheck();
+    await expect(field(page, "end-date")).toHaveValue("2026-10-21");
+    await expect(field(page, "end-time")).toHaveValue("14:02:13");
+    await press(page, "Save");
+    expect((await sent(page, "helman/save_house_mode_period"))[0].end).toBe("keep");
+});
+
+test("precise endpoints survive untouched and explicit time edits clear seconds", async ({ page }) => {
+    await openHouse(page, [{ id: "trip", mode: "vacation", start: "2026-10-20T10:37:12+02:00", end: "2026-10-21T15:15:30+02:00" }]);
+    await toggle(page);
+    const row = section(page).locator("[data-period]");
+    await expect(row).toContainText("10:37:12");
+    await row.click();
+    await field(page, "end-time").fill("16:00:30");
+    await press(page, "Save");
+    expect(await sent(page, "helman/save_house_mode_period")).toEqual([
+        { period_id: "trip", mode: "vacation", start: "keep", end: "2026-10-21T16:00" },
+    ]);
+});
+
+async function push(page: Page, option: string) {
+    await page.evaluate((option) => {
+        const hass = window.__NodeDetailHass;
+        const pushed = { ...hass, states: { ...hass.states, "select.trip": window.__nodeDetailState(option) } };
+        window.__NodeDetailHass = pushed;
+        for (const card of document.querySelectorAll("helman-card, helman-simple-card, helman-device-card")) {
+            (card as EnergyCard).hass = pushed;
+        }
+    }, option);
+}
+
+test("the select alone updates all three House badges without reading periods", async ({ page }) => {
+    const tree = cardTree();
+    Object.assign(tree.consumers[0], { sourceType: "house", compact: true, houseModeEntityId: "select.trip", houseModes: MODES });
+    await page.setViewportSize({ width: 340, height: 900 });
+    await mountSimpleCard(page, { tree, states: { "sensor.house": { state: "400", attributes: { unit_of_measurement: "W" } } } });
+    await page.evaluate(async () => {
+        for (const name of ["helman-card", "helman-device-card"]) {
+            const card = document.createElement(name) as any;
+            await card.setConfig({ type: `custom:${name}`, ...(name === "helman-device-card" ? { node: "house" } : {}) });
+            card.hass = window.__NodeDetailHass;
+            document.body.appendChild(card);
+        }
+    });
+    const badge = page.locator("simple-card-house .badge");
+    await expect(page.locator("simple-card-house")).toHaveCount(3);
+    await push(page, "vacation");
+    await expect(badge).toHaveText(["Vacation", "Vacation", "Vacation"]);
+    await expect(badge.first()).toHaveCSS("color", "rgb(249, 115, 22)");
+    await push(page, "helman_id_test");
+    await expect(page.locator('simple-card-house [aria-label="Very long house mode name"]')).toHaveCount(3);
+    expect(await badge.evaluateAll((items) => items.every((item) => item.clientWidth <= 50 && item.scrollWidth > item.clientWidth))).toBe(true);
+    for (const option of ["normal", "unknown", "unavailable"]) {
+        await push(page, option);
+        await expect(badge).toHaveCount(0);
+    }
+    expect(await sent(page, "helman/get_house_modes")).toEqual([]);
+});
+
+test("House tiles use mapped options, show failures and follow live switches", async ({ page }) => {
+    await openHouse(page, []);
+    const tiles = page.locator("node-detail-house-content helman-mode-tiles");
+    await expect(tiles.getByText("Normal")).toHaveAttribute("aria-pressed", "true");
+    await page.evaluate(() => {
+        window.__setMockReply(window.__NodeDetailHass, "call_service", () => { throw new Error("disk full"); });
+    });
+    await tiles.getByText("Very long house mode name").click();
+    await expect(tiles.getByRole("alert")).toContainText("disk full");
+    expect((await sent(page, "call_service"))[0]).toMatchObject({
+        domain: "select", service: "select_option", service_data: { entity_id: "select.trip", option: "helman_id_test" },
+    });
+    await page.evaluate((modes) => {
+        window.__setMockReply(window.__NodeDetailHass, "helman/get_house_modes", {
+            modes, periods: [{ id: "trip", mode: "vacation", start: "2026-10-21T13:59:58+02:00", end: null }], forecastPeriods: [],
+        });
+    }, MODES);
+    await push(page, "vacation");
+    await expect(tiles.getByText("Vacation")).toHaveAttribute("aria-pressed", "true");
+    await expect(summary(page)).toHaveText("Vacation, end not known yet");
+    await push(page, "unavailable");
+    await expect(tiles.getByText("Normal")).toBeDisabled();
+});
+
+test("a slightly slow clock catches the precise start on its next tick", async ({ page }) => {
+    await openHouse(page, [{ id: "trip", mode: "vacation", start: "2026-10-21T14:00:11+02:00", end: null }], "error", true);
+    await expect(summary(page)).toHaveText("Next: Vacation today 14:00:11");
+    await page.clock.runFor(30_000);
+    await expect(summary(page)).toHaveText("Vacation, end not known yet");
 });

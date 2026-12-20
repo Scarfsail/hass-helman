@@ -45,8 +45,8 @@ declare global {
 }
 
 /** Install before browser-side fixture construction, keeping node fixtures in their specs. */
-export async function prepareNodeDetailPage(page: Page): Promise<void> {
-    await installFixedClock(page);
+export async function prepareNodeDetailPage(page: Page, clock?: { timers?: boolean }): Promise<void> {
+    await installFixedClock(page, clock);
     await page.setContent("<!doctype html><html><body style='margin:0'></body></html>");
     await installMockHass(page);
     await page.addScriptTag({ content: HA_DIALOG_STUB });

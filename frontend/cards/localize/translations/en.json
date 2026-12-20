@@ -1447,6 +1447,7 @@
     "no_target": "Pick a device or an energy node for this card."
   },
   "house_mode": {
+    "switch": "Switch house mode",
     "title": "House mode",
     "names": {
       "normal": "Normal",

@@ -226,7 +226,7 @@ def fit_house_modes(
 ) -> HouseConsumptionProfile:
     """Fit the normal profile and every other mode's, each on its own hours only.
 
-    An hour with a period boundary inside it trains no mode. The days of history
+    An hour with a mode change inside it trains no mode. The days of history
     are those of the training window, marked or not, so marking time never
     switches the forecast off and older hours never inflate them.
 

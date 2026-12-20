@@ -223,16 +223,20 @@ def test_every_sensor_sits_on_its_node_device() -> None:
     }
 
 
-def test_the_inverter_mode_select_sits_on_the_inverter_device() -> None:
+def test_each_mode_select_sits_on_its_node_device() -> None:
     entry = FakeConfigEntry(ENTRY_ID, runtime_data=NS(config={}))
     with patch.object(
         select_module, "find_mode_vendor", return_value=(PROFILES["solax_inverter"], None)
     ):
-        (select,) = _setup(select_module, entry, _hass())
+        added = _setup(select_module, entry, _hass())
 
-    assert _node(select) == "inverter"
-    assert select.device_info.name == "Helman Inverter"
-    assert select.device_info.entry_type == "service"
+    assert len(added) == 2
+    selects = {entity.entity_id: entity for entity in added}
+    for node in ("house", "inverter"):
+        select = selects[f"select.helman_{node}_mode"]
+        assert _node(select) == node
+        assert select.device_info.name == f"Helman {node.title()}"
+        assert select.device_info.entry_type == "service"
 
 
 def _charger(device) -> VendorDevice:

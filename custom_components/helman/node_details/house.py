@@ -38,6 +38,7 @@ from ..const import (
     house_consumption_phase_entity_id,
 )
 from ..consumption_forecast_profiles import HourOfWeekWinsorizedMeanProfile
+from ..entity import house_mode_entity_id
 from ..power_polarity import is_power_inverted
 from ..span_history_model import recorder_tail_start
 from ..vendors import INVERTER_TELEMETRY_KEY
@@ -109,6 +110,7 @@ def build_house_overview(
         for key in _TELEMETRY_KEYS:
             if key in telemetry.entities:
                 entities[key] = telemetry.entities[key]
+    entities["house_mode"] = house_mode_entity_id(hass)
     entities["power"] = node_entity(house, "power")
     entities.update(
         helman_sensor_ids(

@@ -1,4 +1,6 @@
-import type { HouseModeDTO } from "../helman-api";
+import type { HomeAssistant } from "../../types/ha";
+import type { TreeItem } from "./data/tree-item";
+import type { HouseModeOption } from "../helman-api";
 import type { LocalizeFunction } from "../localize/localize";
 import { HOUSE_COLOR, NEUTRAL_COLOR } from "../color-utils";
 
@@ -18,10 +20,18 @@ export function houseModeColor(modes: readonly { id: string }[], id: string): st
 }
 
 /** A mode's name: the user's, the translated one of a built-in mode, else the raw id of a missing one. */
-export function houseModeName(modes: readonly HouseModeDTO[], id: string, localize: LocalizeFunction): string {
+export function houseModeName(modes: readonly Pick<HouseModeOption, "id" | "name">[], id: string, localize: LocalizeFunction): string {
     const mode = modes.find((candidate) => candidate.id === id);
     if (mode?.name) return mode.name;
     return mode && (id === NORMAL_HOUSE_MODE || id === VACATION_HOUSE_MODE) ? localize(`house_mode.names.${id}`) : id;
+}
+
+export function houseModeBadge(node: TreeItem | null | undefined, hass: HomeAssistant, localize: LocalizeFunction) {
+    const option = node?.houseModeEntityId && hass.states[node.houseModeEntityId]?.state;
+    const modes = node?.houseModes ?? [];
+    const mode = modes.find((item) => item.option === option);
+    if (!mode || mode.id === NORMAL_HOUSE_MODE) return null;
+    return { name: houseModeName(modes, mode.id, localize), color: houseModeColor(modes, mode.id) };
 }
 
 /** Learned hours as days, "9.9". */

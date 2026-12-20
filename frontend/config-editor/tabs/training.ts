@@ -1051,7 +1051,7 @@ function renderHouseModes(host: HelmanConfigEditorPanel, controller: TrainingTab
       <div class="list-actions">${actions}</div>
     </div>
   `;
-  const normal = houseModeName([{ id: NORMAL_HOUSE_MODE, name: null, learnedHours: null, inUse: true }], NORMAL_HOUSE_MODE, host.localizeFunction);
+  const normal = houseModeName([{ id: NORMAL_HOUSE_MODE, name: null }], NORMAL_HOUSE_MODE, host.localizeFunction);
   return html`
     <div class="field slim-list">
       ${renderLabelRow(host, "editor.house_modes.title", "editor.house_modes.help")}

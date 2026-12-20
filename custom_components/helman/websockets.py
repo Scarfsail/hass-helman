@@ -735,7 +735,8 @@ async def ws_save_house_mode_period(
     """Add a house mode period, or edit the one ``period_id`` names.
 
     Not admin-gated, like the schedule. Times are wall-clock in Home Assistant's
-    time zone; without ``end`` the period stays open. An overlap is a normal
+    time zone. "keep" preserves a stored endpoint on edits. Omitting ``end``
+    leaves the period open. An overlap is a normal
     result that carries the period in the way.
     """
     coordinator = get_coordinator(hass, connection, msg)

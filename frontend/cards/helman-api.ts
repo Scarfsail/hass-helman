@@ -54,6 +54,9 @@ export interface EnergyNodeFields {
     todayEnergyEntityId: string | null;
     todayImportEntityId: string | null;
     todayExportEntityId: string | null;
+    /** House only. The live select and its ordered options. */
+    houseModeEntityId: string | null;
+    houseModes: HouseModeOption[] | null;
     /** Solar only: Helman's snow cover sensor. */
     snowCoverEntityId: string | null;
 }
@@ -1511,10 +1514,14 @@ export interface EnergyImportPreview {
 }
 
 /** One house mode, Normal first. */
-export interface HouseModeDTO {
+export interface HouseModeOption {
+  option: string;
   id: string;
   /** The user's name; null for a built-in mode the frontend names. */
   name: string | null;
+}
+
+export interface HouseModeDTO extends HouseModeOption {
   /** Null for Normal while no fit has counted its hours. */
   learnedHours: number | null;
   /** Whether its own profile forecasts its slots; without it they use Normal's. */
@@ -1532,6 +1539,7 @@ export interface HouseModePeriodDTO {
 export interface HouseModesPayload {
   modes: HouseModeDTO[];
   periods: HouseModePeriodDTO[];
+  forecastPeriods: HouseModePeriodDTO[];
 }
 
 /** One row of the Energy dashboard's individual devices (`device_consumption`). */

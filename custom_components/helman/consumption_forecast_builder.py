@@ -249,6 +249,7 @@ class ConsumptionForecastBuilder:
                 ", ".join(missing_series),
             )
 
+        timeline = timeline.forecast()
         modes = read_house_modes(self._config)
 
         def profile_at(slot_start: datetime) -> HouseConsumptionProfile:

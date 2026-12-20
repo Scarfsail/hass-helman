@@ -1,5 +1,6 @@
 import { LitElement, css, html, nothing, type TemplateResult } from "lit";
 import { customElement, property, state } from "lit/decorators.js";
+import { live } from "lit/directives/live.js";
 import type { HomeAssistant } from "../../types/ha";
 import type { HouseModePeriodDTO, HouseModesPayload } from "../helman-api";
 import { helmanColorVars } from "../color-vars";
@@ -8,7 +9,7 @@ import { callHelman } from "../shared/data/helman-commands";
 import { fireEvent } from "../shared/fire-event";
 import { NORMAL_HOUSE_MODE, houseModeColor, houseModeName } from "../shared/house-modes";
 import { formatScheduleTime, getScheduleLocalTimeParts } from "../shared/schedule/model/schedule-time";
-import { pad2 } from "../shared/time/slot-time";
+import { SLOT_MS, pad2 } from "../shared/time/slot-time";
 import { boldTemplate } from "./detail-section";
 import { dayKey, todayAndTomorrow } from "./node-detail-schedule";
 import { nodeDetailQuestionStyles, nodeDetailSharedStyles } from "./node-detail-shared-styles";
@@ -24,6 +25,9 @@ interface PeriodDraft {
     /** The period edited; none for a new one. */
     id?: string;
     mode: string;
+    keepStart: boolean;
+    /** The original end can be kept if the checkbox returns to its initial state. */
+    keepEnd: "fixed" | "open" | false;
     startDate: string;
     startTime: string;
     endDate: string;
@@ -74,7 +78,7 @@ export class HelmanHouseModeSection extends LitElement {
     @property({ attribute: false }) public hass!: HomeAssistant;
     @property({ attribute: false }) public localize!: LocalizeFunction;
     @property({ attribute: false }) public state: SectionState<HouseModesPayload> | null = null;
-    /** The start of the slot in progress: periods change only on the slot grid, so what runs now changes only with it. */
+    @property({ type: Number }) public now = Date.now();
     @property({ type: Number }) public slotStart = 0;
 
     @state() private _open = false;
@@ -123,7 +127,7 @@ export class HelmanHouseModeSection extends LitElement {
         const periods = this._periods;
         const next = this._next(periods);
         const tag = (period: Period) => this._t(this._running(period) ? "tag_now" : period === next ? "tag_next"
-            : period.startMs > this.slotStart ? "tag_planned" : "tag_past");
+            : period.startMs > this.now ? "tag_planned" : "tag_past");
         return html`
             ${periods.length ? html`<div class="periods">${periods.map((period) => html`
                 <button type="button" class="period" data-period=${period.id} @click=${() => this._edit(period)}>
@@ -139,14 +143,28 @@ export class HelmanHouseModeSection extends LitElement {
 
     private _renderForm(draft: PeriodDraft): TemplateResult {
         const change = (changes: Partial<PeriodDraft>) => { this._draft = { ...draft, ...changes }; };
+        const dateChanged = (key: "start" | "end", date: string) => {
+            const time = draft[`${key}Time`];
+            const keep = key === "start" ? "keepStart" : "keepEnd";
+            if (!date) {
+                // A blank date blocks Save but leaves the original time available for rounding.
+                change({ [`${key}Date`]: date });
+            } else if (time && draft[keep]) {
+                // Round wall time on the chosen date, independent of the browser zone.
+                const ms = Date.parse(`${date}T${time}Z`);
+                const rounded = new Date(Math.round(ms / SLOT_MS) * SLOT_MS).toISOString();
+                change({ [keep]: false, [`${key}Date`]: rounded.slice(0, 10), [`${key}Time`]: rounded.slice(11, 16) });
+            } else change({ [keep]: false, [`${key}Date`]: date });
+        };
         const moment = (key: "start" | "end", label: string) => html`
             <div class="group" role="group" aria-label=${label}>
                 <span class="caption">${label}</span>
                 <div class="fields">
-                    <input type="date" data-field=${`${key}-date`} aria-label=${`${label}: ${this._t("date")}`} .value=${draft[`${key}Date`]}
-                        @change=${(event: Event) => change({ [`${key}Date`]: (event.target as HTMLInputElement).value })} />
-                    <input type="time" step="900" data-field=${`${key}-time`} aria-label=${`${label}: ${this._t("time")}`} .value=${draft[`${key}Time`]}
-                        @change=${(event: Event) => change({ [`${key}Time`]: (event.target as HTMLInputElement).value })} />
+                    <input type="date" data-field=${`${key}-date`} aria-label=${`${label}: ${this._t("date")}`} .value=${live(draft[`${key}Date`])}
+                        @change=${(event: Event) => dateChanged(key, (event.target as HTMLInputElement).value)} />
+                    <input type="time" step="900" data-field=${`${key}-time`} aria-label=${`${label}: ${this._t("time")}`} .value=${live(draft[`${key}Time`])}
+                        @change=${(event: Event) => change({ [key === "start" ? "keepStart" : "keepEnd"]: false,
+                            [`${key}Time`]: (event.target as HTMLInputElement).value.slice(0, 5) })} />
                 </div>
             </div>`;
         return html`
@@ -165,7 +183,8 @@ export class HelmanHouseModeSection extends LitElement {
             <div class="actions">
                 ${draft.id ? html`<button type="button" class="outline-button delete" ?disabled=${this._busy} @click=${() => this._delete(draft.id!)}>${this._t("delete")}</button>` : nothing}
                 <button type="button" class="outline-button" ?disabled=${this._busy} @click=${this._close}>${this._t("cancel")}</button>
-                <button type="button" class="outline-button primary" ?disabled=${this._busy} @click=${this._save}>${this._t("save")}</button>
+                <button type="button" class="outline-button primary" ?disabled=${this._busy || !draft.startDate || (!draft.open && !draft.endDate)}
+                    @click=${this._save}>${this._t("save")}</button>
             </div>
         `;
     }
@@ -173,7 +192,9 @@ export class HelmanHouseModeSection extends LitElement {
     // ── Editing ─────────────────────────────────────────────────────────────
 
     private _add = (): void => {
-        this._openDraft({ mode: this._choices[0].id }, this.slotStart, null, false);
+        const closed = this._periods.some((p) => p.endMs <= this.now && (p.endMs > this.slotStart
+            || (p.endMs === this.slotStart && /\.\d*[1-9]/.test(p.end!))));
+        this._openDraft({ mode: this._choices[0].id }, this.slotStart + (closed ? SLOT_MS : 0), null, false);
     };
 
     private _edit(period: Period): void {
@@ -183,9 +204,10 @@ export class HelmanHouseModeSection extends LitElement {
     /** Without an end its fields offer a day after the start, or now if that is later. */
     private _openDraft(draft: Pick<PeriodDraft, "id" | "mode">, startMs: number, endMs: number | null, open: boolean): void {
         const [startDate, startTime] = this._fields(startMs);
-        const [endDate, endTime] = this._fields(endMs ?? Math.max(this.slotStart, startMs + DAY_MS));
+        const [endDate, endTime] = this._fields(endMs ?? Math.max(this.slotStart, Math.ceil(startMs / SLOT_MS) * SLOT_MS + DAY_MS));
         this._error = "";
-        this._draft = { ...draft, startDate, startTime, endDate, endTime, open };
+        this._draft = { ...draft, keepStart: !!draft.id, keepEnd: draft.id ? (open ? "open" : "fixed") : false,
+            startDate, startTime, endDate, endTime, open };
     }
 
     private _close = (): void => {
@@ -195,12 +217,13 @@ export class HelmanHouseModeSection extends LitElement {
 
     private _save = (): void => {
         const draft = this._draft!;
+        const keepEnd = draft.keepEnd === (draft.open ? "open" : "fixed");
         void this._submit(async () => {
             const reply = await callHelman(this.hass, "helman/save_house_mode_period", {
                 ...(draft.id ? { period_id: draft.id } : {}),
                 mode: draft.mode,
-                start: `${draft.startDate}T${draft.startTime}`,
-                ...(draft.open ? {} : { end: `${draft.endDate}T${draft.endTime}` }),
+                start: draft.keepStart ? "keep" : `${draft.startDate}T${draft.startTime}`,
+                ...(keepEnd ? { end: "keep" } : draft.open ? {} : { end: `${draft.endDate}T${draft.endTime}` }),
             });
             if (reply.success) return "";
             return fillTemplate(this._t("overlap"), { mode: this._modeName(reply.conflict.mode), range: this._range(this._asPeriod(reply.conflict)) });
@@ -259,12 +282,12 @@ export class HelmanHouseModeSection extends LitElement {
     }
 
     private _running(period: Period): boolean {
-        return period.startMs <= this.slotStart && period.endMs > this.slotStart;
+        return period.startMs <= this.now && period.endMs > this.now;
     }
 
     /** The first period still to come, of a list newest first. */
     private _next(periods: readonly Period[]): Period | undefined {
-        return periods.filter((period) => period.startMs > this.slotStart).pop();
+        return periods.filter((period) => period.startMs > this.now).pop();
     }
 
     private _modeName(id: string): string {
@@ -280,8 +303,10 @@ export class HelmanHouseModeSection extends LitElement {
         const zone = timeZone(this.hass);
         const locale = hassLocale(this.hass);
         const day = dayKey(ms, zone)!;
-        const time = formatScheduleTime(ms, locale, zone);
-        const [today, tomorrow] = todayAndTomorrow(this.slotStart, zone);
+        const time = ms % 60_000 ? new Intl.DateTimeFormat(locale, {
+            timeZone: zone, hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+        }).format(ms) : formatScheduleTime(ms, locale, zone);
+        const [today, tomorrow] = todayAndTomorrow(this.now, zone);
         if (relative && day === today) return fillTemplate(this._t("today"), { time });
         if (relative && day === tomorrow) return fillTemplate(this._t("tomorrow"), { time });
         const date = new Intl.DateTimeFormat(locale, {
@@ -294,7 +319,8 @@ export class HelmanHouseModeSection extends LitElement {
     /** An instant as a date and a time field hold it, in HA's time zone. */
     private _fields(ms: number): [date: string, time: string] {
         const parts = getScheduleLocalTimeParts(ms, timeZone(this.hass))!;
-        return [parts.dayKey, `${pad2(parts.hour)}:${pad2(parts.minute)}`];
+        const seconds = ms % 60_000 ? `:${pad2(new Date(ms).getUTCSeconds())}` : "";
+        return [parts.dayKey, `${pad2(parts.hour)}:${pad2(parts.minute)}${seconds}`];
     }
 
     private _t(key: string): string {

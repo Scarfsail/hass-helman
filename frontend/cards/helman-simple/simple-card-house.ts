@@ -32,7 +32,11 @@ export class SimpleCardHouse extends LitElement {
             gap: 4px;
             width: fit-content;
         }
+        .badge { position: absolute; bottom: 0; max-width: 100%; padding: 1px 2px; box-sizing: border-box;
+            pointer-events: none; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+            border-radius: 4px; background: var(--card-background-color, #222); font: bold 9px/11px sans-serif; }
         .svg-wrapper {
+            position: relative;
             width: 50px;
             height: 50px;
             display: flex;
@@ -92,7 +96,7 @@ export class SimpleCardHouse extends LitElement {
         .power-label.active { color: var(--simple-card-surface-lightest); }
     `];
 
-    // Public properties
+    @property({ attribute: false }) public badge?: { name: string; color: string } | null;
     @property({ type: Number }) public power = 0;
     /** Blended source color based on power ratios from solar/grid/battery. */
     @property({ type: String }) public sourceColor?: string;
@@ -150,6 +154,7 @@ export class SimpleCardHouse extends LitElement {
                      style="${v.windowColorStyle}">
                     ${this._renderHouse(v)}
                 </svg>
+                ${this.badge ? html`<span class="badge" style="color: ${this.badge.color}" aria-label=${this.badge.name}>${this.badge.name}</span>` : ""}
             </div>
             ${v.showPowerLabel ? html`
             <div class="power-label ${v.powerLabelClass}">

@@ -184,7 +184,7 @@ export interface HelmanCommands {
     "helman/set_schedule": { req: { slots: Api.ScheduleSlotDTO[] }; res: Api.SchedulePayload };
     "helman/set_schedule_execution": { req: { enabled: boolean }; res: Api.SchedulePayload };
     "helman/get_house_modes": { req: Record<string, never>; res: Api.HouseModesPayload };
-    /** Local wall-clock times, `YYYY-MM-DDTHH:MM`; without `end` the period stays open. */
+    /** Local wall-clock times, `YYYY-MM-DDTHH:MM`; "keep" preserves a stored endpoint on edits. Without `end` the period stays open. */
     "helman/save_house_mode_period": { req: { period_id?: string; mode: string; start: string; end?: string }; res: { success: true } | { success: false; conflict: Api.HouseModePeriodDTO } };
     "helman/delete_house_mode_period": { req: { period_id: string }; res: { success: true } };
     "helman/get_automation_coverage": { req: Record<string, never>; res: Api.AutomationCoveragePayload };

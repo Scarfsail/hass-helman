@@ -44,6 +44,8 @@ DATA_CHANGED_KIND_HOUSE_MODES = "house_modes"
 # entity id of the sensor each belongs to.
 SIGNAL_FORECAST_PUBLISHED = f"{DOMAIN}_forecast_published"
 SIGNAL_LIVE_TICK = f"{DOMAIN}_live_tick"
+# Tell the House select to read the saved periods before the forecast rebuild.
+SIGNAL_HOUSE_MODES = f"{DOMAIN}_house_modes"
 
 
 def entry_signal(signal: str, entry_id: str) -> str:
@@ -268,6 +270,8 @@ SNOW_COVER_CLEAR_BUTTON_ENTITY_ID = "button.helman_solar_snow_clear"
 # much of a mode must be learned before the forecast uses its own profile.
 HOUSE_MODES_STORAGE_KEY = f"{DOMAIN}.house_modes"
 HOUSE_MODES_STORAGE_VERSION = 1
+#: Default entity id of the House mode select.
+HOUSE_MODE_ENTITY_ID = "select.helman_house_mode"
 #: The built-in mode of all unmarked time; no configured mode may take its id.
 HOUSE_MODE_NORMAL = "normal"
 #: The one mode there is until the list is edited. The frontend names it.

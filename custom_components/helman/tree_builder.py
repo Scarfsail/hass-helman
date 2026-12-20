@@ -9,7 +9,9 @@ from types import MappingProxyType
 from homeassistant.core import HomeAssistant
 
 from .config_read import read_entity_id, read_mapping
-from .entity import registered_entity_id
+from .consumption_forecast_builder import read_house_modes
+from .entity import house_mode_entity_id, registered_entity_id
+from .house_modes import mode_metadata
 from .const import (
     BATTERY_DEFAULT_MAX_POWER_W,
     CONSUMPTION_TOTAL_ENTITY_ID,
@@ -241,6 +243,8 @@ class TreeItemDTO:
     today_energy_entity_id: str | None = None
     today_import_entity_id: str | None = None
     today_export_entity_id: str | None = None
+    house_mode_entity_id: str | None = None
+    house_modes: list[dict] | None = None
     snow_cover_entity_id: str | None = None
 
     def to_dict(self) -> dict:
@@ -283,6 +287,8 @@ class TreeItemDTO:
             "todayEnergyEntityId": self.today_energy_entity_id,
             "todayImportEntityId": self.today_import_entity_id,
             "todayExportEntityId": self.today_export_entity_id,
+            "houseModeEntityId": self.house_mode_entity_id,
+            "houseModes": self.house_modes,
             "snowCoverEntityId": self.snow_cover_entity_id,
         }
 
@@ -344,6 +350,8 @@ class HelmanTreeBuilder:
             house_children = self._build_house_children(groupings)
             house_node = TreeItemDTO(
                 id="house",
+                house_mode_entity_id=house_mode_entity_id(self._hass),
+                house_modes=mode_metadata(read_house_modes(self._config)),
                 display_name="",
                 power_sensor_id=house_config.get("entities", {}).get("power"),
                 switch_entity_id=None,

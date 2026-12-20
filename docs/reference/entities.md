@@ -52,5 +52,20 @@ Keep both in Recorder: the inspector and the reports read past prices from their
 
 | Entity | Meaning |
 | --- | --- |
+| `select.helman_house_mode` | [Switch house mode now](../using/node-details.md#house-mode) or read the current mode, including scheduled periods |
 | `select.helman_inverter_mode` | With the SolaX inverter profile: the inverter mode, one option per schedule action |
 | `switch.helman_ev_charging_<device>` | With the SolaX EV charger profile: starts and stops charging |
+
+### Switch house mode from an automation
+
+Use this action when leaving. Use `normal` on return. Both actions update the same editable periods as the House buttons.
+
+```yaml
+action: select.select_option
+target:
+  entity_id: select.helman_house_mode
+data:
+  option: vacation
+```
+
+Use the option from the select’s `options` attribute in Developer Tools → States. Options stay stable across renames. The native dropdown may show the original ID while Helman shows your configured name. IDs reserved by Home Assistant such as `unknown` use a generated option.

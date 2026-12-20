@@ -131,6 +131,13 @@
       }
     },
     "select": {
+      "house_mode": {
+        "name": "Režim domu",
+        "state": {
+          "normal": "Normální",
+          "vacation": "Dovolená"
+        }
+      },
       "inverter_mode": {
         "name": "Režim střídače",
         "state": {
