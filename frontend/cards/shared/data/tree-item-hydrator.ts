@@ -27,6 +27,8 @@ export function hydrateItem(dto: TreeItemDTO, historyBuckets: number, localize: 
     item.todayEnergyEntityId = dto.todayEnergyEntityId;
     item.todayImportEntityId = dto.todayImportEntityId;
     item.todayExportEntityId = dto.todayExportEntityId;
+    item.houseModeEntityId = dto.houseModeEntityId;
+    item.houseModes = dto.houseModes;
     item.snowCoverEntityId = dto.snowCoverEntityId;
     item.groups = dto.groups;
     item.phase = dto.phase ?? null;

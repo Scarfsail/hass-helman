@@ -118,6 +118,8 @@ export function treeNode(overrides: Partial<TreeItemDTO> = {}): TreeItemDTO {
         todayEnergyEntityId: null,
         todayImportEntityId: null,
         todayExportEntityId: null,
+        houseModeEntityId: null,
+        houseModes: null,
         snowCoverEntityId: null,
         ...overrides,
     };

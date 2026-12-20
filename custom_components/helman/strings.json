@@ -131,6 +131,13 @@
       }
     },
     "select": {
+      "house_mode": {
+        "name": "House mode",
+        "state": {
+          "normal": "Normal",
+          "vacation": "Vacation"
+        }
+      },
       "inverter_mode": {
         "name": "Inverter mode",
         "state": {

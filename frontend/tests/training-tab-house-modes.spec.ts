@@ -18,8 +18,8 @@ async function mount(page: Page, periods: HouseModesPayload["periods"] = []): Pr
         config: configDoc({ data_and_learning: {} }),
         tab: "Data and learning",
         arg: {
-            modes: [{ id: "normal", name: null, learnedHours: 1344, inUse: true }, { id: "vacation", name: null, learnedHours: 237.6, inUse: true }],
-            periods,
+            modes: [{ id: "normal", option: "normal", name: null, learnedHours: 1344, inUse: true }, { id: "vacation", option: "vacation", name: null, learnedHours: 237.6, inUse: true }],
+            periods, forecastPeriods: periods,
         } satisfies HouseModesPayload,
         replies: (payload) => ({ "helman/get_house_modes": payload }),
     });

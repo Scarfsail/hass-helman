@@ -1,6 +1,6 @@
-"""Helman's own inverter mode select, driving the hardware profile's writes.
+"""The timeline-backed House mode and the hardware profile's inverter mode.
 
-Created only when the inverter's hardware profile carries a mode table. The
+The inverter select is created only when the inverter's hardware profile carries a mode table. The
 profile points ``controls.mode`` at it with the action kinds as options, so the
 executor, actual history, the roster and the card read and write it the way
 they read and write a hand-made ``input_select``. Picking an option, whether
@@ -15,15 +15,26 @@ from typing import Any
 
 from homeassistant.components.select import SelectEntity
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.event import async_track_point_in_utc_time
 from homeassistant.helpers.restore_state import RestoreEntity
+from homeassistant.util import dt as dt_util
 
-from .const import INVERTER_MODE_ENTITY_ID, INVERTER_MODE_UNIQUE_ID
+from .const import (
+    HOUSE_MODE_ENTITY_ID,
+    INVERTER_MODE_ENTITY_ID,
+    INVERTER_MODE_UNIQUE_ID,
+    SIGNAL_HOUSE_MODES,
+    entry_signal,
+)
+from .consumption_forecast_builder import read_house_modes
 from .entity import node_device_info, remove_stale_entities
-from .scheduling.schedule import INVERTER_ACTION_KINDS
+from .house_modes import mode_metadata
 from .scheduling.actuation import async_write_vendor_entity
+from .scheduling.schedule import INVERTER_ACTION_KINDS
 from .vendors import VendorProfile, find_mode_vendor, resolve_unique_ids
 from .vendors.modes import (
     ModeWritesError,
@@ -42,6 +53,7 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     coordinator = entry.runtime_data
+    async_add_entities([HelmanHouseModeSelect(entry)])
     mode_vendor = find_mode_vendor(hass, coordinator.config)
     if mode_vendor is None:
         # Back on Custom: drop the select.
@@ -53,6 +65,66 @@ async def async_setup_entry(
     async_add_entities(
         [HelmanInverterModeSelect(coordinator, entry, profile, vendor_entry)]
     )
+
+
+class HelmanHouseModeSelect(SelectEntity):
+    """The live mode follows the saved timeline, including scheduled changes."""
+
+    _attr_has_entity_name = True
+    _attr_translation_key = "house_mode"
+    _attr_should_poll = False
+
+    def __init__(self, entry: ConfigEntry) -> None:
+        self._coordinator = entry.runtime_data
+        self._attr_device_info = node_device_info(entry, "house")
+        self.entity_id = HOUSE_MODE_ENTITY_ID
+        self._attr_unique_id = f"{entry.entry_id}_house_mode"
+        self._signal = entry_signal(SIGNAL_HOUSE_MODES, entry.entry_id)
+        self._options_by_id = {
+            item["id"]: item["option"]
+            for item in mode_metadata(read_house_modes(self._coordinator.config))
+        }
+        self._attr_options = list(self._options_by_id.values())
+        self._cancel = None
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self.async_on_remove(async_dispatcher_connect(self.hass, self._signal, self._publish))
+        self.async_on_remove(self._cancel_timer)
+        self._publish()
+
+    @callback
+    def _cancel_timer(self) -> None:
+        if self._cancel:
+            self._cancel()
+            self._cancel = None
+
+    @callback
+    def _publish(self, *_: Any) -> None:
+        self._cancel_timer()
+        now = dt_util.utcnow()
+        timeline = self._coordinator.house_modes.timeline
+        self._attr_current_option = self._options_by_id.get(timeline.mode_at(now))
+        self._attr_available = self._attr_current_option is not None
+        boundary = next(
+            (at for p in timeline.periods for at in (p.start, p.end) if at and at > now),
+            None,
+        )
+        if boundary:
+            self._cancel = async_track_point_in_utc_time(self.hass, self._publish, boundary)
+        self.async_write_ha_state()
+
+    async def async_select_option(self, option: str) -> None:
+        for mode, value in self._options_by_id.items():
+            if option == value:
+                try:
+                    await self._coordinator.house_modes.async_switch(
+                        mode, read_house_modes(self._coordinator.config)
+                    )
+                except Exception as err:
+                    raise HomeAssistantError(str(err)) from err
+                return
+        raise HomeAssistantError(f"Unknown house mode option '{option}'")
 
 
 class HelmanInverterModeSelect(SelectEntity, RestoreEntity):

@@ -36,13 +36,6 @@ from _fakes import (
 )
 
 
-class _Hass:
-    class states:
-        @staticmethod
-        def get(entity_id):
-            return None
-
-
 def _controllable(controllable_id, energy_entity_id, *, schedulable=True):
     entry = {
         "name": (controllable_id or energy_entity_id).title(),
@@ -60,7 +53,7 @@ def _built_house_children(devices):
         "energy_nodes": {"house": {"entities": {"power": "sensor.house_power"}}},
         "devices": {"consumers": devices},
     }
-    tree = asyncio.run(HelmanTreeBuilder(_Hass(), config).build()).tree
+    tree = asyncio.run(HelmanTreeBuilder(FakeHass(), config).build()).tree
     (house,) = tree["consumers"]
     return {node["id"]: node for node in house["children"]}
 
@@ -106,7 +99,7 @@ class TestHouseChildDeferrability(unittest.TestCase):
             "energy_nodes": {"house": {"entities": {"energy": "sensor.house_energy"}}},
             "devices": {"consumers": [breaker]},
         }
-        builder = HelmanTreeBuilder(_Hass(), config)
+        builder = HelmanTreeBuilder(FakeHass(), config)
         live = asyncio.run(builder.build()).tree
         self.assertEqual(live["consumers"], [])
         history = asyncio.run(builder.build(include_house_without_power=True)).tree

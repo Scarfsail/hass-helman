@@ -1447,6 +1447,7 @@
     "no_target": "Vyberte pro tuto kartu zařízení nebo energetický uzel."
   },
   "house_mode": {
+    "switch": "Přepnout režim domu",
     "title": "Režim domu",
     "names": {
       "normal": "Normální",

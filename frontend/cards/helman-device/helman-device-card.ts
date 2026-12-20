@@ -1,3 +1,4 @@
+import { houseModeBadge } from "../shared/house-modes";
 import { LitElement, css, html, nothing } from "lit";
 import { customElement, state } from "lit/decorators.js";
 import type { HomeAssistant, LovelaceCard, LovelaceCardEditor } from "../../types/ha";
@@ -297,7 +298,7 @@ export class HelmanDeviceCard extends LitElement implements LovelaceCard {
                 case "battery": return html`<simple-card-battery .compact=${true} .power=${readings?.batteryPower ?? 0}
                     .soc=${readings?.batterySoc ?? 0}></simple-card-battery>`;
                 case "grid": return html`<simple-card-grid .compact=${true} .power=${readings?.gridPowerSigned ?? 0}></simple-card-grid>`;
-                case "house": return html`<simple-card-house .compact=${true} .power=${readings?.housePower ?? 0}></simple-card-house>`;
+                case "house": return html`<simple-card-house .badge=${houseModeBadge(this._host.energyNodes.houseNode, this._host.hass!, this._host.localize!)} .compact=${true} .power=${readings?.housePower ?? 0}></simple-card-house>`;
             }
         }
         const item = target.item;
@@ -311,6 +312,8 @@ export class HelmanDeviceCard extends LitElement implements LovelaceCard {
         const target = this._target;
         const fields = new Set([...(this._config!.fields ?? []), "state", "power"] as const);
         const ids = target ? [...fields].flatMap((field) => fieldEntityIds(target, field, this._ev)) : [];
+        const modeId = this._host.energyNodes.houseNode?.houseModeEntityId;
+        if (target?.kind === "node" && target.node === "house" && modeId) ids.push(modeId);
         dispatchWatchedEntities(this, "device-card", ids);
     }
 

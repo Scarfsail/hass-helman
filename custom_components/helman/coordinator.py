@@ -59,6 +59,7 @@ from .const import (
     HOUSE_MODE_NORMAL,
     SCHEDULE_SLOT_MINUTES,
     SIGNAL_FORECAST_PUBLISHED,
+    SIGNAL_HOUSE_MODES,
     SLOT_ALIGNED_REFRESH_REASON,
     entry_signal,
 )
@@ -92,7 +93,7 @@ from .forecast.assembly import (
 )
 from .forecast.service import _LIVE_STATE_UNSET, ForecastService
 from .house_device_consumers import extract_house_device_consumers
-from .house_modes import HouseModesService, HouseModeTimeline, last_whole_hour
+from .house_modes import HouseModesService, HouseModeTimeline, last_whole_hour, mode_metadata
 from .live_power import LivePowerTracker
 from .scheduling.actual_history import build_entity_actual_histories
 from .scheduling.normal_state import (
@@ -1166,26 +1167,27 @@ class HelmanCoordinator:
     def get_house_modes(self) -> dict[str, Any]:
         """The house modes, what each has learned, and every period."""
         profile = self.training.house_profile
-        modes = [
+        modes = mode_metadata(read_house_modes(self._active_config))
+        modes[0].update(
             {
-                "id": HOUSE_MODE_NORMAL,
-                "name": None,
                 "learnedHours": None if profile is None else profile.learned_hours,
                 "inUse": profile is not None and not profile.lost_to_modes,
             }
-        ]
-        for mode, name in read_house_modes(self._active_config).items():
+        )
+        for item in modes[1:]:
+            mode = item["id"]
             fitted = None if profile is None else profile.modes.get(mode)
-            modes.append(
+            item.update(
                 {
-                    "id": mode,
-                    "name": name,
                     "learnedHours": 0 if fitted is None else fitted.learned_hours,
                     "inUse": self._house_mode_in_use(mode),
                 }
             )
         return {
             "modes": modes,
+            "forecastPeriods": [
+                period.to_local_dict() for period in self.house_modes.timeline.forecast().periods
+            ],
             "periods": [
                 period.to_local_dict() for period in self.house_modes.timeline.periods
             ],
@@ -1197,17 +1199,17 @@ class HelmanCoordinator:
 
     @callback
     def _on_house_modes_changed(
-        self, before: HouseModeTimeline, after: HouseModeTimeline
+        self, before: HouseModeTimeline, after: HouseModeTimeline, now: datetime
     ) -> None:
         """Follow a saved edit of the periods, without holding up its reply."""
         if self._unloaded:
             return
-        now = dt_util.utcnow()
+        async_dispatcher_send(self._hass, entry_signal(SIGNAL_HOUSE_MODES, self._entry.entry_id))
+        cutoff = last_whole_hour(now)
         self._create_tracked_refresh_task(
             self._async_apply_house_modes(
                 refit_until=(
-                    last_whole_hour(now)
-                    if before.history(now) != after.history(now)
+                    cutoff if before.history(cutoff) != after.history(cutoff)
                     else None
                 )
             )

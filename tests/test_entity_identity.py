@@ -140,7 +140,11 @@ class EntityIdentityTests(unittest.TestCase):
             added = _setup(select_module, entry)
 
         self.assertEqual(
-            _ids(added), {("select.helman_inverter_mode", "helman_inverter_mode")}
+            _ids(added),
+            {
+                ("select.helman_inverter_mode", "helman_inverter_mode"),
+                ("select.helman_house_mode", f"{ENTRY_ID}_house_mode"),
+            },
         )
 
     def test_switch_platform(self) -> None:

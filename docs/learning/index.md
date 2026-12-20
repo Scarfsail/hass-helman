@@ -67,6 +67,8 @@ Learns what the household consumes in each hour of the week. It learns the **bas
 
 A house used differently for days should not change what Helman learns about normal days, so each mode has a profile of its own. Why and how: [Forecasts → House modes](../concepts/forecasts.md#house-modes).
 
+Switch from [House detail](../using/node-details.md#house-mode) or the House mode select. Helman learns whole hours, including hours shared by touching periods in the same mode. A switch partway through an hour excludes that hour. Renaming a mode keeps its history and automation option.
+
 **Vacation** is ready to use and has no effect until a period uses it. **Add mode** adds your own, such as *Guests*; a mode can be renamed at any time. Each row says how many days the mode has learned and from how many periods. *Under 12 hours learned · uses Normal* means its periods still use the Normal forecast.
 
 Periods are marked in the [House detail](../using/node-details.md#house-mode), not here. A mode that still has periods cannot be removed: delete its periods first.

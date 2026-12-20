@@ -478,3 +478,29 @@ def test_the_older_reads_are_whole_hours_and_never_overlap(recorder):
         datetime(2026, 5, 25, tzinfo=PRAGUE),
         datetime(2026, 7, 20, 10, tzinfo=PRAGUE),
     )
+
+
+def test_switch_saving_across_hour_refreshes_without_refit(recorder, freeze_now, monkeypatch):
+    from custom_components.helman.storage import HouseModesStore
+
+    async def run():
+        async with _house() as house:
+            await house.mark(*AWAY)
+            await house.settled()
+            recorder.reads.clear()
+            announced = house.announced()
+            save = HouseModesStore.async_save
+
+            async def cross_hour(store, periods):
+                freeze_now(NOW.replace(hour=11, minute=0))
+                await save(store, periods)
+
+            monkeypatch.setattr(HouseModesStore, "async_save", cross_hour)
+            freeze_now(NOW.replace(minute=59, second=59, microsecond=900000))
+            await house.periods.async_switch("vacation", {"vacation"})
+            await _until(lambda: house.announced() > announced)
+            await house.settled()
+            assert house.forecast_values() == {AWAY_SLOT}
+            assert recorder.reads == []
+
+    asyncio.run(run())

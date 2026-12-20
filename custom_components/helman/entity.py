@@ -19,7 +19,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.entity import Entity
 
-from .const import DOMAIN
+from .const import DOMAIN, HOUSE_MODE_ENTITY_ID
 from .vendors import helman_entity_id
 from .controllables.config import (
     Device,
@@ -266,6 +266,10 @@ def registered_entity_id(
     if not entries:
         return default
     return helman_entity_id(hass, domain, f"{entries[0].entry_id}_{key}", default)
+
+
+def house_mode_entity_id(hass: HomeAssistant) -> str:
+    return registered_entity_id(hass, "select", "house_mode", HOUSE_MODE_ENTITY_ID)
 
 
 @callback

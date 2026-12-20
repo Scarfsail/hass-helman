@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta
+from unittest.mock import Mock
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -339,6 +340,8 @@ def test_a_list_that_could_not_be_saved_is_not_served(documents, monkeypatch):
             patched.setattr(Store, "async_save", full_disk)
             with pytest.raises(OSError):
                 await commands.save("2026-08-01T18:00")
+            with pytest.raises(OSError):
+                await commands.coordinator.house_modes.async_switch("vacation", {"vacation"})
         return await commands.periods()
 
     assert asyncio.run(run()) == []
@@ -362,6 +365,8 @@ def test_an_edit_after_unload_is_refused(documents):
     async def run():
         commands = _Commands()
         await commands.coordinator.house_modes.async_unload()
+        with pytest.raises(ValueError, match="restarting"):
+            await commands.coordinator.house_modes.async_switch("normal", set())
         return await commands.save("2026-08-01T18:00")
 
     assert asyncio.run(run())[0] == "not_loaded"
@@ -422,3 +427,165 @@ def test_a_mode_with_periods_cannot_be_removed(documents):
     assert len(removed) == 1
     assert "Guests" in removed[0][1]
     assert renamed == []
+
+
+def test_switches_share_precise_boundaries_and_keep_future_bookings(documents, freeze_now):
+    async def run():
+        commands = _Commands()
+        service = commands.coordinator.house_modes
+        allowed = {"vacation", "guests"}
+        await commands.save("2026-07-20T14:00", "2026-07-20T16:00")
+        await service.async_switch("vacation", allowed)
+        original, booking = service.timeline.periods
+        await service.async_switch("vacation", allowed)
+        assert service.timeline.periods == (original, booking)
+        instant = NOW + timedelta(seconds=13, microseconds=123456)
+        freeze_now(instant)
+        await service.async_switch("guests", allowed)
+        first, second, later = service.timeline.periods
+        assert first.id == original.id and first.end == second.start == instant
+        assert second.end == booking.start and later == booking
+        freeze_now(instant + timedelta(microseconds=1))
+        await service.async_switch("normal", allowed)
+        assert service.timeline.periods[1].end == instant + timedelta(microseconds=1)
+        await asyncio.gather(*(service.async_switch(mode, allowed) for mode in ("guests", "vacation")))
+        assert [p.mode for p in service.timeline.periods] == ["vacation", "guests", "vacation", "vacation"]
+        assert service.timeline.periods[-1] == booking
+
+    asyncio.run(run())
+
+
+def test_keep_resolves_latest_end_and_precise_autumn_start(documents, freeze_now):
+    async def run():
+        commands = _Commands()
+        service = commands.coordinator.house_modes
+        start = datetime(2026, 10, 25, 2, 15, 30, 123456, tzinfo=PRAGUE, fold=1)
+        freeze_now(start)
+        await service.async_switch("vacation", {"vacation"})
+        [period] = await commands.periods()
+        assert period["start"].endswith("02:15:30.123456+01:00")
+        freeze_now(_at("2026-10-25T05:10"))
+        await service.async_switch("normal", set())
+        [closed] = await commands.periods()
+        for end, expected in [("keep", closed["end"]), ("2026-10-25T06:00", "2026-10-25T06:00:00+01:00"), (None, None)]:
+            assert await commands.save("keep", end, period_id=period["id"]) == {"success": True}
+            assert await commands.periods() == [{**period, "end": expected}]
+
+    asyncio.run(run())
+
+
+def test_touching_periods_are_continuous_for_learning_only(documents, freeze_now):
+    async def run():
+        commands = _Commands()
+        await commands.save("2026-07-20T09:00", "2026-07-20T10:30")
+        await commands.save("2026-07-20T10:30", "2026-07-20T14:00")
+        service = commands.coordinator.house_modes
+        hour = _at("2026-07-20T10:00")
+        end = _at("2026-07-20T14:00")
+        assert service.timeline.mode_of_hour(hour) == "vacation"
+        assert service.timeline.nth_hour_end("vacation", 5, now=end) == end
+        later = service.timeline.periods[1]
+        freeze_now(hour)
+        await service.async_switch("normal", set())
+        first, second = service.timeline.periods
+        assert first.end == hour and second == later
+
+    asyncio.run(run())
+
+
+async def _add_house_select(commands, monkeypatch, cleanups):
+    from custom_components.helman.select import HelmanHouseModeSelect
+
+    entity = HelmanHouseModeSelect(commands.hass.config_entries.async_entries("helman")[0])
+    entity.hass = commands.hass
+    monkeypatch.setattr(entity, "async_write_ha_state", Mock())
+    monkeypatch.setattr(entity, "async_on_remove", cleanups.append)
+    await entity.async_added_to_hass()
+    return entity
+
+
+def test_house_select_publishes_and_returns_before_forecast_finishes(documents, monkeypatch):
+    async def run():
+        commands = _Commands()
+        cleanups = []
+        entity = await _add_house_select(commands, monkeypatch, cleanups)
+        entity.async_write_ha_state.reset_mock()
+        started, release, finished = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        async def blocked_refresh(**kwargs):
+            started.set()
+            await release.wait()
+            finished.set()
+
+        monkeypatch.setattr(commands.coordinator.forecast, "async_refresh", blocked_refresh)
+        try:
+            async with asyncio.timeout(5):
+                await entity.async_select_option("vacation")
+                await started.wait()
+                assert entity.current_option == "vacation"
+                entity.async_write_ha_state.assert_called_once()
+                release.set()
+                await finished.wait()
+        finally:
+            release.set()
+            while cleanups:
+                cleanups.pop()()
+
+    asyncio.run(run())
+
+
+def test_house_select_reschedules_and_restarts_from_storage(documents, freeze_now, monkeypatch):
+    from homeassistant.exceptions import HomeAssistantError
+    from custom_components.helman import select
+    from custom_components.helman.storage import HouseModesStore
+
+    timers = {}
+    cleanups = []
+
+    def track(hass, callback, instant):
+        assert not timers
+        timers[instant] = callback
+        return lambda: timers.pop(instant, None)
+
+    def remove():
+        while cleanups:
+            cleanups.pop()()
+        assert not timers
+
+    async def run():
+        monkeypatch.setattr(select, "async_track_point_in_utc_time", track)
+        commands = _Commands(_modes_config(("unknown", "Guests"), ("vacation", "Away")))
+        entity = await _add_house_select(commands, monkeypatch, cleanups)
+        mapped = (await commands.call("get_house_modes"))["modes"][1]["option"]
+        assert mapped != "unknown" and entity.options == ["normal", mapped, "vacation"]
+        assert entity.current_option == "normal"
+        with pytest.raises(HomeAssistantError):
+            await entity.async_select_option("unknown")
+        with monkeypatch.context() as patch:
+            patch.setattr(HouseModesStore, "async_save", Mock(side_effect=OSError("disk full")))
+            with pytest.raises(HomeAssistantError, match="disk full"):
+                await entity.async_select_option(mapped)
+        assert entity.current_option == "normal"
+        await commands.save("2026-07-20T14:00", "2026-07-20T16:00")
+        await entity.async_select_option(mapped)
+        assert entity.current_option == mapped
+        assert (await commands.periods())[0]["mode"] == "unknown"
+        assert list(timers) == [_at("2026-07-20T14:00")]
+        remove()
+        missing = _Commands(_modes_config())
+        await missing.coordinator.house_modes.async_load()
+        unavailable = await _add_house_select(missing, monkeypatch, cleanups)
+        assert not unavailable.available and unavailable.options == ["normal"]
+        remove()
+        freeze_now(_at("2026-07-20T15:00"))
+        restarted = _Commands(_modes_config(("unknown", "Friends"), ("vacation", "Holiday")))
+        await restarted.coordinator.house_modes.async_load()
+        entity = await _add_house_select(restarted, monkeypatch, cleanups)
+        assert entity.current_option == "vacation" and entity.options[1] == mapped
+        at = _at("2026-07-20T16:00")
+        freeze_now(at)
+        timers[at](at)
+        assert entity.current_option == "normal" and not timers
+        remove()
+
+    asyncio.run(run())

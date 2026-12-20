@@ -34,6 +34,8 @@ import { getSharedHelmanStore } from "../shared/data/store";
 import { callHelman } from "../shared/data/helman-commands";
 import { NORMAL_HOUSE_MODE, houseModeColor, houseModeName, learnedDays } from "../shared/house-modes";
 import "./house-mode-section";
+import "./mode-tiles";
+import type { HomeAssistant } from "../../types/ha";
 
 /** The consumers the History lists by name; the rest is "everything else". */
 const TOP_CONSUMERS = 3;
@@ -141,7 +143,20 @@ export class NodeDetailHouseContent extends NodeDetailContentBase<HouseDetailPay
 
     /** The rest of today's forecast moves at each slot boundary; the next planned load at each run, which the base follows. */
     protected *_clockBoundaries(): Iterable<number> {
+        for (const period of this._houseModes.payload?.periods ?? []) {
+            yield Date.parse(period.start);
+            if (period.end) yield Date.parse(period.end);
+        }
         yield Math.ceil(Date.now() / SLOT_MS) * SLOT_MS;
+    }
+
+    willUpdate(changed: Map<string, unknown>): void {
+        super.willUpdate(changed);
+        const previous = changed.get("hass") as HomeAssistant | undefined;
+        const id = this._overview.status === "ready" && this._overview.payload.entities.house_mode;
+        if (id && previous && previous.states[id]?.state !== this.hass.states[id]?.state) {
+            void this._houseModes.load();
+        }
     }
 
     protected _start(): void {
@@ -153,6 +168,7 @@ export class NodeDetailHouseContent extends NodeDetailContentBase<HouseDetailPay
     // ── Rendering ───────────────────────────────────────────────────────────
 
     protected _renderOverview(overview: HouseDetailPayload) {
+        const modes = this._houseModes.payload?.modes ?? [];
         const power = this._powerNow();
         const flows = this.params.flows;
         return html`
@@ -163,6 +179,11 @@ export class NodeDetailHouseContent extends NodeDetailContentBase<HouseDetailPay
                     <simple-card-house slot="icon" .compact=${true} .power=${power ?? 0}
                         .sourceColor=${this._houseSourceColor()}></simple-card-house>
                 </helman-detail-headline>
+                ${modes.length ? html`<helman-mode-tiles .hass=${this.hass} .name=${this.localize("house_mode.switch")}
+                    .entityId=${overview.entities.house_mode ?? ""}
+                    .options=${modes.map((mode) => mode.option)}
+                    .optionLabel=${(option: string) => houseModeName(modes, modes.find((mode) => mode.option === option)!.id, this.localize)}
+                ></helman-mode-tiles>` : nothing}
                 <helman-flow-gauge of="house" direction="from" .localize=${this.localize}
                     .items=${flows && power !== null && power > IDLE_W ? [
                         { node: "solar", powerW: flows.solarToHouse },
@@ -187,14 +208,14 @@ export class NodeDetailHouseContent extends NodeDetailContentBase<HouseDetailPay
 
     protected _renderBelowSchedule() {
         return html`<helman-house-mode-section .hass=${this.hass} .localize=${this.localize}
-            .state=${this._houseModes.state} .slotStart=${Math.floor(Date.now() / SLOT_MS) * SLOT_MS}
+            .now=${Date.now()} .state=${this._houseModes.state} .slotStart=${Math.floor(Date.now() / SLOT_MS) * SLOT_MS}
             @house-modes-reload=${() => void this._houseModes.load()}></helman-house-mode-section>`;
     }
 
     /** The periods of another mode, for the chart to shade. */
     private _modeAreas() {
-        const { modes, periods } = this._houseModes.payload ?? { modes: [], periods: [] };
-        return periods.map((period) => ({
+        const { modes, forecastPeriods } = this._houseModes.payload ?? { modes: [], forecastPeriods: [] };
+        return forecastPeriods.map((period) => ({
             start: Date.parse(period.start),
             end: period.end === null ? Infinity : Date.parse(period.end),
             color: houseModeColor(modes, period.mode),

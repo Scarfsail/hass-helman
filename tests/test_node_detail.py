@@ -38,10 +38,10 @@ async def async_get_node_detail(hass, config, **kwargs):
             else (None, None)
         ),
     )
-    # No entity registry here: a Helman sensor is found at the id it is created under.
+    # An empty registry leaves Helman entities at their original ids.
     with patch(
-        "custom_components.helman.node_details.battery.helman_entity_id",
-        side_effect=lambda _hass, _domain, _unique_id, fallback: fallback,
+        "homeassistant.helpers.entity_registry.async_get",
+        return_value=NS(async_get_entity_id=lambda domain, platform, uid: None),
     ):
         return await get_detail(hass, ctx, **kwargs)
 
@@ -1838,6 +1838,7 @@ def test_the_house_overview_carries_its_mappings_and_reads_no_history():
     assert payload["node"] == "house"
     assert payload["sections"] == ["today", "ranking", "pattern"]
     entities = payload["entities"]
+    assert entities["house_mode"] == "select.helman_house_mode"
     assert entities["power"] == HOUSE_POWER
     assert entities["solar_ratio"] == "sensor.helman_solar_source_ratio"
     assert entities["grid_ratio"] == "sensor.helman_grid_source_ratio"

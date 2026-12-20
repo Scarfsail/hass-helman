@@ -380,10 +380,11 @@ def _setup(config, registered=None):
 
 
 def test_the_select_exists_only_with_the_solax_profile():
-    assert _setup({"energy_nodes": {"inverter": {}}})[0] == []
+    [house], _ = _setup({"energy_nodes": {"inverter": {}}})
+    assert house.options == ["normal", "vacation"]
 
     profile = {"id": "solax_inverter", "entry_id": "solax-entry"}
-    [entity], _registry = _setup({"energy_nodes": {"inverter": {"profile": profile}}})
+    [house, entity], _registry = _setup({"energy_nodes": {"inverter": {"profile": profile}}})
     assert isinstance(entity, HelmanInverterModeSelect)
 
 
@@ -392,7 +393,7 @@ def test_back_on_custom_the_registered_select_is_removed():
         {"energy_nodes": {"inverter": {}}}, registered="select.helman_inverter_mode"
     )
 
-    assert added == []
+    assert not any(isinstance(item, HelmanInverterModeSelect) for item in added)
     registry.async_remove.assert_called_once_with("select.helman_inverter_mode")
 
 

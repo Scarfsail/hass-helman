@@ -252,7 +252,7 @@ class ConsumptionForecastBuilderTests(unittest.IsolatedAsyncioTestCase):
                     HousePeriod(
                         "p1",
                         "vacation",
-                        datetime(2026, 3, 20, 23, 15, tzinfo=TZ).astimezone(UTC),
+                        datetime(2026, 3, 20, 23, 20, tzinfo=TZ).astimezone(UTC),
                         datetime(2026, 3, 21, 5, 0, tzinfo=TZ).astimezone(UTC),
                     ),
                 )
@@ -272,6 +272,28 @@ class ConsumptionForecastBuilderTests(unittest.IsolatedAsyncioTestCase):
         home = [slot for slot in slots if slot not in away]
         self.assertEqual({slot["nonDeferrable"]["value"] for slot in home}, {1.0})
         self.assertEqual({slot["deferrableConsumers"][0]["value"] for slot in home}, {0.5})
+
+    def test_forecast_rounds_both_boundaries_in_elapsed_time(self):
+        for start, expected in [
+            ("2026-07-20T10:35", "2026-07-20T10:30"),
+            ("2026-07-20T10:37:30", "2026-07-20T10:45"),
+            ("2026-07-20T10:40", "2026-07-20T10:45"),
+            ("2026-03-29T01:55", "2026-03-29T03:00"),
+        ]:
+            with self.subTest(start=start):
+                instant = datetime.fromisoformat(start).replace(tzinfo=TZ).astimezone(UTC)
+                rounded = datetime.fromisoformat(expected).replace(tzinfo=TZ).astimezone(UTC)
+                timeline = HouseModeTimeline((
+                    HousePeriod("a", "guests", instant - timedelta(hours=2), instant),
+                    HousePeriod("b", "vacation", instant, None),
+                ))
+                first, second = timeline.forecast().periods
+                self.assertEqual(first.end, rounded)
+                self.assertEqual(second.start, rounded)
+                self.assertIsNone(second.end)
+        start = datetime(2026, 7, 20, 10, 33, tzinfo=UTC)
+        short = HousePeriod("c", "guests", start, start + timedelta(minutes=3))
+        self.assertFalse(HouseModeTimeline((short,)).forecast().periods)
 
     def test_a_mode_under_twelve_hours_uses_normal(self) -> None:
         slots = self._assemble_across_a_vacation(learned_hours=11)

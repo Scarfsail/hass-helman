@@ -67,7 +67,7 @@ export class HelmanModeTiles extends LitElement {
         .row { display: flex; align-items: center; gap: 10px; }
         .heading { flex: none; color: var(--secondary-text-color); font-size: 12px; }
         .tiles { display: flex; flex-wrap: wrap; gap: 10px; min-width: 0; }
-        .headline-tile { --tile-on: var(--primary-color); min-width: 56px; height: 52px; border-radius: 12px; color: var(--primary-text-color); font-size: 13px; }
+        .headline-tile { --tile-on: var(--primary-color); min-width: 56px; max-width: 100%; overflow-wrap: anywhere; min-height: 52px; height: auto; border-radius: 12px; color: var(--primary-text-color); font-size: 13px; }
         .headline-tile.on { color: var(--tile-on); }
         .error { margin: 0; color: var(--error-color, #c62828); font-size: 12px; line-height: 1.4; }
     `];

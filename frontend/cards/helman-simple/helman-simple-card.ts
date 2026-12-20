@@ -1,3 +1,4 @@
+import { houseModeBadge } from "../shared/house-modes";
 import { LitElement, PropertyValues, css, html, nothing, svg } from "lit-element";
 import { customElement, state } from "lit/decorators.js";
 import { keyed } from "lit/directives/keyed.js";
@@ -327,7 +328,7 @@ export class HelmanSimpleCard extends LitElement implements LovelaceCard {
                         <!-- ── Row 3: House ─── connector ─── Battery ── -->
                         <div class="node-cell" @click=${() => this._openNode("house")}>
                             ${this._halo(halos.house)}
-                            <simple-card-house .power=${housePower} .sourceColor=${houseSourceColor}></simple-card-house>
+                            <simple-card-house .badge=${houseModeBadge(houseNode, this._hass!, this._localize!)} .power=${housePower} .sourceColor=${houseSourceColor}></simple-card-house>
                         </div>
                         <div class="connector-h"></div>
                         <div class="node-cell" @click=${() => this._openNode("battery")}>
