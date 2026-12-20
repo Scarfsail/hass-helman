@@ -391,6 +391,14 @@ def run_in_fake_time(coro: Any) -> Any:
     return asyncio.run(coro, loop_factory=FakeTimeLoop)
 
 
+async def advance(seconds: float) -> None:
+    """Advance run_in_fake_time's clock, running intervening timers in order."""
+    loop = asyncio.get_running_loop()
+    reached = asyncio.Event()
+    loop.call_later(seconds, reached.set)
+    await reached.wait()
+
+
 class FakeConfigEntry:
     """A Helman config entry; ``runtime_data`` is set only when given."""
 

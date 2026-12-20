@@ -19,6 +19,7 @@ from _fakes import (
     FakeDevices,
     FakePointTimers,
     FakeState,
+    advance,
     in_memory_stores,
     loaded_config_entries,
     make_coordinator,
@@ -58,6 +59,7 @@ from custom_components.helman.select import HelmanHouseModeSelect
 from custom_components.helman.storage import HelmanStorage
 from custom_components.helman.switch import HelmanHouseModeDevicesSwitch
 from custom_components.helman.training import batch
+from custom_components.helman.verified_send import CONFIRM_TIMEOUT_S
 
 PRAGUE = ZoneInfo("Europe/Prague")
 NOW = datetime(2026, 7, 20, 10, 30, tzinfo=PRAGUE)
@@ -333,9 +335,11 @@ def test_planned_starts_and_ends_switch_and_edits_elsewhere_do_not(run, timers, 
     start, end = (datetime(2026, 7, 20, hour, tzinfo=PRAGUE) for hour in (14, 16))
 
     async def scenario(house):
+        house.set(PUMP, "off")  # Reapplying Normal would turn it back on.
         await house.save("2026-07-01T10:00", "2026-07-02T10:00", mode="away")
+        await house.settled()
         await house.save("2026-07-20T14:00", "2026-07-20T16:00", mode="away")
-        await asyncio.sleep(60)
+        await house.settled()
         assert house.take() == []
         for instant, mode in ((start, "away"), (end, "normal")):
             freeze_now(instant)
@@ -344,8 +348,9 @@ def test_planned_starts_and_ends_switch_and_edits_elsewhere_do_not(run, timers, 
             assert house.off() == OFF[mode]
         # A switch to the mode the house is in already is no change either.
         house.take()
+        house.set(PUMP, "off")
         await house.select("normal")
-        await asyncio.sleep(60)
+        await house.settled()
         assert house.take() == []
 
     run(scenario)
@@ -499,7 +504,6 @@ def test_a_mode_changed_by_the_command_itself_wins(run):
         house.devices.on_call[SOCKET] = back_to_normal
         await house.select("night")
         await house.settled()
-        await asyncio.sleep(60)
         assert house.take() == [(SOCKET, "turn_off"), (SOCKET, "turn_on")]
         assert house.stored["mode"] == "normal" and house.stored["pending"] == {}
 
@@ -647,8 +651,9 @@ def test_a_device_that_gets_there_by_itself_is_done_and_then_left_alone(run):
         # Confirmed: a manual change stands, also over a restart and a save.
         house.set(PUMP, "on")
         await house.restart()
+        await house.settled()
         await house.save_config(_edited(lambda devices: devices["lamp"].update(name="Other")))
-        await asyncio.sleep(60)
+        await house.settled()
         assert house.take() == []
         await house.select("night")
         await house.settled()
@@ -763,7 +768,7 @@ def test_a_waiting_device_that_is_no_longer_there_is_forgotten(run, change):
         assert (await house.save_config(_edited(change)))["success"]
         await house.settled()
         house.set(PUMP, "on")
-        await asyncio.sleep(60)
+        await house.settled()
         assert house.take() == []
         assert house.stored["pending"] == {}
 
@@ -890,7 +895,7 @@ def test_nothing_is_sent_when_nothing_is_stored_yet(run):
             )
         )
         await house.until(lambda: HOUSE_MODE_DEVICES_STORAGE_KEY in house.documents)
-        await asyncio.sleep(60)
+        await house.settled()
         assert house.take() == []
         assert house.stored["mode"] == "away" and set(house.stored["off"]) == OFF["away"]
 
@@ -920,7 +925,7 @@ def test_mode_changes_wait_for_home_assistant_to_start(run):
         await house.restart()
         await house.select("night")
         house.devices.tracker.change(SOCKET, "unavailable")
-        await asyncio.sleep(60)
+        await house.settled()
         assert house.take() == []
         house.hass.state = CoreState.running
         house.hass.bus.async_fire(EVENT_HOMEASSISTANT_STARTED)
@@ -948,7 +953,8 @@ def test_a_reload_during_a_run_continues_with_the_unconfirmed_devices(run):
         house.set(SOCKET, "on")
         house.take()
         await house.coordinator.async_unload()
-        await asyncio.sleep(60)
+        # Both the pump's start and the TV's first retry would now be due.
+        await advance(CONFIRM_TIMEOUT_S)
         assert house.take() == []
         assert house.stored["unconfirmed"] == [TV]
         await house.load()
@@ -991,7 +997,7 @@ def test_the_paused_switch_sends_nothing_and_resuming_applies_the_mode(run):
         await house.select("away")
         await house.call("retry_house_mode_devices")
         await house.restart(_edited(lambda devices: devices["lamp"].update(off_in_modes=["away"])))
-        await asyncio.sleep(60)
+        await house.settled()
         assert house.take() == []
         assert not house.switch.is_on
         house.set(LAMP, "on")
