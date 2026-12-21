@@ -173,19 +173,25 @@ export function houseModeWarning(item: TreeItem, hass: HomeAssistant): "still_on
     return status?.waiting.some(own) ? "unavailable" : null;
 }
 
-/** The modes a device is off in, for its row's badges. */
-export type DeviceModeBadge = HouseModeBadge & { active: boolean };
+/** A mode that can turn devices off: `active` while the house is in it. */
+export type DeviceModeBadge = HouseModeBadge & { id: string; active: boolean };
 
-export function deviceModeBadges(item: TreeItem, hass: HomeAssistant, localize: LocalizeFunction): DeviceModeBadge[] {
-    const house = item.houseNode;
+/** Every mode of the house except Normal, in their order. */
+export function deviceModes(house: TreeItem | undefined, hass: HomeAssistant, localize: LocalizeFunction): DeviceModeBadge[] {
     const all = house?.houseModes ?? [];
     const option = house?.houseModeEntityId ? hass.states[house.houseModeEntityId]?.state : undefined;
-    return all.filter((mode) => item.offInModes.includes(mode.id)).map((mode) => ({
+    return all.filter((mode) => mode.id !== NORMAL_HOUSE_MODE).map((mode) => ({
+        id: mode.id,
         name: houseModeName(all, mode.id, localize),
         icon: houseModeIcon(mode),
         color: houseModeColor(all, mode.id),
         active: mode.option === option,
     }));
+}
+
+/** The modes a device is off in, for its row's badges. */
+export function deviceModeBadges(item: TreeItem, hass: HomeAssistant, localize: LocalizeFunction): DeviceModeBadge[] {
+    return deviceModes(item.houseNode, hass, localize).filter((mode) => item.offInModes.includes(mode.id));
 }
 
 /** Learned hours as days, "9.9". */

@@ -827,6 +827,7 @@
     "deferrable_tag": "deferrable",
     "unmeasured": "👻 Untracked consumption",
     "group_by": "Group by",
+    "modes": "Modes",
     "others": "Others",
     "show_more": "More",
     "show_less": "Less"
