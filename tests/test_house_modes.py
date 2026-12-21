@@ -23,6 +23,7 @@ from custom_components.helman.house_modes import (
     HouseMode,
     HouseModeTimeline,
     HousePeriod,
+    expand_off_modes,
     merge_spans,
 )
 from custom_components.helman.storage import HelmanStorage, config_revision
@@ -213,6 +214,28 @@ def test_nights_in_a_mode_without_its_own_forecast_stay_normal_time():
 
     assert normal_window(False) == [(window["window_start"], window["cutoff"])]
     assert len(normal_window(True)) == 42
+
+
+@pytest.mark.parametrize(
+    ("links", "direct", "expected"),
+    [
+        ({}, [], []),
+        ({"away": ["night"]}, [], []),
+        ({}, ["vacation", "gone", "night"], ["night", "vacation", "gone"]),
+        ({"away": ["night"], "vacation": ["away"]}, ["night"], ["night", "away", "vacation"]),
+        ({"away": ["night"], "vacation": ["away"]}, ["away"], ["away", "vacation"]),
+        ({"away": ["night"], "vacation": ["night", "away"]}, ["night"], ["night", "away", "vacation"]),
+        ({"night": ["vacation"], "vacation": ["night"]}, ["vacation"], ["night", "vacation"]),
+    ],
+    ids=["none", "no direct mode", "direct", "nested", "from the middle", "two links", "loop"],
+)
+def test_a_mode_takes_what_the_modes_it_is_linked_to_turn_off(links, direct, expected):
+    modes = {
+        id: HouseMode(id, id, None, None, False, also_off_from=tuple(links.get(id, ())))
+        for id in ("night", "away", "vacation")
+    }
+
+    assert expand_off_modes(direct, modes) == expected
 
 
 # --- the websocket commands --------------------------------------------------

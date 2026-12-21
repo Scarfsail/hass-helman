@@ -27,6 +27,11 @@ export function asJsonArray(value: unknown): JsonArray | undefined {
   return Array.isArray(value) ? (value as JsonArray) : undefined;
 }
 
+/** The strings of a list; empty for anything else. */
+export function stringItems(value: unknown): string[] {
+  return (asJsonArray(value) ?? []).filter((item): item is string => typeof item === "string");
+}
+
 export function objectEntries(value: unknown): Array<[string, JsonValue]> {
   const record = asJsonObject(value);
   if (!record) {

@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import type { HouseModesPayload } from "../cards/helman-api";
 import type { JsonObject } from "../cards/shared/config/types";
-import { dropMember, expandSections, mountConfigEditor, openEditorTab, openSectionCard } from "./support/config-editor";
+import { dropMember, editDocumentYaml, expandSections, mountConfigEditor, openEditorTab, openSectionCard } from "./support/config-editor";
 import { configDoc } from "./support/payload-builders";
 import { mockRequests } from "./support/mock-hass";
 
@@ -218,6 +218,12 @@ const lists = async (page: Page) => Object.fromEntries((await draft(page)).devic
     .map((item: any) => [item.id, item.off_in_modes]));
 const chips = (page: Page, mode: string) => row(page, mode).locator(".member-chip");
 const board = (page: Page) => page.locator('details.more-row[data-row="house_modes"]');
+const fixed = (page: Page, mode: string) => row(page, mode).locator(".member-chip:not(.draggable)");
+/** The button under `mode` that has it take everything from `source`. */
+const linkButton = (page: Page, mode: string, source: string) => row(page, mode).locator(`.mode-chip[data-mode="${source}"]`);
+/** Which modes each mode takes from, as the draft has them. */
+const links = async (page: Page) => Object.fromEntries((await draft(page)).energy_nodes.house.modes.map((mode: any) => [mode.id, mode.also_off_from]));
+const linked = (mode: JsonObject, ...from: string[]): JsonObject => ({ ...mode, also_off_from: from });
 const lane = (page: Page, id: string) => board(page).locator(`.group-members[data-group-id="${id}"]`);
 const editorChip = (page: Page, id: string, mode: string) =>
     page.locator(`details.device-card[data-device-id="${id}"] > .appliance-body > .more-settings > [data-row="house_modes"] .mode-chip[data-mode="${mode}"]`);
@@ -279,6 +285,17 @@ test("a mode's device list and the device's own editor write the same list", asy
     await row(page, "night").getByRole("button", { name: "Do not turn off Office sockets in Night" }).click();
     await expect(chips(page, "night")).toHaveCount(0);
     expect(await lists(page)).toEqual({ ...written, office: undefined, lamp: undefined });
+
+    // A mode that takes from Night has its devices too, and says so.
+    await linkButton(page, "away", "night").click();
+    await openEditorTab(page, "Devices");
+    await openSectionCard(page, "Consumers");
+    await editorChip(page, "office", "night").dispatchEvent("click");
+    await expect(editorSummary(page, "office")).toHaveText("Off in Night, Away");
+    await expect(editorChip(page, "office", "away")).toHaveText(/^\s*Away through Night\s*$/);
+    await expect(editorChip(page, "office", "away")).toBeDisabled();
+    await expect(editorChip(page, "office", "night")).toBeEnabled();
+    expect((await lists(page)).office).toEqual(["night"]);
 });
 
 test("dragging between modes moves only the source assignment", async ({ page }) => {
@@ -295,9 +312,97 @@ test("deleting a mode says how many devices lose it and takes it off them", asyn
         device("office", "Office sockets", { off_in_modes: ["night", "away"], children: [device("lamp", "Lamp", { off_in_modes: ["away"] })] }),
     ]);
     await remove(page, "away");
-    await expect(dialog(page)).toContainText("2 devices lose this mode. It happens when you save the settings.");
+    await expect(dialog(page)).toContainText("2 devices added to this mode lose it. It happens when you save the settings.");
     await dialog(page).getByRole("button", { name: "Delete", exact: true }).click();
     expect(await lists(page)).toEqual({ office: ["night"], lamp: undefined });
+});
+
+test("a mode takes everything from another one, and what that makes redundant goes", async ({ page }) => {
+    await mount(page, [NIGHT, AWAY, linked(VACATION, "night", "away")], [
+        device("hob", "Hob", { off_in_modes: ["night", "away"] }),
+        device("oven", "Oven", { off_in_modes: ["away"] }),
+        device("lamp", "Lamp", { off_in_modes: ["vacation", "away"] }),
+        device("tv", "TV", { off_in_modes: ["night"] }),
+    ]);
+    // As written: a redundant device is a normal chip, a redundant link a button that is on.
+    await expect(chips(page, "vacation").and(page.locator(".draggable"))).toHaveText([/Lamp/]);
+    await expect(linkButton(page, "vacation", "night")).toHaveAttribute("aria-pressed", "true");
+    await expect(linkButton(page, "vacation", "night")).toBeEnabled();
+
+    await linkButton(page, "away", "night").click();
+    expect(await links(page)).toEqual({ night: undefined, away: ["night"], vacation: ["away"] });
+    const cleaned = { hob: ["night"], oven: ["away"], lamp: ["away"], tv: ["night"] };
+    expect(await lists(page)).toEqual(cleaned);
+    // Its own devices first, then those of the other mode.
+    await expect(chips(page, "away").locator(".member-name")).toHaveText(["Oven", "Lamp", "Hob", "TV"]);
+    await expect(fixed(page, "away").locator(".member-name")).toHaveText(["Hob", "TV"]);
+    await expect(row(page, "away")).toContainText("4 devices");
+    await expect(fixed(page, "vacation")).toHaveCount(4);
+    for (const chip of await fixed(page, "vacation").all()) await expect(chip).toHaveAttribute("title", "Comes from Away");
+    await expect(fixed(page, "vacation").getByRole("button")).toHaveCount(0);
+    await expect(lane(page, "").locator('[data-device-id="tv"]').getByTitle("Vacation")).toHaveCount(1);
+
+    await expect(linkButton(page, "vacation", "night")).toHaveText(/^\s*Night through Away\s*$/);
+    await expect(linkButton(page, "vacation", "night")).toBeDisabled();
+    for (const [mode, source] of [["night", "away"], ["night", "vacation"], ["away", "vacation"]]) {
+        await expect(linkButton(page, mode, source)).toBeDisabled();
+        await expect(linkButton(page, mode, source)).toHaveAttribute("title", /cannot take from each other/);
+    }
+
+    await linkButton(page, "away", "night").click();
+    expect(await links(page)).toEqual({ night: undefined, away: undefined, vacation: ["away"] });
+    expect(await lists(page)).toEqual(cleaned);
+    await expect(chips(page, "away").locator(".member-name")).toHaveText(["Oven", "Lamp"]);
+});
+
+test("dragging to a mode that takes from the source moves the device, unless it has it another way", async ({ page }) => {
+    const GUESTS = { id: "guests", name: "Guests", color: "#112233" };
+    await mount(page, [NIGHT, linked(AWAY, "night", "guests"), GUESTS], [
+        device("hob", "Hob", { off_in_modes: ["night"] }),
+        device("tv", "TV", { off_in_modes: ["night", "guests"] }),
+    ]);
+    await dropMember(board(page), "hob", "night", "night");
+    await dropMember(board(page), "tv", "away", "night");
+    await expect(page.getByText("Unsaved changes")).toHaveCount(0);
+    await dropMember(board(page), "hob", "away", "night");
+    expect(await lists(page)).toEqual({ hob: ["away"], tv: ["night", "guests"] });
+    // A drop from the pool on a mode that has the device through another one adds nothing.
+    await dropMember(board(page), "tv", "away", "");
+    expect(await lists(page)).toEqual({ hob: ["away"], tv: ["night", "guests"] });
+});
+
+test("a loop from YAML keeps its assignments and is undone with the buttons", async ({ page }) => {
+    await mount(page, [NIGHT, AWAY], []);
+    await editDocumentYaml(page, {
+        energy_nodes: { house: { modes: [linked(NIGHT, "away"), linked(AWAY, "night"), VACATION] } },
+        devices: { consumers: [device("hob", "Hob", { off_in_modes: ["night", "away"] })] },
+    });
+    await expandSections(page);
+    for (const mode of ["night", "away"]) await expect(chips(page, mode)).toHaveClass(/draggable/);
+    // The clean-up a new link starts leaves the device in one of the two.
+    await linkButton(page, "vacation", "night").click();
+    expect(await lists(page)).toEqual({ hob: ["away"] });
+    await expect(fixed(page, "night")).toHaveText(/Hob/);
+    await linkButton(page, "night", "away").click();
+    expect(await links(page)).toEqual({ night: undefined, away: ["night"], vacation: ["night"] });
+    await expect(chips(page, "night")).toHaveCount(0);
+    await expect(linkButton(page, "night", "away")).toBeDisabled();
+});
+
+test("deleting a mode drops the links to it and names the modes that took from it", async ({ page }) => {
+    await mount(page, [NIGHT, linked(AWAY, "night"), linked(VACATION, "away")], [
+        device("hob", "Hob", { off_in_modes: ["night"] }),
+        device("oven", "Oven", { off_in_modes: ["away"] }),
+    ]);
+    await remove(page, "away");
+    await expect(dialog(page)).toContainText("1 device added to this mode loses it. Vacation takes from it and no longer turns off");
+    await page.keyboard.press("Escape");
+    await remove(page, "night");
+    await expect(dialog(page)).toContainText("Away, Vacation take from it and no longer turn off the devices they had only through it.");
+    await dialog(page).getByRole("button", { name: "Delete with history" }).click();
+    expect(await links(page)).toEqual({ away: undefined, vacation: ["away"] });
+    expect((await draft(page)).energy_nodes.house.modes[0]).not.toHaveProperty("also_off_from");
+    expect(await lists(page)).toEqual({ hob: undefined, oven: ["away"] });
 });
 
 test("a long device list stays visible, and the time between devices is optional", async ({ page }) => {

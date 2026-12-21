@@ -82,7 +82,7 @@ import type {
 } from "../config/types";
 import { resolvedDraft } from "../config/resolved-draft";
 import { defineOnce } from "../define-once";
-import { draftHouseModes, houseModeIcon } from "../house-modes";
+import { draftHouseModes, expandOffModes, houseModeName } from "../house-modes";
 import type { HaEntityPickerEntityFilterFunc } from "../../../types/ha";
 import { deviceAnchors, haDeviceEntityFilter, sharedHaDevice } from "./device-scope";
 
@@ -100,6 +100,7 @@ import {
     deviceProvision,
     type HardwareProfileHost,
 } from "./hardware-profile";
+import { renderHouseModeChip } from "./house-mode-chip";
 import "../config/entity-group";
 
 /** The kinds the device form edits; anything else is shown read-only. */
@@ -361,6 +362,7 @@ export const deviceEditorStyles = css`
     .mode-chips {
         display: flex;
         flex-wrap: wrap;
+        align-items: center;
         gap: 6px;
     }
 
@@ -392,6 +394,30 @@ export const deviceEditorStyles = css`
 
     .mode-chip[aria-pressed="true"] ha-icon {
         color: var(--mode-color);
+    }
+
+    .mode-chip:disabled {
+        color: var(--secondary-text-color);
+        cursor: default;
+    }
+
+    .mode-chip:disabled:not(.through) {
+        opacity: 0.6;
+    }
+
+    .mode-chip.through {
+        border-color: var(--mode-color);
+        border-style: dashed;
+        background: none;
+        color: var(--primary-text-color);
+    }
+
+    .mode-chip.through ha-icon {
+        color: var(--mode-color);
+    }
+
+    .mode-chip-through {
+        color: var(--secondary-text-color);
     }
 
     .mode-chip:focus-visible {
@@ -943,8 +969,9 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
     }
 
     /**
-     * The house modes the device is turned off in, a chip each. Only where a
-     * mode can switch it, or where a stored list needs clearing.
+     * The house modes the device is turned off in, a chip each; one it is off in
+     * through another mode names that. Only where a mode can switch it, or
+     * where a stored list needs clearing.
      */
     private _renderHouseModesRow(device: JsonObject): TemplateResult | typeof nothing {
         const path = this.path;
@@ -955,9 +982,10 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
             ...known,
             // A mode that is gone keeps its chip, so it can be taken off.
             ...selected.filter((id) => known.every((mode) => mode.id !== id))
-                .map((id) => ({ id, name: id, icon: undefined, color: "var(--error-color)" })),
+                .map((id) => ({ id, name: id, color: "var(--error-color)" })),
         ];
-        const names = modes.filter((mode) => selected.includes(mode.id)).map((mode) => mode.name);
+        const offModes = expandOffModes(selected, known);
+        const names = modes.filter((mode) => offModes.has(mode.id)).map((mode) => mode.name);
         return this._renderRow(
             "house_modes",
             "editor.house_modes.title",
@@ -969,21 +997,13 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
                     <label>${this.t("editor.house_modes.turn_off_in")}</label>
                     <div class="mode-chips" role="group" aria-label=${this.t("editor.house_modes.turn_off_in")}>
                         ${modes.map((mode) => {
-                            const off = selected.includes(mode.id);
-                            return html`
-                                <button
-                                    type="button"
-                                    class="mode-chip"
-                                    data-mode=${mode.id}
-                                    style="--mode-color: ${mode.color}"
-                                    aria-pressed=${off ? "true" : "false"}
-                                    @click=${() => this._mutate(path, (draft) => assignOffInMode(draft, path, mode.id, !off))}
-                                >
-                                    <ha-icon .icon=${houseModeIcon({ id: mode.id, icon: stringValue(mode.icon) })}></ha-icon>
-                                    ${mode.name}
-                                    ${off ? html`<ha-icon icon="mdi:check"></ha-icon>` : nothing}
-                                </button>
-                            `;
+                            const on = selected.includes(mode.id);
+                            const through = offModes.get(mode.id);
+                            return renderHouseModeChip(this.localize, mode, {
+                                on,
+                                through: through && houseModeName(known, through, this.localize),
+                                onClick: () => this._mutate(path, (draft) => assignOffInMode(draft, path, mode.id, !on)),
+                            });
                         })}
                     </div>
                     <div class="toggle-row-description">${this.t(modes.length ? "editor.house_modes.on_elsewhere" : "editor.house_modes.no_modes")}</div>

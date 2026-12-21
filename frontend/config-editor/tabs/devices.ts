@@ -498,18 +498,23 @@ export function renderDeviceFilter(
 
 type MemberDrag = { path: PathSegment[]; source: string | null };
 type MemberDetails = (entry: DeviceEntry, name: string) => TemplateResult;
+/** Why a member cannot be dragged out of this list; its chip is dashed. */
+type FixedMember = (entry: DeviceEntry) => string | undefined;
 
 function renderMemberChip(
   host: HelmanConfigEditorPanel,
   entry: DeviceEntry,
   source: string | null,
   details?: MemberDetails,
+  fixed?: FixedMember,
 ): TemplateResult {
   const { device, parent, path } = entry;
   const name = deviceName(host, host.inspections.results, device, path);
+  const reason = fixed?.(entry);
   return html`
-    <div class="member-chip draggable" data-device-id=${stringValue(device.id)} .sortableData=${{ path, source }}>
-      ${renderSvgIcon(mdiDragVertical, "member-chip-glyph")}
+    <div class="member-chip ${reason ? "fixed" : "draggable"}" title=${reason ?? nothing}
+      data-device-id=${stringValue(device.id)} .sortableData=${{ path, source }}>
+      ${reason ? nothing : renderSvgIcon(mdiDragVertical, "member-chip-glyph")}
       <span class="member-name">${name}</span>
       ${details ? details(entry, name) : parent
         ? html`<span class="member-parent">${deviceName(host, host.inspections.results, parent, path.slice(0, -2))}</span>`
@@ -526,6 +531,7 @@ export function renderGroupMembers(
   members: DeviceEntry[],
   assign: ((draft: JsonObject, path: PathSegment[], target: string | null, source: string | null) => boolean) | null,
   details?: MemberDetails,
+  fixed?: FixedMember,
 ): TemplateResult {
   return html`
     <ha-sortable
@@ -545,7 +551,7 @@ export function renderGroupMembers(
         ${repeat(
           members,
           (entry) => entry.path.join("."),
-          (entry) => renderMemberChip(host, entry, bucketId, details),
+          (entry) => renderMemberChip(host, entry, bucketId, details, fixed),
         )}
       </div>
     </ha-sortable>

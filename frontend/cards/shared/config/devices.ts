@@ -1,4 +1,5 @@
-import { asJsonArray, asJsonObject, getValueAtPath } from "./config-document";
+import { expandOffModes, storedHouseModes, withoutRedundant, type LinkedMode } from "../house-modes";
+import { asJsonArray, asJsonObject, getValueAtPath, stringItems } from "./config-document";
 import type { JsonObject, JsonValue, PathSegment } from "./types";
 
 /**
@@ -194,9 +195,29 @@ export function pruneUnassignablePhases(config: JsonObject): boolean {
   return changed;
 }
 
-/** The house modes the device is off in; it is on in every other one. Empty: Helman leaves it alone. */
+/**
+ * The house modes the device was added to. It is off in them and in those that
+ * take from them, see {@link expandOffModes}, and on in every other one.
+ * Empty: Helman leaves it alone.
+ */
 export function ownOffInModes(device: JsonObject): string[] {
-  return (asJsonArray(device.off_in_modes) ?? []).filter((mode): mode is string => typeof mode === "string");
+  return stringItems(device.off_in_modes);
+}
+
+/** Writes the modes the device is added to, without those the others give it anyway. */
+function setOffInModes(device: JsonObject, direct: readonly string[], modes: readonly LinkedMode[]): void {
+  const kept = withoutRedundant(direct, (id, rest) => expandOffModes(rest, modes).has(id));
+  if (kept.length > 0) device.off_in_modes = kept;
+  else delete device.off_in_modes;
+}
+
+/** Takes every device out of the modes that turn it off through another one anyway. */
+export function dropRedundantOffInModes(config: JsonObject): void {
+  const modes = storedHouseModes(config) ?? [];
+  for (const { device } of iterDevices(config)) {
+    const direct = ownOffInModes(device);
+    if (direct.length > 0) setOffInModes(device, direct, modes);
+  }
 }
 
 /**
@@ -217,8 +238,9 @@ export function isModeSwitchable(device: JsonObject): boolean {
 /**
  * Has the consumer at `devicePath` turned off in a house mode, or not. The one
  * setter behind both the device editor's chips and the modes' device lists.
- * `false` when that path is no consumer, nothing changes, or a schedulable
- * device would get a mode.
+ * `false` when that path is no consumer, nothing changes, the mode already
+ * turns the device off through another one, or a schedulable device would get
+ * a mode.
  */
 export function assignOffInMode(
   config: JsonObject,
@@ -228,11 +250,10 @@ export function assignOffInMode(
 ): boolean {
   const device = consumerAt(config, devicePath);
   if (!device) return false;
-  const modes = ownOffInModes(device);
-  if (modes.includes(modeId) === off || (off && isSchedulable(device))) return false;
-  const next = off ? [...modes, modeId] : modes.filter((mode) => mode !== modeId);
-  if (next.length > 0) device.off_in_modes = next;
-  else delete device.off_in_modes;
+  const direct = ownOffInModes(device);
+  const modes = storedHouseModes(config) ?? [];
+  if (off ? expandOffModes(direct, modes).has(modeId) || isSchedulable(device) : !direct.includes(modeId)) return false;
+  setOffInModes(device, off ? [...direct, modeId] : direct.filter((mode) => mode !== modeId), modes);
   return true;
 }
 

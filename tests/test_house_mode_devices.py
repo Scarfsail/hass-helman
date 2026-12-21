@@ -283,6 +283,30 @@ def test_every_change_gives_each_assigned_device_the_new_modes_state(run):
     run(scenario)
 
 
+def test_a_mode_also_turns_off_what_the_modes_it_takes_from_do(run):
+    def link(devices):
+        for id in ("breaker", "socket", "tv", "pump"):
+            devices[id].pop("off_in_modes", None)
+        devices["tv"]["off_in_modes"] = ["night"]
+        devices["pump"]["off_in_modes"] = ["away"]
+        devices["house"]["modes"] = [
+            {"id": "night", "name": "Night"},
+            {"id": "away", "name": "Away", "also_off_from": ["night"]},
+            {"id": "vacation", "name": "Vacation", "also_off_from": ["away"]},
+        ]
+
+    async def scenario(house):
+        for mode, expected in (
+            ("vacation", _turned("off", TV, PUMP)),
+            ("normal", _turned("on", TV, PUMP)),
+        ):
+            await house.select(mode)
+            await house.settled()
+            assert house.take() == expected, mode
+
+    run(scenario, _edited(link))
+
+
 def test_off_comes_before_on_and_the_starts_are_spaced(run):
     def swap(devices):
         devices["pump"]["off_in_modes"] = ["night"]
