@@ -11,7 +11,7 @@ from homeassistant.core import HomeAssistant
 from .config_read import read_entity_id, read_mapping
 from .consumption_forecast_builder import read_house_modes
 from .entity import house_mode_devices_entity_id, house_mode_entity_id, registered_entity_id
-from .house_modes import mode_metadata
+from .house_modes import HouseMode, expand_off_modes, mode_metadata
 from .const import (
     BATTERY_DEFAULT_MAX_POWER_W,
     CONSUMPTION_TOTAL_ENTITY_ID,
@@ -355,12 +355,13 @@ class HelmanTreeBuilder:
         if house_config and (
             house_config.get("entities", {}).get("power") or include_house_without_power
         ):
-            house_children = self._build_house_children(groupings)
+            house_modes = read_house_modes(self._config)
+            house_children = self._build_house_children(groupings, house_modes)
             house_node = TreeItemDTO(
                 id="house",
                 house_mode_entity_id=house_mode_entity_id(self._hass),
                 house_mode_devices_entity_id=house_mode_devices_entity_id(self._hass),
-                house_modes=mode_metadata(read_house_modes(self._config)),
+                house_modes=mode_metadata(house_modes),
                 display_name="",
                 power_sensor_id=house_config.get("entities", {}).get("power"),
                 switch_entity_id=None,
@@ -476,6 +477,7 @@ class HelmanTreeBuilder:
     def _build_house_children(
         self,
         groupings: list,
+        house_modes: dict[str, HouseMode],
     ) -> list[TreeItemDTO]:
         """One item per device, nested as the ``devices`` tree nests them.
 
@@ -558,7 +560,7 @@ class HelmanTreeBuilder:
                 energy_entity_id=energy_entity_id,
                 is_estimated=estimated,
                 device_id=device_id,
-                off_in_modes=device_off_in_modes(device),
+                off_in_modes=expand_off_modes(device_off_in_modes(device), house_modes),
             )
             apply_groups_and_phase(item, device)
             devices[id(device)] = item

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Collection, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -59,6 +59,7 @@ from .const import (
     SOLAR_BIAS_AGGREGATION_METHODS,
 )
 from .consumption_forecast_builder import read_house_modes
+from .house_modes import HouseMode, expand_off_modes
 from .power_polarity import POWER_POLARITY_KEY, POWER_POLARITY_OPTIONS
 from .vendors import PROFILE_KEY, PROFILES as VENDOR_PROFILES
 
@@ -576,7 +577,7 @@ def _validate_house_modes(raw: object, section: str, report: ValidationReport) -
             mode,
             path=mode_path,
             section=section,
-            allowed={"id", "name", "icon", "color", "own_forecast"},
+            allowed={"id", "name", "icon", "color", "own_forecast", "also_off_from"},
             report=report,
         )
         for key, pattern, wanted in (
@@ -622,6 +623,56 @@ def _validate_house_modes(raw: object, section: str, report: ValidationReport) -
                 )
             else:
                 taken.add(value.strip())
+    _validate_house_mode_links(raw, path, section, report)
+
+
+def _validate_house_mode_links(
+    raw: list[object], path: str, section: str, report: ValidationReport
+) -> None:
+    """Each mode's optional ``also_off_from``: other modes, never in a circle."""
+    modes = [(f"{path}[{i}]", mode) for i, mode in enumerate(raw) if isinstance(mode, Mapping)]
+    ids = [mode.get("id") for _mode_path, mode in modes]
+    for mode_path, mode in modes:
+        links_path = f"{mode_path}.also_off_from"
+        links = mode.get("also_off_from")
+        if links is None:
+            continue
+        if not isinstance(links, list) or not all(isinstance(link, str) for link in links):
+            report.add_error(
+                section=section,
+                path=links_path,
+                code="invalid_type",
+                message=f"{links_path} must be a list of house mode ids",
+            )
+            continue
+        for link in links:
+            if link == HOUSE_MODE_NORMAL:
+                problem = "cannot name the built-in mode; it turns no device off"
+            elif link == mode.get("id"):
+                problem = "cannot name the mode itself"
+            elif link not in ids:
+                problem = f"names no house mode: {link!r}"
+            else:
+                continue
+            report.add_error(
+                section=section,
+                path=links_path,
+                code="unknown_house_mode",
+                message=f"{links_path} {problem}",
+            )
+
+    if any(issue.path.startswith(path) for issue in report.errors):
+        return
+    known = read_house_modes({"energy_nodes": {"house": {"modes": raw}}})
+    for (mode_path, _mode), mode in zip(modes, known.values(), strict=True):
+        takers = expand_off_modes([mode.id], known)
+        if any(link in takers for link in mode.also_off_from):
+            report.add_error(
+                section=section,
+                path=f"{mode_path}.also_off_from",
+                code="house_mode_loop",
+                message=f"{mode_path}.also_off_from makes the modes take from each other in a circle",
+            )
 
 
 def _validate_house_config(raw_house: object, report: ValidationReport) -> None:
@@ -1625,13 +1676,14 @@ def _validate_device_phase(raw_phase: Any, path: str, report: ValidationReport) 
 def _validate_device_off_in_modes(
     raw_device: Mapping[str, Any],
     path: str,
-    known_modes: Collection[str] | None,
+    known_modes: Mapping[str, HouseMode] | None,
     mode_controls: dict[str, tuple[str, set[str]]],
     report: ValidationReport,
 ) -> None:
     """A device's optional ``off_in_modes``: the house modes it is off in.
 
-    Devices sharing a control entity must agree, as one command switches both.
+    Devices sharing a control entity must be off in the same modes, through
+    other modes included, as one command switches both.
     """
     path = f"{path}.off_in_modes"
     raw_modes = raw_device.get("off_in_modes")
@@ -1680,6 +1732,8 @@ def _validate_device_off_in_modes(
     signal = running_signal(raw_device)
     if signal is None:
         return
+    if known_modes is not None:
+        modes = set(expand_off_modes(modes, known_modes))
     first_path, first_modes = mode_controls.setdefault(signal[0], (path, modes))
     if first_modes != modes:
         report.add_error(
@@ -1687,7 +1741,8 @@ def _validate_device_off_in_modes(
             path=path,
             code="off_in_modes_conflict",
             message=(
-                f"{path} must equal {first_path}: both devices are switched by {signal[0]!r}"
+                f"{path} must give the same modes as {first_path}: "
+                f"both devices are switched by {signal[0]!r}"
             ),
         )
 

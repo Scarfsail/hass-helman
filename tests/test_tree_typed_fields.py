@@ -124,7 +124,15 @@ class TestTypedFields(unittest.TestCase):
 
     def test_a_device_carries_the_house_modes_it_is_off_in(self):
         config = {
-            "energy_nodes": {"house": {"entities": {"power": "sensor.house_power"}}},
+            "energy_nodes": {"house": {
+                "entities": {"power": "sensor.house_power"},
+                "modes": [
+                    {"id": "night", "name": "Night"},
+                    {"id": "guests", "name": "Guests"},
+                    {"id": "away", "name": "Away", "also_off_from": ["night"]},
+                    {"id": "vacation", "name": "Vacation", "also_off_from": ["away"]},
+                ],
+            }},
             "devices": {"consumers": [
                 {"id": "tv", "off_in_modes": ["night"],
                  "consumption": {"energy_entity_id": "sensor.tv_energy"}},
@@ -135,7 +143,7 @@ class TestTypedFields(unittest.TestCase):
         self.assertEqual(
             {node["deviceId"]: node["offInModes"] for node in tree["consumers"][0]["children"]
              if node["deviceId"]},
-            {"tv": ["night"], "light": []},
+            {"tv": ["night", "away", "vacation"], "light": []},
         )
 
     def test_the_stored_config_is_not_shipped(self):

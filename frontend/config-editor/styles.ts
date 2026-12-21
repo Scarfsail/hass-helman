@@ -404,7 +404,8 @@ export const houseModesStyles = css`
     grid-template-columns: 24px auto minmax(0, 1fr);
   }
 
-  .house-mode ha-icon {
+  .house-mode--normal > ha-icon,
+  .house-mode-look ha-icon {
     color: var(--mode-color);
   }
 
@@ -510,13 +511,20 @@ export const houseModesStyles = css`
   .member-modes {
     display: flex;
     flex: none;
-    max-width: 45%;
+    /* Four icons fit beside the shortest name. */
+    max-width: max(45%, 76px);
     flex-wrap: wrap;
     gap: 4px;
     --mdc-icon-size: 16px;
   }
 
+  /* As tall as with the remove button. */
   .house-mode .member-chip {
+    min-height: 32px;
+  }
+
+  /* Room for the remove button, which ends the chip. */
+  .house-mode .member-chip.draggable {
     padding-right: 4px;
   }
 
@@ -535,7 +543,7 @@ export const houseModesStyles = css`
     cursor: pointer;
   }
 
-  .house-mode .remove-mode-device ha-icon {
+  .remove-mode-device ha-icon {
     --mdc-icon-size: 14px;
     display: flex;
     color: inherit;
@@ -827,6 +835,12 @@ export const devicesTabStyles = css`
     cursor: grab;
     padding-left: 4px;
     touch-action: none;
+  }
+
+  .member-chip.fixed {
+    border-style: dashed;
+    background: none;
+    color: var(--secondary-text-color);
   }
 
   .member-chip-glyph {

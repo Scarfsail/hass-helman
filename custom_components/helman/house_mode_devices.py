@@ -1,6 +1,7 @@
 """Switching devices off and on as the house mode changes (#881).
 
-A device's ``off_in_modes`` lists the modes it is off in; it is on in every other
+A device's ``off_in_modes`` lists the modes it is off in, and a mode's
+``also_off_from`` adds the devices of other modes; it is on in every other
 one. A changed mode gives every assigned device the new mode's state, Off
 commands first. Each device stays *pending* until its state confirms the
 command, across restarts and reloads; a confirmed one is never corrected.
@@ -23,12 +24,14 @@ from homeassistant.helpers.event import async_track_state_change_event
 
 from .config_read import read_mapping
 from .const import HOUSE_MODE_SWITCH_DELAY_MS_DEFAULT
+from .consumption_forecast_builder import read_house_modes
 from .controllables.config import (
     device_off_in_modes,
     iter_devices,
     mode_control_entity,
     peek_controllable_id,
 )
+from .house_modes import expand_off_modes
 from .verified_send import (
     DEFAULT_RETRIES,
     NO_STATE,
@@ -51,7 +54,8 @@ class _Control:
     """One control entity a house mode may switch, and the devices it controls."""
 
     device_ids: tuple[str, ...]
-    #: Empty: Helman leaves the devices alone.
+    #: Every mode it is off in, through another one included. Empty: Helman
+    #: leaves the devices alone.
     off_in: frozenset[str]
     depth: int
     position: int
@@ -75,6 +79,7 @@ class _Pending:
 
 def _read_controls(config: Mapping[str, Any]) -> dict[str, _Control]:
     """Every control a house mode could switch by entity id, assigned or not."""
+    modes = read_house_modes(config)
     controls: dict[str, _Control] = {}
     depths: dict[int, int] = {}
     for position, (device, parent) in enumerate(iter_devices(config)):
@@ -84,7 +89,12 @@ def _read_controls(config: Mapping[str, Any]) -> dict[str, _Control]:
             continue
         known = controls.get(entity_id)
         controls[entity_id] = (
-            _Control((device_id,), frozenset(device_off_in_modes(device)), depth, position)
+            _Control(
+                (device_id,),
+                frozenset(expand_off_modes(device_off_in_modes(device), modes)),
+                depth,
+                position,
+            )
             if known is None
             else _Control(
                 (*known.device_ids, device_id), known.off_in, known.depth, known.position

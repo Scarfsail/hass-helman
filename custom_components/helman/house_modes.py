@@ -42,9 +42,26 @@ class HouseMode:
     color: str | None
     #: Learns from its own time and forecasts it; otherwise it counts as normal.
     own_forecast: bool
+    #: The other modes whose devices this one turns off too.
+    also_off_from: tuple[str, ...] = ()
 
 
 _NORMAL = HouseMode(HOUSE_MODE_NORMAL, None, None, None, own_forecast=True)
+
+
+def expand_off_modes(direct: Iterable[str], modes: Mapping[str, HouseMode]) -> list[str]:
+    """``direct`` and every mode that takes from one of them, through others included.
+
+    In the order of ``modes``, then any id of ``direct`` that is none of them.
+    """
+    reached = list(dict.fromkeys(direct))
+    for source in reached:  # It grows while it is read.
+        reached.extend(
+            id
+            for id, mode in modes.items()
+            if source in mode.also_off_from and id not in reached
+        )
+    return [*(id for id in modes if id in reached), *(id for id in reached if id not in modes)]
 
 
 def mode_metadata(modes: Mapping[str, HouseMode]) -> list[dict[str, Any]]:

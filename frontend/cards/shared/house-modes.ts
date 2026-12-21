@@ -1,7 +1,7 @@
 import type { HomeAssistant } from "../../types/ha";
 import type { TreeItem } from "./data/tree-item";
 import type { HouseModeOption } from "../helman-api";
-import { asJsonArray, asJsonObject, getValueAtPath } from "./config/config-document";
+import { asJsonArray, asJsonObject, getValueAtPath, stringItems } from "./config/config-document";
 import type { JsonObject, PathSegment } from "./config/types";
 import type { LocalizeFunction } from "../localize/localize";
 import { HOUSE_COLOR, NEUTRAL_COLOR } from "../color-utils";
@@ -41,23 +41,78 @@ const IMPLICIT_VACATION = { icon: "mdi:beach", color: HOUSE_MODE_PALETTE[0], own
 /** Where the modes besides Normal are in the config. */
 export const HOUSE_MODES_PATH: PathSegment[] = ["energy_nodes", "house", "modes"];
 
-/** A mode as a config draft has it, its colour always filled in. */
-export type DraftMode = JsonObject & { id: string; name: string; color: string };
+/** A mode as a config draft has it; it may take the devices of others, see {@link modeLinks}. */
+export type LinkedMode = JsonObject & { id: string };
+/** One with its name and colour always filled in. */
+export type DraftMode = LinkedMode & { name: string; color: string };
+
+const text = (value: unknown) => (typeof value === "string" ? value : "");
+
+/** A draft's list of modes as it is written; `undefined` while it was never edited. */
+export function storedHouseModes(config: JsonObject | null | undefined): LinkedMode[] | undefined {
+    return asJsonArray(config ? getValueAtPath(config, HOUSE_MODES_PATH) : undefined)
+        ?.map((value) => asJsonObject(value) ?? {})
+        .map((mode) => ({ ...mode, id: text(mode.id) }));
+}
 
 /** A draft's modes besides Normal: Vacation alone while the list was never edited. */
 export function draftHouseModes(config: JsonObject | null | undefined, localize: LocalizeFunction): DraftMode[] {
-    const text = (value: unknown) => (typeof value === "string" ? value : "");
-    const stored = asJsonArray(config ? getValueAtPath(config, HOUSE_MODES_PATH) : undefined);
-    const modes = stored
-        ? stored.map((mode) => asJsonObject(mode) ?? {})
-        : [{ id: VACATION_HOUSE_MODE, name: localize(`house_mode.names.${VACATION_HOUSE_MODE}`), ...IMPLICIT_VACATION }];
-    const shown = modes.map((mode) => ({ id: text(mode.id), color: text(mode.color) }));
-    return modes.map((mode, index) => ({
-        ...mode,
-        id: shown[index].id,
-        name: text(mode.name),
-        color: houseModeColor(shown, shown[index].id),
-    }));
+    const modes: LinkedMode[] = storedHouseModes(config)
+        ?? [{ id: VACATION_HOUSE_MODE, name: localize(`house_mode.names.${VACATION_HOUSE_MODE}`), ...IMPLICIT_VACATION }];
+    const shown = modes.map((mode) => ({ id: mode.id, color: text(mode.color) }));
+    return modes.map((mode) => ({ ...mode, name: text(mode.name), color: houseModeColor(shown, mode.id) }));
+}
+
+/** The other modes whose devices a mode turns off too. */
+export function modeLinks(mode: JsonObject): string[] {
+    return stringItems(mode.also_off_from);
+}
+
+/** The mode with these links instead of its own; without any, the key goes. */
+export function withModeLinks<T extends LinkedMode>(mode: T, links: string[]): T {
+    const { also_off_from: _links, ...rest } = mode;
+    return { ...rest, ...(links.length ? { also_off_from: links } : {}) } as T;
+}
+
+/**
+ * The modes in `direct`, and every mode that takes from one of them, through
+ * others included. Mirrors `expand_off_modes` in
+ * `custom_components/helman/house_modes.py`: in the order of `modes`, then the
+ * ids that are none of them.
+ *
+ * Each has the mode it comes through: `null` for a direct one, else the first
+ * of its own links that gives it.
+ */
+export function expandOffModes(direct: readonly string[], modes: readonly LinkedMode[]): Map<string, string | null> {
+    const reached = new Set(direct);
+    // The set grows while it is read.
+    for (const source of reached) {
+        for (const mode of modes) if (modeLinks(mode).includes(source)) reached.add(mode.id);
+    }
+    const ids = new Set([...modes.map((mode) => mode.id).filter((id) => reached.has(id)), ...reached]);
+    const through = (id: string) => {
+        const links = modes.filter((mode) => mode.id === id).flatMap(modeLinks);
+        return [...ids].find((source) => source !== id && links.includes(source))!;
+    };
+    return new Map([...ids].map((id) => [id, direct.includes(id) ? null : through(id)]));
+}
+
+/** Drops what the rest gives anyway, one at a time, so that a loop cannot drop everything. */
+export function withoutRedundant(ids: readonly string[], givenBy: (id: string, rest: string[]) => boolean): string[] {
+    return ids.reduce((kept, id) => {
+        const rest = kept.filter((other) => other !== id);
+        return givenBy(id, rest) ? rest : kept;
+    }, [...ids]);
+}
+
+/** The modes without the links that their other links make redundant. */
+export function withoutRedundantLinks<T extends LinkedMode>(modes: readonly T[]): T[] {
+    return modes.reduce((current, mode, index) => {
+        const relinked = (links: string[]) => current.map((other, at) => (at === index ? withModeLinks(other, links) : other));
+        const links = modeLinks(mode);
+        const kept = withoutRedundant(links, (id, rest) => expandOffModes([id], relinked(rest)).has(mode.id));
+        return kept.length < links.length ? relinked(kept) : current;
+    }, [...modes]);
 }
 
 /** A mode's name: the user's, the translated one of a built-in mode, else the raw id of a missing one. */

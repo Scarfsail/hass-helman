@@ -34,7 +34,7 @@ class ConfigValidationTests(unittest.TestCase):
             ([device("ev", ["away"], "switch.ev", "charge", kind="ev_charger")], None),
             ([device("gate", [], "cover.gate", "cover")], None),
             ([tv, twin], None),
-            ([device("tv", ["vacation"], "switch.tv")], "unknown_house_mode"),
+            ([device("tv", ["guests"], "switch.tv")], "unknown_house_mode"),
             ([device("tv", ["normal"], "switch.tv")], "unknown_house_mode"),
             ([device("tv", "night", "switch.tv")], "invalid_type"),
             ([device("tv", [1], "switch.tv")], "invalid_type"),
@@ -46,6 +46,12 @@ class ConfigValidationTests(unittest.TestCase):
             ),
             ([tv, twin | {"off_in_modes": ["away"]}], "off_in_modes_conflict"),
             ([tv, twin | {"off_in_modes": None}], "off_in_modes_conflict"),
+            # Vacation takes from Away, so naming both says the same.
+            (
+                [tv | {"off_in_modes": ["away"]}, twin | {"off_in_modes": ["away", "vacation"]}],
+                None,
+            ),
+            ([tv | {"off_in_modes": ["vacation"]}, twin | {"off_in_modes": ["away"]}], "off_in_modes_conflict"),
         ):
             with self.subTest(devices=devices):
                 report = validate_config_document(
@@ -55,6 +61,11 @@ class ConfigValidationTests(unittest.TestCase):
                                 "modes": [
                                     {"id": "night", "name": "Night"},
                                     {"id": "away", "name": "Away"},
+                                    {
+                                        "id": "vacation",
+                                        "name": "Vacation",
+                                        "also_off_from": ["away"],
+                                    },
                                 ]
                             }
                         },
@@ -279,9 +290,29 @@ class ConfigValidationTests(unittest.TestCase):
                             ("color", "red", "invalid_format"),
                             ("color", "#12345", "invalid_format"),
                             ("own_forecast", "yes", "invalid_type"),
+                            ("also_off_from", "night", "invalid_type"),
+                            ("also_off_from", [1], "invalid_type"),
+                            ("also_off_from", ["normal"], "unknown_house_mode"),
+                            ("also_off_from", ["guests"], "unknown_house_mode"),
+                            ("also_off_from", ["Guests "], "unknown_house_mode"),
                         )
                     ),
                 )
+            ),
+            (
+                {
+                    "energy_nodes.house.modes": [
+                        {"id": "night", "name": "Night", "also_off_from": ["vacation"]},
+                        {"id": "away", "name": "Away", "also_off_from": ["night"]},
+                        {"id": "vacation", "name": "Vacation", "also_off_from": ["away"]},
+                        {"id": "guests", "name": "Guests", "also_off_from": ["night"]},
+                    ]
+                },
+                [
+                    (f"energy_nodes.house.modes[{index}].also_off_from", "house_mode_loop")
+                    for index in range(3)
+                ],
+                "in a circle",
             ),
             (
                 {"data_and_learning.house_consumption.modes": []},
@@ -343,6 +374,14 @@ class ConfigValidationTests(unittest.TestCase):
                         "own_forecast": True,
                     },
                     {"id": "guests", "name": "Guests"},
+                ]
+            },
+            # A mode may take from a later one, or from none.
+            {
+                "energy_nodes.house.modes": [
+                    {"id": "away", "name": "Away", "also_off_from": ["night"]},
+                    {"id": "night", "name": "Night", "also_off_from": None},
+                    {"id": "guests", "name": "Guests", "also_off_from": []},
                 ]
             },
         )

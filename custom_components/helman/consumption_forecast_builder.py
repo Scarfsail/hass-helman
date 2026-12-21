@@ -94,6 +94,7 @@ def read_house_modes(config: dict[str, Any]) -> dict[str, HouseMode]:
             mode.get("icon"),
             mode.get("color"),
             own_forecast=mode.get("own_forecast", False),
+            also_off_from=tuple(mode.get("also_off_from") or ()),
         )
         for mode in modes
     }

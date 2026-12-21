@@ -854,7 +854,7 @@
       "uses_normal": "naučeno méně než 12 hodin · používá Normální",
       "periods": "{count} období",
       "periods_one": "{count} období",
-      "help": "Režim domu říká, jak se dům používá: Noc, Pryč, Dovolená. Přepnete ho nebo označíte jeho období v detailu domu. Přetažením režimy seřadíte tak, jak se mají zobrazovat.\n\nBez vlastní předpovědi spotřeby se hodiny režimu při učení i v předpovědi počítají jako Normální. To se hodí pro režim, který používáte každý den. Vlastní předpověď zapněte pro dobu, která nemá měnit, co se Helman učí o běžných dnech, třeba pro dovolenou: režim se pak učí jen ze své vlastní doby a od 12 naučených hodin mají jeho hodiny vlastní předpověď.\n\nRežim může zařízení vypínat. Ve všech ostatních režimech včetně Normálního jsou zapnutá a zařízení, které nevypíná žádný režim, nechá Helman být. Plánovatelná zařízení a rolety přidat nejde. Při změně režimu Helman nejdřív zařízení vypíná a pak zapíná, jedno po druhém s nastaveným odstupem.",
+      "help": "Režim domu říká, jak se dům používá: Noc, Pryč, Dovolená. Přepnete ho nebo označíte jeho období v detailu domu. Přetažením režimy seřadíte tak, jak se mají zobrazovat.\n\nBez vlastní předpovědi spotřeby se hodiny režimu při učení i v předpovědi počítají jako Normální. To se hodí pro režim, který používáte každý den. Vlastní předpověď zapněte pro dobu, která nemá měnit, co se Helman učí o běžných dnech, třeba pro dovolenou: režim se pak učí jen ze své vlastní doby a od 12 naučených hodin mají jeho hodiny vlastní předpověď.\n\nRežim může zařízení vypínat. Ve všech ostatních režimech včetně Normálního jsou zapnutá a zařízení, které nevypíná žádný režim, nechá Helman být. Plánovatelná zařízení a rolety přidat nejde. V řádku Také vše z režimu vyberte režimy, jejichž zařízení má tento režim vypínat také: zařízení přidané do Noci je pak vypnuté i v režimu Pryč, aniž byste ho tam přidávali. Při změně režimu Helman nejdřív zařízení vypíná a pak zapíná, jedno po druhém s nastaveným odstupem.",
       "delete": {
         "title": "Smazat „{name}“?",
         "with_forecast": "Odstraní se i {periods} a {days} dní naučené spotřeby. Tyto hodiny se budou počítat jako Normální, takže se normální předpověď může změnit.",
@@ -863,8 +863,10 @@
         "on_save": "Stane se to, až nastavení uložíte.",
         "confirm": "Smazat s historií",
         "confirm_empty": "Smazat",
-        "devices": "O tento režim přijde zařízení: {count}.",
-        "devices_one": "O tento režim přijde zařízení: {count}."
+        "devices": "O tento režim přijdou zařízení, která do něj byla přidána: {count}.",
+        "devices_one": "O tento režim přijde zařízení, které do něj bylo přidáno: {count}.",
+        "takers": "Režimy, které z něj přebírají, už nebudou vypínat zařízení, která měly jen přes něj: {modes}.",
+        "takers_one": "Režim, který z něj přebírá, už nebude vypínat zařízení, která měl jen přes něj: {modes}."
       },
       "turn_off_in": "Vypnout v režimu",
       "off_in": "Vypnuto: {modes}",
@@ -874,6 +876,10 @@
       "turned_off": "Vypnuto v tomto režimu",
       "drag_devices": "Přetáhněte zařízení odsud do každého režimu, který ho má vypnout. Přetažením mezi režimy ho přesunete.",
       "remove_device": "Nevypínat {device} v režimu {mode}",
+      "also_off_from": "Také vše z režimu",
+      "through": "přes {mode}",
+      "would_loop": "{source} už přebírá z režimu {mode}. Režimy nemohou přebírat navzájem.",
+      "comes_from": "Z režimu {mode}",
       "delay": "Čas mezi zařízeními",
       "delay_hint": "Zvyšte ho, když vypadává jistič nebo Zigbee nestíhá."
     }
