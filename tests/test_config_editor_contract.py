@@ -7,7 +7,11 @@ from unittest.mock import AsyncMock, patch
 
 from homeassistant.exceptions import Unauthorized
 
-from _fakes import FakeConnection as SharedFakeConnection, FakeHass as SharedFakeHass
+from _fakes import (
+    DummyStore,
+    FakeConnection as SharedFakeConnection,
+    FakeHass as SharedFakeHass,
+)
 
 from custom_components import helman as helman_init
 from custom_components.helman.automation import config as automation_config_module
@@ -62,6 +66,7 @@ def _v6_shaped_config() -> dict:
 class FakeStorage:
     def __init__(self, config: dict | None = None) -> None:
         self.config = config or {}
+        self.config_save_lock = asyncio.Lock()
         self.saved_payloads: list[dict] = []
 
     async def async_save(self, new_config: dict, *, validation_config: dict | None = None) -> None:
@@ -474,7 +479,8 @@ class ConfigEditorContractTests(unittest.IsolatedAsyncioTestCase):
             return HelmanStorage(object())
 
     async def test_save_profile_with_slot_invalidation_uses_resolved_prerequisites(self) -> None:
-        config_store = SimpleNamespace(async_save=AsyncMock())
+        config_store = DummyStore()
+        config_store.async_save = AsyncMock(wraps=config_store.async_save)
         storage = self._storage_over(config_store)
         hass = FakeHass(storage)
         entry = config_entry()
@@ -511,7 +517,8 @@ class ConfigEditorContractTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("battery", storage.config["energy_nodes"])
 
     async def test_save_returns_canonical_revision_after_reload_failure(self) -> None:
-        config_store = SimpleNamespace(async_save=AsyncMock())
+        config_store = DummyStore()
+        config_store.async_save = AsyncMock(wraps=config_store.async_save)
         storage = self._storage_over(config_store)
         hass = FakeHass(storage, config_entries=FakeConfigEntries(reload_result=False))
         connection = FakeConnection(is_admin=True)

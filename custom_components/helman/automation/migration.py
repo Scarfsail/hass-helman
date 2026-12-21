@@ -37,6 +37,35 @@ def _drop_device_labels(document: dict[str, Any]) -> dict[str, Any]:
 
 MIGRATIONS[32] = _drop_device_labels
 
+#: The colours v33 gave the house modes by their place in the list.
+_V33_HOUSE_MODE_COLORS = ("#f97316", "#3b82f6", "#14b8a6", "#ec4899", "#84cc16", "#b91c1c")
+
+
+def _move_house_modes(document: dict[str, Any]) -> dict[str, Any]:
+    """v33 -> v34: the house modes live on the House node and carry their look.
+
+    Every mode had its own forecast and a colour by its place in the list. An
+    absent list stays absent: it still means Vacation alone.
+    """
+    house_consumption = (document.get("data_and_learning") or {}).get("house_consumption") or {}
+    modes = house_consumption.pop("modes", None)
+    if modes is None:
+        return document
+    energy_nodes = document["energy_nodes"] = document.get("energy_nodes") or {}
+    house = energy_nodes["house"] = energy_nodes.get("house") or {}
+    house["modes"] = [
+        {
+            **mode,
+            "color": _V33_HOUSE_MODE_COLORS[index % len(_V33_HOUSE_MODE_COLORS)],
+            "own_forecast": True,
+        }
+        for index, mode in enumerate(modes)
+    ]
+    return document
+
+
+MIGRATIONS[33] = _move_house_modes
+
 
 def document_version(document: Mapping[str, Any]) -> int:
     """Absent or unreadable ``config_version`` means version 1, pre-unification."""

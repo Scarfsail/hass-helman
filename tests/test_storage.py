@@ -39,6 +39,7 @@ class _FakeStore:
 
     async def async_save(self, payload: dict) -> None:
         self.saved.append(payload)
+        self.document = payload
 
     async def async_load(self) -> dict | None:
         return self.document

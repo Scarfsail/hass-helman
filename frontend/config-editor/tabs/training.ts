@@ -7,9 +7,7 @@ import {
   countSummary,
   formatError,
   joinSummary,
-  renderAddLeaf,
   renderHelpIcon,
-  renderLabelRow,
   renderMoreRow,
   renderMoreSettings,
   renderOptionalNumberField,
@@ -23,23 +21,13 @@ import {
 import { configDefaultValue } from "../../cards/shared/config/config-defaults";
 import { formatAge, formatSeconds } from "../../cards/shared/format";
 import { entityGroupKey, type EntityFact } from "../../cards/shared/config/entity-group";
-import { asJsonArray, asJsonObject } from "../../cards/shared/config/config-document";
-import { renderRemoveButton } from "../../cards/shared/config/sortable-list";
-import type { HouseModeDTO, HouseModesPayload } from "../../cards/helman-api";
-import {
-  NORMAL_HOUSE_MODE,
-  VACATION_HOUSE_MODE,
-  houseModeColor,
-  houseModeName,
-  learnedDays,
-} from "../../cards/shared/house-modes";
+import { asJsonObject } from "../../cards/shared/config/config-document";
 import {
   deviceEnergyEntity,
   deviceKind,
   isSchedulable,
   iterDevices,
   ownMeter,
-  slugId,
 } from "../../cards/shared/config/devices";
 import { vendorProvision } from "../../cards/shared/devices/hardware-profile";
 import { resolvedDraft } from "../../cards/shared/config/resolved-draft";
@@ -62,7 +50,6 @@ import {
   type InspectorEmbed,
   type SolarInspectorCardElement,
 } from "../solar-inspector-embed";
-import { hassLocale } from "../../cards/node-detail/section-resource";
 import { getSharedHelmanStore } from "../../cards/shared/data/store";
 import type { TreeItem } from "../../cards/shared/data/tree-item";
 import { hydrateItem } from "../../cards/shared/data/tree-item-hydrator";
@@ -151,12 +138,6 @@ export class TrainingTabController implements ReactiveController {
     this.host.requestUpdate();
   }
 
-  /** What each house mode has learned and the periods, as stored; the list's names come from the draft. */
-  public houseModes: HouseModesPayload | null = null;
-  private readonly houseModesRequest = new LatestRequest<object>();
-  /** Whether the list of house modes ends in an empty field for a new one's name. */
-  public addingHouseMode = false;
-
   public deviceTreeRequested = false;
   public readonly deviceTreeRequest = new LatestRequest<object>();
   public deviceDetailLoad?: () => Promise<void>;
@@ -240,39 +221,6 @@ export class TrainingTabController implements ReactiveController {
     } catch {
       // A dropped answer keeps the last status on screen.
     }
-  }
-
-  async loadHouseModes(): Promise<void> {
-    if (!this.host.hass) return;
-    const token = this.houseModesRequest.begin({})!;
-    try {
-      const payload = await callHelman(this.host.hass, "helman/get_house_modes", {});
-      if (!this.houseModesRequest.isCurrent(token)) return;
-      this.houseModes = payload;
-      this.host.requestUpdate();
-    } catch {
-      // A dropped answer keeps what was last learned on screen.
-    }
-  }
-
-  startAddingHouseMode = (): void => {
-    this.addingHouseMode = true;
-    this.host.requestUpdate();
-    void this.host.updateComplete.then(() =>
-      this.host.renderRoot.querySelector<HTMLInputElement>(".new-house-mode")?.focus(),
-    );
-  };
-
-  /** The field was left: a name typed in it becomes a mode, whose id then outlives every rename. */
-  finishAddingHouseMode(typed: string): void {
-    if (!this.addingHouseMode) return;
-    this.addingHouseMode = false;
-    this.host.requestUpdate();
-    const name = typed.trim();
-    if (!name) return;
-    const modes = draftHouseModes(this.host);
-    const id = slugId(name, [NORMAL_HOUSE_MODE, ...modes.map((mode) => stringValue(mode.id))], "mode");
-    this.host.setValue(HOUSE_MODES_PATH, [...modes, { id, name }]);
   }
 
   handleTrainingStatusChanged = (
@@ -926,7 +874,6 @@ export function renderDeviceDetailDialog(
 }
 
 const HOUSE_CONSUMPTION_PATH: PathSegment[] = ["data_and_learning", "house_consumption"];
-const HOUSE_MODES_PATH: PathSegment[] = [...HOUSE_CONSUMPTION_PATH, "modes"];
 const SOLAR_BIAS_PATH: PathSegment[] = ["data_and_learning", "solar_bias"];
 const RECENT_POWER_HISTORY_PATH: PathSegment[] = ["data_and_learning", "recent_power_history"];
 
@@ -1005,96 +952,6 @@ function renderTrainingScheduleSection(
   );
 }
 
-/** The house modes besides Normal as the draft has them: Vacation alone while the list was never edited. */
-function draftHouseModes(host: HelmanConfigEditorPanel): JsonObject[] {
-  const stored = asJsonArray(host.getValue(HOUSE_MODES_PATH));
-  return stored
-    ? stored.map((mode) => asJsonObject(mode) ?? {})
-    : [{ id: VACATION_HOUSE_MODE, name: host._t(`house_mode.names.${VACATION_HOUSE_MODE}`) }];
-}
-
-/** What a mode has learned; blank until it is read. */
-function learnedSummary(host: HelmanConfigEditorPanel, controller: TrainingTabController, id: string): string {
-  const payload = controller.houseModes;
-  if (!payload) return "";
-  const mode: HouseModeDTO | undefined = payload.modes.find((candidate) => candidate.id === id);
-  const days = learnedDays(mode?.learnedHours ?? 0, hassLocale(host.hass!));
-  if (id === NORMAL_HOUSE_MODE) {
-    return joinSummary([
-      host._t("editor.house_modes.built_in"),
-      mode?.learnedHours == null ? "" : host._t("editor.house_modes.learned", { days }),
-    ]);
-  }
-  if (!mode?.inUse) return host._t("editor.house_modes.uses_normal");
-  const now = Date.now();
-  const past = payload.periods.filter((period) => period.mode === id && Date.parse(period.start) < now);
-  return joinSummary([
-    host._t("editor.house_modes.learned", { days }),
-    countSummary(host, "editor.house_modes.periods", past.length),
-  ]);
-}
-
-/**
- * The list of house modes. Any edit writes the whole list out, Vacation with
- * its translated name included, and an empty one as `[]`: an absent list
- * means Vacation alone.
- */
-function renderHouseModes(host: HelmanConfigEditorPanel, controller: TrainingTabController): TemplateResult {
-  const modes = draftHouseModes(host);
-  const ids = modes.map((mode) => ({ id: stringValue(mode.id) }));
-  const nameLabel = host._t("editor.house_modes.name");
-  const row = (id: string, name: TemplateResult, actions: TemplateResult | typeof nothing) => html`
-    <div class="slim-row house-mode-row" data-house-mode=${id}>
-      <span class="house-mode-swatch" style="background: ${houseModeColor(ids, id)}"></span>
-      ${name}
-      <span class="house-mode-learned">${learnedSummary(host, controller, id)}</span>
-      <div class="list-actions">${actions}</div>
-    </div>
-  `;
-  const normal = houseModeName([{ id: NORMAL_HOUSE_MODE, name: null }], NORMAL_HOUSE_MODE, host.localizeFunction);
-  return html`
-    <div class="field slim-list">
-      ${renderLabelRow(host, "editor.house_modes.title", "editor.house_modes.help")}
-      <div class="house-modes">
-        ${row(NORMAL_HOUSE_MODE, html`<span class="house-mode-name">${normal}</span>`, nothing)}
-        ${modes.map((mode, index) => {
-          const id = ids[index].id;
-          const used = controller.houseModes?.periods.some((period) => period.mode === id) ?? false;
-          return row(
-            id,
-            html`<input
-              class="house-mode-name"
-              aria-label=${nameLabel}
-              .value=${stringValue(mode.name)}
-              @change=${(event: Event) => {
-                const name = (event.currentTarget as HTMLInputElement).value.trim();
-                host.setValue(HOUSE_MODES_PATH, modes.map((other, at) => (at === index ? { ...other, name } : other)));
-              }}
-            />`,
-            renderRemoveButton(host, {
-              className: "remove-house-mode",
-              disabled: used,
-              disabledReason: host._t("editor.house_modes.remove_used"),
-              onRemove: () => host.setValue(HOUSE_MODES_PATH, modes.filter((_, at) => at !== index)),
-            }),
-          );
-        })}
-        <div class="house-mode-row">
-          ${controller.addingHouseMode
-            ? html`<input
-                class="house-mode-name new-house-mode"
-                aria-label=${nameLabel}
-                placeholder=${nameLabel}
-                @change=${(event: Event) => controller.finishAddingHouseMode((event.currentTarget as HTMLInputElement).value)}
-                @blur=${() => controller.finishAddingHouseMode("")}
-              />`
-            : renderAddLeaf(host._t("editor.house_modes.add"), controller.startAddingHouseMode, "add-house-mode")}
-        </div>
-      </div>
-    </div>
-  `;
-}
-
 function renderHouseConsumptionSection(
   host: HelmanConfigEditorPanel,
   controller: TrainingTabController,
@@ -1128,7 +985,7 @@ function renderHouseConsumptionSection(
   return host._renderSectionScope(
     SECTION_SCOPE_IDS.data_and_learning.house_consumption,
     html`
-      ${renderHouseModes(host, controller)}
+      <p class="inline-note">${host._t("editor.notes.house_modes_moved")}</p>
       ${renderMoreSettings(host, [trainingWindow])}
     `,
     {

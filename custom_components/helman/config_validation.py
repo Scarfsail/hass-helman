@@ -419,7 +419,7 @@ def _validate_data_and_learning_config(
         )
         if house_consumption_map is not None:
             _warn_unknown_keys(house_consumption_map, path="data_and_learning.house_consumption",
-                               section=section, allowed={"min_history_days", "training_window_days", "modes"}, report=report)
+                               section=section, allowed={"min_history_days", "training_window_days"}, report=report)
             _validate_optional_positive_int(
                 report,
                 section,
@@ -440,7 +440,16 @@ def _validate_data_and_learning_config(
                 window=house_consumption_map.get("training_window_days"),
                 window_path="data_and_learning.house_consumption.training_window_days",
             )
-            _validate_house_modes(house_consumption_map.get("modes"), section, report)
+            if "modes" in house_consumption_map:
+                report.add_error(
+                    section=section,
+                    path="data_and_learning.house_consumption.modes",
+                    code="retired_config_key",
+                    message=(
+                        "'data_and_learning.house_consumption.modes' moved to "
+                        "'energy_nodes.house.modes'"
+                    ),
+                )
 
     solar_bias = data_and_learning.get("solar_bias")
     if solar_bias is not None:
@@ -505,49 +514,6 @@ def _validate_data_and_learning_config(
                 )
 
 
-def _validate_house_modes(raw: object, section: str, report: ValidationReport) -> None:
-    """The house modes besides normal: an id that periods refer to, and a name."""
-    path = "data_and_learning.house_consumption.modes"
-    if raw is None:
-        return
-    if not isinstance(raw, list):
-        report.add_error(
-            section=section, path=path, code="invalid_type", message=f"{path} must be a list"
-        )
-        return
-    seen: dict[str, set[str]] = {"id": {HOUSE_MODE_NORMAL}, "name": set()}
-    for index, raw_mode in enumerate(raw):
-        mode_path = f"{path}[{index}]"
-        mode = _require_mapping(raw_mode, mode_path, section, report)
-        if mode is None:
-            continue
-        _warn_unknown_keys(
-            mode, path=mode_path, section=section, allowed={"id", "name"}, report=report
-        )
-        for key, taken in seen.items():
-            value = mode.get(key)
-            if not _is_non_empty_string(value):
-                report.add_error(
-                    section=section,
-                    path=f"{mode_path}.{key}",
-                    code="required",
-                    message=f"{mode_path}.{key} must be a non-empty string",
-                )
-            elif value.strip() in taken:
-                report.add_error(
-                    section=section,
-                    path=f"{mode_path}.{key}",
-                    code=f"duplicate_house_mode_{key}",
-                    message=(
-                        f"'{value}' is reserved for the built-in mode"
-                        if key == "id" and value == HOUSE_MODE_NORMAL
-                        else f"two house modes have the {key} '{value}'"
-                    ),
-                )
-            else:
-                taken.add(value.strip())
-
-
 def _validate_window_covers_minimum(
     report: ValidationReport,
     section: str,
@@ -588,6 +554,74 @@ def _validate_window_covers_minimum(
     )
 
 
+def _validate_house_modes(raw: object, section: str, report: ValidationReport) -> None:
+    """The house modes besides normal: an id that periods refer to, a name and a look."""
+    path = "energy_nodes.house.modes"
+    if raw is None:
+        return
+    if not isinstance(raw, list):
+        report.add_error(
+            section=section, path=path, code="invalid_type", message=f"{path} must be a list"
+        )
+        return
+    seen: dict[str, set[str]] = {"id": {HOUSE_MODE_NORMAL}, "name": set()}
+    for index, raw_mode in enumerate(raw):
+        mode_path = f"{path}[{index}]"
+        mode = _require_mapping(raw_mode, mode_path, section, report)
+        if mode is None:
+            continue
+        _warn_unknown_keys(
+            mode,
+            path=mode_path,
+            section=section,
+            allowed={"id", "name", "icon", "color", "own_forecast"},
+            report=report,
+        )
+        for key, pattern, wanted in (
+            ("icon", r"mdi:[a-z0-9-]+", "an mdi: icon name"),
+            ("color", r"#[0-9a-fA-F]{6}", "a colour as #rrggbb"),
+        ):
+            value = mode.get(key)
+            if value is not None and not (
+                isinstance(value, str) and re.fullmatch(pattern, value)
+            ):
+                report.add_error(
+                    section=section,
+                    path=f"{mode_path}.{key}",
+                    code="invalid_format",
+                    message=f"{mode_path}.{key} must be {wanted}",
+                )
+        if not isinstance(mode.get("own_forecast", False), bool):
+            report.add_error(
+                section=section,
+                path=f"{mode_path}.own_forecast",
+                code="invalid_type",
+                message=f"{mode_path}.own_forecast must be true or false",
+            )
+        for key, taken in seen.items():
+            value = mode.get(key)
+            if not _is_non_empty_string(value):
+                report.add_error(
+                    section=section,
+                    path=f"{mode_path}.{key}",
+                    code="required",
+                    message=f"{mode_path}.{key} must be a non-empty string",
+                )
+            elif value.strip() in taken:
+                report.add_error(
+                    section=section,
+                    path=f"{mode_path}.{key}",
+                    code=f"duplicate_house_mode_{key}",
+                    message=(
+                        f"'{value}' is reserved for the built-in mode"
+                        if key == "id" and value == HOUSE_MODE_NORMAL
+                        else f"two house modes have the {key} '{value}'"
+                    ),
+                )
+            else:
+                taken.add(value.strip())
+
+
 def _validate_house_config(raw_house: object, report: ValidationReport) -> None:
     section = "energy_nodes"
     if raw_house is None:
@@ -617,6 +651,8 @@ def _validate_house_config(raw_house: object, report: ValidationReport) -> None:
             code="retired_config_key",
             message="the Unmeasured rows use a fixed label; remove this key",
         )
+
+    _validate_house_modes(house.get("modes"), section, report)
 
     forecast = house.get("forecast")
     if forecast is None:

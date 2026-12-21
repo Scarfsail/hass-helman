@@ -24,7 +24,7 @@ from .config_defaults import CONFIG_FIELD_DEFAULTS
 from .config_validation import ValidationReport, validate_config_document
 from .consumption_forecast_builder import read_house_modes
 from .device_reports.reports import REPORTS, ReportQuery
-from .house_modes import HouseModesError
+from .house_modes import HouseMode, HouseModesError
 from .span_buckets import BUCKETS
 from .entity_inspection import inspect_targets
 from .node_details import NodeDetailContext, NodeDetailError, async_get_node_detail
@@ -411,6 +411,7 @@ async def ws_apply_energy_export(
 @websocket_api.websocket_command({
     vol.Required("type"): "helman/validate_config",
     vol.Required("config"): dict,
+    vol.Optional("remove_house_modes"): [str],
 })
 @websocket_api.require_admin
 @callback
@@ -421,18 +422,20 @@ def ws_validate_config(
 ) -> None:
     config = assign_missing_optimizer_ids(msg["config"])
     connection.send_result(
-        msg["id"], _validate_with_vendors(hass, config)[1].to_dict()
+        msg["id"],
+        _validate_with_vendors(hass, config, msg.get("remove_house_modes", []))[1].to_dict(),
     )
 
 
 def _validate_with_vendors(
-    hass: HomeAssistant, config: dict
+    hass: HomeAssistant, config: dict, remove_house_modes: list[str]
 ) -> tuple[dict, ValidationReport]:
     """Validate ``config`` as it will run: with its hardware profiles applied.
 
     The profiles fill the entity slots they own, so the completeness checks
     have to see the filled document; the resolver's own findings join the
-    report beside them.
+    report beside them. ``remove_house_modes`` are the modes whose periods the
+    user agreed to lose.
     """
     resolved, issues = resolve_vendor_config(hass, config)
     report = validate_config_document(resolved)
@@ -445,28 +448,35 @@ def _validate_with_vendors(
             message=issue.message,
         )
     if report.valid:
-        _refuse_removing_used_house_modes(hass, resolved, report)
+        _refuse_removing_used_house_modes(hass, resolved, report, remove_house_modes)
     return resolved, report
 
 
+def _dropped_house_modes(stored: dict, config: dict) -> dict[str, HouseMode]:
+    """Compare with storage, since the coordinator may still be reloading."""
+    kept = read_house_modes(config)
+    return {id: mode for id, mode in read_house_modes(stored).items() if id not in kept}
+
+
 def _refuse_removing_used_house_modes(
-    hass: HomeAssistant, config: dict, report: ValidationReport
+    hass: HomeAssistant, config: dict, report: ValidationReport, confirmed: list[str]
 ) -> None:
-    """A house mode that still has periods stays in the list."""
+    """A house mode that still has periods goes only once that was confirmed."""
     coordinator = loaded_coordinator(hass)
     if coordinator is None:
         return
-    kept = read_house_modes(config)
-    used = {period.mode for period in coordinator.house_modes.timeline.periods}
-    for mode, name in read_house_modes(coordinator.config).items():
-        if mode in used and mode not in kept:
+    stor: HelmanStorage = hass.data[DOMAIN]["storage"]
+    for id, mode in _dropped_house_modes(stor.config, config).items():
+        if id not in confirmed and any(
+            period.mode == id for period in coordinator.house_modes.timeline.periods
+        ):
             report.add_error(
-                section="data_and_learning",
-                path="data_and_learning.house_consumption.modes",
+                section="energy_nodes",
+                path="energy_nodes.house.modes",
                 code="house_mode_in_use",
                 message=(
-                    f"The house mode '{name or mode}' still has periods; "
-                    "delete them in the House detail first"
+                    f"The house mode '{mode.name or id}' still has periods; delete it "
+                    "in Energy nodes → House, or its periods in the House detail first"
                 ),
             )
 
@@ -490,6 +500,7 @@ def ws_get_vendors(
     vol.Required("type"): "helman/save_config",
     vol.Required("config"): dict,
     vol.Optional("expected_revision"): str,
+    vol.Optional("remove_house_modes"): [str],
 })
 @websocket_api.require_admin
 @websocket_api.async_response
@@ -504,41 +515,13 @@ async def ws_save_config(
         connection.send_error(msg["id"], "not_loaded", "Helman storage not available")
         return
 
-    if "expected_revision" in msg and msg["expected_revision"] != config_revision(stor.config):
-        connection.send_result(msg["id"], {
-            "success": False,
-            "conflict": True,
-            "config": stor.config,
-            "revision": config_revision(stor.config),
-        })
-        return
+    async with stor.config_save_lock:
+        validation = await _async_store_config(hass, connection, msg, stor)
+        if validation is None:
+            return
+        stored = {"config": stor.config, "revision": config_revision(stor.config)}
 
-    # Stamp the version before validating, so a YAML round-trip through the
-    # editor can never drop it — a document that lost `config_version` reads as
-    # version 1 and would be refused on the next start. An optimizer authored without an id gets a
-    # generated one here, so the stored document always carries it.
-    config = {
-        **assign_missing_optimizer_ids(msg["config"]),
-        "config_version": CONFIG_DOCUMENT_VERSION,
-    }
-
-    resolved, validation = _validate_with_vendors(hass, config)
-    if not validation.valid:
-        connection.send_result(
-            msg["id"],
-            {
-                "success": False,
-                "validation": validation.to_dict(),
-                "reloadStarted": False,
-            },
-        )
-        return
-
-    await stor.async_save(config, validation_config=resolved)
-    stored = {"config": stor.config, "revision": config_revision(stor.config)}
-
-    entries = hass.config_entries.async_entries(DOMAIN)
-    if not entries:
+    if not hass.config_entries.async_entries(DOMAIN):
         connection.send_result(msg["id"], {
             "success": False, "validation": validation.to_dict(),
             "reloadStarted": False, "reloadSucceeded": False,
@@ -546,13 +529,7 @@ async def ws_save_config(
         })
         return
 
-    reload_started = True
-    reload_succeeded = False
-    reload_error: str | None = None
-    try:
-        reload_succeeded = await hass.config_entries.async_reload(entries[0].entry_id)
-    except Exception as err:
-        reload_error = str(err)
+    reload_succeeded, reload_error = await _async_reload_entry(hass)
 
     energy_synced, energy_sync_error = False, None
     if reload_succeeded and read_energy_dashboard_sync(stored["config"]):
@@ -565,7 +542,7 @@ async def ws_save_config(
         {
             "success": reload_succeeded,
             "validation": validation.to_dict(),
-            "reloadStarted": reload_started,
+            "reloadStarted": True,
             "reloadSucceeded": reload_succeeded,
             "reloadError": reload_error,
             "energySynced": energy_synced,
@@ -573,6 +550,104 @@ async def ws_save_config(
             **stored,
         },
     )
+
+
+async def _async_reload_entry(hass: HomeAssistant) -> tuple[bool, str | None]:
+    """Reload the Helman entry: ``(reloadSucceeded, reloadError)``."""
+    [entry, *_] = hass.config_entries.async_entries(DOMAIN)
+    try:
+        return await hass.config_entries.async_reload(entry.entry_id), None
+    except Exception as err:  # noqa: BLE001 - reported to the editor
+        return False, str(err)
+
+
+async def _async_store_config(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict,
+    stor: HelmanStorage,
+) -> ValidationReport | None:
+    """Check and store one Save's config; None once a refusal has been answered.
+
+    The periods of the house modes it drops go first, so that no stored period
+    ever outlives its mode.
+    """
+    if "expected_revision" in msg and msg["expected_revision"] != config_revision(stor.config):
+        connection.send_result(msg["id"], {
+            "success": False,
+            "conflict": True,
+            "config": stor.config,
+            "revision": config_revision(stor.config),
+        })
+        return None
+
+    # Stamp the version before validating, so a YAML round-trip through the
+    # editor can never drop it — a document that lost `config_version` reads as
+    # version 1 and would be refused on the next start. An optimizer authored without an id gets a
+    # generated one here, so the stored document always carries it.
+    config = {
+        **assign_missing_optimizer_ids(msg["config"]),
+        "config_version": CONFIG_DOCUMENT_VERSION,
+    }
+
+    confirmed = msg.get("remove_house_modes", [])
+    resolved, validation = _validate_with_vendors(hass, config, confirmed)
+    if not validation.valid:
+        connection.send_result(
+            msg["id"],
+            {
+                "success": False,
+                "validation": validation.to_dict(),
+                "reloadStarted": False,
+            },
+        )
+        return None
+
+    dropped = _dropped_house_modes(stor.config, config)
+    periods_removed = False
+    if dropped:
+        coordinator = loaded_coordinator(hass)
+        if coordinator is None:
+            connection.send_error(
+                msg["id"], "not_loaded", "Helman is not running, so no house mode can be deleted"
+            )
+            return None
+        try:
+            periods_removed = await coordinator.house_modes.async_remove_modes(
+                dropped, confirmed=confirmed
+            )
+        except HouseModesError as err:
+            map_errors(connection, msg, err)
+            return None
+        except Exception:
+            _LOGGER.exception("Deleting the periods of removed house modes failed")
+            connection.send_error(
+                msg["id"],
+                "house_mode_periods_not_removed",
+                "The periods of the deleted house modes could not be removed; nothing was saved",
+            )
+            return None
+
+    try:
+        await stor.async_save(config, validation_config=resolved)
+    except Exception:
+        _LOGGER.exception("Storing the Helman config failed")
+        if dropped:
+            # The period list refuses edits by now; a reload opens it again.
+            await _async_reload_entry(hass)
+        if periods_removed:
+            connection.send_error(
+                msg["id"],
+                "config_not_stored_periods_removed",
+                "The config could not be stored, but the periods of the deleted "
+                "house modes are already gone",
+            )
+        else:
+            connection.send_error(
+                msg["id"], "config_not_stored", "The config could not be stored"
+            )
+        return None
+    return validation
 
 
 async def _async_sync_energy(

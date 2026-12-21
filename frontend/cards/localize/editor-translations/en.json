@@ -187,6 +187,7 @@
       "climates_one": "{count} climate"
     },
     "notes": {
+      "house_modes_moved": "House modes and their own forecasts are set in Energy nodes → House.",
       "device_groupings": "Group devices by breaker box, room or mode. Each grouping is a chip on the card; a device is in at most one group per grouping: drag it between the groups and \"Unassigned\". A device is in a group only through its own assignment, which its editor's \"More settings\" → \"Groups and phase\" row also sets. The short name is the badge a member device shows. Removing a group or grouping also removes it from every device. The id is what devices and the helman.group_action / helman.get_group_entities actions refer to; devices follow an id change, automations using the old id do not. The House phases row sets each device's own phase by drag and drop, the same as its editor's \"House phase\" field. Only top-level devices and devices under a three-phase device are wired individually and listed there; the rest follow the device above them.",
       "battery_entities": "Remaining energy, capacity, min SoC, and max SoC work as one battery entity group. Configure them together when battery forecasting is enabled.",
       "grid_import_windows": "Import price windows must cover the whole day without gaps or overlaps.",
@@ -528,6 +529,11 @@
       "config_saved_energy_sync_failed": "Config saved, but the Energy dashboard was not updated: {error}",
       "save_rejected": "Save was rejected because the backend validation found errors.",
       "save_failed": "Failed to save the Helman config.",
+      "save_errors": {
+        "config_not_stored": "The settings could not be written to disk. Nothing was saved.",
+        "config_not_stored_periods_removed": "The settings could not be written to disk and were not saved, but the periods of the deleted house modes are already gone.",
+        "house_mode_periods_not_removed": "The periods of the deleted house modes could not be removed. Nothing was saved."
+      },
       "load_ha_form_failed": "Failed to load Home Assistant form components.",
       "load_ha_yaml_editor_failed": "Failed to load the Home Assistant YAML editor.",
       "fix_yaml_errors_first": "Fix the YAML errors before validating or saving.",
@@ -751,7 +757,7 @@
       "battery_hold_while_ev_charging_when_solar_below_w": "Hold only in slots where solar power is below this value, in W. Future slots read the solar forecast; the current slot reads live solar power. Unknown solar (no forecast for the slot, or the sensor unavailable past the grace period) holds. Every crossing of the threshold switches the inverter, so passing clouds during a daytime charge toggle the hold. Empty holds whatever the sun does.",
       "recent_power_history_sampling_interval_seconds": "How often, in seconds, Helman takes a power reading for the recent power history. The history lives in memory only: it is not the recorder's retention and not the lookback any training uses. Unmeasured power is smoothed with a median over a fixed 15-second window, round(15 / interval) samples, so intervals above 10 seconds disable that smoothing. If not set, a built-in default is used.",
       "recent_power_history_samples": "How many readings the recent power history keeps, in memory only. Together with the sampling interval it sets how far back the history reaches, shown beside the section title. It is not the recorder's retention and not the lookback any training uses. If not set, a built-in default is used.",
-      "house_section": "The house node is the whole home's consumption: its power sensor, and the total energy meter the consumption forecast learns from. A hardware profile can provide both.",
+      "house_section": "The house node is the whole home's consumption: its power sensor, and the total energy meter the consumption forecast learns from. A hardware profile can provide both. House modes, such as Night or Vacation, are listed here too.",
       "grid_section": "The grid node: its power sensor, the export and import limits, and the prices the planner works with, the sell price entity and the import price windows."
     },
     "device_filter": {
@@ -835,15 +841,29 @@
     },
     "house_modes": {
       "title": "House modes",
+      "count": "{count} modes",
+      "count_one": "{count} mode",
       "name": "Mode name",
+      "icon": "Icon",
+      "color": "Colour",
       "add": "Add mode",
-      "built_in": "built in",
+      "built_in": "Built in, always first",
+      "own_forecast": "Own consumption forecast",
+      "counts_as_normal": "counts as Normal",
       "learned": "{days} days learned",
+      "uses_normal": "under 12 hours learned · uses Normal",
       "periods": "{count} periods",
       "periods_one": "{count} period",
-      "uses_normal": "under 12 hours learned · uses Normal",
-      "remove_used": "This mode still has periods. Delete them in the House detail first.",
-      "help": "A house used differently for days, as during a vacation or with guests, should not change what Helman learns about normal days. Each mode learns only from its own time and has its own forecast. Mark the time in the House detail under House mode. From 12 learned hours on a mode uses its own forecast; until then its hours use Normal. A mode that still has periods cannot be removed."
+      "help": "A house mode says how the house is used: Night, Away, Vacation. Switch it or mark its periods in the House detail. Drag the modes into the order they are shown in.\n\nWithout its own consumption forecast, a mode's hours count as Normal in learning and in the forecast. That fits a mode used every day. Turn the forecast on for time that should not change what Helman learns about normal days, such as a vacation: the mode then learns only from its own time, and from 12 learned hours on its hours have their own forecast.",
+      "delete": {
+        "title": "Delete “{name}”?",
+        "with_forecast": "Its {periods} and {days} days of learned consumption are removed too. Those hours will count as Normal, so the normal forecast may change.",
+        "without_forecast": "Its {periods} will be removed too. Those hours count as Normal, as they do now.",
+        "no_periods": "It has no periods, so no history is lost.",
+        "on_save": "It happens when you save the settings.",
+        "confirm": "Delete with history",
+        "confirm_empty": "Delete"
+      }
     }
   },
   "common": {

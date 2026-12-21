@@ -45,15 +45,17 @@ The profile describes the **baseline**: the house total minus every schedulable 
 
 A week's vacation breaks a learned profile twice: the plan expects a normal, occupied house while nobody is home, and afterwards the empty days are learned as normal ones. **House modes** keep the two apart. You mark a period, ahead or afterwards, in which the house is in another mode, such as **Vacation**. Every other hour is **Normal**.
 
+Only a mode with **Own consumption forecast** on is kept apart like this. Vacation has it on from the start. A mode without it counts as Normal in learning and in the forecast, which fits a mode used every day, such as *Night*: if its hours left Normal's profile, Normal would never see a night. Set it in [House modes](../devices/index.md#house-modes). The rest of this section is about modes with their own forecast.
+
 - **Each mode learns only from its own time.** A marked hour leaves Normal's profile and goes to its mode's. An hour with a mode change inside it trains neither. Touching bookings in the same mode count as continuous time.
 - **Each mode has its own forecast.** The forecast and its chart shading round each boundary to the nearest quarter hour. Ties round forward, so 10:37:30 becomes 10:45. A period rounded to zero length disappears from the forecast. Live state and learning keep the exact times. The battery projection, the grid figures, the day types and the automation read this forecast, so the whole plan follows.
 - **A new mode starts on Normal.** Its own profile is used from 12 learned hours on. When a mode reaches them during its first period, Helman retrains once right away instead of waiting for the night. An hour of the day the mode has never seen uses the mode's average.
 - **Old periods still count.** A mode learns from its time in the training window (the last 56 days by default). If that is less than the minimum history (14 days by default), its older time is added, newest first, until there is enough.
-- **An edit takes effect at once.** The forecast is rebuilt after every change of a period. A change to history through the last completed hour also retrains the house model in the background.
+- **An edit takes effect at once.** The forecast is rebuilt after every change of such a period. A change to history through the last completed hour also retrains the house model in the background.
 
 Marking a past period changes what is learned, not the recorded forecasts the inspector shows for those days. Typical days and runs per day of single devices still include marked time. If marking leaves Normal with under 12 learned hours, there is no house forecast until it has more.
 
-Mark periods in the [House detail](../using/node-details.md#house-mode); name modes under [Data and learning](../learning/index.md#house-modes).
+Mark periods in the [House detail](../using/node-details.md#house-mode) and name modes under [Energy nodes → House](../devices/index.md#house-modes).
 
 ## Battery: where the state of charge goes
 

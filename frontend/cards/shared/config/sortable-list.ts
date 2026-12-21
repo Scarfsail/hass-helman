@@ -110,6 +110,8 @@ export interface RemoveButtonOptions {
     disabled?: boolean;
     /** Translated already: it is also the button's label while disabled. */
     disabledReason?: string;
+    /** The caller asks in a dialog of its own, which can say what is lost. */
+    asksItself?: boolean;
     /** An extra class, for callers whose button is addressed by name. */
     className?: string;
 }
@@ -144,7 +146,7 @@ export function renderRemoveButton(
                 if (disabled) {
                     return;
                 }
-                if (window.confirm(host.t("editor.confirm.remove_item"))) {
+                if (options.asksItself || window.confirm(host.t("editor.confirm.remove_item"))) {
                     options.onRemove();
                 }
             }}

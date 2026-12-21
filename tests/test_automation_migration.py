@@ -73,10 +73,54 @@ class DropDeviceLabelsTests(unittest.TestCase):
         self.assertEqual(
             migrate_config_document(document),
             {
-                "config_version": 33,
+                "config_version": CONFIG_DOCUMENT_VERSION,
                 "energy_nodes": {"house": {"entities": {"power": "sensor.house"}}},
                 "devices": kept,
             },
+        )
+
+
+class MoveHouseModesTests(unittest.TestCase):
+    def _migrated(self, house_consumption: dict, **document: dict) -> dict:
+        return migrate_config_document(
+            {
+                "config_version": 33,
+                "data_and_learning": {"house_consumption": house_consumption},
+                **document,
+            }
+        )
+
+    def test_v33_modes_move_to_the_house_with_their_colours_and_own_forecast(self) -> None:
+        house = {"entities": {"power": "sensor.house"}}
+        migrated = self._migrated(
+            {
+                "min_history_days": 10,
+                "modes": [
+                    {"id": "vacation", "name": "Away"},
+                    {"id": "guests", "name": "Guests"},
+                ],
+            },
+            energy_nodes={"house": house},
+        )
+
+        self.assertEqual(
+            migrated["energy_nodes"]["house"],
+            {
+                **house,
+                "modes": [
+                    {"id": "vacation", "name": "Away", "color": "#f97316", "own_forecast": True},
+                    {"id": "guests", "name": "Guests", "color": "#3b82f6", "own_forecast": True},
+                ],
+            },
+        )
+        self.assertEqual(
+            migrated["data_and_learning"], {"house_consumption": {"min_history_days": 10}}
+        )
+
+    def test_an_absent_list_stays_absent_and_an_empty_one_empty(self) -> None:
+        self.assertNotIn("energy_nodes", self._migrated({}))
+        self.assertEqual(
+            self._migrated({"modes": []})["energy_nodes"], {"house": {"modes": []}}
         )
 
 

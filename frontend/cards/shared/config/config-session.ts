@@ -53,13 +53,15 @@ export class ConfigSession {
         return eventRevision !== undefined && this._revision !== null && eventRevision !== this._revision;
     }
 
-    async save(doc: JsonObject): Promise<SaveOutcome> {
+    /** `removeHouseModes` are the modes whose periods the user agreed to lose. */
+    async save(doc: JsonObject, removeHouseModes: readonly string[] = []): Promise<SaveOutcome> {
         const hass = this._hass();
         if (!hass) return { kind: "error", error: new Error("Home Assistant unavailable") };
         try {
             const response = await callHelman(hass, "helman/save_config", {
                 config: doc,
                 ...(this._revision !== null ? { expected_revision: this._revision } : {}),
+                ...(removeHouseModes.length ? { remove_house_modes: [...removeHouseModes] } : {}),
             });
             const stored = asJsonObject(response.config);
             if (response.conflict) {

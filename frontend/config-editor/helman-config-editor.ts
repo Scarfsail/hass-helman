@@ -83,6 +83,7 @@ import {
   EnergyNodesTabController,
   renderEnergyNodesTab,
 } from "./tabs/energy-nodes";
+import { HouseModesController, renderDeleteHouseModeDialog } from "./tabs/house-modes";
 import {
   TrainingTabController,
   renderTrainingTab,
@@ -98,6 +99,9 @@ import {
   DevicesTabController,
   renderDevicesTab,
 } from "./tabs/devices";
+
+/** The refused saves the editor explains; any other error shows as it came. */
+const SAVE_ERRORS = ["config_not_stored", "config_not_stored_periods_removed", "house_mode_periods_not_removed"];
 
 export class HelmanConfigEditorPanel
   extends LitElement
@@ -187,6 +191,7 @@ export class HelmanConfigEditorPanel
   // --- Tab controllers -----------------------------------------------------
 
   public readonly _energyNodesTab = new EnergyNodesTabController(this);
+  public readonly _houseModes = new HouseModesController(this);
   public readonly _trainingTab = new TrainingTabController(this);
   public readonly _automationTab = new AutomationTabController(this);
   public readonly _devicesTab = new DevicesTabController(this);
@@ -330,7 +335,7 @@ export class HelmanConfigEditorPanel
     new DataChangedController(this, () => this.hass, {}, (kinds, { configRevision }) => {
       const trained = kinds.has("training") || kinds.has("config");
       if (trained) void this._trainingTab.loadTrainingStatus();
-      if (trained || kinds.has("house_modes")) void this._trainingTab.loadHouseModes();
+      if (trained || kinds.has("house_modes")) void this._houseModes.load();
       this._handleDataChanged(configRevision);
     });
   }
@@ -384,7 +389,7 @@ export class HelmanConfigEditorPanel
       this._hasLoadedOnce = true;
       void this._loadConfig({ showMessage: false });
       void this._trainingTab.loadTrainingStatus();
-      void this._trainingTab.loadHouseModes();
+      void this._houseModes.load();
     }
     // Every update while the toggle is on, and once more on the update that
     // turns it off -- see `_applyEntitiesOnlyOpenState` for why "every".
@@ -515,6 +520,7 @@ export class HelmanConfigEditorPanel
         ${this._config ? this._renderDocumentBody(issueCounts) : nothing}
       </div>
       ${renderHelpDialog(this, this._helpDialog, this._closeHelp)}
+      ${renderDeleteHouseModeDialog(this, this._houseModes)}
       ${renderDeviceDetailDialog(this, this._trainingTab)}
     `;
   }
@@ -540,8 +546,8 @@ export class HelmanConfigEditorPanel
                 // asks once on opening rather than showing a stale state.
                 if (tab.id === "data_and_learning") {
                   void this._trainingTab.loadTrainingStatus();
-                  void this._trainingTab.loadHouseModes();
                 }
+                if (tab.id === "energy_nodes") void this._houseModes.load();
                 // The data and learning tab's depth table and the devices tab's
                 // name and icon placeholders ask about paths no mounted
                 // `helman-entity-group` announces -- nothing else triggers a
@@ -1102,6 +1108,7 @@ export class HelmanConfigEditorPanel
       this._config = loadedConfig ? cloneJson(loadedConfig) : {};
       this._savedConfig = loadedConfig ? cloneJson(loadedConfig) : {};
       if (this._trainingTab.deviceTreeRequested) void this._trainingTab.loadDeviceTree();
+      this._houseModes.resetDraft();
       this._staleConfigNotice = false;
       this._automationTab.liveApplianceMetadata =
         liveApplianceMetadataResult.status === "fulfilled"
@@ -1174,8 +1181,10 @@ export class HelmanConfigEditorPanel
     ++this._validationGeneration;
     this._validating = true;
     try {
+      const removals = this._houseModes.confirmedRemovals;
       const validation = await callHelman(this.hass, "helman/validate_config", {
         config: this._prunedConfig().config,
+        ...(removals.length ? { remove_house_modes: removals } : {}),
       });
       this._validation = validation;
       this._message = validation.valid
@@ -1207,10 +1216,11 @@ export class HelmanConfigEditorPanel
     }
     const { config } = this._prunedConfig();
     const draftAtSave = canonicalJson(this._config);
+    const removedModes = this._houseModes.removedIds;
     ++this._validationGeneration;
     this._saving = true;
     try {
-      const outcome = await this._configSession.save(config);
+      const outcome = await this._configSession.save(config, this._houseModes.confirmedRemovals);
       if (outcome.kind === "conflict") {
         this._staleConfigNotice = true;
         this._message = { kind: "error", text: this._t("editor.status.changed_elsewhere") };
@@ -1221,6 +1231,7 @@ export class HelmanConfigEditorPanel
       this._validation = response?.validation ?? null;
       if (outcome.kind === "saved") {
         this._savedConfig = cloneJson(outcome.doc);
+        this._houseModes.forgetRemovals(removedModes);
         if (canonicalJson(this._config) === draftAtSave) {
           this._config = cloneJson(outcome.doc);
           this._scopeYamlValues = {};
@@ -1254,7 +1265,7 @@ export class HelmanConfigEditorPanel
     } catch (error) {
       this._message = {
         kind: "error",
-        text: formatError(error, this._t("editor.messages.save_failed")),
+        text: this._saveErrorText(error),
       };
     } finally {
       this._saving = false;
@@ -1262,6 +1273,13 @@ export class HelmanConfigEditorPanel
       this._configRevisionDuringSave = undefined;
       if (revision !== undefined) void this._reactToDataChanged(revision);
     }
+  }
+
+  private _saveErrorText(error: unknown): string {
+    const code = (error as { code?: string } | null)?.code ?? "";
+    return SAVE_ERRORS.includes(code)
+      ? this._t(`editor.messages.save_errors.${code}`)
+      : formatError(error, this._t("editor.messages.save_failed"));
   }
 
   private _handleReloadClick = async (): Promise<void> => {

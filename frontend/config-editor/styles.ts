@@ -381,90 +381,155 @@ export const entitiesOnlyStyles = css`
 `;
 
 /**
- * Styles for the Training tab: depth tables and job status.
+ * The house modes list and the question before a mode is deleted.
  */
-export const trainingTabStyles = css`
+export const houseModesStyles = css`
   .house-modes {
     display: grid;
-    grid-auto-rows: 1fr;
+    gap: 10px;
+  }
+
+  .house-mode {
+    display: grid;
+    grid-template-columns: 18px 40px 40px minmax(0, 1fr) 36px;
+    align-items: center;
+    gap: 10px;
+    padding: 12px;
     border: 1px solid var(--divider-color);
     border-radius: 12px;
+    background: var(--card-background-color);
   }
 
-  .house-mode-row {
+  .house-mode--normal {
+    grid-template-columns: 24px auto minmax(0, 1fr);
+  }
+
+  .house-mode ha-icon {
+    color: var(--mode-color);
+  }
+
+  .house-mode-look {
+    position: relative;
+    box-sizing: border-box;
     display: grid;
-    align-items: center;
-    min-height: 48px;
-    padding: 6px 14px;
+    place-items: center;
+    width: 40px;
+    height: 40px;
+    overflow: hidden;
+    border: 1px solid var(--divider-color);
+    border-radius: 10px;
+    background: var(--secondary-background-color);
   }
 
-  .house-mode-row + .house-mode-row {
-    border-top: 1px solid var(--divider-color);
-  }
-
-  .slim-row.house-mode-row {
-    grid-template-columns: 14px minmax(0, 1fr) minmax(0, 1fr) 32px;
-  }
-
-  .house-mode-swatch {
-    width: 14px;
-    height: 14px;
-    border-radius: 4px;
-  }
-
-  .house-modes .house-mode-name {
-    font-weight: 500;
-  }
-
-  .house-modes input.house-mode-name {
-    min-width: 0;
-    min-height: 32px;
-    padding: 0;
-    border: 0;
-    border-radius: 4px;
-    background: transparent;
-    outline-offset: 2px;
-  }
-
-  .house-modes input:hover {
-    outline: 1px solid var(--secondary-text-color);
-  }
-
-  .house-modes input:focus {
+  .house-mode-look:focus-within {
     outline: 2px solid var(--primary-color);
   }
 
-  .add-house-mode {
+  /* Home Assistant's picker fills the box unseen: the icon under it shows the pick. */
+  .house-mode-look ha-selector {
+    position: absolute;
+    inset: 0;
+    opacity: 0;
+  }
+
+  .house-modes .house-mode-look input {
+    box-sizing: border-box;
+    width: 24px;
+    height: 24px;
+    min-height: 0;
+    padding: 0;
     border: 0;
-    padding: 6px 0;
-    color: var(--primary-color);
-    font-weight: 500;
+    border-radius: 50%;
+    background: none;
+    outline: none;
+    cursor: pointer;
   }
 
-  .add-house-mode:hover {
-    text-decoration: underline;
+  .house-mode-look input::-webkit-color-swatch-wrapper {
+    padding: 0;
   }
 
-  .house-mode-learned {
-    text-align: end;
+  .house-mode-look input::-webkit-color-swatch {
+    border: 0;
+    border-radius: 50%;
+  }
+
+  .house-mode-look input::-moz-color-swatch {
+    border: 0;
+    border-radius: 50%;
+  }
+
+  .house-modes .house-mode-name,
+  .house-modes .new-house-mode {
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 0;
+    min-height: 40px;
+    padding: 6px 12px;
+    border: 1px solid var(--divider-color);
+    border-radius: 10px;
+    background: var(--secondary-background-color);
+    color: var(--primary-text-color);
+    font: inherit;
+  }
+
+  .house-mode .list-actions button.icon {
+    border-color: transparent;
+    background: transparent;
+  }
+
+  .house-mode-forecast {
+    grid-column: 2 / -1;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    cursor: pointer;
+  }
+
+  .house-mode-forecast-text {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 10px;
+    min-width: 0;
+  }
+
+  .house-mode-status {
     color: var(--secondary-text-color);
     font-size: 0.9rem;
   }
 
-  @media (max-width: 600px) {
-    .slim-row.house-mode-row {
-      grid-template-columns: 14px minmax(0, 1fr) 32px;
-      grid-template-rows: minmax(32px, auto) auto;
-      row-gap: 6px;
-    }
-
-    .house-mode-learned {
-      grid-column: 2 / -1;
-      grid-row: 2;
-      text-align: start;
-    }
+  .house-mode--normal .house-mode-status {
+    text-align: end;
   }
 
+  .add-house-mode {
+    justify-self: start;
+  }
+
+  .delete-house-mode-dialog p {
+    margin: 0 0 10px;
+    line-height: 1.5;
+  }
+
+  .delete-house-mode-dialog .actions {
+    justify-content: flex-end;
+    margin-top: 16px;
+  }
+
+  @media (max-width: 600px) {
+    .house-mode:not(.house-mode--normal) {
+      grid-template-columns: 18px 40px 40px minmax(0, 1fr) 32px;
+      gap: 8px;
+      padding: 10px 8px;
+    }
+  }
+`;
+
+/**
+ * Styles for the Training tab: depth tables and job status.
+ */
+export const trainingTabStyles = css`
   /*
    * The training tab's per-entity depth tables.
    *
@@ -748,6 +813,7 @@ export const configEditorStyles = [
   editorShellStyles,
   automationStyles,
   entitiesOnlyStyles,
+  houseModesStyles,
   trainingTabStyles,
   devicesTabStyles,
 ];

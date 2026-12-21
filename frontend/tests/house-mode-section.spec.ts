@@ -12,10 +12,10 @@ import { mockRequests } from "./support/mock-hass";
  */
 
 const MODES: HouseModesPayload["modes"] = [
-    { id: "normal", option: "normal", name: null, learnedHours: 1344, inUse: true },
-    { id: "vacation", option: "vacation", name: null, learnedHours: 237, inUse: true },
-    { id: "unknown", option: "helman_id_test", name: "Very long house mode name", learnedHours: 0, inUse: false },
-    { id: "guests", option: "guests", name: "Guests", learnedHours: 0, inUse: false },
+    { id: "normal", option: "normal", name: null, icon: null, color: null, ownForecast: true, learnedHours: 1344, inUse: true },
+    { id: "vacation", option: "vacation", name: null, icon: "mdi:beach", color: "#6366f1", ownForecast: true, learnedHours: 237, inUse: true },
+    { id: "unknown", option: "helman_id_test", name: "Very long house mode name", icon: null, color: null, ownForecast: false, learnedHours: 0, inUse: false },
+    { id: "guests", option: "guests", name: "Guests", icon: "mdi:account-group", color: "#14b8a6", ownForecast: false, learnedHours: 0, inUse: false },
 ];
 const period = (id: string, mode: string, start: string, end: string | null): HouseModePeriodDTO =>
     ({ id, mode, start: `${start}:00+02:00`, end: end && `${end}:00+02:00` });
@@ -109,6 +109,22 @@ test("the closed row and the list say what runs, what comes next and what is ove
     await expect(rows.locator(".tag")).toHaveText(["planned", "next", "now", "past"]);
     await expect(rows.last()).toContainText("Thu, 1 May 2025 08:00 → Sat, 3 May 2025 19:30");
     await expect(rows.first()).toContainText("end not known yet");
+});
+
+test("the list keeps to the 10 latest past periods until asked for all", async ({ page }) => {
+    const day = (value: number) => String(value).padStart(2, "0");
+    await openHouse(page, [
+        ...Array.from({ length: 12 }, (_, i) => period(`past-${i + 1}`, "vacation", `2026-09-${day(i + 1)}T08:00`, `2026-09-${day(i + 1)}T20:00`)),
+        period("now", "guests", "2026-10-21T10:00", "2026-10-22T09:00"),
+        period("later", "vacation", "2026-10-30T09:00", null),
+    ]);
+    await toggle(page);
+    const rows = section(page).locator("[data-period]");
+    await expect(rows).toHaveCount(12);
+    await expect(rows.last()).toHaveAttribute("data-period", "past-3");
+    await press(page, "Show all (14)");
+    await expect(rows).toHaveCount(14);
+    await expect(section(page).locator("[data-show-all]")).toHaveCount(0);
 });
 
 test("a refused save says why and keeps what was typed, also over a reload", async ({ page }) => {
@@ -252,8 +268,9 @@ test("the select alone updates all three House badges without reading periods", 
     const badge = page.locator("simple-card-house .badge");
     await expect(page.locator("simple-card-house")).toHaveCount(3);
     await push(page, "vacation");
-    await expect(badge).toHaveText(["Vacation", "Vacation", "Vacation"]);
-    await expect(badge.first()).toHaveCSS("color", "rgb(249, 115, 22)");
+    await expect(badge).toContainText(["Vacation", "Vacation", "Vacation"]);
+    await expect(badge.first()).toHaveCSS("color", "rgb(99, 102, 241)");
+    await expect(badge.first().locator("ha-icon")).toHaveJSProperty("icon", "mdi:beach");
     await push(page, "helman_id_test");
     await expect(page.locator('simple-card-house [aria-label="Very long house mode name"]')).toHaveCount(3);
     expect(await badge.evaluateAll((items) => items.every((item) => item.clientWidth <= 50 && item.scrollWidth > item.clientWidth))).toBe(true);
@@ -268,6 +285,13 @@ test("House tiles use mapped options, show failures and follow live switches", a
     await openHouse(page, []);
     const tiles = page.locator("node-detail-house-content helman-mode-tiles");
     await expect(tiles.getByText("Normal")).toHaveAttribute("aria-pressed", "true");
+    const look = await tiles.locator("button").evaluateAll((buttons) => buttons.map((button) =>
+        [(button.querySelector("ha-icon") as HTMLElement & { icon: string }).icon, (button as HTMLElement).style.getPropertyValue("--tile-on")]));
+    expect(look).toEqual([
+        ["mdi:home", expect.stringContaining("--helman-house")], ["mdi:beach", "#6366f1"],
+        // Without its own look a mode gets the common icon and the colour of its place.
+        ["mdi:home-clock-outline", "#3b82f6"], ["mdi:account-group", "#14b8a6"],
+    ]);
     await page.evaluate(() => {
         window.__setMockReply(window.__NodeDetailHass, "call_service", () => { throw new Error("disk full"); });
     });

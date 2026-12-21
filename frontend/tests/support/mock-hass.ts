@@ -191,7 +191,7 @@ export async function installMockHass(page: Page): Promise<void> {
             "helman/get_appliances": { appliances: [] },
             "helman/get_node_history": { unavailable: "no_house_node" },
             "helman/get_house_modes": {
-                modes: [{ id: "normal", option: "normal", name: null, learnedHours: 1344, inUse: true }, { id: "vacation", option: "vacation", name: null, learnedHours: 0, inUse: false }],
+                modes: [{ id: "normal", option: "normal", name: null, icon: null, color: null, ownForecast: true, learnedHours: 1344, inUse: true }, { id: "vacation", option: "vacation", name: null, icon: "mdi:beach", color: "#f97316", ownForecast: true, learnedHours: 0, inUse: false }],
                 periods: [], forecastPeriods: [],
             },
             "helman/get_automation_coverage": { masterEnabled: true, controllables: {} },

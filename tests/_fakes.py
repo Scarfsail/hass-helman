@@ -1058,6 +1058,7 @@ class FakeStorage:
         solar_forecast_snapshot: dict | None = None,
     ) -> None:
         self.config = config or {}
+        self.config_save_lock = asyncio.Lock()
         self.schedule_document = (
             {"executionEnabled": False, "slotMinutes": 15, "slots": {}}
             if schedule_document is None

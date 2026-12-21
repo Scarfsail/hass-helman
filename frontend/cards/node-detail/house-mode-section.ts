@@ -16,6 +16,8 @@ import { nodeDetailQuestionStyles, nodeDetailSharedStyles } from "./node-detail-
 import { hassLocale, timeZone, type SectionState } from "./section-resource";
 
 const DAY_MS = 86_400_000;
+/** The past periods the list starts with; *Show all* adds the rest. */
+const RECENT_PAST = 10;
 
 /** The refusals the form explains; any other failure reads as a failed save. */
 const KNOWN_ERRORS = ["unknown_mode", "unknown_period", "invalid_time", "skipped_time", "end_before_start"];
@@ -44,7 +46,7 @@ interface Period extends HouseModePeriodDTO {
 
 /**
  * The House detail's House mode section: which mode the house is in or goes
- * into next, every period newest first, and the form that adds, edits and
+ * into next, the periods newest first, and the form that adds, edits and
  * deletes one. It shows `state` and asks for a fresh one with
  * `house-modes-reload`; a form being filled in outlives every reload.
  */
@@ -83,6 +85,7 @@ export class HelmanHouseModeSection extends LitElement {
 
     @state() private _open = false;
     @state() private _draft: PeriodDraft | null = null;
+    @state() private _showAll = false;
     @state() private _busy = false;
     @state() private _error = "";
 
@@ -126,15 +129,19 @@ export class HelmanHouseModeSection extends LitElement {
     private _renderPeriods(): TemplateResult {
         const periods = this._periods;
         const next = this._next(periods);
+        const past = periods.filter((period) => period.endMs <= this.now);
+        const hidden = new Set(this._showAll ? [] : past.slice(RECENT_PAST));
         const tag = (period: Period) => this._t(this._running(period) ? "tag_now" : period === next ? "tag_next"
             : period.startMs > this.now ? "tag_planned" : "tag_past");
         return html`
-            ${periods.length ? html`<div class="periods">${periods.map((period) => html`
+            ${periods.length ? html`<div class="periods">${periods.filter((period) => !hidden.has(period)).map((period) => html`
                 <button type="button" class="period" data-period=${period.id} @click=${() => this._edit(period)}>
                     <span class="bar" style="background: ${houseModeColor(this._modes, period.mode)}"></span>
                     <span class="period-text"><b>${this._modeName(period.mode)}</b><br><span class="when">${this._range(period)}</span></span>
                     <span class="tag">${tag(period)}</span>
                 </button>`)}</div>` : html`<p class="note">${this._t("empty")}</p>`}
+            ${hidden.size ? html`<button type="button" class="link-button" data-show-all
+                @click=${() => { this._showAll = true; }}>${fillTemplate(this._t("show_all"), { count: String(periods.length) })}</button>` : nothing}
             ${this._choices.length
                 ? html`<button type="button" class="outline-button primary" data-add-period @click=${this._add}>${this._t("add")}</button>`
                 : html`<p class="note">${this._t("no_modes")}</p>`}

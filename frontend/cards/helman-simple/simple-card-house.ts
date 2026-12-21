@@ -2,6 +2,7 @@ import { formatPower } from "../shared/format";
 import { LitElement, css, html, svg } from "lit-element";
 import { customElement, property, state } from "lit/decorators.js";
 
+import type { HouseModeBadge } from "../shared/house-modes";
 import { helmanColorVars } from "../color-vars";
 import { simpleCardSharedStyles } from "./simple-card-shared-styles";
 
@@ -35,6 +36,7 @@ export class SimpleCardHouse extends LitElement {
         .badge { position: absolute; bottom: 0; max-width: 100%; padding: 1px 2px; box-sizing: border-box;
             pointer-events: none; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
             border-radius: 4px; background: var(--card-background-color, #222); font: bold 9px/11px sans-serif; }
+        .badge ha-icon { --mdc-icon-size: 10px; display: inline-flex; height: 11px; vertical-align: top; }
         .svg-wrapper {
             position: relative;
             width: 50px;
@@ -96,7 +98,7 @@ export class SimpleCardHouse extends LitElement {
         .power-label.active { color: var(--simple-card-surface-lightest); }
     `];
 
-    @property({ attribute: false }) public badge?: { name: string; color: string } | null;
+    @property({ attribute: false }) public badge?: HouseModeBadge | null;
     @property({ type: Number }) public power = 0;
     /** Blended source color based on power ratios from solar/grid/battery. */
     @property({ type: String }) public sourceColor?: string;
@@ -154,7 +156,7 @@ export class SimpleCardHouse extends LitElement {
                      style="${v.windowColorStyle}">
                     ${this._renderHouse(v)}
                 </svg>
-                ${this.badge ? html`<span class="badge" style="color: ${this.badge.color}" aria-label=${this.badge.name}>${this.badge.name}</span>` : ""}
+                ${this.badge ? html`<span class="badge" style="color: ${this.badge.color}" aria-label=${this.badge.name}><ha-icon .icon=${this.badge.icon}></ha-icon> ${this.badge.name}</span>` : ""}
             </div>
             ${v.showPowerLabel ? html`
             <div class="power-label ${v.powerLabelClass}">

@@ -327,7 +327,7 @@ class HelmanCoordinator:
             training_batch=lambda: self._training_batch,
             run_when_started=self._run_when_started,
             on_adopted=self._async_on_training_adopted,
-            read_house_modes=lambda: self.house_modes.timeline,
+            read_house_modes=self._own_forecast_periods,
         )
         #: The live power tick, its history buffers and the derived live values.
         self.live = LivePowerTracker(
@@ -367,7 +367,7 @@ class HelmanCoordinator:
             appliance_runtime_history=self._appliance_runtime_history,
             bias_provider=lambda: self._solar_bias_service,
             snow_cover_provider=lambda: self.snow_cover,
-            house_modes_provider=lambda: self.house_modes.timeline,
+            house_modes_provider=self._own_forecast_periods,
             publish=self._on_forecast_published,
             request_replan=self._automation_triggers.request_debounced,
             ev_hold=self.ev_hold,
@@ -1164,8 +1164,16 @@ class HelmanCoordinator:
         # Fresh: a rebuild in flight may have read the previous result already.
         await self._async_refresh_forecast(reason=reason, fresh=True)
 
+    def _own_forecast_periods(self) -> HouseModeTimeline:
+        """The periods learning and the forecast know of, as of now."""
+        return self.house_modes.timeline.own_forecast(read_house_modes(self._active_config))
+
     def get_house_modes(self) -> dict[str, Any]:
-        """The house modes, what each has learned, and every period."""
+        """The house modes, what each has learned, and every period.
+
+        A mode whose own forecast was just turned off is still in the stored
+        profile until the refit lands, and counts as having learned nothing.
+        """
         profile = self.training.house_profile
         modes = mode_metadata(read_house_modes(self._active_config))
         modes[0].update(
@@ -1176,17 +1184,19 @@ class HelmanCoordinator:
         )
         for item in modes[1:]:
             mode = item["id"]
-            fitted = None if profile is None else profile.modes.get(mode)
+            fitted = (
+                None if profile is None or not item["ownForecast"] else profile.modes.get(mode)
+            )
             item.update(
                 {
                     "learnedHours": 0 if fitted is None else fitted.learned_hours,
-                    "inUse": self._house_mode_in_use(mode),
+                    "inUse": item["ownForecast"] and self._house_mode_in_use(mode),
                 }
             )
         return {
             "modes": modes,
             "forecastPeriods": [
-                period.to_local_dict() for period in self.house_modes.timeline.forecast().periods
+                period.to_local_dict() for period in self._own_forecast_periods().forecast().periods
             ],
             "periods": [
                 period.to_local_dict() for period in self.house_modes.timeline.periods
@@ -1201,10 +1211,18 @@ class HelmanCoordinator:
     def _on_house_modes_changed(
         self, before: HouseModeTimeline, after: HouseModeTimeline, now: datetime
     ) -> None:
-        """Follow a saved edit of the periods, without holding up its reply."""
+        """Follow a saved edit of the periods, without holding up its reply.
+
+        The forecast is left alone when only modes that count as normal moved.
+        """
         if self._unloaded:
             return
         async_dispatcher_send(self._hass, entry_signal(SIGNAL_HOUSE_MODES, self._entry.entry_id))
+        modes = read_house_modes(self._active_config)
+        before, after = before.own_forecast(modes), after.own_forecast(modes)
+        if before == after:
+            self._fire_data_changed(DATA_CHANGED_KIND_HOUSE_MODES)
+            return
         cutoff = last_whole_hour(now)
         self._create_tracked_refresh_task(
             self._async_apply_house_modes(
@@ -1244,10 +1262,11 @@ class HelmanCoordinator:
         nightly run.
         """
         now = dt_util.utcnow()
-        mode = self.house_modes.timeline.mode_at(now)
+        timeline = self._own_forecast_periods()
+        mode = timeline.mode_at(now)
         if mode == HOUSE_MODE_NORMAL or self._house_mode_in_use(mode):
             return
-        learnable_from = self.house_modes.timeline.nth_hour_end(
+        learnable_from = timeline.nth_hour_end(
             mode, HOUSE_MODE_MIN_LEARNED_HOURS, now=now
         )
         if learnable_from is not None:
