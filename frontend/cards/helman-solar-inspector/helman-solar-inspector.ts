@@ -402,12 +402,7 @@ export class HelmanSolarInspector extends LitElement {
   private set _payload(payload: InspectorPayload) {
     this._dayPayloads = new Map(this._dayPayloads).set(this._payloadDate, payload);
   }
-  /**
-   * The composition panels' group nodes, kept across renders so their
-   * expanded state survives picking another slot. Not `@state`: the nodes are
-   * mutated in place and re-handed to the same containers, and the render that
-   * rebuilds their children is always driven by something else changing.
-   */
+  /** Each composition group's latest node supplies its expanded state on the next render. */
   private readonly _breakdownGroups = new Map<string, TreeItem>();
   /**
    * How far navigation may travel, as each view's own payload last stated it.

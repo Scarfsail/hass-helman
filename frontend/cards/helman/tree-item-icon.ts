@@ -1,4 +1,4 @@
-import { houseModeBadge } from "../shared/house-modes";
+import { deviceModes, houseModeBadge } from "../shared/house-modes";
 import { getLocalizeFunction } from "../localize/localize";
 import { LitElement, TemplateResult, css, html, nothing } from "lit-element";
 import { customElement, property } from "lit/decorators.js";
@@ -36,6 +36,20 @@ export class HelmanTreeItemIcon extends LitElement {
                 justify-content: center;
                 color: var(--secondary-text-color);
                 font-size:0.7em;
+            }
+            /* A house mode's row: its icon in its colour, dark on a filled circle while it is the current mode. */
+            .mode-icon {
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                width: 32px;
+                height: 32px;
+                border-radius: 50%;
+                color: var(--mode-color);
+            }
+            .mode-icon.active {
+                background: var(--mode-color);
+                color: #111;
             }
             .disabled-icon {
                 color: var(--disabled-text-color);
@@ -235,9 +249,14 @@ export class HelmanTreeItemIcon extends LitElement {
     }
 
     private _renderDeviceIcon(): TemplateResult {
+        const { icon, houseModeId, houseNode } = this.device;
+        const mode = houseModeId
+            ? deviceModes(houseNode, this.hass, getLocalizeFunction(this.hass)).find(({ id }) => id === houseModeId)
+            : undefined;
+        const glyph = html`<ha-icon .icon=${icon}></ha-icon>`;
         return html`
             <div class="switchIconPlaceholder" @click=${this._fireToggleChildren}>
-                <ha-icon .icon=${this.device.icon}></ha-icon>
+                ${mode ? html`<span class="mode-icon ${mode.active ? "active" : ""}" style="--mode-color: ${mode.color}">${glyph}</span>` : glyph}
             </div>
         `;
     }

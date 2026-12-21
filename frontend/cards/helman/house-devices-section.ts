@@ -6,6 +6,18 @@ import { TreeItem } from "../shared/data/tree-item";
 import "./tree-item-list";
 import type { DeviceGrouping, HelmanUiConfig } from "../helman-api";
 import { getLocalizeFunction, LocalizeFunction } from "../localize/localize";
+import { deviceModes } from "../shared/house-modes";
+
+/** The choice of the Modes chip. Not a string: a grouping may have any id, `modes` included. */
+const BY_MODE = Symbol("modes");
+
+/** What an item itself is filed under, if anything. */
+type OwnGroup = (item: TreeItem) => string | undefined;
+
+/** The devices a mode turns off, each with its whole subtree. */
+function devicesOffIn(devices: TreeItem[], modeId: string): TreeItem[] {
+    return devices.flatMap((device) => device.offInModes.includes(modeId) ? [device] : devicesOffIn(device.children, modeId));
+}
 
 @customElement("helman-house-devices-section")
 export class HelmanHouseDevicesSection extends LitElement {
@@ -26,16 +38,26 @@ export class HelmanHouseDevicesSection extends LitElement {
     @property({ type: Boolean }) public sortChildrenByPower: boolean = true;
     @property({ type: Number }) public initial_show_only_top_children: number = 3;
 
-    /** The id of the grouping the devices are grouped by, if any. */
-    @state() private _activeCategory?: string;
+    /** What the devices are grouped by, if anything: a grouping's id or the house modes. */
+    @state() private _activeCategory?: string | typeof BY_MODE;
     @state() private _showAll: boolean = false;
     @state() private _groupedDevices?: TreeItem[];
     private _localize?: LocalizeFunction;
     private _groupedKey?: string;
+    /** Some device is off in a listed mode, so the Modes chip has something to show. */
+    private _hasModeDevices = false;
 
     willUpdate(changedProperties: Map<string, unknown>): void {
         if (!this._localize && changedProperties.has('hass') && this.hass) {
             this._localize = getLocalizeFunction(this.hass);
+        }
+
+        if (changedProperties.has('devices')) {
+            this._hasModeDevices = this._houseModes().some(({ id }) => devicesOffIn(this.devices, id).length > 0);
+        }
+        const chosen = this._activeCategory;
+        if (chosen === BY_MODE ? !this._hasModeDevices : !this._getGroupings().some((g) => g.id === chosen)) {
+            this._activeCategory = undefined;
         }
 
         const cat = this._activeCategory;
@@ -51,7 +73,7 @@ export class HelmanHouseDevicesSection extends LitElement {
         // The revision is part of the key because the group items hold *copies* of
         // their children's histories: a tick mutates the children in place and the
         // aggregate would otherwise keep painting the bucket it was built from.
-        const key = `${cat}|${devices.length}|${this.showOthersGroup}|${this.showEmptyGroups}|${this.historyRevision ?? 0}`;
+        const key = `${devices.length}|${this.showOthersGroup}|${this.showEmptyGroups}|${this.historyRevision ?? 0}`;
 
         const inputsChanged =
             changedProperties.has('devices') ||
@@ -63,7 +85,7 @@ export class HelmanHouseDevicesSection extends LitElement {
 
         if (!inputsChanged) return;
 
-        this._groupedDevices = this._groupByCategory(devices, cat);
+        this._groupedDevices = cat === BY_MODE ? this._groupByMode(devices) : this._groupByGrouping(devices, cat);
         this._groupedKey = key;
     }
 
@@ -98,6 +120,12 @@ export class HelmanHouseDevicesSection extends LitElement {
                 color: var(--secondary-text-color);
                 opacity: 0.9;
             }
+            .chips {
+                display: flex;
+                flex-wrap: wrap;
+                justify-content: flex-end;
+                gap: 6px;
+            }
             button.chip {
                 appearance: none;
                 border: 1px solid var(--ha-card-border-color, var(--divider-color, #444));
@@ -129,34 +157,75 @@ export class HelmanHouseDevicesSection extends LitElement {
         return this.uiConfig?.device_groupings ?? [];
     }
 
-    private _groupByCategory(devices: TreeItem[], groupingId: string): TreeItem[] {
-        const grouping = this._getGroupings().find((g) => g.id === groupingId);
-        if (!grouping) return devices;
+    private _houseModes() {
+        return this._localize ? deviceModes(this.devices[0]?.houseNode, this.hass, this._localize) : [];
+    }
+
+    private _groupByGrouping(devices: TreeItem[], groupingId: string): TreeItem[] {
+        const grouping = this._getGroupings().find((g) => g.id === groupingId)!;
         const groups = new Map<string, TreeItem>();
         for (const { id, name, short_name } of grouping.groups) {
-            const group = new TreeItem(`group:${groupingId}:${id}`, `${name} (${short_name})`, null, null, this.historyBuckets);
-            group.virtualType = 'group';
+            const group = this._groupItem(`group:${groupingId}:${id}`, `${name} (${short_name})`, 'group');
             group.groupingId = groupingId;
             group.groupId = id;
-            group.children_full_width = true;
-            group.sortChildrenByPower = true;
-            group.childrenCollapsed = true; // default collapsed
             groups.set(id, group);
         }
-        const unmatched: TreeItem[] = [];
+        const others = this._othersItem(`others:${groupingId}`);
+        others.groupingId = groupingId;
+        const ownGroup: OwnGroup = (item) => item.groups?.[groupingId];
         // Members still to file, with the group each is filed under: its own,
         // else it stays nested with its parent. A lifted descendant joins the
         // queue and is filed, with its own subtree, like a top-level device.
         const queue = devices
             .filter((dev) => !dev.isUnmeasured)
-            .map((dev) => ({ item: dev, group: dev.groups?.[groupingId] || null }));
+            .map((dev) => ({ item: dev, group: ownGroup(dev) || null }));
         for (let index = 0; index < queue.length; index++) {
             const next = queue[index];
-            const member = this._withoutLifted(next.item, next.group, groupingId, queue).item;
-            const group = groups.get(next.group ?? '');
-            if (group) group.children.push(member);
-            else unmatched.push(member);
+            const { item, lifted } = this._withoutLifted(next.item, next.group, ownGroup);
+            queue.push(...lifted);
+            (groups.get(next.group ?? '') ?? others).children.push(item);
         }
+        return this._listedGroups([...groups.values()], others);
+    }
+
+    /**
+     * Files a device under every mode that turns it off. Its children stay with
+     * it whatever their own modes, so the items are the shared ones, with their
+     * full power. Others has the top-level devices no mode turns off, without
+     * the descendants one does.
+     */
+    private _groupByMode(devices: TreeItem[]): TreeItem[] {
+        const modes = this._houseModes();
+        const groups = modes.map(({ id, name, icon }) => {
+            const group = this._groupItem(`mode:${id}`, name, 'group');
+            group.houseModeId = id;
+            group.houseNode = devices[0].houseNode;
+            group.icon = icon;
+            group.children = devicesOffIn(devices, id);
+            return group;
+        });
+        const others = this._othersItem('mode-others');
+        const ownMode: OwnGroup = (item) => modes.find(({ id }) => item.offInModes.includes(id))?.id;
+        others.children = devices
+            .filter((dev) => !dev.isUnmeasured && !ownMode(dev))
+            .map((dev) => this._withoutLifted(dev, null, ownMode).item);
+        return this._listedGroups(groups, others);
+    }
+
+    private _groupItem(id: string, name: string, virtualType: 'group' | 'others'): TreeItem {
+        const item = new TreeItem(id, name, null, null, this.historyBuckets);
+        item.virtualType = virtualType;
+        item.children_full_width = true;
+        item.sortChildrenByPower = true;
+        return item;
+    }
+
+    private _othersItem(id: string): TreeItem {
+        return this._groupItem(id, this._localize?.('house_section.others') ?? 'Others', 'others');
+    }
+
+    /** The groups the card's options let through, with their members' total. */
+    private _listedGroups(groups: TreeItem[], others: TreeItem): TreeItem[] {
         // Aggregate power for groups
         const aggregateGroup = (group: TreeItem) => {
             const children = group.children || [];
@@ -188,32 +257,17 @@ export class HelmanHouseDevicesSection extends LitElement {
                 group.powerHistory = [];
             }
         };
-        const result: TreeItem[] = [];
-        for (const group of groups.values()) {
-            if (group.children.length > 0 || this.showEmptyGroups) {
-                aggregateGroup(group);
-                result.push(group);
-            }
-        }
-        if (this.showOthersGroup && unmatched.length > 0) {
-            const others = new TreeItem(`others:${groupingId}`, this._localize?.('house_section.others') ?? 'Others', null, null, this.historyBuckets);
-            others.virtualType = 'others';
-            others.groupingId = groupingId;
-            others.children_full_width = true;
-            others.sortChildrenByPower = true;
-            others.childrenCollapsed = true; // default collapsed
-            others.children = unmatched;
-            aggregateGroup(others);
-            result.push(others);
-        }
-        return result;
+        const listed = groups.filter((group) => group.children.length > 0 || this.showEmptyGroups);
+        if (this.showOthersGroup && others.children.length > 0) listed.push(others);
+        listed.forEach(aggregateGroup);
+        return listed;
     }
 
     /**
      * The item as filed under `group`, and the descendants lifted out of it.
      * A descendant is filed under its own group, else it stays nested with its
-     * parent; one filed under a different group than its parent's is queued to
-     * be filed on its own, with its subtree; every ancestor up to `item` is then
+     * parent; one filed under a different group than its parent's is lifted,
+     * with its subtree and that group; every ancestor up to `item` is then
      * a copy without it and without its power, so no watt is counted twice. The
      * shared items are never mutated: the plain view and the history engine hold
      * them. The unmeasured remainder is never lifted.
@@ -221,19 +275,17 @@ export class HelmanHouseDevicesSection extends LitElement {
     private _withoutLifted(
         item: TreeItem,
         group: string | null,
-        groupingId: string,
-        queue: { item: TreeItem; group: string | null }[],
-    ): { item: TreeItem; lifted: TreeItem[] } {
-        const lifted: TreeItem[] = [];
+        ownGroup: OwnGroup,
+    ): { item: TreeItem; lifted: { item: TreeItem; group: string | null }[] } {
+        const lifted: { item: TreeItem; group: string | null }[] = [];
         const children: TreeItem[] = [];
         for (const child of item.children ?? []) {
-            const childGroup = child.isUnmeasured ? group : child.groups?.[groupingId] || group;
+            const childGroup = child.isUnmeasured ? group : ownGroup(child) || group;
             if (childGroup !== group) {
-                lifted.push(child);
-                queue.push({ item: child, group: childGroup });
+                lifted.push({ item: child, group: childGroup });
                 continue;
             }
-            const kept = this._withoutLifted(child, group, groupingId, queue);
+            const kept = this._withoutLifted(child, group, ownGroup);
             children.push(kept.item);
             lifted.push(...kept.lifted);
         }
@@ -242,10 +294,10 @@ export class HelmanHouseDevicesSection extends LitElement {
         // history-engine does: a series that started later is shorter.
         const history = item.powerHistory ?? [];
         const sources = item.sourcePowerHistory;
-        const takenPower = lifted.reduce((sum, l) => sum + (l.powerValue ?? 0), 0);
+        const takenPower = lifted.reduce((sum, { item: l }) => sum + (l.powerValue ?? 0), 0);
         const takenHistory = history.map(() => 0);
         const takenSources = (sources ?? []).map((): { [sourceName: string]: number } => ({}));
-        for (const l of lifted) {
+        for (const { item: l } of lifted) {
             const offset = (l.powerHistory?.length ?? 0) - history.length;
             history.forEach((_, i) => {
                 takenHistory[i] += l.powerHistory?.[i + offset] ?? 0;
@@ -280,7 +332,8 @@ export class HelmanHouseDevicesSection extends LitElement {
 
     render() {
     const filtered = this.devices || [];
-        const groupings = this._getGroupings();
+        const chips: { value: string | typeof BY_MODE; name: string }[] = this._getGroupings().map(({ id, name }) => ({ value: id, name }));
+        if (this._hasModeDevices) chips.unshift({ value: BY_MODE, name: this._localize?.('house_section.modes') ?? 'Modes' });
         const activeCat = this._activeCategory;
         const devicesToShow = activeCat ? (this._groupedDevices ?? filtered) : filtered;
     const showTop = activeCat ? 0 : (this._showAll ? 0 : this.initial_show_only_top_children);
@@ -291,7 +344,7 @@ export class HelmanHouseDevicesSection extends LitElement {
 
         return html`
             <div class="house-section">
-                ${canToggleShowAll || groupings.length > 0 ? html`
+                ${canToggleShowAll || chips.length > 0 ? html`
                     <div class="categories-row">
                         ${canToggleShowAll ? html`
                             <button class="chip show-toggle"
@@ -301,13 +354,13 @@ export class HelmanHouseDevicesSection extends LitElement {
                                     : (this._localize?.('house_section.show_more') ?? 'Více')}
                             </button>
                         ` : nothing}
-                        ${groupings.length > 0 ? html`
+                        ${chips.length > 0 ? html`
                             <div class="categories-title">${this._localize?.('house_section.group_by') ?? 'Group by'}</div>
-                            <div>
-                                ${groupings.map((g) => {
-                                    const active = this._activeCategory === g.id;
+                            <div class="chips">
+                                ${chips.map(({ value, name }) => {
+                                    const active = activeCat === value;
                                     return html`<button class="chip ${active ? 'active' : ''}"
-                                        @click=${() => { this._activeCategory = active ? undefined : g.id; }}>${g.name}</button>`;
+                                        @click=${() => { this._activeCategory = active ? undefined : value; }}>${name}</button>`;
                                 })}
                             </div>
                         ` : nothing}

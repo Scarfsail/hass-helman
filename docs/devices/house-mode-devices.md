@@ -56,7 +56,7 @@ Helman sends every assigned device the new mode's state: all Off commands first,
 - **A change by hand stands.** Once a device has confirmed its state, Helman does not correct it: turn the hob back on at night and it stays on until the next mode change.
 - **A new mode change replaces one still running.** Switching Normal → Night → Normal quickly ends with everything on.
 
-The [House detail](../using/node-details.md#house-mode) shows the progress, *Turning off 3 of 6…*, and then any device that did not follow, with **Try again**. On the [flow card](../using/flow-card.md), each device shows the modes it is off in, the active one filled, and a warning such as *still on* or *unavailable*.
+The [House detail](../using/node-details.md#house-mode) shows the progress, *Turning off 3 of 6…*, and then any device that did not follow, with **Try again**. On the [flow card](../using/flow-card.md), each device shows the modes it is off in, the active one filled, and a warning such as *still on* or *unavailable*. To see everything each mode turns off, select **Modes** under [Group by](../using/flow-card.md#doing-things).
 
 ![House detail with devices that did not switch](../assets/images/detail-house.png){ .shot }
 
@@ -146,7 +146,7 @@ If you turn devices off with a grouping and [`helman.group_action`](groupings.md
 
 1. In **House modes**, add the grouping's devices to the mode, for example *Night*. The grouping's chips show which ones they are.
 2. Change the automation to set the mode instead of calling `helman.group_action`, with the condition [above](#one-mode-at-a-time). The morning automation that turned the group back on sets Normal.
-3. Delete the old group, or keep it for the flow card's **Group by**.
+3. Delete the old group. The flow card's **Group by** lists the same devices under **Modes**, so you do not need the group for that.
 
 The difference: a group action is a one-off command, while a house mode keeps each device pending until it has switched, and turns devices back on when you leave the mode.
 

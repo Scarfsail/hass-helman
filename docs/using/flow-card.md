@@ -24,7 +24,13 @@
 - **Tap an icon** (sun, battery, pylon, house, a device's icon) to open its [node detail](node-details.md).
 - **Tap a row** to open or close its children.
 - **More** shows the devices beyond the first few.
-- **Group by** re-files the tree by one of your [groupings](../devices/groupings.md), for example by breaker box. Children assigned to a different group than their parent move to that group, and the parent's power drops accordingly, so the group totals add up.
+- **Group by** re-files the tree by one of your [groupings](../devices/groupings.md), for example by breaker box. Children assigned to a different group than their parent move to that group, and the parent's power drops accordingly, so the totals of a grouping add up.
+- **Group by → Modes** lists the devices each [house mode](../devices/house-mode-devices.md) turns off, including those it takes from another mode, with the power they draw now. The current mode's icon is filled. The chip is there once a mode has a device.
+    - A device is listed under every mode that turns it off, so the mode totals overlap and do not add up to the house.
+    - A child stays under a parent the mode turns off, even when the child itself is not off in that mode. When the mode leaves the parent on, the child is listed on its own.
+    - *Others* lists top-level devices no mode turns off, excluding any branches shown under a mode.
+
+![Flow card grouped by Modes](../assets/images/flow-card-group-by-modes.png){ .shot }
 
 ## Why the numbers add up
 

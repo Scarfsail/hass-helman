@@ -89,6 +89,7 @@ export class TreeItem {
     public virtualType?: 'group' | 'others';
     public groupingId?: string; // The grouping this group item belongs to
     public groupId?: string; // The group within that grouping
+    public houseModeId?: string; // The house mode whose devices this group item lists
 
     // Derived-color caches; invalidated by reference comparison against the latest bucket
     public _cachedDominantBucketRef?: object;

@@ -1,5 +1,6 @@
 import { LitElement, TemplateResult, css, html } from "lit-element";
 import { customElement, property } from "lit/decorators.js";
+import { repeat } from "lit/directives/repeat.js";
 import type { HomeAssistant } from "../../types/ha";
 import { TreeItem, isItemVisible } from "../shared/data/tree-item";
 
@@ -126,7 +127,7 @@ export class HelmanTreeItemList extends LitElement {
         }
         return html`
             <div class="container ${this.devices_full_width ? 'full-width' : ''}">
-                ${devicesToRender.map((device) => html`
+                ${repeat(devicesToRender, (device) => device.id, (device) => html`
                     <helman-tree-item
                         .hass=${this.hass}
                         .device=${device}

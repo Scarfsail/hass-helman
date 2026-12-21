@@ -1083,6 +1083,36 @@ test.describe("solar inspector deferrable house load", () => {
         expect((await breakdownGroups(page)).map((g) => g.collapsed)).toEqual([true, false]);
     });
 
+    test("the open deferrable group updates when the base disappears at the same house total", async ({ page }) => {
+        await loadBundle(page, "helman-solar-inspector");
+        await mountInspector(page, {
+            day: {
+                status: "ok",
+                series: daySeries({
+                    corrected: (m) => ({ valueWh: solarBell(m) }),
+                    houseActual: () => ({ valueWh: 200 }),
+                    houseActualBreakdown: (m) => ({
+                        unmeasuredWh: m === 720 ? 50 : 0,
+                        appliances: [{
+                            entityId: "sensor.dishwasher", label: "Dishwasher", wh: m === 720 ? 150 : 200,
+                            switchEntityId: null, powerEntityId: null, deferrable: true, controllableIds: ["dishwasher"],
+                        }],
+                    }),
+                }),
+            },
+            props: { daylightOnlyDefault: false, slotMinutesDefault: 15 },
+        });
+        await selectSlotAtMinutes(page, 720, "12:00", 15);
+        await toggleBreakdownGroup(page, 1);
+        expect((await breakdownGroups(page)).map((g) => g.power)).toEqual(["50 Wh", "150 Wh"]);
+
+        await selectSlotAtMinutes(page, 735, "12:15", 15);
+        await expect.poll(() => breakdownGroups(page)).toMatchObject([
+            { label: "Deferrable consumption", power: "200 Wh", collapsed: false },
+        ]);
+        expect(await breakdownBoxes(page)).toMatchObject([{ label: "Dishwasher", power: "200 Wh" }]);
+    });
+
     test("the hover popup subdivides the house row when the slot had shiftable load", async ({
         page,
     }) => {

@@ -89,6 +89,27 @@ test("a nested device row shows its own modes", async ({ page }) => {
     await expect(info(page, "Induction hob").getByRole("img", { name: "Off in Away" })).toHaveClass(/active/);
 });
 
+test("a mode's row has its icon in its colour, filled while it is the current mode", async ({ page }) => {
+    await mount(page, "helman-card", "night", status());
+    await page.getByRole("button", { name: "Modes" }).click();
+    const icon = (name: string) => row(page, name).locator("helman-tree-item-icon").first().locator(".mode-icon");
+    const NONE = "rgba(0, 0, 0, 0)";
+    const [night, away] = ["rgb(99, 102, 241)", "rgb(245, 158, 11)"];
+    await expect(icon("Night").locator("ha-icon")).toHaveJSProperty("icon", "mdi:weather-night");
+    await expect(icon("Night")).toHaveCSS("background-color", night);
+    await expect(icon("Away")).toHaveCSS("background-color", NONE);
+    await expect(icon("Away")).toHaveCSS("color", away);
+
+    await push(page, { [MODE]: state("away") });
+    await expect(icon("Away")).toHaveCSS("background-color", away);
+    await expect(icon("Night")).toHaveCSS("background-color", NONE);
+    await expect(icon("Night")).toHaveCSS("color", night);
+
+    // The icon opens the row, as on any row without a switch.
+    await icon("Night").click();
+    await expect(row(page, "Garage doors")).toBeVisible();
+});
+
 test("a narrow Flow row wraps the grouping, three modes and pending warning inside the row", async ({ page }) => {
     await page.setViewportSize({ width: 180, height: 800 });
     await mount(page, "helman-card", "away", status({ waiting: [{ device_id: "office", target: "turn_off" }] }));

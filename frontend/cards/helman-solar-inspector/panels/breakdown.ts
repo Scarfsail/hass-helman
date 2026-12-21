@@ -14,9 +14,8 @@ import type { ApplianceComponent, HouseBreakdownPoint } from "../solar-inspector
 import type { PanelContext } from "./metrics";
 
 /**
- * The composition panels' group nodes, keyed per panel and per group, kept by
- * the card across renders so their expanded state survives picking another
- * slot. See `breakdownGroup`.
+ * The latest node for each panel and group, so `breakdownGroup` can carry
+ * its expanded state over to the next selection.
  */
 export type BreakdownGroups = Map<string, TreeItem>;
 
@@ -248,11 +247,9 @@ export function renderBreakdownPanel(
  * One of the panel's two groups, as the power card draws a virtual group: a
  * node whose children are the boxes, collapsed until asked.
  *
- * The node object is cached and refilled rather than rebuilt, because that is
- * where the expanded state lives — `helman-tree-item` toggles `childrenCollapsed`
- * on the node it was handed, so a group rebuilt per selection would snap shut
- * every time the user picked another slot. Cached per panel and per group, the
- * state outlives the selection exactly as the user left it.
+ * A fresh node lets Lit update the keyed row even when the house total stays
+ * the same. Carry over only `childrenCollapsed`, which `helman-tree-item`
+ * toggles on the previous node.
  *
  * The group carries the sum of its children and their summed bars, so the
  * collapsed row still says how much of the slot the group accounts for and
@@ -267,15 +264,10 @@ function breakdownGroup(
   bars: ReturnType<typeof partBarsOverSlots>,
 ): TreeItem {
   const id = `house-breakdown:${variant}:${kind}`;
-  let node = groups.get(id);
-  if (!node) {
-    node = new TreeItem(id, "", null, null, bars.values.length);
-    node.children_full_width = true;
-    // Collapsed until the user says otherwise, like every group the power card
-    // draws: the panel's job at a glance is the two totals, not the roster.
-    node.childrenCollapsed = true;
-    groups.set(id, node);
-  }
+  const node = new TreeItem(id, "", null, null, bars.values.length);
+  node.children_full_width = true;
+  node.childrenCollapsed = groups.get(id)?.childrenCollapsed ?? true;
+  groups.set(id, node);
   node.name = ctx.t(
     kind === "deferrable"
       ? "bias_correction.inspector.house_group_deferrable"
@@ -284,7 +276,6 @@ function breakdownGroup(
   node.displayName = node.name;
   node.deferrable = kind === "deferrable";
   node.valueKind = "energy";
-  node.historyBuckets = bars.values.length;
   node.children = children;
   node.powerValue = children.reduce((sum, child) => sum + (child.powerValue ?? 0), 0);
   node.powerHistory = bars.values;
