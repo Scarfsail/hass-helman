@@ -29,9 +29,12 @@ export function hydrateItem(dto: TreeItemDTO, historyBuckets: number, localize: 
     item.todayExportEntityId = dto.todayExportEntityId;
     item.houseModeEntityId = dto.houseModeEntityId;
     item.houseModes = dto.houseModes;
+    item.houseModeDevicesEntityId = dto.houseModeDevicesEntityId;
     item.snowCoverEntityId = dto.snowCoverEntityId;
     item.groups = dto.groups;
     item.phase = dto.phase ?? null;
+    item.deviceId = dto.deviceId;
+    item.offInModes = dto.offInModes;
     if (dto.groupBadgeTexts?.length) item.groupBadgeTexts = dto.groupBadgeTexts;
     if (dto.icon) item.icon = dto.icon;
     item.compact = dto.compact;
@@ -81,6 +84,14 @@ export function hydrateDeviceTree(payload: TreePayload, localize: LocalizeFuncti
             }
         };
         propagateSourceType(consumersNode.children);
+        const house = consumersNode.children.find((item) => item.id === "house");
+        const linkHouse = (items: TreeItem[]) => {
+            for (const item of items) {
+                item.houseNode = house;
+                linkHouse(item.children);
+            }
+        };
+        linkHouse(house?.children ?? []);
         roots.push(consumersNode);
     }
 

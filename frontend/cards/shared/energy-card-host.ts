@@ -315,6 +315,7 @@ export class EnergyCardHost implements ReactiveController {
                 if (item.powerSensorId) ids.add(item.powerSensorId);
                 if (item.ratioSensorId) ids.add(item.ratioSensorId);
                 if (item.houseModeEntityId) ids.add(item.houseModeEntityId);
+                if (item.houseModeDevicesEntityId) ids.add(item.houseModeDevicesEntityId);
                 if (item.snowCoverEntityId) ids.add(item.snowCoverEntityId);
                 if (item.children) visit(item.children);
             }

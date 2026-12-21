@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -31,6 +31,7 @@ from .controllables.config import (
     find_inverter_device,
     is_schedulable,
     iter_device_paths,
+    mode_control_entity,
     own_meter,
     peek_controllable_id,
     peek_controllable_kind,
@@ -57,6 +58,7 @@ from .const import (
     RETIRED_UI_TEXT_KEYS,
     SOLAR_BIAS_AGGREGATION_METHODS,
 )
+from .consumption_forecast_builder import read_house_modes
 from .power_polarity import POWER_POLARITY_KEY, POWER_POLARITY_OPTIONS
 from .vendors import PROFILE_KEY, PROFILES as VENDOR_PROFILES
 
@@ -316,7 +318,7 @@ def _validate_inverter_config(
                     "implies its id, kind and name"
                 ),
             )
-    for key in ("consumption", "children", "schedulable", "groups", "phase"):
+    for key in ("consumption", "children", "schedulable", "groups", "phase", "off_in_modes"):
         if inverter.get(key) is not None:
             report.add_error(
                 section=section,
@@ -653,6 +655,14 @@ def _validate_house_config(raw_house: object, report: ValidationReport) -> None:
         )
 
     _validate_house_modes(house.get("modes"), section, report)
+    _validate_optional_number(
+        report,
+        section,
+        "energy_nodes.house.mode_switch_delay_ms",
+        house.get("mode_switch_delay_ms"),
+        integer=True,
+        ge=0,
+    )
 
     forecast = house.get("forecast")
     if forecast is None:
@@ -1263,6 +1273,14 @@ def _validate_controllables_config(
             message="devices.consumers must be a list",
         )
 
+    # Broken modes are reported on their own; no device can be checked against them.
+    known_modes = (
+        None
+        if any(issue.path.startswith("energy_nodes.house.modes") for issue in report.errors)
+        else read_house_modes(config)
+    )
+    # entity id -> the first device with it and the modes that device is off in.
+    mode_controls: dict[str, tuple[str, set[str]]] = {}
     seen_ids: set[str] = set()
     meter_owners: dict[str, list[str]] = {}
     share_slugs: dict[str, str] = {}
@@ -1320,6 +1338,7 @@ def _validate_controllables_config(
         # checked too.
         _validate_device_groups(raw_device.get("groups"), path, known_groups, report)
         _validate_device_phase(raw_device.get("phase"), path, report)
+        _validate_device_off_in_modes(raw_device, path, known_modes, mode_controls, report)
 
         if kind not in KNOWN_CONTROLLABLE_KINDS:
             report.add_warning(
@@ -1601,6 +1620,76 @@ def _validate_device_phase(raw_phase: Any, path: str, report: ValidationReport) 
         code="invalid_phase",
         message=f"{path}.phase must be one of {', '.join(DEVICE_PHASES)}",
     )
+
+
+def _validate_device_off_in_modes(
+    raw_device: Mapping[str, Any],
+    path: str,
+    known_modes: Collection[str] | None,
+    mode_controls: dict[str, tuple[str, set[str]]],
+    report: ValidationReport,
+) -> None:
+    """A device's optional ``off_in_modes``: the house modes it is off in.
+
+    Devices sharing a control entity must agree, as one command switches both.
+    """
+    path = f"{path}.off_in_modes"
+    raw_modes = raw_device.get("off_in_modes")
+    if raw_modes is not None and not (
+        isinstance(raw_modes, list) and all(isinstance(mode, str) for mode in raw_modes)
+    ):
+        report.add_error(
+            section="devices",
+            path=path,
+            code="invalid_type",
+            message=f"{path} must be a list of house mode ids",
+        )
+        return
+    modes = set(raw_modes or [])
+
+    if known_modes is not None:
+        for mode in sorted(modes.difference(known_modes)):
+            report.add_error(
+                section="devices",
+                path=path,
+                code="unknown_house_mode",
+                message=(
+                    f"{path} cannot name the built-in mode; an assigned device is on in it"
+                    if mode == HOUSE_MODE_NORMAL
+                    else f"{path} names no house mode: {mode!r}"
+                ),
+            )
+    if modes and is_schedulable(raw_device):
+        report.add_error(
+            section="devices",
+            path=path,
+            code="off_in_modes_schedulable",
+            message=f"{path}: house modes cannot switch a schedulable device",
+        )
+    elif modes and mode_control_entity(raw_device) is None:
+        report.add_error(
+            section="devices",
+            path=path,
+            code="off_in_modes_without_control",
+            message=(
+                f"{path} needs a switch/light/media_player/fan, climate or EV charge "
+                "control to switch the device with"
+            ),
+        )
+
+    signal = running_signal(raw_device)
+    if signal is None:
+        return
+    first_path, first_modes = mode_controls.setdefault(signal[0], (path, modes))
+    if first_modes != modes:
+        report.add_error(
+            section="devices",
+            path=path,
+            code="off_in_modes_conflict",
+            message=(
+                f"{path} must equal {first_path}: both devices are switched by {signal[0]!r}"
+            ),
+        )
 
 
 def _validate_device_children(

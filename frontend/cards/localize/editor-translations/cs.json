@@ -847,14 +847,14 @@
       "icon": "Ikona",
       "color": "Barva",
       "add": "Přidat režim",
-      "built_in": "Vestavěný, vždy první",
+      "built_in": "Vestavěný, vždy první. Přiřazená zařízení jsou zapnutá.",
       "own_forecast": "Vlastní předpověď spotřeby",
       "counts_as_normal": "počítá se jako Normální",
       "learned": "naučeno {days} dní",
       "uses_normal": "naučeno méně než 12 hodin · používá Normální",
       "periods": "{count} období",
       "periods_one": "{count} období",
-      "help": "Režim domu říká, jak se dům používá: Noc, Pryč, Dovolená. Přepnete ho nebo označíte jeho období v detailu domu. Přetažením režimy seřadíte tak, jak se mají zobrazovat.\n\nBez vlastní předpovědi spotřeby se hodiny režimu při učení i v předpovědi počítají jako Normální. To se hodí pro režim, který používáte každý den. Vlastní předpověď zapněte pro dobu, která nemá měnit, co se Helman učí o běžných dnech, třeba pro dovolenou: režim se pak učí jen ze své vlastní doby a od 12 naučených hodin mají jeho hodiny vlastní předpověď.",
+      "help": "Režim domu říká, jak se dům používá: Noc, Pryč, Dovolená. Přepnete ho nebo označíte jeho období v detailu domu. Přetažením režimy seřadíte tak, jak se mají zobrazovat.\n\nBez vlastní předpovědi spotřeby se hodiny režimu při učení i v předpovědi počítají jako Normální. To se hodí pro režim, který používáte každý den. Vlastní předpověď zapněte pro dobu, která nemá měnit, co se Helman učí o běžných dnech, třeba pro dovolenou: režim se pak učí jen ze své vlastní doby a od 12 naučených hodin mají jeho hodiny vlastní předpověď.\n\nRežim může zařízení vypínat. Ve všech ostatních režimech včetně Normálního jsou zapnutá a zařízení, které nevypíná žádný režim, nechá Helman být. Plánovatelná zařízení a rolety přidat nejde. Při změně režimu Helman nejdřív zařízení vypíná a pak zapíná, jedno po druhém s nastaveným odstupem.",
       "delete": {
         "title": "Smazat „{name}“?",
         "with_forecast": "Odstraní se i {periods} a {days} dní naučené spotřeby. Tyto hodiny se budou počítat jako Normální, takže se normální předpověď může změnit.",
@@ -862,8 +862,20 @@
         "no_periods": "Nemá žádná období, takže se o žádnou historii nepřijde.",
         "on_save": "Stane se to, až nastavení uložíte.",
         "confirm": "Smazat s historií",
-        "confirm_empty": "Smazat"
-      }
+        "confirm_empty": "Smazat",
+        "devices": "O tento režim přijde zařízení: {count}.",
+        "devices_one": "O tento režim přijde zařízení: {count}."
+      },
+      "turn_off_in": "Vypnout v režimu",
+      "off_in": "Vypnuto: {modes}",
+      "off_in_none": "žádné režimy",
+      "on_elsewhere": "V ostatních režimech je zapnuté. Když nevyberete žádný, Helman zařízení nechá být.",
+      "no_modes": "Není z čeho vybírat. Režim přidáte v části Energetické uzly → Dům → Režimy domu.",
+      "turned_off": "Vypnuto v tomto režimu",
+      "drag_devices": "Přetáhněte zařízení odsud do každého režimu, který ho má vypnout. Přetažením mezi režimy ho přesunete.",
+      "remove_device": "Nevypínat {device} v režimu {mode}",
+      "delay": "Čas mezi zařízeními",
+      "delay_hint": "Zvyšte ho, když vypadává jistič nebo Zigbee nestíhá."
     }
   },
   "common": {

@@ -142,3 +142,29 @@ export async function editDocumentYaml(page: Page, patch: Record<string, unknown
     // Back to the mode it was in, so the tabs are on screen again.
     if (wasVisual) await toggle.locator("button", { hasText: "Visual" }).click();
 }
+
+/** Drop a chip into another list, as SortableJS and `ha-sortable` play it. */
+export async function dropMember(board: Locator, deviceId: string, groupId: string, source?: string): Promise<void> {
+    await board.evaluate(
+        (card, { deviceId: id, groupId: target, source }) => {
+            const from = source === undefined ? card : card.querySelector(`.group-members[data-group-id="${source}"]`)!;
+            const dragged = from.querySelector(`.member-chip[data-device-id="${id}"]`) as HTMLElement & {
+                sortableData?: unknown;
+            };
+            const list = card.querySelector(`.group-members[data-group-id="${target}"]`) as HTMLElement;
+            const placeholder = document.createComment("sort-placeholder");
+            dragged.after(placeholder);
+            list.append(dragged);
+            list.parentElement!.dispatchEvent(
+                new CustomEvent("item-added", {
+                    detail: { index: list.children.length - 1, data: dragged.sortableData, item: dragged },
+                    bubbles: true,
+                    composed: true,
+                }),
+            );
+            // The source's rollback, still inside the same drop.
+            placeholder.replaceWith(dragged);
+        },
+        { deviceId, groupId, source },
+    );
+}

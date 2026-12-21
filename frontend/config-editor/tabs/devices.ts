@@ -49,6 +49,7 @@ import {
   renameGroupReferences,
   slugId,
   stripGroupReferences,
+  type DeviceEntry,
   type DeviceFilter,
   type GroupedDeviceEntry,
 } from "../../cards/shared/config/devices";
@@ -173,9 +174,9 @@ export class DevicesTabController implements ReactiveController {
 
   hostConnected(): void {}
 
-  /** Every device's name and icon path, for the shared poll, while the tab is open. */
+  /** Every device's name and icon path, for the shared poll, while a tab that lists devices is open. */
   extraTargets(): { key: string; path: PathSegment[]; always: boolean }[] {
-    if (this.host.activeTab !== "devices") return [];
+    if (this.host.activeTab !== "devices" && this.host.activeTab !== "energy_nodes") return [];
     return iterDevices(this.host.config).flatMap(({ path }) => deviceIdentityTargets(path));
   }
 
@@ -495,39 +496,47 @@ export function renderDeviceFilter(
   `;
 }
 
-export function renderMemberChip(
+type MemberDrag = { path: PathSegment[]; source: string | null };
+type MemberDetails = (entry: DeviceEntry, name: string) => TemplateResult;
+
+function renderMemberChip(
   host: HelmanConfigEditorPanel,
-  entry: GroupedDeviceEntry,
+  entry: DeviceEntry,
+  source: string | null,
+  details?: MemberDetails,
 ): TemplateResult {
   const { device, parent, path } = entry;
+  const name = deviceName(host, host.inspections.results, device, path);
   return html`
-    <div class="member-chip draggable" data-device-id=${stringValue(device.id)} .sortableData=${path}>
+    <div class="member-chip draggable" data-device-id=${stringValue(device.id)} .sortableData=${{ path, source }}>
       ${renderSvgIcon(mdiDragVertical, "member-chip-glyph")}
-      <span class="member-name">${deviceName(host, host.inspections.results, device, path)}</span>
-      ${parent
+      <span class="member-name">${name}</span>
+      ${details ? details(entry, name) : parent
         ? html`<span class="member-parent">${deviceName(host, host.inspections.results, parent, path.slice(0, -2))}</span>`
         : nothing}
     </div>
   `;
 }
 
+/** Without an assignment handler the lane only supplies chips. HA rolls the original chip back after a drop. */
 export function renderGroupMembers(
   host: HelmanConfigEditorPanel,
   dragGroup: string,
   bucketId: string | null,
-  members: GroupedDeviceEntry[],
-  assign: (draft: JsonObject, devicePath: PathSegment[], bucketId: string | null) => boolean,
+  members: DeviceEntry[],
+  assign: ((draft: JsonObject, path: PathSegment[], target: string | null, source: string | null) => boolean) | null,
+  details?: MemberDetails,
 ): TemplateResult {
   return html`
     <ha-sortable
-      group=${dragGroup}
+      group=${assign ? dragGroup : nothing}
       draggable-selector=".member-chip.draggable"
-      .options=${MEMBER_SORTABLE_OPTIONS}
+      .options=${assign ? MEMBER_SORTABLE_OPTIONS : { ...MEMBER_SORTABLE_OPTIONS, group: { name: dragGroup, put: false } }}
       @item-added=${(event: Event) => {
         event.stopPropagation();
-        const devicePath = (event as CustomEvent<{ data?: unknown }>).detail?.data;
-        if (!Array.isArray(devicePath)) return;
-        host._applyMutation((draft) => assign(draft, devicePath, bucketId));
+        const data = (event as CustomEvent<{ data?: MemberDrag }>).detail?.data;
+        if (!assign || !data) return;
+        host._applyMutation((draft) => assign(draft, data.path, bucketId, data.source));
       }}
       @item-moved=${stopEvent}
       @item-removed=${stopEvent}
@@ -536,7 +545,7 @@ export function renderGroupMembers(
         ${repeat(
           members,
           (entry) => entry.path.join("."),
-          (entry) => renderMemberChip(host, entry),
+          (entry) => renderMemberChip(host, entry, bucketId, details),
         )}
       </div>
     </ha-sortable>

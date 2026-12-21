@@ -69,6 +69,7 @@ export class TreeItem {
     public todayExportEntityId: string | null = null;
     public houseModeEntityId: string | null = null;
     public houseModes: HouseModeOption[] | null = null;
+    public houseModeDevicesEntityId: string | null = null;
     public snowCoverEntityId: string | null = null;
     // What powerValue/powerHistory carry. The power card reads live sensors and
     // leaves this at watts; the solar inspector builds items from a past slot's
@@ -79,6 +80,9 @@ export class TreeItem {
     public show_additional_info?: boolean; // Indicates if additional info should be shown in the UI
     public groupBadgeTexts?: string[]; // Short names of the device's groups, in grouping order
     public groups?: Record<string, string>; // The device's own group per grouping: grouping id -> group id
+    public deviceId: string | null = null; // The device's config id
+    public offInModes: string[] = []; // The house modes the device is off in; empty when no mode switches it
+    public houseNode?: TreeItem; // The house a device hangs under, for the modes and their state
     public phase?: DevicePhase | null; // The house phase the device is wired to, its own; null when unassigned
     // Virtual grouping metadata
     public displayName?: string; // Optional display name override (e.g., "Group (short name)")

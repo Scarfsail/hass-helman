@@ -57,6 +57,8 @@ export interface EnergyNodeFields {
     /** House only. The live select and its ordered options. */
     houseModeEntityId: string | null;
     houseModes: HouseModeOption[] | null;
+    /** House only: the switch that lets house modes control devices, and carries how far they are. */
+    houseModeDevicesEntityId: string | null;
     /** Solar only: Helman's snow cover sensor. */
     snowCoverEntityId: string | null;
 }
@@ -101,6 +103,10 @@ export interface TreeItemDTO extends TreeItemDTOBase, EnergyNodeFields {
     isEstimated: boolean;
     /** A house device's own wiring, `null` when unassigned and for every other node. */
     phase?: DevicePhase | null;
+    /** A house device's config id, `null` for every other node. */
+    deviceId: string | null;
+    /** The house modes a house device is off in; on in the others. Empty: no mode switches it. */
+    offInModes: string[];
 }
 
 /** The house phase a device is wired to: one of the three, or all three. */

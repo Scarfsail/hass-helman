@@ -6,6 +6,8 @@ import { nothing, TemplateResult } from "lit-html";
 import type { HomeAssistant } from "../../types/ha";
 import { sharedStyles } from "./shared-styles";
 import { convertToKWh, getDisplayEnergyUnit } from "./energy-unit-converter";
+import { getLocalizeFunction } from "../localize/localize";
+import { deviceModeBadges, houseModeWarning } from "../shared/house-modes";
 import "../schedule-badge";
 
 /** Helman's own bias-corrected "still to come today" sensor. Not configurable:
@@ -24,7 +26,8 @@ export class HelmanTreeItemInfo extends LitElement {
                 flex-direction: row;
                 gap: 5px;
                 justify-content: space-evenly;
-                height: 16px;
+                flex-wrap: wrap;
+                min-height: 16px;
                 margin-left:5px;
                 margin-right:5px;
             }
@@ -40,9 +43,48 @@ export class HelmanTreeItemInfo extends LitElement {
             }
 
             .custom-labels {
+                flex: 1 1 auto;
+                white-space: normal;
+                overflow-wrap: anywhere;
                 font-style: italic;
                 opacity: 0.8;
                 justify-content: left;
+            }
+
+            .modes {
+                display: flex;
+                align-items: center;
+                gap: 4px;
+                flex-wrap: wrap;
+                margin-right: auto;
+                font-size: 0.7em;
+            }
+            .mode {
+                box-sizing: border-box;
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                width: 24px;
+                height: 16px;
+                border: 1px solid color-mix(in srgb, currentColor 50%, transparent);
+                border-radius: 999px;
+                color: var(--secondary-text-color);
+            }
+            .mode.active {
+                border-color: var(--mode-color);
+                background: var(--mode-color);
+                color: #111;
+            }
+            .modes ha-icon {
+                --mdc-icon-size: 12px;
+                display: flex;
+            }
+            .modes .warning {
+                display: flex;
+                align-items: center;
+                gap: 3px;
+                color: var(--warning-color, #ffa600);
+                overflow-wrap: anywhere;
             }
 
             /* Pinned right whatever else the row holds — the labels keep the
@@ -93,7 +135,9 @@ export class HelmanTreeItemInfo extends LitElement {
             : ownIds.length > 0 ? ownIds : _collectControllableIds(this.device);
         const hasBadge = controllableIds.length > 0;
 
-        if (!hasAdditionalInfo && !hasCustomLabels && !hasBadge) {
+        const modes = this._renderModes();
+
+        if (!hasAdditionalInfo && !hasCustomLabels && !hasBadge && modes === nothing) {
             return nothing;
         }
 
@@ -104,6 +148,7 @@ export class HelmanTreeItemInfo extends LitElement {
                         ${this._renderDeviceInfo(this.device)}
                     </div>
                 ` : nothing}
+                ${modes}
                 ${hasCustomLabels ? html`
                     <div class="info custom-labels">
                         ${customLabels.join(' • ')}
@@ -116,6 +161,25 @@ export class HelmanTreeItemInfo extends LitElement {
                         .controllableIds=${controllableIds}
                     ></helman-schedule-badge>
                 ` : nothing}
+            </div>
+        `;
+    }
+
+    /** An icon per house mode the device is off in, the current one filled, and what is wrong now. */
+    private _renderModes(): TemplateResult | typeof nothing {
+        if (!this.hass) return nothing;
+        const localize = getLocalizeFunction(this.hass);
+        const modes = deviceModeBadges(this.device, this.hass, localize);
+        const warning = houseModeWarning(this.device, this.hass);
+        if (!modes.length && !warning) return nothing;
+        return html`
+            <div class="modes">
+                ${modes.map((mode) => {
+                    const label = localize("house_mode.devices.off_in", { mode: mode.name });
+                    return html`<span class="mode ${mode.active ? "active" : ""}" style="--mode-color: ${mode.color}"
+                        role="img" aria-label=${label} title=${label}><ha-icon .icon=${mode.icon}></ha-icon></span>`;
+                })}
+                ${warning ? html`<span class="warning" data-warning=${warning}><ha-icon icon="mdi:alert-outline"></ha-icon>${localize(`house_mode.devices.${warning}`)}</span>` : nothing}
             </div>
         `;
     }

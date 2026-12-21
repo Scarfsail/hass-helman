@@ -106,10 +106,14 @@ def _reachable_keys_by_platform() -> dict[str, set[str]]:
     from custom_components.helman.button import async_setup_entry as setup_buttons
     from custom_components.helman.entity import consumer_device_binding
     from custom_components.helman.select import HelmanInverterModeSelect
-    from custom_components.helman.switch import HelmanEvChargingSwitch
+    from custom_components.helman.switch import (
+        HelmanEvChargingSwitch,
+        HelmanHouseModeDevicesSwitch,
+    )
     from custom_components.helman.vendors import PROFILES, VendorDevice
 
     entry = _FakeEntry()
+    buttons = _buttons(entry, setup_buttons)
     charger = VendorDevice(
         path="devices.consumers[0]",
         device={"kind": "ev_charger", "id": "garage-ev", "name": "Garage EV"},
@@ -132,8 +136,10 @@ def _reachable_keys_by_platform() -> dict[str, set[str]]:
         "select": _translation_keys(
             [HelmanInverterModeSelect(None, entry, PROFILES["solax_inverter"], None)]
         ),
-        "switch": switch | {f"{key}_named" for key in switch},
-        "button": _translation_keys(_buttons(entry, setup_buttons)),
+        "switch": switch
+        | {f"{key}_named" for key in switch}
+        | _translation_keys([HelmanHouseModeDevicesSwitch(entry)]),
+        "button": _translation_keys(buttons),
     }
 
 

@@ -15,7 +15,9 @@
 - **The house tree.** Every device in the house, largest first. A row with ▸ has children, so tap it to open them. Each row's background is its power over the last few minutes, drawn as smooth bands, one per source, stacked by the house's supply mix at the time: the share of the house that solar, the battery and the grid fed. A band's top edge glows brighter the larger that source's share, so a brief trickle of grid stays faint. The oldest minutes fade out to the left. The history moves one step each time a new reading arrives and stays still in between. While the battery charges, solar counts into the battery first.
 - **👻 Untracked consumption.** The part of a meter's reading its children do not explain. In the house, it is everything not on a sub-meter.
 - **Snow.** While snow takes part of the production, a *❄67%* badge on the sun shows the overall [snow cover](../concepts/forecasts.md#snow-on-the-panels). The solar detail shows it per string.
-- **Badges.** A calendar icon marks a device Helman schedules. Group badges (🔋, ⏻😴…) show which [groups](../devices/groupings.md) a device belongs to.
+- **Badges.** A calendar icon marks a device Helman schedules. Group badges (🔋, ⏻😴…) show which [groups](../devices/groupings.md) a device belongs to. Mode icons show the [house modes](../devices/house-mode-devices.md) a device is off in, the active one filled in its colour. A device that did not follow the mode adds a warning: *still on*, *still off* or *unavailable*.
+
+![House mode badges on the flow card](../assets/images/flow-card-house-modes.png){ .shot }
 
 ## Doing things
 

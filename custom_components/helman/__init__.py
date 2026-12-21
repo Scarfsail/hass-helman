@@ -101,8 +101,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload a Helman Energy config entry."""
+    devices = entry.runtime_data.house_mode_devices
+    devices.async_stop_for_reload()
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if not unload_ok:
+        devices.async_resume()
         return False
 
     # Home Assistant drops `entry.runtime_data` once this returns True.

@@ -7,7 +7,7 @@ import {
     phaseAssignableDevices,
     pruneUnassignablePhases,
 } from "../cards/shared/config/devices";
-import { mountConfigEditor, openEditorTab, openSectionCard } from "./support/config-editor";
+import { dropMember, mountConfigEditor, openEditorTab, openSectionCard } from "./support/config-editor";
 
 /**
  * The House phases row that opens the Devices tab's groupings section (#459).
@@ -136,30 +136,8 @@ const buckets = (page: Page) =>
             ),
         );
 
-/** Drop a chip into another bucket, as SortableJS and `ha-sortable` play it. */
-async function drop(page: Page, deviceId: string, phase: string): Promise<void> {
-    await phaseCard(page).evaluate(
-        (card, { deviceId: id, phase: target }) => {
-            const dragged = card.querySelector(`.member-chip[data-device-id="${id}"]`) as HTMLElement & {
-                sortableData?: unknown;
-            };
-            const list = card.querySelector(`.group-members[data-group-id="${target}"]`) as HTMLElement;
-            const placeholder = document.createComment("sort-placeholder");
-            dragged.after(placeholder);
-            list.append(dragged);
-            list.parentElement!.dispatchEvent(
-                new CustomEvent("item-added", {
-                    detail: { index: list.children.length - 1, data: dragged.sortableData, item: dragged },
-                    bubbles: true,
-                    composed: true,
-                }),
-            );
-            // The source's rollback, still inside the same drop.
-            placeholder.replaceWith(dragged);
-        },
-        { deviceId, phase },
-    );
-}
+const drop = (page: Page, deviceId: string, phase: string) =>
+    dropMember(phaseCard(page), deviceId, phase);
 
 /** Every consumer's `phase`, by id, children included. */
 const phases = (page: Page) =>

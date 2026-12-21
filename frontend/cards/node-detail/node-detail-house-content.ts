@@ -33,6 +33,7 @@ import type { ApplianceProjectionsPayload } from "../helman-api";
 import { getSharedHelmanStore } from "../shared/data/store";
 import { callHelman } from "../shared/data/helman-commands";
 import { NORMAL_HOUSE_MODE, houseModeColor, houseModeIcon, houseModeName, learnedDays } from "../shared/house-modes";
+import "./house-mode-devices";
 import "./house-mode-section";
 import "./mode-tiles";
 import type { HomeAssistant } from "../../types/ha";
@@ -138,6 +139,7 @@ export class NodeDetailHouseContent extends NodeDetailContentBase<HouseDetailPay
     /** The overview's entities, and every subdevice the list reads. */
     protected *_watchedEntities(payload: HouseDetailPayload): Iterable<string | null | undefined> {
         yield* Object.values(payload.entities);
+        yield this.params.houseNode?.houseModeDevicesEntityId;
         yield* subdeviceEntities(this.params.houseNode);
     }
 
@@ -187,6 +189,7 @@ export class NodeDetailHouseContent extends NodeDetailContentBase<HouseDetailPay
                     .optionIcon=${(option: string) => houseModeIcon(modeOf(option))}
                     .optionColor=${(option: string) => houseModeColor(modes, modeOf(option).id)}
                 ></helman-mode-tiles>` : nothing}
+                <helman-house-mode-devices .hass=${this.hass} .localize=${this.localize} .house=${this.params.houseNode}></helman-house-mode-devices>
                 <helman-flow-gauge of="house" direction="from" .localize=${this.localize}
                     .items=${flows && power !== null && power > IDLE_W ? [
                         { node: "solar", powerW: flows.solarToHouse },

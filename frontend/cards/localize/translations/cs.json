@@ -1484,6 +1484,23 @@
       "skipped_time": "Tento čas neexistuje: hodiny ho při přechodu na letní čas přeskočí.",
       "end_before_start": "Konec musí být po začátku.",
       "failed": "Nepodařilo se uložit. Zkuste to znovu."
+    },
+    "devices": {
+      "control": "Režimy domu ovládají zařízení",
+      "progress_turn_off": "Vypínám {number} z {total}…",
+      "progress_turn_on": "Zapínám {number} z {total}…",
+      "pending_turn_off": "Ještě není vypnuto: {count} z {total}",
+      "pending_turn_off_one": "Ještě není vypnuto: {count} z {total}",
+      "pending_turn_on": "Ještě není zapnuto: {count} z {total}",
+      "pending_turn_on_one": "Ještě není zapnuto: {count} z {total}",
+      "failed_turn_off": "{name}: stále zapnuto",
+      "failed_turn_on": "{name}: stále vypnuto",
+      "waiting": "{name}: nedostupné",
+      "retry": "Zkusit znovu",
+      "off_in": "Vypnuto v režimu {mode}",
+      "still_on": "stále zapnuto",
+      "still_off": "stále vypnuto",
+      "unavailable": "nedostupné"
     }
   }
 }

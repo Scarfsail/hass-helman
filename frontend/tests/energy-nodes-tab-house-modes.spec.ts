@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import type { HouseModesPayload } from "../cards/helman-api";
 import type { JsonObject } from "../cards/shared/config/types";
-import { mountConfigEditor } from "./support/config-editor";
+import { dropMember, expandSections, mountConfigEditor, openEditorTab, openSectionCard } from "./support/config-editor";
 import { configDoc } from "./support/payload-builders";
 import { mockRequests } from "./support/mock-hass";
 
@@ -16,11 +16,14 @@ const PERIODS: HouseModesPayload["periods"] = [
     { id: "c", mode: "night", start: "2026-06-01T22:00:00+02:00", end: "2026-06-02T06:00:00+02:00" },
 ];
 
-async function mount(page: Page, modes?: JsonObject[]): Promise<void> {
+async function mount(page: Page, modes?: JsonObject[], consumers: JsonObject[] = []): Promise<void> {
     const option = (id: string, learnedHours: number, ownForecast: boolean) =>
         ({ id, option: id, name: null, icon: null, color: null, ownForecast, learnedHours, inUse: learnedHours > 0 });
     await mountConfigEditor(page, {
-        config: configDoc(modes ? { energy_nodes: { house: { modes } } } : {}),
+        config: configDoc({
+            ...(modes ? { energy_nodes: { house: { modes } } } : {}),
+            ...(consumers.length ? { devices: { consumers } } : {}),
+        }),
         tab: "Energy nodes",
         arg: {
             modes: [option("normal", 1344, true), option("vacation", 237.6, true), option("night", 0, false), option("away", 0, false)],
@@ -189,7 +192,7 @@ test("a save that lost the periods but not the config says so and keeps the draf
 
 test("fresh figures leave unsaved edits alone", async ({ page }) => {
     await mount(page, [VACATION]);
-    await expect(row(page, "normal")).toContainText("Built in, always first · 56 days learned");
+    await expect(row(page, "normal")).toContainText("56 days learned · Built in, always first. Assigned devices are on.");
     await name(page, "vacation").fill("Trip");
     await name(page, "vacation").press("Tab");
     await page.evaluate(() => {
@@ -202,4 +205,108 @@ test("fresh figures leave unsaved edits alone", async ({ page }) => {
     await expect(row(page, "normal")).toContainText("50 days learned");
     await expect(row(page, "vacation")).toContainText("under 12 hours learned · uses Normal");
     await expect(name(page, "vacation")).toHaveValue("Trip");
+});
+
+/** A device switched by `control`. */
+const device = (id: string, name: string, extra: JsonObject = {}, control = "switch"): JsonObject => ({
+    id, name, consumption: { energy_entity_id: `sensor.${id}` }, controls: { [control]: { entity_id: `${control}.${id}` } }, ...extra,
+});
+const AWAY = { id: "away", name: "Away", icon: "mdi:lock", color: "#f59e0b" };
+const draft = (page: Page) => page.evaluate(() => (document.querySelector("helman-config-editor-panel") as any).draftConfig);
+/** The lists as the draft has them, by device id. */
+const lists = async (page: Page) => Object.fromEntries((await draft(page)).devices.consumers.flatMap((item: any) => [item, ...(item.children ?? [])])
+    .map((item: any) => [item.id, item.off_in_modes]));
+const chips = (page: Page, mode: string) => row(page, mode).locator(".member-chip");
+const board = (page: Page) => page.locator('details.more-row[data-row="house_modes"]');
+const lane = (page: Page, id: string) => board(page).locator(`.group-members[data-group-id="${id}"]`);
+const editorChip = (page: Page, id: string, mode: string) =>
+    page.locator(`details.device-card[data-device-id="${id}"] > .appliance-body > .more-settings > [data-row="house_modes"] .mode-chip[data-mode="${mode}"]`);
+const editorSummary = (page: Page, id: string) =>
+    page.locator(`details.device-card[data-device-id="${id}"] > .appliance-body > .more-settings > [data-row="house_modes"] > summary .more-row-summary`);
+
+test("a mode's device list and the device's own editor write the same list", async ({ page }) => {
+    await mount(page, [NIGHT, AWAY], [
+        device("office", "Office sockets", { children: [device("lamp", "Lamp", {}, "switch")] }),
+        device("ac", "Air conditioning", { kind: "climate" }, "climate"),
+        device("gate", "Gate", {}, "cover"),
+        device("washer", "Washer", { schedulable: true }),
+        { id: "meter", name: "Meter", consumption: { energy_entity_id: "sensor.meter" } },
+    ]);
+    // Only what a mode can switch is offered, children included.
+    await expect(lane(page, "").locator(".member-name")).toHaveText(["Office sockets", "Lamp", "Air conditioning"]);
+    for (const [id, mode] of [["lamp", "night"], ["office", "night"], ["lamp", "away"]]) {
+        await dropMember(board(page), id, mode, "");
+    }
+    // A duplicate drop leaves both assignments intact, even from another mode.
+    for (const from of ["", "night"]) await dropMember(board(page), "lamp", "away", from);
+    for (const source of ["", "night", "away"]) {
+        const lamp = lane(page, source).locator('[data-device-id="lamp"]');
+        for (const [mode, color] of [[NIGHT, "rgb(99, 102, 241)"], [AWAY, "rgb(245, 158, 11)"]] as const) {
+            const icon = lamp.getByTitle(mode.name);
+            await expect(icon).toHaveJSProperty("icon", mode.icon);
+            await expect(icon).toHaveCSS("color", color);
+        }
+    }
+    await expect(chips(page, "night")).toHaveText([/Office sockets/, /Lamp/]);
+    await expect(row(page, "night")).toContainText("2 devices");
+    await expect(page.locator('[data-row="house_modes"] > summary')).toContainText("Normal · 2 modes · 2 devices");
+    const written = { office: ["night"], lamp: ["night", "away"], ac: undefined, gate: undefined, washer: undefined, meter: undefined };
+    expect(await lists(page)).toEqual(written);
+
+    await openEditorTab(page, "Devices");
+    await openSectionCard(page, "Consumers");
+    await expect(editorSummary(page, "lamp")).toHaveText("Off in Night, Away");
+    await expect(editorSummary(page, "gate")).toHaveCount(0);
+    await expect(editorSummary(page, "washer")).toHaveCount(0);
+    for (const mode of ["night", "away"]) await editorChip(page, "lamp", mode).dispatchEvent("click");
+    await editorChip(page, "office", "night").dispatchEvent("click");
+    await expect(editorSummary(page, "lamp")).toHaveText("no modes");
+    expect(await lists(page)).toEqual({ ...written, office: undefined, lamp: undefined });
+    await editorChip(page, "office", "night").dispatchEvent("click");
+    for (const mode of ["night", "away"]) await editorChip(page, "lamp", mode).dispatchEvent("click");
+    expect(await lists(page)).toEqual(written);
+
+    // Its schedule decides from now on.
+    await page.locator('details.device-card[data-device-id="lamp"] > .appliance-body .schedulable-field ha-switch').evaluate((element) => {
+        (element as HTMLInputElement).checked = true;
+        element.dispatchEvent(new Event("change"));
+    });
+    await expect(editorSummary(page, "lamp")).toHaveCount(0);
+    expect(await lists(page)).toEqual({ ...written, lamp: undefined });
+
+    await openEditorTab(page, "Energy nodes");
+    await expandSections(page);
+    await row(page, "night").getByRole("button", { name: "Do not turn off Office sockets in Night" }).click();
+    await expect(chips(page, "night")).toHaveCount(0);
+    expect(await lists(page)).toEqual({ ...written, office: undefined, lamp: undefined });
+});
+
+test("dragging between modes moves only the source assignment", async ({ page }) => {
+    await mount(page, [NIGHT, AWAY, VACATION], [device("lamp", "Lamp", { off_in_modes: ["night", "away"] })]);
+    await dropMember(board(page), "lamp", "vacation", "night");
+    expect(await lists(page)).toEqual({ lamp: ["away", "vacation"] });
+    await expect(chips(page, "night")).toHaveCount(0);
+    await expect(chips(page, "vacation")).toHaveText(/Lamp/);
+    await expect(lane(page, "").getByTitle("Night")).toHaveCount(0);
+});
+
+test("deleting a mode says how many devices lose it and takes it off them", async ({ page }) => {
+    await mount(page, [NIGHT, AWAY], [
+        device("office", "Office sockets", { off_in_modes: ["night", "away"], children: [device("lamp", "Lamp", { off_in_modes: ["away"] })] }),
+    ]);
+    await remove(page, "away");
+    await expect(dialog(page)).toContainText("2 devices lose this mode. It happens when you save the settings.");
+    await dialog(page).getByRole("button", { name: "Delete", exact: true }).click();
+    expect(await lists(page)).toEqual({ office: ["night"], lamp: undefined });
+});
+
+test("a long device list stays visible, and the time between devices is optional", async ({ page }) => {
+    await mount(page, [NIGHT], Array.from({ length: 9 }, (_, index) => device(`d${index}`, `Device ${index}`, { off_in_modes: ["night"] })));
+    await expect(chips(page, "night")).toHaveCount(9);
+    const delay = page.locator(".house-mode-delay input");
+    for (const { typed, stored } of [{ typed: "1500", stored: 1500 }, { typed: "", stored: undefined }]) {
+        await delay.fill(typed);
+        await delay.press("Tab");
+        expect((await draft(page)).energy_nodes.house.mode_switch_delay_ms).toBe(stored);
+    }
 });

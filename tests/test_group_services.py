@@ -18,20 +18,14 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import voluptuous as vol
-from _fakes import (
-    FakeHass,
-    FakeServices,
-    FakeState,
-    FakeStateTracker,
-    loaded_config_entries,
-)
+from _fakes import FakeDevices, FakeHass, FakeState, loaded_config_entries
 from homeassistant.core import SupportsResponse
 from homeassistant.exceptions import (
     HomeAssistantError,
     ServiceValidationError,
 )
 
-from custom_components.helman import group_services
+from custom_components.helman import group_services, verified_send
 from custom_components.helman.const import DOMAIN
 from custom_components.helman.controllables.config import (
     group_exists,
@@ -182,58 +176,18 @@ class GroupResolverTests(unittest.TestCase):
 CALLER_CONTEXT = object()
 
 
-class GroupServices(FakeServices):
-    """Registers Helman's services and plays the group's devices.
-
-    Each call is recorded with its context; the device then reports its new
-    state soon after, as a Zigbee2MQTT device does. A call on a ``failing``
-    entity raises after it is recorded. The first ``drops[entity]`` calls of an
-    entity are lost, and its first ``hangs[entity]`` calls return only once
-    ``release`` is set. ``reports[entity]`` is the state its device reports
-    instead of the one asked for; ``on_call[entity]()`` runs when the entity
-    is called.
-    """
+class GroupServices(FakeDevices):
+    """Registers Helman's services beside playing the group's devices."""
 
     def __init__(self, hass: FakeHass, failing: set[str] = frozenset()) -> None:
-        super().__init__(hass)
+        super().__init__(hass, failing)
         self.registered: dict[str, tuple] = {}
-        self.contexts: list[object] = []
-        self._failing = failing
-        self.tracker = FakeStateTracker(hass)
-        self.drops: dict[str, float] = {}
-        self.hangs: dict[str, float] = {}
-        self.release = asyncio.Event()
-        self.reports: dict[str, str] = {}
-        self.on_call: dict[str, object] = {}
 
     def async_register(
         self, domain, service, handler, schema=None, supports_response=None
     ) -> None:
         assert domain == DOMAIN
         self.registered[service] = (handler, schema, supports_response)
-
-    async def async_call(self, domain, service, data, *, blocking, context=None) -> None:
-        entity_id = data["entity_id"]
-        self.calls.append((domain, service, data, blocking))
-        self.contexts.append(context)
-        if entity_id in self.on_call:
-            self.on_call[entity_id]()
-        if entity_id in self._failing:
-            raise HomeAssistantError("boom")
-        if self.hangs.get(entity_id, 0) > 0:
-            self.hangs[entity_id] -= 1
-            await self.release.wait()
-        if self.drops.get(entity_id, 0) > 0:
-            self.drops[entity_id] -= 1
-            return
-        current = self._hass.states.get(entity_id)
-        if service == "toggle":
-            off = current is not None and current.state == "off"
-            service = "turn_on" if off else "turn_off"
-        reported = self.reports.get(entity_id) or (
-            "off" if service == "turn_off" else "heat" if domain == "climate" else "on"
-        )
-        asyncio.get_running_loop().call_soon(self.tracker.change, entity_id, reported)
 
 
 class GroupServicesTests(unittest.TestCase):
@@ -260,7 +214,7 @@ class GroupServicesTests(unittest.TestCase):
         self.hass.data[DOMAIN] = {"storage": self.storage}
         self.services, self.schemas = _registered(self.hass, failing)
         self.tracker = self.services.tracker
-        patcher = patch.object(group_services, "CONFIRM_TIMEOUT_S", 0.05)
+        patcher = patch.object(verified_send, "CONFIRM_TIMEOUT_S", 0.05)
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -559,7 +513,7 @@ class GroupServicesTests(unittest.TestCase):
         )
         # A wait for it would outlast the guard.
         with (
-            patch.object(group_services, "CONFIRM_TIMEOUT_S", 60),
+            patch.object(verified_send, "CONFIRM_TIMEOUT_S", 60),
             self.assertLogs(LOGGER, "WARNING") as logs,
         ):
             result = asyncio.run(self._guarded(action="turn_on", delay_ms=0))

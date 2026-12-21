@@ -14,6 +14,8 @@ A **grouping** is one way of sorting devices, for example by breaker box, by roo
 
 Groups double as device lists for your own automations, so you keep them in one place instead of in HA labels.
 
+To turn devices off at night or while away, a [house mode](house-mode-devices.md) does it without an automation per group: it switches the devices whenever the mode changes, retries the ones that did not switch and turns them back on when you leave the mode. [Replacing a grouping and an automation](house-mode-devices.md#replacing-a-grouping-and-an-automation) shows how to move over.
+
 ```yaml
 # Turn off everything in the "Power off at night" group
 actions:

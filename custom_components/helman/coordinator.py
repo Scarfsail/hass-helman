@@ -59,6 +59,7 @@ from .const import (
     HOUSE_MODE_NORMAL,
     SCHEDULE_SLOT_MINUTES,
     SIGNAL_FORECAST_PUBLISHED,
+    SIGNAL_HOUSE_MODE_DEVICES,
     SIGNAL_HOUSE_MODES,
     SLOT_ALIGNED_REFRESH_REASON,
     entry_signal,
@@ -93,6 +94,7 @@ from .forecast.assembly import (
 )
 from .forecast.service import _LIVE_STATE_UNSET, ForecastService
 from .house_device_consumers import extract_house_device_consumers
+from .house_mode_devices import HouseModeDevices
 from .house_modes import HouseModesService, HouseModeTimeline, last_whole_hour, mode_metadata
 from .live_power import LivePowerTracker
 from .scheduling.actual_history import build_entity_actual_histories
@@ -118,7 +120,7 @@ from .snow_cover.model import read_snow_cover_config
 from .snow_cover.service import SnowCoverService
 from .solar_inspector.service import SolarInspector
 from .span_history_model import SpanMeters, read_span_meters, recorder_tail_start
-from .storage import HelmanStorage, HouseModesStore
+from .storage import HelmanStorage, HouseModeDevicesStore, HouseModesStore
 from .today_slot_readers import (
     TodaySlotBoundaryStateReader,
     TodaySlotEnergyReader,
@@ -311,7 +313,20 @@ class HelmanCoordinator:
         self._training_batch: TrainingBatch | None = None
         #: The periods the house spends away from normal (#874).
         self.house_modes = HouseModesService(
-            HouseModesStore(hass), on_changed=self._on_house_modes_changed
+            hass,
+            HouseModesStore(hass),
+            on_changed=self._on_house_modes_changed,
+            on_mode_changed=self._on_house_mode_changed,
+        )
+        #: Switches the devices a house mode keeps off (#881).
+        self.house_mode_devices = HouseModeDevices(
+            hass,
+            HouseModeDevicesStore(hass),
+            read_config=lambda: self._active_config,
+            read_mode=lambda: self.house_modes.mode,
+            on_changed=lambda: async_dispatcher_send(
+                hass, entry_signal(SIGNAL_HOUSE_MODE_DEVICES, entry.entry_id)
+            ),
         )
         #: The training artifacts store and the house profile, appliance
         #: estimates and shared-meter weights adopted from it.
@@ -520,6 +535,7 @@ class HelmanCoordinator:
             bias_service=self._solar_bias_service,
         )
         await self.house_modes.async_load()
+        await self.house_mode_devices.async_load()
         await self.training.async_load()
         # Unconditionally, outside any bias enable gate: with bias correction
         # off, a gated batch would never fit the house consumption profile and
@@ -590,6 +606,7 @@ class HelmanCoordinator:
         await self.ev_hold.async_setup()
         self._schedule_startup_schedule_execution()
         self._schedule_startup_forecast_refresh()
+        self._run_when_started(self.house_mode_devices.async_start)
 
     def _schedule_startup_schedule_execution(self) -> None:
         """Start the executor once Home Assistant has finished starting.
@@ -1208,6 +1225,14 @@ class HelmanCoordinator:
         return profile is not None and profile.mode_profile(mode) is not None
 
     @callback
+    def _on_house_mode_changed(self) -> None:
+        """Tell the select and the device switching that the house is in another mode."""
+        if self._unloaded:
+            return
+        async_dispatcher_send(self._hass, entry_signal(SIGNAL_HOUSE_MODES, self._entry.entry_id))
+        self.house_mode_devices.async_mode_changed()
+
+    @callback
     def _on_house_modes_changed(
         self, before: HouseModeTimeline, after: HouseModeTimeline, now: datetime
     ) -> None:
@@ -1217,7 +1242,6 @@ class HelmanCoordinator:
         """
         if self._unloaded:
             return
-        async_dispatcher_send(self._hass, entry_signal(SIGNAL_HOUSE_MODES, self._entry.entry_id))
         modes = read_house_modes(self._active_config)
         before, after = before.own_forecast(modes), after.own_forecast(modes)
         if before == after:
@@ -1710,6 +1734,7 @@ class HelmanCoordinator:
             unsub()
         self._unsub_listeners.clear()
         self.live.unload()
+        await self.house_mode_devices.async_unload()
         await self.house_modes.async_unload()
         await self.forecast.async_unload()
         await self._async_cancel_refresh_tasks()

@@ -24,6 +24,7 @@ import {
 } from "../config/config-document";
 import {
     assignGroup,
+    assignOffInMode,
     assignPhase,
     canHaveChildren,
     DEVICE_PHASES,
@@ -32,11 +33,13 @@ import {
     deviceKind,
     findDeviceByKey,
     hasSwitch,
+    isModeSwitchable,
     isSchedulable,
     iterDevices,
     meterlessChildren,
     ownGroup,
     ownMeter,
+    ownOffInModes,
     ownPhase,
     phaseAssignableDevices,
     SWITCH_CONTROL_DOMAINS,
@@ -79,6 +82,7 @@ import type {
 } from "../config/types";
 import { resolvedDraft } from "../config/resolved-draft";
 import { defineOnce } from "../define-once";
+import { draftHouseModes, houseModeIcon } from "../house-modes";
 import type { HaEntityPickerEntityFilterFunc } from "../../../types/ha";
 import { deviceAnchors, haDeviceEntityFilter, sharedHaDevice } from "./device-scope";
 
@@ -128,7 +132,7 @@ const APPLIANCE_ICON_SELECTOR = {
  * A device's folded "More settings" rows, in the order they are listed. The
  * fields every device is set up with are open above them.
  */
-type RowKey = "profile" | "parent" | "groups" | "ha_device" | "share" | "use_modes" | "eco_gears";
+type RowKey = "profile" | "parent" | "house_modes" | "groups" | "ha_device" | "share" | "use_modes" | "eco_gears";
 
 /**
  * What the editor emits when the reader changes something: the value now at
@@ -183,6 +187,7 @@ function rowOfIssue(devicePath: readonly PathSegment[], issuePath: string): RowK
         rest === prefix || rest.startsWith(`${prefix}.`) || rest.startsWith(`${prefix}[`);
     if (under("profile")) return "profile";
     if (under("parent")) return "parent";
+    if (under("off_in_modes")) return "house_modes";
     if (under("groups") || under("phase")) return "groups";
     if (under("consumption.children_tolerance_percent")) return "share";
     if (under("controls.use_mode.values")) return "use_modes";
@@ -351,6 +356,47 @@ export const deviceEditorStyles = css`
     .device-badge.warning {
         border-color: var(--warning-color, #ef6c00);
         color: var(--warning-color, #ef6c00);
+    }
+
+    .mode-chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+    }
+
+    .mode-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        min-height: 34px;
+        padding: 4px 13px;
+        border: 1px solid var(--divider-color);
+        border-radius: 999px;
+        background: var(--secondary-background-color);
+        color: var(--primary-text-color);
+        font: inherit;
+        font-size: 0.93rem;
+        cursor: pointer;
+    }
+
+    .mode-chip ha-icon {
+        --mdc-icon-size: 16px;
+        display: inline-flex;
+        color: var(--secondary-text-color);
+    }
+
+    .mode-chip[aria-pressed="true"] {
+        border-color: var(--mode-color);
+        background: color-mix(in srgb, var(--mode-color) 20%, transparent);
+    }
+
+    .mode-chip[aria-pressed="true"] ha-icon {
+        color: var(--mode-color);
+    }
+
+    .mode-chip:focus-visible {
+        outline: 2px solid var(--primary-color);
+        outline-offset: 2px;
     }
 
     .device-issues {
@@ -771,6 +817,7 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
                         ${renderMoreSettings(this, [
                             this._renderProfileRow(device, kind, id),
                             this._renderParentRow(),
+                            this._renderHouseModesRow(resolved),
                             this._renderGroupsRow(device),
                             haDevice || showAll ? this._renderHaDeviceRow(haDevice, id) : nothing,
                             this._renderShareRow(resolved),
@@ -893,6 +940,56 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
                 ></ha-selector>
             </div>
         `;
+    }
+
+    /**
+     * The house modes the device is turned off in, a chip each. Only where a
+     * mode can switch it, or where a stored list needs clearing.
+     */
+    private _renderHouseModesRow(device: JsonObject): TemplateResult | typeof nothing {
+        const path = this.path;
+        const selected = ownOffInModes(device);
+        if (path[1] !== "consumers" || (!isModeSwitchable(device) && selected.length === 0)) return nothing;
+        const known = draftHouseModes(this.config, this.localize);
+        const modes = [
+            ...known,
+            // A mode that is gone keeps its chip, so it can be taken off.
+            ...selected.filter((id) => known.every((mode) => mode.id !== id))
+                .map((id) => ({ id, name: id, icon: undefined, color: "var(--error-color)" })),
+        ];
+        const names = modes.filter((mode) => selected.includes(mode.id)).map((mode) => mode.name);
+        return this._renderRow(
+            "house_modes",
+            "editor.house_modes.title",
+            names.length
+                ? this.t("editor.house_modes.off_in", { modes: names.join(", ") })
+                : this.t("editor.house_modes.off_in_none"),
+            html`
+                <div class="field">
+                    <label>${this.t("editor.house_modes.turn_off_in")}</label>
+                    <div class="mode-chips" role="group" aria-label=${this.t("editor.house_modes.turn_off_in")}>
+                        ${modes.map((mode) => {
+                            const off = selected.includes(mode.id);
+                            return html`
+                                <button
+                                    type="button"
+                                    class="mode-chip"
+                                    data-mode=${mode.id}
+                                    style="--mode-color: ${mode.color}"
+                                    aria-pressed=${off ? "true" : "false"}
+                                    @click=${() => this._mutate(path, (draft) => assignOffInMode(draft, path, mode.id, !off))}
+                                >
+                                    <ha-icon .icon=${houseModeIcon({ id: mode.id, icon: stringValue(mode.icon) })}></ha-icon>
+                                    ${mode.name}
+                                    ${off ? html`<ha-icon icon="mdi:check"></ha-icon>` : nothing}
+                                </button>
+                            `;
+                        })}
+                    </div>
+                    <div class="toggle-row-description">${this.t(modes.length ? "editor.house_modes.on_elsewhere" : "editor.house_modes.no_modes")}</div>
+                </div>
+            `,
+        );
     }
 
     /**
@@ -1207,6 +1304,8 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
         this._mutate(path, (draft) => {
             if (value) {
                 setValueAtPath(draft, [...path, "schedulable"], true);
+                // Its schedule decides from now on.
+                unsetValueAtPath(draft, [...path, "off_in_modes"]);
                 seedDeviceProjection(draft, path);
             } else {
                 unsetValueAtPath(draft, [...path, "schedulable"]);

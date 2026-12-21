@@ -6,6 +6,7 @@ import { DEFERRABLE_HOUSE_COLOR, NEUTRAL_LIGHT_COLOR, canonicalSourceColor, comp
 import { flowGlowSize, flowRatio, flowRowGlow, flowRowGlowLevel } from "../shared/flow-style";
 import { ARROW_IDLE_W } from "./power-flow-arrows";
 import { TreeItem, isItemVisible } from "../shared/data/tree-item";
+import { houseModeWarning } from "../shared/house-modes";
 import "./tree-item-row";
 import "./tree-item-list";
 import "../shared/power-history-area";
@@ -187,6 +188,7 @@ export class HelmanTreeItem extends LitElement {
                 border-top-right-radius: 0;
             }
             .deviceInfo {
+                min-width: 0;
                 z-index: 2;
             }
             /* A row with centre content splits its width evenly either side of it:
@@ -288,7 +290,8 @@ export class HelmanTreeItem extends LitElement {
         const indicator = hasChildren ? (this._childrenCollapsed ? '►' : '▼') : '';
 
         const currentPower = this.device.powerValue ?? 0;
-        const isOff = currentPower === 0;
+        // A device that did not follow the house mode is not dimmed: its warning has to be read.
+        const isOff = currentPower === 0 && !(this.hass && houseModeWarning(device, this.hass));
 
         // Both buffers go to the history area by reference: `HistoryEngine._advanceTree`
         // mutates them in place (push / shift / index assignment), so a copy would

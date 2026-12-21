@@ -2,13 +2,21 @@ import { html, nothing, type ReactiveController, type TemplateResult } from "lit
 
 import type { HouseModesPayload } from "../../cards/helman-api";
 import { hassLocale } from "../../cards/node-detail/section-resource";
-import { asJsonArray, asJsonObject } from "../../cards/shared/config/config-document";
-import { slugId } from "../../cards/shared/config/devices";
+import { setValueAtPath } from "../../cards/shared/config/config-document";
+import {
+  assignOffInMode,
+  isModeSwitchable,
+  iterDevices,
+  ownOffInModes,
+  slugId,
+  type DeviceEntry,
+} from "../../cards/shared/config/devices";
 import {
   countSummary,
   joinSummary,
   renderAddLeaf,
   renderMoreRow,
+  renderOptionalNumberField,
   stringValue,
 } from "../../cards/shared/config/form-fields";
 import {
@@ -16,25 +24,22 @@ import {
   renderRemoveButton,
   renderSortableList,
 } from "../../cards/shared/config/sortable-list";
-import type { JsonObject, PathSegment } from "../../cards/shared/config/types";
+import type { JsonObject } from "../../cards/shared/config/types";
 import { callHelman } from "../../cards/shared/data/helman-commands";
 import { LatestRequest } from "../../cards/shared/data/latest-request";
 import {
-  IMPLICIT_VACATION,
+  HOUSE_MODES_PATH,
   NORMAL_HOUSE_MODE,
-  VACATION_HOUSE_MODE,
+  draftHouseModes,
   houseModeColor,
   houseModeIcon,
   houseModeName,
   learnedDays,
   nextHouseModeColor,
+  type DraftMode,
 } from "../../cards/shared/house-modes";
 import type { HelmanConfigEditorPanel } from "../helman-config-editor";
-
-const HOUSE_MODES_PATH: PathSegment[] = ["energy_nodes", "house", "modes"];
-
-/** A mode as the draft has it, its colour always filled in. */
-type DraftMode = JsonObject & { id: string; name: string; color: string };
+import { renderGroupMembers } from "./devices";
 
 /**
  * The house modes list of the Energy nodes tab: what each mode has learned,
@@ -74,17 +79,7 @@ export class HouseModesController implements ReactiveController {
 
   /** The modes besides Normal: Vacation alone while the list was never edited. */
   get modes(): DraftMode[] {
-    const stored = asJsonArray(this.host.getValue(HOUSE_MODES_PATH));
-    const modes = stored
-      ? stored.map((mode) => asJsonObject(mode) ?? {})
-      : [{ id: VACATION_HOUSE_MODE, name: this.host._t(`house_mode.names.${VACATION_HOUSE_MODE}`), ...IMPLICIT_VACATION }];
-    const shown = modes.map((mode) => ({ id: stringValue(mode.id), color: stringValue(mode.color) }));
-    return modes.map((mode, index) => ({
-      ...mode,
-      id: shown[index].id,
-      name: stringValue(mode.name),
-      color: houseModeColor(shown, shown[index].id),
-    }));
+    return draftHouseModes(this.host.config, this.host.localizeFunction);
   }
 
   /**
@@ -142,7 +137,24 @@ export class HouseModesController implements ReactiveController {
     this.deleting = null;
     this.removedIds = [...this.removedIds, id];
     if (withHistory) this.confirmedRemovals = [...this.confirmedRemovals, id];
-    this.modes = this.modes.filter((mode) => mode.id !== id);
+    const modes = this.modes.filter((mode) => mode.id !== id);
+    this.host._applyMutation((draft) => {
+      setValueAtPath(draft, HOUSE_MODES_PATH, modes);
+      for (const { path } of iterDevices(draft)) assignOffInMode(draft, path, id, false);
+    });
+  }
+
+  /** The devices a mode could switch, as the draft and their hardware profiles have them. */
+  get switchableDevices(): DeviceEntry[] {
+    return iterDevices(this.host.resolvedConfig()).filter(({ device }) => isModeSwitchable(device));
+  }
+
+  /** The devices turned off in a mode, or in any; one it cannot switch included, so it can be taken off. */
+  devicesOffIn(id?: string): DeviceEntry[] {
+    return iterDevices(this.host.config).filter(({ device }) => {
+      const modes = ownOffInModes(device);
+      return id === undefined ? modes.length > 0 : modes.includes(id);
+    });
   }
 
   resetDraft(): void {
@@ -179,6 +191,53 @@ function forecastStatus(host: HelmanConfigEditorPanel, controller: HouseModesCon
   return controller.payload.modes.some((stored) => stored.id === mode.id && stored.inUse)
     ? host._t("editor.house_modes.learned", { days: controller.days(controller.learnedHours(mode.id)) })
     : host._t("editor.house_modes.uses_normal");
+}
+
+/** The pool only supplies chips. A drop from another mode moves that assignment unless already present. */
+function renderModeDevices(host: HelmanConfigEditorPanel, controller: HouseModesController, mode?: DraftMode): TemplateResult {
+  const devices = mode ? controller.devicesOffIn(mode.id) : controller.switchableDevices;
+  const modes = controller.modes;
+  return html`
+    <div class="house-mode-devices">
+      ${mode ? html`
+        <div>
+          <b>${host._t("editor.house_modes.turned_off")}</b>
+          <span class="house-mode-status">· ${countSummary(host, "editor.summaries.devices", devices.length)}</span>
+        </div>
+      ` : html`<span>${host._t("editor.house_modes.drag_devices")}</span>`}
+      ${renderGroupMembers(
+        host,
+        "helman-house-modes",
+        mode?.id ?? null,
+        devices,
+        mode ? (draft, path, _target, source) => {
+          if (!assignOffInMode(draft, path, mode.id, true)) return false;
+          if (source) assignOffInMode(draft, path, source, false);
+          return true;
+        } : null,
+        ({ device, path }, name) => {
+          const assigned = ownOffInModes(device);
+          return html`
+            ${assigned.length ? html`
+              <span class="member-modes">
+                ${modes.filter((item) => assigned.includes(item.id)).map((item) => html`
+                  <ha-icon .icon=${houseModeIcon(item)} style="color: ${item.color}" title=${item.name} aria-label=${item.name}></ha-icon>
+                `)}
+              </span>
+            ` : nothing}
+            ${mode ? html`
+              <button
+                type="button"
+                class="remove-mode-device"
+                aria-label=${host._t("editor.house_modes.remove_device", { device: name, mode: mode.name })}
+                @click=${() => host._applyMutation((draft) => assignOffInMode(draft, path, mode.id, false))}
+              ><ha-icon icon="mdi:close"></ha-icon></button>
+            ` : nothing}
+          `;
+        },
+      )}
+    </div>
+  `;
 }
 
 function renderMode(host: HelmanConfigEditorPanel, controller: HouseModesController, mode: DraftMode): TemplateResult {
@@ -230,6 +289,7 @@ function renderMode(host: HelmanConfigEditorPanel, controller: HouseModesControl
           onRemove: () => controller.askToDelete(mode),
         })}
       </div>
+      ${renderModeDevices(host, controller, mode)}
       <label class="house-mode-forecast">
         <ha-switch
           .checked=${mode.own_forecast === true}
@@ -251,12 +311,17 @@ export function renderHouseModes(host: HelmanConfigEditorPanel, controller: Hous
   const normal = houseModeName([{ id: NORMAL_HOUSE_MODE, name: null }], NORMAL_HOUSE_MODE, host.localizeFunction);
   const normalHours = controller.learnedHours(NORMAL_HOUSE_MODE);
   const nameLabel = host._t("editor.house_modes.name");
+  const assigned = controller.devicesOffIn().length;
   return renderMoreRow(
     host,
     {
       labelKey: "editor.house_modes.title",
       helpKey: "editor.house_modes.help",
-      summary: joinSummary([normal, countSummary(host, "editor.house_modes.count", modes.length)]),
+      summary: joinSummary([
+        normal,
+        countSummary(host, "editor.house_modes.count", modes.length),
+        assigned ? countSummary(host, "editor.summaries.devices", assigned) : "",
+      ]),
       row: "house_modes",
     },
     html`
@@ -266,16 +331,28 @@ export function renderHouseModes(host: HelmanConfigEditorPanel, controller: Hous
           <ha-icon .icon=${houseModeIcon({ id: NORMAL_HOUSE_MODE })}></ha-icon>
           <span>${normal}</span>
           <span class="house-mode-status">${joinSummary([
-            host._t("editor.house_modes.built_in"),
             normalHours ? host._t("editor.house_modes.learned", { days: controller.days(normalHours) }) : "",
+            host._t("editor.house_modes.built_in"),
           ])}</span>
         </div>
+        ${renderModeDevices(host, controller)}
         ${renderSortableList({
           items: modes,
           containerClass: "house-modes",
           renderItem: (mode) => renderMode(host, controller, mode),
           onMove: (from, to) => controller.move(from, to),
         })}
+        <div class="house-mode-delay">
+          ${renderOptionalNumberField(
+            host,
+            ["energy_nodes", "house", "mode_switch_delay_ms"],
+            "editor.house_modes.delay",
+            undefined,
+            undefined,
+            { min: 0, step: "1", suffix: "ms" },
+          )}
+          <span class="house-mode-status">${host._t("editor.house_modes.delay_hint")}</span>
+        </div>
         ${controller.adding
           ? html`<input
               class="new-house-mode"
@@ -304,6 +381,7 @@ export function renderDeleteHouseModeDialog(
     periods: countSummary(host, "editor.house_modes.periods", periods),
     days: controller.days(controller.learnedHours(mode.id)),
   };
+  const devices = controller.devicesOffIn(mode.id).length;
   const lost = !periods ? t("no_periods") : own ? t("with_forecast", values) : t("without_forecast", values);
   return html`
     <div class="help-overlay" @click=${controller.cancelDelete}
@@ -313,7 +391,7 @@ export function renderDeleteHouseModeDialog(
         @click=${(event: Event) => event.stopPropagation()}>
         <div class="help-dialog-header"><strong id="delete-house-mode-title">${t("title", { name: mode.name })}</strong></div>
         <p id="delete-house-mode-text">${lost}</p>
-        <p class="help-dialog-body">${t("on_save")}</p>
+        <p class="help-dialog-body">${devices ? countSummary(host, "editor.house_modes.delete.devices", devices) : ""} ${t("on_save")}</p>
         <div class="actions">
           <button type="button" class="cancel" @click=${controller.cancelDelete}>${host._t("editor.actions.cancel")}</button>
           <button type="button" class="danger" @click=${() => controller.confirmDelete(periods > 0)}>${t(periods ? "confirm" : "confirm_empty")}</button>

@@ -257,7 +257,7 @@ def test_the_ev_charging_switch_falls_back_to_a_device_named_after_the_charger()
         "find_charging_devices",
         return_value=[("garage-ev", _charger(device))],
     ):
-        (switch,) = _setup(switch_module, entry, _hass())
+        (_house_mode_devices, switch) = _setup(switch_module, entry, _hass())
 
     assert _node(switch) == "device_garage-ev"
     assert switch.device_info.name == "Garage EV"
@@ -550,7 +550,8 @@ def test_the_ev_charging_switches_share_one_consumer_count() -> None:
     ):
         switches = _setup(switch_module, entry, _hass())
 
-    assert len(switches) == 2
+    # The two, and the house modes' control switch.
+    assert len(switches) == 3
     assert counts.call_count == 1
 
 

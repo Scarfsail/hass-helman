@@ -151,6 +151,9 @@
       }
     },
     "switch": {
+      "house_mode_devices": {
+        "name": "House modes control devices"
+      },
       "ev_charging": {
         "name": "EV charging"
       },

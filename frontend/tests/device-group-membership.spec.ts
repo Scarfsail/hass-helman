@@ -2,7 +2,7 @@ import type { ConfigEditorPanel } from "./support/elements";
 import { configDoc } from "./support/payload-builders";
 import { test, expect, type Page } from "@playwright/test";
 import { consumerGroups } from "../cards/shared/config/devices";
-import { mountConfigEditor, openEditorTab, openSectionCard } from "./support/config-editor";
+import { dropMember, mountConfigEditor, openEditorTab, openSectionCard } from "./support/config-editor";
 
 /**
  * Group membership in the Devices tab's groupings section (#372).
@@ -139,30 +139,8 @@ const lists = (page: Page, grouping: number) =>
             ),
         );
 
-/** Drop a chip into another list of its grouping, as SortableJS and `ha-sortable` play it. */
-async function drop(page: Page, grouping: number, deviceId: string, groupId: string): Promise<void> {
-    await groupingCard(page, grouping).evaluate(
-        (card, { deviceId: id, groupId: target }) => {
-            const dragged = card.querySelector(`.member-chip[data-device-id="${id}"]`) as HTMLElement & {
-                sortableData?: unknown;
-            };
-            const list = card.querySelector(`.group-members[data-group-id="${target}"]`) as HTMLElement;
-            const placeholder = document.createComment("sort-placeholder");
-            dragged.after(placeholder);
-            list.append(dragged);
-            list.parentElement!.dispatchEvent(
-                new CustomEvent("item-added", {
-                    detail: { index: list.children.length - 1, data: dragged.sortableData, item: dragged },
-                    bubbles: true,
-                    composed: true,
-                }),
-            );
-            // The source's rollback, still inside the same drop.
-            placeholder.replaceWith(dragged);
-        },
-        { deviceId, groupId },
-    );
-}
+const drop = (page: Page, grouping: number, deviceId: string, groupId: string) =>
+    dropMember(groupingCard(page, grouping), deviceId, groupId);
 
 /** Every consumer's `groups`, by id, children included. */
 const memberships = (page: Page) =>

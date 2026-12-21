@@ -847,14 +847,14 @@
       "icon": "Icon",
       "color": "Colour",
       "add": "Add mode",
-      "built_in": "Built in, always first",
+      "built_in": "Built in, always first. Assigned devices are on.",
       "own_forecast": "Own consumption forecast",
       "counts_as_normal": "counts as Normal",
       "learned": "{days} days learned",
       "uses_normal": "under 12 hours learned · uses Normal",
       "periods": "{count} periods",
       "periods_one": "{count} period",
-      "help": "A house mode says how the house is used: Night, Away, Vacation. Switch it or mark its periods in the House detail. Drag the modes into the order they are shown in.\n\nWithout its own consumption forecast, a mode's hours count as Normal in learning and in the forecast. That fits a mode used every day. Turn the forecast on for time that should not change what Helman learns about normal days, such as a vacation: the mode then learns only from its own time, and from 12 learned hours on its hours have their own forecast.",
+      "help": "A house mode says how the house is used: Night, Away, Vacation. Switch it or mark its periods in the House detail. Drag the modes into the order they are shown in.\n\nWithout its own consumption forecast, a mode's hours count as Normal in learning and in the forecast. That fits a mode used every day. Turn the forecast on for time that should not change what Helman learns about normal days, such as a vacation: the mode then learns only from its own time, and from 12 learned hours on its hours have their own forecast.\n\nA mode can turn devices off. They are on in every other mode, Normal included, and Helman leaves a device no mode turns off alone. Schedulable devices and covers cannot be added. When the mode changes, Helman turns devices off first, then on, one after another with the set time between them.",
       "delete": {
         "title": "Delete “{name}”?",
         "with_forecast": "Its {periods} and {days} days of learned consumption are removed too. Those hours will count as Normal, so the normal forecast may change.",
@@ -862,8 +862,20 @@
         "no_periods": "It has no periods, so no history is lost.",
         "on_save": "It happens when you save the settings.",
         "confirm": "Delete with history",
-        "confirm_empty": "Delete"
-      }
+        "confirm_empty": "Delete",
+        "devices": "{count} devices lose this mode.",
+        "devices_one": "{count} device loses this mode."
+      },
+      "turn_off_in": "Turn off in",
+      "off_in": "Off in {modes}",
+      "off_in_none": "no modes",
+      "on_elsewhere": "On in every other mode. Pick none and Helman leaves the device alone.",
+      "no_modes": "There is no mode to pick. Add one under Energy nodes → House → House modes.",
+      "turned_off": "Turned off in this mode",
+      "drag_devices": "Drag a device from here to each mode that turns it off. Drag between modes to move it.",
+      "remove_device": "Do not turn off {device} in {mode}",
+      "delay": "Time between devices",
+      "delay_hint": "Raise it if a breaker trips or Zigbee can't keep up."
     }
   },
   "common": {

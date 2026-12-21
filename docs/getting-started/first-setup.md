@@ -2,8 +2,8 @@
 
 All configuration happens in the **Helman Energy Config** panel in the sidebar. It has four tabs, and this page walks through them in the order that works best. Every section can be edited visually or as YAML. **Validate** checks the draft against the backend, and **Save and reload** stores it and restarts Helman with it.
 
-!!! tip "Nothing touches your hardware yet"
-    Planning starts as soon as the config is saved, but Helman changes hardware only while **Execute actions** is on, and it starts off. You can set up everything, watch the plans for a few days and switch execution on when you trust them.
+!!! tip "Preview the schedule before turning on execution"
+    Planning starts as soon as you save the config. Helman applies scheduled actions only while **Execute actions** is on, and it starts off. The separate **House modes control devices** switch is on by default. [Assigning a device to the active house mode](../devices/house-mode-devices.md) can switch it off as soon as you save.
 
 ## 1. Energy nodes: the inverter first
 

@@ -1,6 +1,9 @@
-"""Helman's own EV charging switch, driving the hardware profile's charging writes.
+"""The house modes' control switch, and Helman's own EV charging switches.
 
-One per device whose hardware profile has ``charging``. The profile points the
+The control switch pauses and resumes the switching of devices by house mode.
+
+An EV charging switch drives the hardware profile's charging writes, one per
+device whose hardware profile has ``charging``. The profile points the
 device's ``controls.charge`` at it, so the executor, the card and the user's
 own automations turn charging on and off the way they would a hand-made
 template switch. Its state is the charger's, read from the profile's state
@@ -19,14 +22,21 @@ from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.event import async_track_state_change_event
 
-from .const import EV_CHARGING_UNIQUE_ID_PREFIX
+from .const import (
+    EV_CHARGING_UNIQUE_ID_PREFIX,
+    HOUSE_MODE_DEVICES_ENTITY_ID,
+    SIGNAL_HOUSE_MODE_DEVICES,
+    entry_signal,
+)
 from .entity import (
     ConsumerDeviceBinding,
     consumer_device_binding,
     foreign_device_consumer_counts,
+    node_device_info,
     remove_stale_entities,
 )
 from .scheduling.actuation import async_write_vendor_entity
@@ -45,6 +55,7 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     coordinator = entry.runtime_data
+    async_add_entities([HelmanHouseModeDevicesSwitch(entry)])
     charging_devices = find_charging_devices(hass, coordinator.config)
     # A device back on Custom, or gone: drop its switch.
     kept = {ev_charging_unique_id(device_id) for device_id, _ in charging_devices}
@@ -74,6 +85,42 @@ async def async_setup_entry(
             for device_id, vendor_device in charging_devices
         ]
     )
+
+
+class HelmanHouseModeDevicesSwitch(SwitchEntity):
+    """Whether a change of the house mode switches devices, and how far it got."""
+
+    _attr_has_entity_name = True
+    _attr_should_poll = False
+    _attr_translation_key = "house_mode_devices"
+    _unrecorded_attributes = frozenset({"progress", "waiting", "failed", "totals"})
+
+    def __init__(self, entry: ConfigEntry) -> None:
+        self._coordinator = entry.runtime_data
+        self._attr_device_info = node_device_info(entry, "house")
+        self.entity_id = HOUSE_MODE_DEVICES_ENTITY_ID
+        self._attr_unique_id = f"{entry.entry_id}_house_mode_devices"
+        self._signal = entry_signal(SIGNAL_HOUSE_MODE_DEVICES, entry.entry_id)
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self.async_on_remove(
+            async_dispatcher_connect(self.hass, self._signal, self.async_write_ha_state)
+        )
+
+    @property
+    def is_on(self) -> bool:
+        return self._coordinator.house_mode_devices.enabled
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return self._coordinator.house_mode_devices.progress
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        await self._coordinator.house_mode_devices.async_set_enabled(True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await self._coordinator.house_mode_devices.async_set_enabled(False)
 
 
 class HelmanEvChargingSwitch(SwitchEntity):

@@ -70,7 +70,7 @@ Several devices often hang on one meter: four air conditioners on one breaker, t
 
 ## House modes
 
-A house is not always used the same way: at night, when nobody is home, or during a vacation. **House modes** name those ways. The list is in **Energy nodes → House → House modes**, and you switch between them in the [House detail](../using/node-details.md#house-mode), with the House mode select or from an automation.
+A house is not always used the same way: at night, when nobody is home, or during a vacation. **House modes** name those ways. The list is in **Energy nodes → House → House modes**, and you switch between them in the [House detail](../using/node-details.md#house-mode), with the House mode select or from an automation. A mode can also turn devices off: see [Switching devices by house mode](house-mode-devices.md).
 
 ![House modes](../assets/images/cfg-house-modes.png){ .shot }
 
@@ -83,10 +83,12 @@ A house is not always used the same way: at night, when nobody is home, or durin
 | Colour | The next unused one | Shown in the same places, on the mode's periods and in the forecast chart. Reordering keeps it |
 | Name | | Renaming keeps the mode's periods, its history and its automation option |
 | **Own consumption forecast** | Off | Off: the mode's hours count as Normal in learning and in the forecast. On: the mode learns only from its own time and has its own forecast |
+| **Turned off in this mode** | None | The devices the mode turns off. They are on in every other mode. See [Switching devices by house mode](house-mode-devices.md) |
+| **Time between devices** | 500 ms | One setting for all modes: the gap between two devices' commands when the mode changes |
 
 **When to turn the own forecast on.** Turn it on for time that is unlike your normal days and should not change them, such as a vacation or a week with guests. Leave it off for a mode used every day, such as *Night*: Normal must keep learning those hours, or it would forecast them as zero. Next to the switch is how many days the mode has learned. *Under 12 hours learned · uses Normal* means its periods still use the Normal forecast. More: [Forecasts → House modes](../concepts/forecasts.md#house-modes).
 
-**Deleting a mode** also deletes its periods, past and planned, and what it learned. Helman first says how much that is. From then on those hours count as Normal, so a mode with its own forecast may change the normal one. If the house is in that mode, it returns to Normal. Nothing is deleted until you save the settings; reloading the stored config drops the deletion. Removing a mode with periods in YAML is refused.
+**Deleting a mode** also deletes its periods, past and planned, and what it learned. Helman first says how much that is. From then on those hours count as Normal, so a mode with its own forecast may change the normal one. If the house is in that mode, it returns to Normal. Devices it turned off are removed from it, and the dialog says how many. Nothing is deleted until you save the settings; reloading the stored config drops the deletion. Removing a mode with periods in YAML is refused.
 
 ## Every device's own detail
 

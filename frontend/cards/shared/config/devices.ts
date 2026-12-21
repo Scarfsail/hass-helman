@@ -194,6 +194,48 @@ export function pruneUnassignablePhases(config: JsonObject): boolean {
   return changed;
 }
 
+/** The house modes the device is off in; it is on in every other one. Empty: Helman leaves it alone. */
+export function ownOffInModes(device: JsonObject): string[] {
+  return (asJsonArray(device.off_in_modes) ?? []).filter((mode): mode is string => typeof mode === "string");
+}
+
+/**
+ * Whether a house mode can switch the device: not schedulable, and the control
+ * it runs by is no cover. Mirrors `mode_control_entity` in
+ * `custom_components/helman/controllables/config.py`.
+ */
+export function isModeSwitchable(device: JsonObject): boolean {
+  const controls = asJsonObject(device.controls) ?? {};
+  const keys = deviceKind(device) === "ev_charger" ? ["switch", "charge", "climate", "cover"] : ["switch", "climate", "cover"];
+  const running = keys.find((key) => {
+    const entityId = asJsonObject(controls[key])?.entity_id;
+    return typeof entityId === "string" && entityId.trim().length > 0;
+  });
+  return !isSchedulable(device) && running !== undefined && running !== "cover";
+}
+
+/**
+ * Has the consumer at `devicePath` turned off in a house mode, or not. The one
+ * setter behind both the device editor's chips and the modes' device lists.
+ * `false` when that path is no consumer, nothing changes, or a schedulable
+ * device would get a mode.
+ */
+export function assignOffInMode(
+  config: JsonObject,
+  devicePath: readonly PathSegment[],
+  modeId: string,
+  off: boolean,
+): boolean {
+  const device = consumerAt(config, devicePath);
+  if (!device) return false;
+  const modes = ownOffInModes(device);
+  if (modes.includes(modeId) === off || (off && isSchedulable(device))) return false;
+  const next = off ? [...modes, modeId] : modes.filter((mode) => mode !== modeId);
+  if (next.length > 0) device.off_in_modes = next;
+  else delete device.off_in_modes;
+  return true;
+}
+
 /** The Devices tab's filter: every device, or only the schedulable or passive ones. */
 export const DEVICE_FILTERS = ["all", "schedulable", "passive"] as const;
 export type DeviceFilter = (typeof DEVICE_FILTERS)[number];

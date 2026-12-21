@@ -68,6 +68,12 @@ Tell Helman when the house is used differently, for example empty during a vacat
 
 Below the House power reading is a button for each mode, with the mode's icon, in the order of the settings. The active one is lit in the mode's colour. When you leave, tap **Vacation**. Tap **Normal** when you return, even if you had planned to stay away longer. These buttons and the [House mode select](../reference/entities.md#control) save the exact switch time. The lit button follows the select. If the entity is unavailable, you can still edit periods below.
 
+When modes turn [devices](../devices/house-mode-devices.md) off, the buttons are followed by:
+
+- **Progress** while a change runs: *Turning off 3 of 6…*, then *Turning on…*.
+- **A warning box** when devices did not follow: *2 of 6 devices are not off yet*, with each one and why (*still on*, *unavailable*). **Try again** sends the command again to the devices that failed. An unavailable device is switched by itself when it returns.
+- **House modes control devices**: turn it off to change modes without switching devices. Turning it on gives every assigned device the current mode's state.
+
 Switching ends the current period permanently. Normal leaves a gap. A new mode stays open until you switch again unless another booking already exists. In that case the new period ends at that booking’s start, even if you later move the booking. Choosing the current mode again leaves its end unchanged.
 
 The **House mode** section of the house detail sits between Schedule and Forecast. Its summary says which mode runs and until when, else the next period, else *Normal*. Open it for the periods, newest first: everything running or planned and the 10 latest past ones. **Show all** adds the older ones.

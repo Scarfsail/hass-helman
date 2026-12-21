@@ -65,7 +65,9 @@ Helman replaces fixed rules with a plan built from tomorrow's forecast, your tar
 
 **Know what each device costs.** Reports rank every device by energy and money over any period, split by where its energy came from: sun, battery or grid.
 
-**Safe by default.** Helman plans from the moment it is set up, but changes hardware only after you switch **Execute actions** on. Until then you can watch the plans for as long as you like.
+**House modes that switch devices.** Night, Away, Vacation: pick the devices each mode turns off, and Helman switches them when the mode changes, confirms each one and retries those that did not follow.
+
+**Preview the schedule.** Helman starts planning at setup and applies scheduled actions only when you turn on **Execute actions**. The separate **House modes control devices** switch is on by default and lets house modes switch the devices you assign.
 
 ## What you need
 
