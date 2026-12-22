@@ -377,17 +377,21 @@ test.describe("the header's layout", () => {
         expect(at.picker.y).toBeGreaterThanOrEqual(at.trigger.y + at.trigger.height);
     });
 
-    test("on a phone it is one row under the days, and the picker spans the card", async ({ page }) => {
+    test("on a phone it is one row above the days, and the picker opens over them across the card", async ({ page }) => {
         await mountThreeDays(page, { nowIso: NOON });
         await page.setViewportSize({ width: 360, height: 900 });
         await openPicker(page);
         const at = await boxes(page);
-        expect(at.trigger.y).toBeGreaterThanOrEqual(at.days.y + at.days.height);
+        expect(at.control.y + at.control.height).toBeLessThanOrEqual(at.days.y);
         for (const box of [at.status, at.calendar, at.refresh]) expect(centre(box)).toBeCloseTo(centre(at.trigger), 0);
         expect(at.trigger.x + at.trigger.width).toBeLessThan(at.status.x);
         expect(at.status.x + at.status.width).toBeLessThan(at.calendar.x);
         expect(at.refresh.x + at.refresh.width).toBeLessThanOrEqual(at.body.x + at.body.width);
         expect(at.picker.width).toBeCloseTo(at.body.width, 0);
+        expect(at.picker.y + at.picker.height).toBeGreaterThan(at.days.y + at.days.height);
+        // On top of the ribbon, not under it.
+        expect(await page.evaluate(({ x, y }) => document.querySelector("helman-solar-inspector")!.shadowRoot!.elementFromPoint(x, y)!.localName,
+            { x: at.days.x + at.days.width / 2, y: centre(at.days) })).toBe("helman-inspector-window-control");
     });
 
     // What the padding around the header leaves of a 360 px phone.

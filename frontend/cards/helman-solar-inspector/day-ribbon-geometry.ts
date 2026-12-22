@@ -1,5 +1,5 @@
 import { addDays, daysBetween } from "../shared/time/day-key";
-import { DAY_SOURCES, type DaySource, type SolarInspectorDayPill } from "./day-pill-model";
+import { DAY_SOURCES, type DaySource, type SocBounds, type SolarInspectorDayPill } from "./day-pill-model";
 import { MINUTES_PER_DAY, type DayWindow } from "./inspector-day-model";
 import { MIN_WINDOW_MINUTES } from "./pan-window";
 
@@ -10,11 +10,13 @@ import { MIN_WINDOW_MINUTES } from "./pan-window";
  * scrolled content and minutes of a day.
  */
 
-/** Below this width the ribbon is a phone's: cells of one fixed width, their total on a line of its own. */
-export const NARROW_RIBBON_PX = 480;
-const NARROW_DAY_PX = 128;
+/** Below this width the ribbon is a phone's: its days have the width the card sets. */
+const NARROW_RIBBON_PX = 480;
+/** The card's `phone_day_width`. */
+export const PHONE_DAY_PX = { min: 48, max: 160, default: 72 } as const;
 const DAYS_ACROSS = 8;
-const MIN_DAY_PX = 86;
+/** Room for "Tomorrow 12.3". */
+const MIN_DAY_PX = 104;
 
 export interface RibbonGeometry {
   minDate: string;
@@ -38,8 +40,12 @@ export interface DaySpan {
   last: string;
 }
 
-export function ribbonDayWidth(viewport: number): number {
-  return viewport < NARROW_RIBBON_PX ? NARROW_DAY_PX : Math.max(MIN_DAY_PX, Math.floor(viewport / DAYS_ACROSS));
+/** A day's width; `phoneDayWidth` is the card option as it was written, which may be anything. */
+export function ribbonDayWidth(viewport: number, phoneDayWidth: unknown): number {
+  if (viewport >= NARROW_RIBBON_PX) return Math.max(MIN_DAY_PX, Math.floor(viewport / DAYS_ACROSS));
+  return typeof phoneDayWidth !== "number" || Number.isNaN(phoneDayWidth)
+    ? PHONE_DAY_PX.default
+    : Math.round(Math.max(PHONE_DAY_PX.min, Math.min(PHONE_DAY_PX.max, phoneDayWidth)));
 }
 
 /**
@@ -54,8 +60,9 @@ export function ribbonGeometry(
   viewport: number,
   gutter: number,
   endsToday: boolean,
+  phoneDayWidth?: unknown,
 ): RibbonGeometry {
-  const dayWidth = ribbonDayWidth(viewport);
+  const dayWidth = ribbonDayWidth(viewport, phoneDayWidth);
   const days = (daysBetween(minDate, maxDate) + 1) * dayWidth + gutter;
   const originX = endsToday ? Math.max(gutter, viewport - days) : gutter;
   const openingX = endsToday ? originX + days - viewport : daysBetween(minDate, today) * dayWidth;
@@ -209,6 +216,76 @@ export function stackSources(
     }
   }
   return bands;
+}
+
+/** The battery's day as the ribbon draws it: the level of each of its bars, and its lowest and highest. */
+export interface ShownSoc extends SocBounds {
+  hours: SolarInspectorDayPill["soc"]["hours"];
+}
+
+/** What is `shown` of a day's battery, measured and forecast; null where that leaves nothing. */
+export function shownSoc({ hours, measured, forecast }: SolarInspectorDayPill["soc"], shown: (measured: boolean) => boolean): ShownSoc | null {
+  const bounds = [shown(true) ? measured : null, shown(false) ? forecast : null].filter((part) => part !== null);
+  if (bounds.length === 0) return null;
+  return {
+    hours: hours.map((hour) => (hour !== null && shown(!hour.forecast) ? hour : null)),
+    minPct: Math.min(...bounds.map(({ minPct }) => minPct)),
+    maxPct: Math.max(...bounds.map(({ maxPct }) => maxPct)),
+  };
+}
+
+/** A figure over a day's SoC bars: its middle, and the level of the bar it stands on. */
+export interface SocFigure {
+  kind: "highest" | "lowest";
+  text: string;
+  x: number;
+  pct: number;
+}
+
+/** A digit's width and a percent sign's, as shares of the font size. */
+const DIGIT_EM = 0.58;
+const PERCENT_EM = 0.9;
+/** Free beside a figure, to the day's edge and to the other one. */
+const FIGURE_MARGIN_PX = 2;
+
+/**
+ * A day's highest and lowest SoC, near the hours they were reached in. The bars
+ * are averages, so the figures are the day's own and only their place comes from
+ * the bars: the first of the highest, and of the lowest the one farthest from
+ * it. The lowest steps aside where the two would touch, and one that would
+ * read the same as the highest is left out. Without bars they stand at both ends.
+ */
+export function placeSocFigures(
+  { hours, minPct, maxPct }: ShownSoc,
+  dayWidth: number,
+  { fontPx, unit }: { fontPx: number; unit: boolean },
+): SocFigure[] {
+  const figure = (kind: SocFigure["kind"], pct: number, unit: boolean) => {
+    const digits = String(Math.round(pct));
+    return { kind, text: unit ? `${digits}%` : digits, half: ((digits.length * DIGIT_EM + (unit ? PERCENT_EM : 0)) * fontPx) / 2 };
+  };
+  const highest = figure("highest", maxPct, unit);
+  const lowest = figure("lowest", minPct, false);
+  const inside = (x: number, half: number) =>
+    Math.max(FIGURE_MARGIN_PX + half, Math.min(dayWidth - FIGURE_MARGIN_PX - half, x));
+
+  const bars = hours.flatMap((hour, at) => (hour === null ? [] : [{ x: ((at + 0.5) * dayWidth) / 24, pct: hour.pct }]));
+  const top = bars.reduce((best, bar) => (bar.pct > best.pct ? bar : best), bars[0] ?? { x: dayWidth, pct: 0 });
+  const bottom = bars.reduce((best, bar) =>
+    (bar.pct < best.pct || (bar.pct === best.pct && Math.abs(bar.x - top.x) > Math.abs(best.x - top.x)) ? bar : best), bars[0] ?? { x: 0, pct: 0 });
+
+  const highX = inside(top.x, highest.half);
+  const figures: SocFigure[] = [{ kind: highest.kind, text: highest.text, x: highX, pct: top.pct }];
+  if (Math.round(minPct) === Math.round(maxPct)) return figures;
+
+  let lowX = inside(bottom.x, lowest.half);
+  const apart = highest.half + lowest.half + FIGURE_MARGIN_PX;
+  if (Math.abs(lowX - highX) < apart) {
+    // To the side it is already on, unless the day ends there.
+    const sides = bottom.x <= top.x ? [highX - apart, highX + apart] : [highX + apart, highX - apart];
+    lowX = sides.find((x) => x === inside(x, lowest.half)) ?? lowX;
+  }
+  return [...figures, { kind: lowest.kind, text: lowest.text, x: lowX, pct: bottom.pct }];
 }
 
 /** Room above the sunniest hour, so its top is still seen as one. */

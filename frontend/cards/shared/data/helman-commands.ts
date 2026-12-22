@@ -34,6 +34,8 @@ export interface DayAggregateRow {
     solarHourlyWh?: (number | null)[];
     batteryDischargeHourlyWh?: (number | null)[];
     gridImportHourlyWh?: (number | null)[];
+    /** The battery's mean SoC in each of those hours, on the same terms. */
+    batterySocHourlyPct?: (number | null)[];
     /**
      * The solar forecast after each correction layer, as recorded: raw, after
      * the slot profile, after snow, after the live day ratio. Null where the

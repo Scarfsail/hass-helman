@@ -87,4 +87,9 @@ export interface HelmanSolarInspectorCardConfig extends LovelaceCardConfig {
      * rows switched off.
      */
     chart_series?: SeriesKey[];
+    /**
+     * How wide a day is in the day ribbon on a phone, in px, from 48 to 160: the
+     * narrower, the more days fit. Default: 72.
+     */
+    phone_day_width?: number;
 }

@@ -1,4 +1,5 @@
 import type { DayAggregateRow } from "../shared/data/helman-commands";
+import { resolveSocDirection, type SocDirection } from "../shared/soc-columns";
 import { addDays, parseDayKey } from "../shared/time/day-key";
 import { getScheduleGridScaleMagnitude } from "../shared/schedule/model/grid-surplus-display";
 import { formatScheduleDayLabel, getScheduleLocalTimeParts } from "../shared/schedule/model/schedule-time";
@@ -101,6 +102,32 @@ export interface SolarInspectorSourceHours {
     forecastWh: HourlyWh | null;
 }
 
+/** A battery level by local hour, 24 values: null where there is none. */
+type HourlyPct = readonly (number | null)[];
+
+/** One hour of the battery's day: the level it ends at, and how it got there. */
+export interface SolarInspectorSocHour {
+    pct: number;
+    direction: SocDirection;
+    forecast: boolean;
+}
+
+export interface SocBounds {
+    minPct: number;
+    maxPct: number;
+}
+
+/**
+ * The battery's day by the hour, and its lowest and highest level. Today has
+ * both kinds of bounds, kept apart because a card may show only one of them.
+ */
+export interface SolarInspectorDaySoc {
+    /** 24 values; null where the level is not known. */
+    hours: readonly (SolarInspectorSocHour | null)[];
+    measured: SocBounds | null;
+    forecast: SocBounds | null;
+}
+
 export interface SolarInspectorDayPill {
     /** Local ISO date; the same string the inspector selects days by. */
     dayKey: string;
@@ -125,6 +152,7 @@ export interface SolarInspectorDayPill {
     house: SolarInspectorDayHouse | null;
     /** What each source gave in each of the day's hours. */
     sourceHours: Record<DaySource, SolarInspectorSourceHours>;
+    soc: SolarInspectorDaySoc;
 }
 
 /** A past day, rebuilt from what the inspector measured for it. */
@@ -135,6 +163,7 @@ export interface SolarInspectorHistoryDay {
     house: SolarInspectorDayHouse | null;
     /** Null unless the read asked for the hours. */
     hourlyWh: Record<DaySource, HourlyWh | null>;
+    hourlySocPct: HourlyPct | null;
 }
 
 export interface SolarInspectorDayPillModel {
@@ -232,10 +261,15 @@ export function resolveFirstWeekdayIndex(
     return 1;
 }
 
+/** The forecast SoC of a day: for each of its 24 hours the levels its slots end at, in order. */
+type SocSlotsByHour = readonly (readonly number[])[];
+
 /** The forecast the days ahead are filled from: its slots, and each one's figures. */
 export interface DayPillForecast {
     slots: readonly ScheduleDisplaySlot[];
     slotForecastMap: SlotForecastMap;
+    /** By day, and for every day forecast: a day's first step starts on the day before it. */
+    socForecast: ReadonlyMap<string, SocSlotsByHour>;
 }
 
 /**
@@ -256,6 +290,7 @@ export function buildDayPillForecast(
         slotForecastMap: forecast === null || slots.length === 0
             ? EMPTY_SLOT_FORECAST_MAP
             : buildSlotForecastMap(forecast, slots),
+        socForecast: _socForecastByDay(forecast, timeZone),
     };
 }
 
@@ -263,8 +298,10 @@ export function buildSolarInspectorDayPills({
     dayKeys,
     slots,
     slotForecastMap,
+    socForecast,
     historyDays,
     currentDayKey,
+    currentHour = 0,
     locale,
     timeZone,
     todayLabel,
@@ -274,9 +311,16 @@ export function buildSolarInspectorDayPills({
     dayKeys: readonly string[];
     slots: readonly ScheduleDisplaySlot[];
     slotForecastMap: SlotForecastMap;
+    socForecast: DayPillForecast["socForecast"];
     /** Past days measured for this row; one before it leads the row. */
     historyDays: readonly SolarInspectorHistoryDay[];
     currentDayKey: string | null;
+    /**
+     * The hour the clock is in, counted from `currentDayKey`'s midnight: where
+     * today's SoC goes from measured to forecast. The calendar draws no hours
+     * and leaves it out.
+     */
+    currentHour?: number;
     locale: string;
     timeZone: string;
     todayLabel: string;
@@ -327,6 +371,7 @@ export function buildSolarInspectorDayPills({
 
     const forecastHours = new Map(dayKeys.map((dayKey) =>
         [dayKey, _forecastByHour(slotsByDayKey.get(dayKey) ?? [], slotForecastMap, timeZone)]));
+    const historyByDayKey = new Map(historyDays.map((day) => [day.dayKey, day]));
     const pills: SolarInspectorDayPill[] = sections.map((section) => ({
         dayKey: section.dayKey,
         label: section.dayLabel,
@@ -336,6 +381,7 @@ export function buildSolarInspectorDayPills({
         measuredSolarWh: null,
         house: null,
         sourceHours: _sourceHours(null, forecastHours.get(section.dayKey)!),
+        soc: _daySoc(section.dayKey, historyByDayKey, socForecast, currentDayKey, currentHour),
     }));
 
     // The schedule and the forecast only reach forward, so a past day's pill can
@@ -385,6 +431,7 @@ export function buildSolarInspectorDayPills({
             measuredSolarWh: mixed ? historyDay.aggregate!.solarWh : null,
             house,
             sourceHours: _sourceHours(historyDay.hourlyWh, mixed ? forecastHours.get(historyDay.dayKey)! : null),
+            soc: forecastPill.soc,
         };
         // What was measured belongs on the same scale as what is forecast:
         // yesterday's sun is only worth showing next to tomorrow's if the two
@@ -400,7 +447,7 @@ export function buildSolarInspectorDayPills({
 /** One day of `helman/solar_bias/day_aggregates`. */
 export type SolarInspectorDayAggregateRow = Pick<DayAggregateRow,
     "date" | "solarWh" | "gridImportKwh" | "gridExportKwh" | "batteryMinSocPct" | "batteryMaxSocPct" | "houseForecastWh">
-    & Partial<Pick<DayAggregateRow, "houseWh" | "solarHourlyWh" | "batteryDischargeHourlyWh" | "gridImportHourlyWh">>;
+    & Partial<Pick<DayAggregateRow, "houseWh" | "solarHourlyWh" | "batteryDischargeHourlyWh" | "gridImportHourlyWh" | "batterySocHourlyPct">>;
 
 /**
  * The measured days the backend read in one go, as pills can carry them.
@@ -453,6 +500,7 @@ export function buildHistoryDaysFromAggregates(
                 battery: row.batteryDischargeHourlyWh ?? null,
                 grid: row.gridImportHourlyWh ?? null,
             },
+            hourlySocPct: row.batterySocHourlyPct ?? null,
         });
     }
     return days;
@@ -596,6 +644,77 @@ function _forecastByHour(
         }
     }
     return hours;
+}
+
+/**
+ * The battery's forecast levels by day and hour on the clock. Straight from the
+ * feed rather than from the slot map, which mixes in the measured history and
+ * the live level, and has no place for a first slot that starts off the quarter
+ * hour.
+ */
+function _socForecastByDay(forecast: ForecastPayload | null, timeZone: string): DayPillForecast["socForecast"] {
+    const days = new Map<string, number[][]>();
+    for (const { timestamp, socPct } of forecast?.battery_capacity.series ?? []) {
+        const at = getScheduleLocalTimeParts(timestamp, timeZone);
+        if (at === null) continue;
+        let hours = days.get(at.dayKey);
+        if (hours === undefined) days.set(at.dayKey, hours = Array.from({ length: 24 }, () => []));
+        hours[at.hour].push(socPct);
+    }
+    return days;
+}
+
+/**
+ * The battery's day by the hour, in the terms of the chart's columns
+ * (`buildSocBars`): each hour at the level it ends at, coloured by the step
+ * across it. A measured hour ends at the next one's reading, a forecast hour at
+ * its last slot's level.
+ *
+ * A step crosses midnight, so it is looked up in all the days known. It never
+ * crosses a gap, nor the seam between what was measured and what is forecast:
+ * an hour with a level and no neighbour holds that level.
+ */
+function _daySoc(
+    dayKey: string,
+    history: ReadonlyMap<string, SolarInspectorHistoryDay>,
+    forecast: DayPillForecast["socForecast"],
+    currentDayKey: string | null,
+    currentHour: number,
+): SolarInspectorDaySoc {
+    const isToday = dayKey === currentDayKey;
+    const elapsedHours = isToday ? currentHour : currentDayKey !== null && dayKey < currentDayKey ? 24 : 0;
+    const slotsByHour = forecast.get(dayKey) ?? [];
+    const measuredAt = (hour: number): number | null =>
+        (hour < 24 ? history.get(dayKey)?.hourlySocPct?.[hour] : history.get(addDays(dayKey, 1))?.hourlySocPct?.[0]) ?? null;
+    const forecastAt = (hour: number): number | null =>
+        (hour >= 0 ? slotsByHour[hour] : forecast.get(addDays(dayKey, -1))?.[23])?.slice(-1)[0] ?? null;
+    const hourOf = (pct: number, from: number | null, to: number | null, isForecast: boolean): SolarInspectorSocHour =>
+        ({ pct, direction: resolveSocDirection(from === null || to === null ? 0 : to - from), forecast: isForecast });
+
+    const hours = Array.from({ length: 24 }, (_, hour) => {
+        const running = isToday && hour === currentHour;
+        if (hour >= elapsedHours) {
+            const level = forecastAt(hour);
+            // The running hour has only its remaining slots to go by: the level
+            // it began at was measured.
+            if (level !== null) return hourOf(level, running ? slotsByHour[hour][0] : forecastAt(hour - 1), level, true);
+            if (!running) return null;
+        }
+        const reading = measuredAt(hour);
+        // The running hour's reading closes the hour before it, and nothing closes its own yet.
+        const next = running ? null : measuredAt(hour + 1);
+        return reading === null ? null : hourOf(next ?? reading, reading, next, false);
+    });
+
+    const measured = history.get(dayKey)?.aggregate;
+    const ahead = slotsByHour.slice(Math.max(0, elapsedHours)).flat();
+    return {
+        hours,
+        measured: measured == null || measured.batteryMinSocPct === null || measured.batteryMaxSocPct === null
+            ? null
+            : { minPct: measured.batteryMinSocPct, maxPct: measured.batteryMaxSocPct },
+        forecast: ahead.length === 0 ? null : { minPct: Math.min(...ahead), maxPct: Math.max(...ahead) },
+    };
 }
 
 function _sourceHours(

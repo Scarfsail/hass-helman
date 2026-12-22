@@ -290,7 +290,8 @@ class SolarInspector:
 
         ``source_hourly`` adds ``solarHourlyWh``, ``batteryDischargeHourlyWh`` and
         ``gridImportHourlyWh`` to every day row: the hours the day's totals are the
-        sum of, already in hand from the same read.
+        sum of, already in hand from the same read. With them comes
+        ``batterySocHourlyPct``, the battery's mean SoC in each of those hours.
 
         ``statisticsFailed`` is in the reply only when the statistics could not be
         read: its rows are then empty for want of an answer, not of data.

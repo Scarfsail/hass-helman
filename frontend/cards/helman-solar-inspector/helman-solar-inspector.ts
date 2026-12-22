@@ -362,6 +362,8 @@ export class HelmanSolarInspector extends LitElement {
    * and slot detail.
    */
   @property({ attribute: false }) houseFocus = false;
+  /** The card's `phone_day_width`: how wide the ribbon's days are on a phone. */
+  @property({ attribute: false }) phoneDayWidth?: number;
 
   @state() private _selectedDate = "";
   /**
@@ -756,11 +758,19 @@ export class HelmanSolarInspector extends LitElement {
       align-items: start;
     }
 
-    /* The days take the free width and the control a column of its own; on a
-       narrow card it goes on the row below them. */
+    /* On a narrow card the control stands in the row above the days. On a wide
+       one the days take the free width and it has a column of its own. */
+    .nav > helman-inspector-window-control {
+      order: -1;
+    }
+
     @container (min-width: 600px) {
       .nav {
         grid-template-columns: minmax(0, 1fr) 164px;
+      }
+
+      .nav > helman-inspector-window-control {
+        order: 0;
       }
     }
 
@@ -1545,6 +1555,7 @@ export class HelmanSolarInspector extends LitElement {
             .forecast=${this._forecast}
             .chartSeries=${this.chartSeries}
             .houseFocus=${this.houseFocus}
+            .phoneDayWidth=${this.phoneDayWidth}
             .reveal=${this._ribbonReveal}
             @day-pill-select=${this._handleDayPillSelect}
             @ribbon-spot=${this._handleRibbonSpot}

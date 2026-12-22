@@ -6,8 +6,8 @@
 
 ## Reading it, top to bottom
 
-- **Day ribbon.** The days as one scrolling timeline, from the first recorded one to the end of the forecast. Each shows its solar production (kWh), a preview of where the power came from hour by hour, and the battery's lowest and highest SoC. The preview has solar in front, with battery discharge (green) and grid import (blue) stacked on it, muted. They are solid where measured and hatched where forecast. The sunniest hour of the days in view sets its height, so you can compare the sun across days, and very tall imports are cut off at the top. It adds up all the energy that came in during the hour, so an hour that both imported and exported can look taller than in the chart below. The thin line is *now*. The blue **frame** marks the hours the chart below shows: [drag it](#controls) to see others. See a spike in the preview? Press it to get that time in the middle of the chart. `—` means a day without data, a grey placeholder one that is still loading.
-- **Window control.** Beside the days, on a phone below them: how many hours are on screen and how fine the slots are, such as **12 h | 30 min**. Press it to [change them](#controls). Next to it stands **Following** while the chart moves with the clock, or **Back to now** when it does not.
+- **Day ribbon.** The days as one scrolling timeline, from the first recorded one to the end of the forecast. Each shows its solar production in kWh, a preview of where the power came from hour by hour, and under it [the battery's day](#the-battery-in-the-day-ribbon). The preview has solar in front, with battery discharge (green) and grid import (blue) stacked on it, muted. They are solid where measured and hatched where forecast. The sunniest hour of the days in view sets its height, so you can compare the sun across days, and very tall imports are cut off at the top. It adds up all the energy that came in during the hour, so an hour that both imported and exported can look taller than in the chart below. The thin line is *now*. The blue **frame** marks the hours the chart below shows: [drag it](#controls) to see others. See a spike in the preview? Press it to get that time in the middle of the chart. `—` means a day without data, a grey placeholder one that is still loading. Hover a day for its date, solar total and battery range; today shows what was measured so far beside what is expected. Narrow days leave out the unit and shorten the name. A phone shows about five days, and the card option [`phone_day_width`](../reference/cards.md#inspector) makes them narrower or wider.
+- **Window control.** Beside the days, on a phone above them: how many hours are on screen and how fine the slots are, such as **12 h | 30 min**. Press it to [change them](#controls). Next to it stands **Following** while the chart moves with the clock, or **Back to now** when it does not.
 - **House mode.** A lane above the chart, on the days a [house mode](node-details.md#house-mode) with its **Own consumption forecast** touches, because such a mode changes the house forecast below it. A bar covers the hours of the mode and says which one it is and until when. One too narrow for that shows only the mode's icon or colour, and its tooltip has the full text. Tap a bar to open the periods in the house detail and change them. Modes without their own forecast are not shown. The times are the quarter hours the forecast is made for, while the house detail keeps the exact ones. A past day shows the periods as they are marked now. Marking one afterwards does not rewrite the forecast recorded for that day.
 - **Energy chart.** Above zero: solar. Below zero: where energy went, meaning the house, battery charging and export. Each source is a flat band, one step per slot, so its height is the slot's average power. A bright edge runs along each band, stronger the bigger the source's share of that slot's supply (above zero) or demand (below zero), so a small top-up stays faint and a source that covers the slot draws a full line. Hatched bands with a dashed edge are the forecast for slots still ahead. Dashed lines over measured slots are what was forecast for them. The blue line is *now*.
 - **Grey dots.** Measured production of a past day that was kept out of training. Hover a dot for why: *snow on the panels* marks a slot inside a [snow episode](../learning/index.md#snow-cover).
@@ -22,6 +22,17 @@
 ![Inspector, tomorrow](../assets/images/inspector-tomorrow.png){ .shot }
 
 ![A vacation that starts tomorrow at 11:00](../assets/images/inspector-house-mode.png){ .shot }
+
+## The battery in the day ribbon
+
+Under the power preview each day has 24 bars, one per hour, that show when the battery was full and what it was doing:
+
+- The **height** is the level the hour ended at, always on a scale from 0 to 100 %.
+- The **colour** is what the battery did in that hour, as in the chart's battery row: green charging, red discharging, grey idle. An hour next to a gap in the data is grey too, because its change is not known.
+- **Strong bars are measured, pale ones forecast.** Today changes from one to the other at the current hour.
+- The **figures** are the day's highest SoC (bold) and lowest SoC (muted), each near the hour it was reached in. A day on which both are the same shows one.
+
+The bars are drawn from hourly averages, so a bar can differ by a few percent from the chart below, and at a turning point also in colour. The figures are the exact lowest and highest values.
 
 ## Controls
 

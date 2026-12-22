@@ -1094,6 +1094,7 @@ class TestSourceHourly(unittest.IsolatedAsyncioTestCase):
         ("batteryDischargeHourlyWh", BATTERY_DISCHARGE_METER, 2),
         ("gridImportHourlyWh", GRID_IMPORT_METER, 3),
     )
+    ROW_KEYS = (*(row_key for row_key, _, _ in SOURCES), "batterySocHourlyPct")
 
     async def test_each_day_carries_its_local_hours_from_the_same_read(self):
         # Every clock change is a case of the one fold: midnight to midnight is
@@ -1134,6 +1135,34 @@ class TestSourceHourly(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(sum(expected.values()), row["solarWh"])
                 self.assertEqual(len(_calls("hour")), 1)
 
+    async def test_each_day_carries_the_mean_soc_of_its_local_hours(self):
+        # A reading's level is the hours since midnight, so autumn's 02:00 hour
+        # is the mean of 2 and 3 and everything after it is an hour ahead.
+        cases = (
+            ("a gap stays unknown", "2026-04-23", (-1, 0, 7, 8, 24), {0: 0, 7: 7, 8: 8}),
+            ("autumn takes the mean", "2025-10-26", range(25),
+             {0: 0, 1: 1, 2: 2.5, **{hour: hour + 1 for hour in range(3, 24)}}),
+            ("spring skips an hour", "2026-03-29", range(23),
+             {0: 0, 1: 1, **{hour: hour - 1 for hour in range(3, 24)}}),
+        )
+        for name, day, readings, expected in cases:
+            with self.subTest(name):
+                midnight = datetime.fromisoformat(day).replace(tzinfo=PRAGUE).astimezone(timezone.utc)
+                _set_rows({BATTERY_SOC: [
+                    _row(midnight + timedelta(hours=hour), mean=float(hour), min=0.0, max=99.0)
+                    for hour in readings
+                ] + [_row(midnight + timedelta(hours=30), min=5.0, max=6.0)]})
+
+                payload = await _make_service().async_get_span_aggregates(
+                    day, day, source_hourly=True
+                )
+
+                (row,) = payload["days"]
+                self.assertEqual(
+                    row["batterySocHourlyPct"], [expected.get(hour) for hour in range(24)]
+                )
+                self.assertEqual(len(_calls("hour")), 1)
+
     async def test_a_day_without_readings_has_24_unknown_hours(self):
         _set_rows({})
 
@@ -1141,7 +1170,7 @@ class TestSourceHourly(unittest.IsolatedAsyncioTestCase):
             "2026-04-23", "2026-04-23", source_hourly=True
         )
 
-        for row_key, _, _ in self.SOURCES:
+        for row_key in self.ROW_KEYS:
             self.assertEqual(payload["days"][0][row_key], [None] * 24, row_key)
 
     async def test_only_day_rows_of_a_request_that_asks_carry_the_hours(self):
@@ -1154,7 +1183,7 @@ class TestSourceHourly(unittest.IsolatedAsyncioTestCase):
                     "2026-04-01", "2026-04-30", bucket, source_hourly=asked
                 )
                 self.assertTrue(payload["days"])
-                for row_key, _, _ in self.SOURCES:
+                for row_key in self.ROW_KEYS:
                     self.assertNotIn(row_key, payload["days"][0])
 
 

@@ -281,7 +281,7 @@ export class HelmanInspectorWindowControl extends LitElement {
       }
     }
 
-    /* Beside the days rather than under them: two lines in a narrow column,
+    /* Beside the days rather than above them: two lines in a narrow column,
        and a picker wider than it, held to its right edge. */
     @container (min-width: 600px) {
       .bar {
