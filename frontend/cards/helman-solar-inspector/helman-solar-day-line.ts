@@ -895,9 +895,8 @@ export class HelmanSolarDayLine extends LitElement {
       return;
     }
     if (press.moved) {
-      // The click this release makes is not a press on a spot.
+      // The click this release makes is not a press on a spot. A slow device delivers it well after the release.
       this._suppressClick = true;
-      setTimeout(() => { this._suppressClick = false; });
       press.lastX = event.clientX;
       this.moveFrame();
     }

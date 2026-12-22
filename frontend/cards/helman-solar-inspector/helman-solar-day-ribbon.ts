@@ -453,10 +453,7 @@ export class HelmanSolarDayRibbon extends SolarDaysElement {
   private readonly _handlePointerUp = (event: PointerEvent): void => {
     const press = this._press;
     if (press === null || event.pointerId !== press.pointerId) return;
-    if (press.moved) {
-      this._suppressClick = true;
-      setTimeout(() => { this._suppressClick = false; });
-    }
+    if (press.moved) this._suppressClick = true;
     this._endPress();
   };
 

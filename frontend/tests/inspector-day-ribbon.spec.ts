@@ -23,8 +23,12 @@ const OPENING = { selected: TODAY, start: 11 * HOUR, end: 23 * HOUR, following: 
 
 const ribbon = (page: Page) => page.locator("helman-solar-day-ribbon");
 
-async function mount(page: Page, options: ManyDaysOptions = {}): Promise<void> {
-    await page.setViewportSize({ width: 1200, height: 1000 });
+/**
+ * A test that scrolls the ribbon mounts at the width it wants. The fixed clock's `requestAnimationFrame` is a timer
+ * behind the browser's frame, so a resize still on its way would put the ribbon back where it stood before the scroll.
+ */
+async function mount(page: Page, { width = 1200, ...options }: ManyDaysOptions & { width?: number } = {}): Promise<void> {
+    await page.setViewportSize({ width, height: 1000 });
     // Jumps are instant, so what one brings into view can be read at once.
     await page.emulateMedia({ reducedMotion: "reduce" });
     await loadCardBundle(page);
@@ -594,6 +598,43 @@ test.describe("pressing a spot", () => {
         });
     }
 
+    // A slow device delivers a drag's click only some time after the release, and not every drag has one.
+    for (const { name, pointerType, from, dropped } of [
+        { name: "a drag of the frame's edge", pointerType: "touch", from: (page: Page) => ribbon(page).locator(".grip.start"), dropped: { ...OPENING, start: 7 * HOUR, following: false } },
+        { name: "a pull of the ribbon", pointerType: "mouse", from: (page: Page) => cell(page, dayAt(2)).locator(".lane"), dropped: OPENING },
+    ] as const) {
+        test(`the click of ${name} is none, however late, and the next press is one also without it`, async ({ page }) => {
+            await mount(page);
+            const { dayWidth } = await readRibbon(page);
+            const drag = (click: boolean) => from(page).evaluate(async (target, { pointerType, dx, click }) => {
+                const box = target.getBoundingClientRect();
+                const at = (x: number) => ({ bubbles: true, composed: true, clientX: box.x + box.width / 2 + x, clientY: box.y + box.height / 2 });
+                const pointer = { pointerType, pointerId: 1, isPrimary: true };
+                target.dispatchEvent(new PointerEvent("pointerdown", { ...at(0), ...pointer, buttons: 1 }));
+                target.dispatchEvent(new PointerEvent("pointermove", { ...at(dx), ...pointer, buttons: 1 }));
+                target.dispatchEvent(new PointerEvent("pointerup", { ...at(dx), ...pointer }));
+                // Behind every task the release itself has queued.
+                await new Promise((resolve) => setTimeout(resolve));
+                if (click) target.dispatchEvent(new MouseEvent("click", { ...at(dx), detail: 1 }));
+            }, { pointerType, dx: (-4 * dayWidth) / 24, click });
+
+            await drag(true);
+            await nextFrame(page);
+            expect(await readView(page)).toMatchObject(dropped);
+
+            await drag(false);
+            await cell(page, dayAt(1)).focus();
+            await page.keyboard.press("Enter");
+            await expect.poll(() => readView(page)).toMatchObject({ selected: dayAt(1), loading: false });
+
+            await drag(false);
+            const { x, y } = await spotAt(page, dayAt(3), 12 * HOUR);
+            await page.mouse.click(x, y);
+            await expect.poll(() => readView(page)).toMatchObject({ selected: dayAt(3), loading: false });
+            await expectFrameOnChart(page);
+        });
+    }
+
     test("the last press wins, also on a day still loading", async ({ page }) => {
         await mountThreeDays(page, { heldDates: [TOMORROW] });
         for (const [minutes, start] of [[8 * HOUR, 2 * HOUR], [16 * HOUR, 10 * HOUR]]) {
@@ -680,8 +721,7 @@ test.describe("scrolling", () => {
         ["the house's days", 1400, { houseFocus: true }],
     ] as const) {
         test(`the arrows leave the previews and the frame's grips free, with ${name}`, async ({ page }) => {
-            await mount(page, { props });
-            await page.setViewportSize({ width, height: 1000 });
+            await mount(page, { width, props });
             await scrollToDay(page, dayAt(-10));
             await expect(ribbon(page).locator(".arrow")).toHaveCount(2);
             const lane = (await cell(page, dayAt(-9)).locator(".lane").boundingBox())!;
@@ -893,8 +933,7 @@ test.describe("with a finger", () => {
     });
 
     test("the grips are whole at both ends of the range, and resize there", async ({ page }) => {
-        await mount(page, { minDaysBack: 3 });
-        await page.setViewportSize({ width: 390, height: 900 });
+        await mount(page, { width: 390, minDaysBack: 3 });
         for (const { day, part, by, view } of [
             { day: dayAt(-3), part: "start", by: 5, view: { start: 5 * HOUR, end: 24 * HOUR } },
             { day: dayAt(OFFERED_DAYS - 1), part: "end", by: -5, view: { start: 0, end: 19 * HOUR } },
