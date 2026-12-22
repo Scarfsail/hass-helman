@@ -1,5 +1,6 @@
 import { expect, type Page } from "@playwright/test";
 
+import type { HouseModesPayload } from "../../cards/helman-api";
 import { FIXED_NOW_ISO, FIXED_TODAY, installFixedClock } from "./fixed-clock";
 import { loadBundle } from "./card-page";
 import { mountInspector } from "./inspector";
@@ -38,6 +39,8 @@ export async function mountThreeDays(
         hourlyDates?: string[];
         /** The last day navigation reaches; tomorrow unless given. */
         lastDay?: string;
+        /** The house modes and their periods; the shared mock's, without a period, unless given. */
+        houseModes?: HouseModesPayload;
     },
 ): Promise<void> {
     await page.setViewportSize({ width: 1200, height: 1000 });
@@ -45,7 +48,7 @@ export async function mountThreeDays(
     if (options.nowIso !== undefined) await page.clock.setFixedTime(new Date(options.nowIso));
     await loadBundle(page, "helman-solar-inspector");
     await mountInspector(page, {
-        replies: ({ hourlyDates, today, yesterday, lastDay }) => {
+        replies: ({ hourlyDates, today, yesterday, lastDay, houseModes }) => {
             const dayMs = 86_400_000;
             const todayMs = Date.parse(`${today}T00:00:00Z`);
             const offsetOf = (date: string) => Math.round((Date.parse(`${date}T00:00:00Z`) - todayMs) / dayMs);
@@ -102,6 +105,7 @@ export async function mountThreeDays(
             const requestedDates: string[] = [];
             (window as unknown as Record<string, unknown>).__requestedDates = requestedDates;
             return {
+                ...(houseModes ? { "helman/get_house_modes": houseModes } : {}),
                 "helman/solar_bias/inspector": async (message: { date?: string }) => {
                     requestedDates.push(message.date ?? "");
                     return payload(message.date ?? "");
@@ -117,7 +121,7 @@ export async function mountThreeDays(
                 "helman/get_appliance_projections": { appliances: [] },
             };
         },
-        arg: { hourlyDates: options.hourlyDates ?? [], today: TODAY, yesterday: YESTERDAY, lastDay: options.lastDay ?? TOMORROW },
+        arg: { hourlyDates: options.hourlyDates ?? [], today: TODAY, yesterday: YESTERDAY, lastDay: options.lastDay ?? TOMORROW, houseModes: options.houseModes },
         props: { daylightOnlyDefault: options.daylightOnly, slotMinutesDefault: options.slotMinutes ?? 30 },
         hass: {
             states: {

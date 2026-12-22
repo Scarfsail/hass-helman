@@ -7,6 +7,7 @@
 ## Reading it, top to bottom
 
 - **Day pills.** One pill per day. Each shows the day's solar (kWh) and the battery's lowest and highest SoC. Pick one to see that day. The calendar opens any date.
+- **House mode.** A lane above the chart, on the days a [house mode](node-details.md#house-mode) with its **Own consumption forecast** touches, because such a mode changes the house forecast below it. A bar covers the hours of the mode and says which one it is and until when. One too narrow for that shows only the mode's icon or colour, and its tooltip has the full text. Tap a bar to open the periods in the house detail and change them. Modes without their own forecast are not shown. The times are the quarter hours the forecast is made for, while the house detail keeps the exact ones. A past day shows the periods as they are marked now. Marking one afterwards does not rewrite the forecast recorded for that day.
 - **Energy chart.** Above zero: solar. Below zero: where energy went, meaning the house, battery charging and export. Each source is a flat band, one step per slot, so its height is the slot's average power. A bright edge runs along each band, stronger the bigger the source's share of that slot's supply (above zero) or demand (below zero), so a small top-up stays faint and a source that covers the slot draws a full line. Hatched bands with a dashed edge are the forecast for slots still ahead. Dashed lines over measured slots are what was forecast for them. The blue line is *now*.
 - **Grey dots.** Measured production of a past day that was kept out of training. Hover a dot for why: *snow on the panels* marks a slot inside a [snow episode](../learning/index.md#snow-cover).
 - **Battery.** The state of charge per slot: green charging, red discharging, grey idle.
@@ -18,6 +19,8 @@
 - **D and M.** The chart draws one step per day or month in the same style: energy bands with share-weighted edges, the battery's SoC range (the darker part is the lowest SoC, the bright edge the highest) and the money row. The span totals use the same groups with the actual column only, and the forecast corrections leading Solar summed over the month or year in view, above Production under an **actual** sub-head. Opening them draws no lines there. Each column counts only the hours Helman recorded every layer for, so a column from before that is left out of the sum, and so are the earlier hours of the column the recording started in. An asterisk on the raw forecast says how many columns are short.
 
 ![Inspector, tomorrow](../assets/images/inspector-tomorrow.png){ .shot }
+
+![A vacation that starts tomorrow at 11:00](../assets/images/inspector-house-mode.png){ .shot }
 
 ## Controls
 

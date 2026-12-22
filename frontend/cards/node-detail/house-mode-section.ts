@@ -7,11 +7,12 @@ import { helmanColorVars } from "../color-vars";
 import { fillTemplate, type LocalizeFunction } from "../localize/localize";
 import { callHelman } from "../shared/data/helman-commands";
 import { fireEvent } from "../shared/fire-event";
-import { NORMAL_HOUSE_MODE, houseModeColor, houseModeName } from "../shared/house-modes";
-import { formatScheduleTime, getScheduleLocalTimeParts } from "../shared/schedule/model/schedule-time";
+import { NORMAL_HOUSE_MODE, houseModeColor, houseModeDateTime, houseModeName, houseModeTime } from "../shared/house-modes";
+import { getScheduleLocalTimeParts } from "../shared/schedule/model/schedule-time";
 import { SLOT_MS, pad2 } from "../shared/time/slot-time";
-import { boldTemplate } from "./detail-section";
+import { boldTemplate, type HelmanDetailSection } from "./detail-section";
 import { dayKey, todayAndTomorrow } from "./node-detail-schedule";
+import type { NodeDetailSectionRequest } from "./node-detail-types";
 import { nodeDetailQuestionStyles, nodeDetailSharedStyles } from "./node-detail-shared-styles";
 import { hassLocale, timeZone, type SectionState } from "./section-resource";
 
@@ -48,7 +49,8 @@ interface Period extends HouseModePeriodDTO {
  * The House detail's House mode section: which mode the house is in or goes
  * into next, the periods newest first, and the form that adds, edits and
  * deletes one. It shows `state` and asks for a fresh one with
- * `house-modes-reload`; a form being filled in outlives every reload.
+ * `house-modes-reload`; a form being filled in outlives every reload. Each
+ * new `request` unfolds it; a click on its header fires `expanded-changed`.
  */
 @customElement("helman-house-mode-section")
 export class HelmanHouseModeSection extends LitElement {
@@ -82,6 +84,8 @@ export class HelmanHouseModeSection extends LitElement {
     @property({ attribute: false }) public state: SectionState<HouseModesPayload> | null = null;
     @property({ type: Number }) public now = Date.now();
     @property({ type: Number }) public slotStart = 0;
+    /** The request to open this section, one object per request; `null` without one. */
+    @property({ attribute: false }) public request: NodeDetailSectionRequest | null = null;
 
     @state() private _open = false;
     @state() private _draft: PeriodDraft | null = null;
@@ -89,15 +93,30 @@ export class HelmanHouseModeSection extends LitElement {
     @state() private _busy = false;
     @state() private _error = "";
 
+    /** Bring the header into view and focus it. */
+    public reveal(): void {
+        this.renderRoot.querySelector<HelmanDetailSection>("helman-detail-section")!.reveal();
+    }
+
+    willUpdate(changed: Map<string, unknown>): void {
+        if (changed.has("request") && this.request) this._open = true;
+    }
+
     render() {
         return html`
             <helman-detail-section data-house-mode .icon=${"mdi:home-clock-outline"} .title=${this._t("title")}
-                .expanded=${this._open} @expanded-changed=${(event: CustomEvent<boolean>) => { this._open = event.detail; }}>
+                .expanded=${this._open} @expanded-changed=${this._onExpanded}>
                 <span slot="summary">${this._renderSummary()}</span>
                 ${this._open ? html`<div class="content">${this._renderBody()}</div>` : nothing}
             </helman-detail-section>
         `;
     }
+
+    /** The header's own event stays in this shadow root: the detail hears of the click from here. */
+    private _onExpanded = (event: CustomEvent<boolean>): void => {
+        this._open = event.detail;
+        this.dispatchEvent(new CustomEvent("expanded-changed", { detail: event.detail }));
+    };
 
     /** The mode running and until when, else the next period, else Normal. */
     private _renderSummary(): TemplateResult | string {
@@ -309,18 +328,12 @@ export class HelmanHouseModeSection extends LitElement {
     private _when(ms: number, relative = false): string {
         const zone = timeZone(this.hass);
         const locale = hassLocale(this.hass);
-        const day = dayKey(ms, zone)!;
-        const time = ms % 60_000 ? new Intl.DateTimeFormat(locale, {
-            timeZone: zone, hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
-        }).format(ms) : formatScheduleTime(ms, locale, zone);
+        const day = relative ? dayKey(ms, zone) : null;
         const [today, tomorrow] = todayAndTomorrow(this.now, zone);
-        if (relative && day === today) return fillTemplate(this._t("today"), { time });
-        if (relative && day === tomorrow) return fillTemplate(this._t("tomorrow"), { time });
-        const date = new Intl.DateTimeFormat(locale, {
-            timeZone: zone, weekday: "short", day: "numeric", month: "short",
-            year: day.slice(0, 4) === today!.slice(0, 4) ? undefined : "numeric",
-        }).format(ms);
-        return `${date} ${time}`.replace(/ /g, "\u00a0");
+        if (day !== null && (day === today || day === tomorrow)) {
+            return fillTemplate(this._t(day === today ? "today" : "tomorrow"), { time: houseModeTime(ms, locale, zone) });
+        }
+        return houseModeDateTime(ms, this.now, locale, zone);
     }
 
     /** An instant as a date and a time field hold it, in HA's time zone. */

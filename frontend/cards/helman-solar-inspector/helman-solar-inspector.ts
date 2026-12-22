@@ -36,7 +36,7 @@ import type {
 } from "./helman-solar-span-pills";
 import "../shared/forecast-health-banner";
 import { buildForecastHealthItems } from "../shared/forecast-health-banner";
-import { fetchDayAggregates, type ForecastPayload, type TreePayload } from "../helman-api";
+import { fetchDayAggregates, type ForecastPayload, type HouseModesPayload, type TreePayload } from "../helman-api";
 import {
   buildHistoryDaysFromAggregates,
   resolveFirstWeekdayIndex,
@@ -44,6 +44,7 @@ import {
 } from "./day-pill-model";
 import "./helman-solar-day-chart";
 import { chartGridTicks, type DayChartTooltipDetail } from "./helman-solar-day-chart";
+import "./helman-solar-house-mode-lane";
 import "./helman-solar-price-strip";
 import { priceScale, type PriceScale } from "./helman-solar-price-strip";
 import "./helman-solar-money-strip";
@@ -625,6 +626,11 @@ export class HelmanSolarInspector extends LitElement {
   private _coverage: DayCoverage = EMPTY_DAY_COVERAGE;
   private readonly _dayRequest = new LatestRequest<string>();
   private _loadedConnection: unknown = null;
+  /** The house modes and their periods, for the lane above the chart; see `_loadHouseModes`. */
+  @state() private _houseModes: HouseModesPayload | null = null;
+  /** The connection the house modes were last asked for on. */
+  private _houseModesConnection: unknown = null;
+  private _houseModesRequest = 0;
   private _stopNowClock?: () => void;
   /**
    * The day view's payload no longer matches the backend.
@@ -1229,6 +1235,9 @@ export class HelmanSolarInspector extends LitElement {
       }
 
     }
+    if (this.hass && this._houseModesConnection !== this.hass.connection) {
+      void this._loadHouseModes();
+    }
     // Held whatever the strip flags say: the day pills and the forecast behind
     // the health banner read the schedule too, and they are on every card.
     if (changed.has("hass")) {
@@ -1603,6 +1612,14 @@ export class HelmanSolarInspector extends LitElement {
               @pointerdown=${{ handleEvent: this._handlePanPointerDown, capture: true }}
               @click=${{ handleEvent: this._handlePanClickCapture, capture: true }}
             >
+            ${this._houseModes && this._houseSeriesEnabled() ? html`<helman-solar-house-mode-lane
+              .hass=${this.hass}
+              .houseModes=${this._houseModes}
+              .date=${view.date}
+              .timeZone=${this._haTimeZone() ?? "UTC"}
+              .layout=${layout}
+              @house-mode-open=${() => void this._openNodeDetail("house", { section: "house_mode" })}
+            ></helman-solar-house-mode-lane>` : ""}
             <div class="pan-stack">
             <helman-solar-day-chart
               .hass=${this.hass}
@@ -2544,11 +2561,11 @@ export class HelmanSolarInspector extends LitElement {
   }
 
   /**
-   * Whether the slot detail can still draw a house breakdown -- and with it the
-   * device boxes whose schedule badges open the day editor. The same two series
-   * the breakdown itself is gated on, named once so the two cannot drift.
+   * Whether the config allows a house series at all. It gates the slot detail's
+   * house breakdown -- and with it the device boxes whose schedule badges open
+   * the day editor -- and the house mode lane.
    */
-  private _houseBreakdownReachable() {
+  private _houseSeriesEnabled() {
     return this._isSeriesEnabled("houseActual") || this._isSeriesEnabled("houseForecast");
   }
 
@@ -2561,7 +2578,7 @@ export class HelmanSolarInspector extends LitElement {
   private _scheduleEditorReachable() {
     if (!this.hideScheduleStrip) return true;
     if (this._viewMode !== "day") return true;
-    return this._houseBreakdownReachable();
+    return this._houseSeriesEnabled();
   }
 
   private _isSeriesVisible(series: SeriesKey) {
@@ -2692,6 +2709,24 @@ export class HelmanSolarInspector extends LitElement {
   }
 
   /**
+   * The house modes, for the lane above the chart: the same for every day, so
+   * read once per connection and with each refresh, not with the days. A read
+   * that fails keeps the lane as it was; the inspector works without it.
+   */
+  private async _loadHouseModes(): Promise<void> {
+    const hass = this.hass;
+    if (!hass || !this._houseSeriesEnabled()) return;
+    this._houseModesConnection = hass.connection;
+    const request = ++this._houseModesRequest;
+    try {
+      const houseModes = await callHelman(hass, "helman/get_house_modes", {});
+      if (request === this._houseModesRequest) this._houseModes = houseModes;
+    } catch (err) {
+      console.error("helman-solar-inspector: failed to load the house modes", err);
+    }
+  }
+
+  /**
    * Whichever view is on screen, asked for again -- and whatever is not, marked.
    *
    * Both ways in land here: the refresh button, which is a navigation and shows
@@ -2711,6 +2746,9 @@ export class HelmanSolarInspector extends LitElement {
    * only where they are drawn: `willUpdate` asks that question already.
    */
   private _refreshActiveView(silent: boolean): void {
+    // Before the views part: an announcement at D or M must reach the lane the
+    // day view comes back with.
+    void this._loadHouseModes();
     this._spanRequest.reset();
     this._historyRequest.reset();
     // The neighbours held went stale with the day beside them. The one the

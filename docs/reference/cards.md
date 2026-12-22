@@ -39,7 +39,7 @@ hide_money_strip: false
 | `hide_money_strip` | `false` | Hide the money row and the money rows of the totals |
 | `hide_aggregate_views` | `false` | Hide the month (**D**) and year (**M**) views |
 | `house_focus` | `false` | Judge the house consumption forecast: day pills and totals compare actual with predicted |
-| `chart_series` | all | Limit the chart to some series: `corrected`, `actual`, `houseForecast`, `houseActual`, `batterySocForecast`, `batterySocActual`, `gridForecast`, `gridActual`, `batteryForecast`…; a `raw` entry from an older config is ignored |
+| `chart_series` | all | Limit the chart to some series: `corrected`, `actual`, `houseForecast`, `houseActual`, `batterySocForecast`, `batterySocActual`, `gridForecast`, `gridActual`, `batteryForecast`…; a `raw` entry from an older config is ignored. A list that names other series but neither `houseForecast` nor `houseActual` also drops the [house mode lane](../using/inspector.md#reading-it-top-to-bottom) |
 | `transparent_background` | `false` | No card background |
 
 A solar-only inspector:

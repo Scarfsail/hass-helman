@@ -72,6 +72,12 @@ export class HelmanDetailSection extends LitElement {
         this.hidden = this.adminOnly && !this.isAdmin;
     }
 
+    /** Scroll the section into view and focus its header. */
+    public reveal(): void {
+        this.scrollIntoView({ block: "nearest" });
+        this.renderRoot.querySelector("button")?.focus();
+    }
+
     render() {
         if (this.hidden) return nothing;
         return html`
