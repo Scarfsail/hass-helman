@@ -24,7 +24,7 @@ import {
     waitForAggregateChart,
     waitForDayChart,
 } from "./support/inspector-aggregate-harness";
-import { FIXED_NOW_ISO, FIXED_TODAY, FIXED_YEAR } from "./support/fixed-clock";
+import { FIXED_NOW_ISO, FIXED_YEAR } from "./support/fixed-clock";
 
 /**
  * The day pills and the aggregate chart, as one surface.
@@ -40,8 +40,7 @@ import { FIXED_NOW_ISO, FIXED_TODAY, FIXED_YEAR } from "./support/fixed-clock";
  * loaded, `--helman-grid-import` is a column the reader picked to read its
  * numbers -- the same blue the chart fills that column with, because picked
  * has to look the same on both sides. Amber `--helman-selection` is hover,
- * here as in the chart. The two selections mean different things and can land
- * on one pill.
+ * here as in the chart.
  */
 
 const THIS_YEAR = FIXED_YEAR;
@@ -55,16 +54,7 @@ const BLUE = "rgb(37, 99, 235)";
 /** `GRID_IMPORT_COLOR`, the selection blue the chart fills a picked column with. */
 const SELECTED_BLUE = "rgb(37, 99, 235)";
 
-/**
- * A `--primary-color` the harness sets to something that is not the selection
- * blue.
- *
- * Both default to `#2563eb`, so on a bare page the "loaded day" border and the
- * "picked column" border resolve to one string, and an assertion about either
- * would pass with the other rule deleted. A theme colour separates them.
- */
-const THEME_PRIMARY = "#7c3aed";
-const THEME_PRIMARY_RGB = "rgb(124, 58, 237)";
+const TRANSPARENT = "rgba(0, 0, 0, 0)";
 
 /** The D view with the picker open: columns and pills showing the same month. */
 async function openDayColumnsWithPills(page: Page): Promise<void> {
@@ -167,81 +157,20 @@ test.describe("the day pills and the chart highlight together", () => {
         expect(await dayPillsWithClass(page, "bucket-selected")).toEqual([]);
     });
 
-    test("the browsed day and the selected column can be one pill", async ({ page }) => {
+    test("a picked day is drawn in the chart's selection blue, the day under the pointer in its amber", async ({ page }) => {
         await openDayColumnsWithPills(page);
-
-        // A theme background, because both fills are a `color-mix` against it
-        // and a page without one computes them transparent -- which would make
-        // "the picked column took the fill" vacuously true.
-        //
-        // And a theme --primary-color, because its fallback is the very colour
-        // the selection blue is: unset, the loaded day and the picked column
-        // resolve to one string and every assertion below would pass with the
-        // .bucket-selected rule deleted.
-        await page.evaluate((primary) => {
-            const card = document.querySelector("helman-solar-inspector") as HTMLElement;
-            card.style.setProperty("--card-background-color", "#ffffff");
-            card.style.setProperty("--primary-color", primary);
-        }, THEME_PRIMARY);
-
+        // The loaded day's blue is the theme's, and would be the same one here.
+        await page.evaluate(() => (document.querySelector("helman-solar-inspector") as HTMLElement)
+            .style.setProperty("--primary-color", "#7c3aed"));
         const keys = await columns(page);
-        const wanted = keys[Math.floor(keys.length / 2)];
-        await clickColumn(page, keys.indexOf(wanted));
-
-        // The card never lights both itself -- it clears the bucket on the way
-        // into the day view -- so the coincidence is staged on the element.
-        // What is under test is the styling contract, not that route.
-        //
-        // Read through a poll rather than once: the pill transitions its border
-        // and background over 120ms, so a single read lands mid-animation and
-        // compares against a colour that is on its way somewhere.
-        const look = (day: string) => page.evaluate((wanted) => {
-            const pill = (document.querySelector("helman-solar-inspector") as SolarInspector)
-                .shadowRoot!.querySelector("helman-solar-day-pills")!
-                .shadowRoot!.querySelector(`.pill[data-day="${wanted}"]`) as HTMLElement;
-            const style = getComputedStyle(pill);
-            return {
-                classes: [...pill.classList].sort().join(" "),
-                background: style.backgroundColor,
-                borderColor: style.borderTopColor,
-                boxShadow: style.boxShadow,
-            };
-        }, day);
-
-        // The selection blue takes the border and the fill on the picked day.
-        await expect.poll(() => look(wanted).then((seen) => seen.borderColor))
-            .toBe(SELECTED_BLUE);
-        const bucketOnly = await look(wanted);
-        expect(bucketOnly.classes.split(" ")).toContain("bucket-selected");
-        expect(bucketOnly.classes.split(" ")).not.toContain("selected");
-        expect(bucketOnly.background).not.toBe("rgba(0, 0, 0, 0)");
-        // Nothing else is claiming this pill yet, so there is no ring.
-        expect(bucketOnly.boxShadow).toBe("none");
-
-        // Now let the card's browsed day land on the same pill.
-        await page.evaluate((day) => {
-            const pills = (document.querySelector("helman-solar-inspector") as SolarInspector)
-                .shadowRoot!.querySelector("helman-solar-day-pills") as any;
-            pills.selectedDate = day;
-            return pills.updateComplete;
-        }, wanted);
-
-        await expect.poll(() => look(wanted).then((seen) => seen.classes))
-            .toBe("bucket-selected history pill selected");
-        const both = await look(wanted);
-        // The selection fill is unchanged -- it still says "this is a column
-        // being read" exactly as it did before the other state arrived.
-        expect(both.borderColor).toBe(SELECTED_BLUE);
-        expect(both.background).toBe(bucketOnly.background);
-        // And the blue ring survives underneath it, which is the whole reason
-        // the two can coexist: neither claim is lost.
-        expect(both.boxShadow).toContain("inset");
-        expect(both.boxShadow).toContain(THEME_PRIMARY_RGB.slice(4, -1));
-        // The two are separable, which is the whole point: the ring is the
-        // theme's colour and the fill is the chart's, and neither has taken
-        // the other's.
-        expect(THEME_PRIMARY_RGB).not.toBe(SELECTED_BLUE);
-        expect(both.borderColor).not.toBe(THEME_PRIMARY_RGB);
+        await clickColumn(page, 9);
+        expect(await dayLook(page, keys[9])).toMatchObject({ outline: `solid ${SELECTED_BLUE}` });
+        await hoverColumn(page, 11);
+        expect(await dayLook(page, keys[11])).toMatchObject({ outline: `solid ${AMBER}` });
+        // From either side the same.
+        await dayCell(page, keys[12]).hover();
+        await expect.poll(() => dayPillsWithClass(page, "hovered")).toEqual([keys[12]]);
+        expect(await dayLook(page, keys[12])).toMatchObject({ outline: `solid ${AMBER}` });
     });
 
     test("a month column lights no pill", async ({ page }) => {
@@ -347,6 +276,27 @@ test.describe("where the correlation does and does not reach", () => {
             .shadowRoot!.querySelector(".bucket-column.selected")?.getAttribute("data-bucket")))
             .toBe(`${floorMonth}-09`);
     });
+
+    test("days before the first of the statistics are columns without data, not days on their way", async ({ page }) => {
+        const floorMonth = monthsBack(2);
+        await mountAggregateInspector(page, false, "", `${floorMonth}-10`);
+        await waitForDayChart(page);
+        await clickStop(page, STOP_MONTH_VIEW);
+        await waitForAggregateChart(page);
+        await toggleMore(page);
+        await clickSpanPill(page, "months", `${floorMonth}-01`);
+        // The days from the 10th on have been read, so the calendar has asked for all it will.
+        await expect(dayCell(page, `${floorMonth}-10`).locator(".total")).toHaveText(/\d/);
+        await expect(page.locator("helman-solar-day-pills .day[data-waiting]")).toHaveCount(0);
+        for (let day = 1; day < 10; day += 1) {
+            const cell = dayCell(page, `${floorMonth}-0${day}`);
+            await expect(cell).toBeEnabled();
+            await expect(cell.locator(".total")).toHaveText("—");
+            await expect(cell.locator(".ghost")).toHaveCount(0);
+        }
+        await clickDayPill(page, `${floorMonth}-09`);
+        expect(await dayPillsWithClass(page, "bucket-selected")).toEqual([`${floorMonth}-09`]);
+    });
 });
 
 /** `YYYY-MM` for the month `count` months before this one. */
@@ -435,75 +385,6 @@ test.describe("the month row and the month columns", () => {
 });
 
 /**
- * Dashed means forecast, everywhere on this card.
- *
- * Every series in the chart sets a dash pattern on its forecast half and
- * leaves the measured half solid. A pill makes the same claim about a whole
- * day, so it has to draw it the same way round.
- */
-test.describe("the pill row's border says which days have happened", () => {
-    // Both kinds of day have to be on screen at once for this test to say
-    // anything, and it reads them off the expanded calendar of the month the
-    // page believes it is in. The suite's fixed clock is what supplies that: it
-    // sits mid-month, so the month has measured days behind it and forecast
-    // days ahead of it. See `fixed-clock`.
-    test.beforeEach(async ({ page }) => {
-        await loadCardBundle(page);
-    });
-
-    test("a measured day is solid and a forecast day is dashed", async ({ page }) => {
-        await mountAggregateInspector(page, false, "", `${THIS_YEAR - 2}-01-01`);
-        await waitForDayChart(page);
-        // `border: 1px solid var(--divider-color)` is invalid at computed-value
-        // time when the variable is unset, which collapses the whole shorthand
-        // to `none` -- so the bare test page has to supply the one token the
-        // border is built from before a border style can be read at all.
-        await page.evaluate(() => {
-            (document.querySelector("helman-solar-inspector") as HTMLElement)
-                .style.setProperty("--divider-color", "#d4d4d8");
-        });
-
-        // The expanded calendar of the current month, which straddles the
-        // pinned today and so holds both kinds of day at once.
-        await toggleMore(page);
-        const styles = await pillBorderStyles(page);
-        expect(styles.some((pill) => pill.state === "measured")).toBe(true);
-        expect(styles.some((pill) => pill.state === "forecast")).toBe(true);
-        for (const pill of styles) {
-            expect(pill.border).toBe(pill.state === "measured" ? "solid" : "dashed");
-            // A day still ahead is dashed all the way round; one the reader is
-            // standing in is solid on the edge it has already crossed.
-            expect(pill.borderLeft).toBe(pill.state === "forecast" ? "dashed" : "solid");
-        }
-
-        // Today has happened as far as it has got, and it says so whichever
-        // window it is in. This harness answers no forecast at all, so today is
-        // measured and nothing more -- the mixed day the real card draws is
-        // pinned in `inspector-day-pills.spec.ts`, which has both halves.
-        const today = FIXED_TODAY;
-        expect(styles.find((pill) => pill.day === today)?.state).toBe("measured");
-        expect(styles.find((pill) => pill.day === today)?.border).toBe("solid");
-    });
-});
-
-/** Every day pill's measured-ness and its resolved border style. */
-async function pillBorderStyles(
-    page: Page,
-): Promise<Array<{ day: string; state: string; border: string; borderLeft: string }>> {
-    return page.evaluate(() => {
-        const root = (document.querySelector("helman-solar-inspector") as SolarInspector)
-            .shadowRoot!.querySelector("helman-solar-day-pills")?.shadowRoot;
-        if (!root) return [];
-        return [...root.querySelectorAll(".pill")].map((pill: Element) => ({
-            day: pill.getAttribute("data-day") ?? "",
-            state: pill.getAttribute("data-day-state") ?? "",
-            border: getComputedStyle(pill).borderTopStyle,
-            borderLeft: getComputedStyle(pill).borderLeftStyle,
-        }));
-    });
-}
-
-/**
  * The hover colour is a promise about what the press will do.
  *
  * Amber is the chart's selection colour, so an amber pill says "this press
@@ -517,16 +398,19 @@ test.describe("what the hover colour promises", () => {
         await loadCardBundle(page);
     });
 
-    test("a day pill is blue in the day view and amber at D", async ({ page }) => {
+    test("a day is only lit in the day view and amber at D", async ({ page }) => {
         await mountAggregateInspector(page, false, "", `${THIS_YEAR - 2}-01-01`);
         await waitForDayChart(page);
         await toggleMore(page);
 
-        // In the day view the press loads the day: navigation, so blue.
+        // In the day view the press goes to a time of the day: nothing is picked, so no outline.
         const day = (await dayPillDates(page))[0];
-        await expect
-            .poll(() => hoverBorderColor(page, `helman-solar-day-pills .pill[data-day="${day}"]`))
-            .toBe(BLUE);
+        // The fill is mixed from the theme's text colour, which a bare page lacks.
+        await page.evaluate(() => (document.querySelector("helman-solar-inspector") as HTMLElement)
+            .style.setProperty("--primary-text-color", "#111111"));
+        await dayCell(page, day).hover();
+        await expect.poll(() => dayLook(page, day).then((look) => look.background)).not.toBe(TRANSPARENT);
+        expect((await dayLook(page, day)).outline).toMatch(/^none/);
 
         // At D the same pill is a column, and the press picks it: amber.
         // No second toggle: the picker is already open and switching stops does
@@ -534,9 +418,8 @@ test.describe("what the hover colour promises", () => {
         await clickStop(page, STOP_MONTH_VIEW);
         await waitForAggregateChart(page);
         const atD = (await dayPillDates(page))[0];
-        await expect
-            .poll(() => hoverBorderColor(page, `helman-solar-day-pills .pill[data-day="${atD}"]`))
-            .toBe(AMBER);
+        await dayCell(page, atD).hover();
+        await expect.poll(() => dayLook(page, atD).then((look) => look.outline)).toBe(`solid ${AMBER}`);
     });
 
     test("a month pill is blue at D and amber at M", async ({ page }) => {
@@ -599,6 +482,17 @@ test.describe("what a minutes stop opens", () => {
  * pointer hover rather than a synthetic event -- which matters, because `:hover`
  * is exactly the thing a dispatched MouseEvent cannot produce.
  */
+/** A day of the calendar. */
+const dayCell = (page: Page, day: string) => page.locator(`helman-solar-day-pills .day[data-day="${day}"]`);
+
+/** How a day is marked. */
+function dayLook(page: Page, day: string): Promise<{ outline: string; background: string }> {
+    return dayCell(page, day).evaluate((node) => {
+        const { outlineStyle, outlineColor, backgroundColor } = getComputedStyle(node);
+        return { outline: `${outlineStyle} ${outlineColor}`, background: backgroundColor };
+    });
+}
+
 async function hoverBorderColor(page: Page, selector: string): Promise<string> {
     const pill = page.locator(selector).first();
     await pill.hover();
@@ -715,20 +609,15 @@ test.describe("the days the calendar may offer", () => {
         const floorMonth = monthsBack(2);
         await mountAggregateInspector(page, false, "", `${THIS_YEAR - 2}-01-01`, `${floorMonth}-10`);
         await waitForDayChart(page);
-        await page.evaluate(() => {
-            (document.querySelector("helman-solar-inspector") as HTMLElement)
-                .style.setProperty("--divider-color", "#d4d4d8");
-        });
         await toggleMore(page);
         await clickSpanPill(page, "months", `${floorMonth}-01`);
         await waitForDayChart(page);
 
         const unreachable = await unreachableDayPills(page);
         expect(unreachable.length).toBeGreaterThan(0);
-        // :hover matches a disabled button, so without the guard the blue fill
+        // :hover matches a disabled button, so without the guard the fill
         // would land on a dimmed pill and invite a press it will ignore.
-        await expect
-            .poll(() => hoverBorderColor(page, `helman-solar-day-pills .pill[data-day="${unreachable[0]}"]`))
-            .toBe("rgb(212, 212, 216)");
+        await dayCell(page, unreachable[0]).hover();
+        expect((await dayLook(page, unreachable[0])).background).toBe(TRANSPARENT);
     });
 });

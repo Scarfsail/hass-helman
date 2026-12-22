@@ -2,7 +2,10 @@ import { test, expect, type Page } from "@playwright/test";
 import { resolve } from "node:path";
 import { installFakeHass } from "./support/mock-hass";
 import { loadBundle, nextFrame } from "./support/card-page";
+import { dragFrame } from "./support/day-line";
 import { pressWindow } from "./support/inspector";
+import { TODAY, TOMORROW } from "./support/pan-inspector";
+import type { HelmanSolarDayLine } from "../cards/helman-solar-inspector/helman-solar-day-line";
 
 /**
  * The regression guard for `frontend/cards/README.md`, "Card rendering
@@ -188,101 +191,63 @@ test("an idle hass replacement re-renders nothing", async ({ page }) => {
 });
 
 /**
- * Take a day behind today out of the expanded picker.
- *
- * Normally the current month holds one, but on the 1st it does not, and the
- * picker then has to be walked back a month first — through the year row too if
- * that month is in the previous year, since the rows are two independent
- * choices and picking a year keeps the month it already had.
+ * A day's picture is some eighty nodes and a day line is redrawn for every hour
+ * its frame is dragged, so what a day draws is guarded: from the selection, from
+ * the frame, and from an inspector update that changed none of it. Counted at
+ * what the picture reads and not at the nodes, which Lit would leave alone also
+ * after working it all out again.
  */
-async function selectAPastDay(page: Page): Promise<void> {
-    const stepped = await page.evaluate(() => {
-        const today = new Date().toISOString().slice(0, 10);
-        const dayPills = () => [...(window.__inspectorRoot()
-            ?.querySelector("helman-solar-day-pills")?.shadowRoot
-            ?.querySelectorAll(".pill") ?? [])];
-        const past = () => dayPills().filter((pill) => (pill.getAttribute("data-day") ?? "") < today);
-        if (past().length > 0) {
-            (past().pop() as HTMLButtonElement).click();
-            return true;
-        }
-        const spans = window.__inspectorRoot()?.querySelector("helman-solar-span-pills")?.shadowRoot;
-        const months = [...(spans?.querySelectorAll(".pill-row.months .pill") ?? [])];
-        const selectedIndex = months.findIndex((pill) => pill.classList.contains("selected"));
-        if (selectedIndex > 0) {
-            (months[selectedIndex - 1] as HTMLButtonElement).click();
-            return false;
-        }
-        const years = [...(spans?.querySelectorAll(".pill-row.years .pill") ?? [])];
-        const yearIndex = years.findIndex((pill) => pill.classList.contains("selected"));
-        (years[yearIndex - 1] as HTMLButtonElement).click();
-        return false;
-    });
-    if (stepped) {
-        return;
-    }
-    // A month behind: every one of its days is past, so the last pill will do.
-    await page.evaluate(() => {
-        const pills = [...(window.__inspectorRoot()
-            ?.querySelector("helman-solar-day-pills")!.shadowRoot!
-            .querySelectorAll(".pill") ?? [])];
-        (pills[pills.length - 1] as HTMLButtonElement).click();
+for (const open of ["ribbon", "calendar"] as const) {
+    test(`the ${open} works out no day again for another reason, nor under a dragged frame`, async ({ page }) => {
+        await mountCard(page);
+        if (open === "calendar") await page.locator("helman-solar-inspector .nav-more").click();
+        const days = page.locator(open === "ribbon" ? "helman-solar-day-ribbon" : "helman-solar-day-pills");
+        await expect(days.locator(`.day[data-day="${TODAY}"]`)).toBeAttached();
+        // Every day wholly in view has its answer: a read that lands later would redraw the days rightly.
+        await expect.poll(() => days.evaluate((host) => {
+            const view = host.shadowRoot!.querySelector(".scroller")!.getBoundingClientRect();
+            const cells = [...host.shadowRoot!.querySelectorAll("helman-solar-day-line")].flatMap((line) => [...line.shadowRoot!.querySelectorAll(".day")]);
+            const shown = cells.filter((cell) => {
+                const { left, right, top, bottom } = cell.getBoundingClientRect();
+                return left >= view.left - 1 && right <= view.right + 1 && top >= view.top - 1 && bottom <= view.bottom + 1;
+            });
+            return shown.length > 1 && !shown.some((cell) => cell.hasAttribute("data-waiting"));
+        })).toBe(true);
+        await settle(page);
+
+        const watched = await days.locator("helman-solar-day-line").evaluateAll((lines) => {
+            const pills = (lines as HelmanSolarDayLine[]).flatMap((line) => line.days);
+            const counted = { reads: 0, pills };
+            Object.assign(window, { __pictures: counted });
+            for (const pill of pills) {
+                const { soc } = pill;
+                Object.defineProperty(pill, "soc", { get: () => { counted.reads += 1; return soc; } });
+            }
+            return pills.length;
+        });
+        expect(watched).toBeGreaterThan(1);
+        await page.evaluate(() => window.__perfReset());
+
+        // Another slot width, and the frame through midnight onto a day that is then read and selected.
+        await pressWindow(page, "60");
+        await dragFrame(page, "middle", 14);
+        await page.waitForFunction(() => window.__pendingInspector() > 0);
+        await page.evaluate(() => { while (window.__pendingInspector() > 0) window.__releaseInspector(); });
+        await expect(days.locator(".day.selected")).toHaveAttribute("data-day", TOMORROW);
+        await nextFrame(page);
+
+        const { updates, reads, rebuilt } = await days.locator("helman-solar-day-line").evaluateAll((lines) => {
+            const { reads, pills } = (window as unknown as { __pictures: { reads: number; pills: HelmanSolarDayLine["days"] } }).__pictures;
+            return {
+                updates: window.__perfSnapshot().el["helman-solar-day-line"]?.updates ?? 0,
+                reads,
+                rebuilt: (lines as HelmanSolarDayLine[]).flatMap((line) => line.days).filter((pill) => !pills.includes(pill)).length,
+            };
+        });
+        // The lines really were redrawn, or the zero would say nothing.
+        expect(updates).toBeGreaterThan(0);
+        expect(reads).toBe(0);
+        // Nor were the days built anew: those would be drawn again without a read being counted.
+        expect(rebuilt).toBe(0);
     });
 }
-
-test("a re-render for an unrelated reason does not hand the pills a new historyDays", async ({ page }) => {
-    await mountCard(page);
-
-    // Open the picker, so the row becomes the whole current month and the pills
-    // carry measured days — `historyDays` is then a built array rather than the
-    // shared empty constant, an identity that could plausibly churn and so the
-    // only one worth pinning. Then take a day behind today out of that month.
-    await page.evaluate(() => {
-        (window.__inspectorRoot()?.querySelector(".nav-more") as HTMLButtonElement | undefined)?.click();
-    });
-    // The row has to be the month before a day can be taken out of it: the
-    // toggle's re-render is what replaces today-and-forward with the calendar.
-    await page.waitForFunction(() => (window.__inspectorRoot()
-        ?.querySelector("helman-solar-day-pills")?.shadowRoot
-        ?.querySelectorAll(".pill").length ?? 0) > 20);
-    await selectAPastDay(page);
-    await page.waitForFunction(() => window.__pendingInspector() === 1);
-    await page.evaluate(() => window.__releaseInspector());
-    await expect.poll(() => hasChart(page)).toBe(true);
-    await settle(page);
-
-    const carriesDays = await page.evaluate(() => {
-        const pills = window.__inspectorRoot()?.querySelector("helman-solar-day-pills") as
-            (HTMLElement & { historyDays: readonly unknown[] }) | null;
-        (window as unknown as Record<string, unknown>).__historyDaysBefore = pills?.historyDays;
-        return (pills?.historyDays.length ?? 0) > 0;
-    });
-    expect(carriesDays, "the pills must carry measured days for this test to mean anything")
-        .toBe(true);
-
-    await page.evaluate(() => window.__perfReset());
-
-    // One legitimate render, for a reason that has nothing to do with the day
-    // window: another slot width.
-    await pressWindow(page, "60");
-    await settle(page);
-
-    const result = await page.evaluate(() => {
-        const pills = window.__inspectorRoot()?.querySelector("helman-solar-day-pills") as
-            (HTMLElement & { historyDays: readonly unknown[] }) | null;
-        const before = (window as unknown as Record<string, unknown>).__historyDaysBefore;
-        return {
-            inspectorRendered: window.__perfSnapshot().el["helman-solar-inspector"]?.updates ?? 0,
-            sameHistoryDays: pills?.historyDays === before,
-        };
-    });
-
-    // The render really happened — otherwise "unchanged" would be vacuous.
-    expect(result.inspectorRendered).toBeGreaterThan(0);
-    // Hard identity. `_loadDayAggregates()` assigning `this._historyDays` from
-    // inside `render()` is what made the pills' model memo structurally
-    // incapable of ever hitting, at 69 % of all browser CPU (#56 finding 1).
-    // The fix is that the day window, not the render, decides when this array
-    // is rebuilt — so the correct expectation is the same object, forever.
-    expect(result.sameHistoryDays).toBe(true);
-});

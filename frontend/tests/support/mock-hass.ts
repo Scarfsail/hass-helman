@@ -439,10 +439,9 @@ export async function installFakeHass(page: Page, options: FakeHassOptions): Pro
             });
         };
 
-        // Measured days for every past day in reach of the pill row. A past
-        // week's pills then carry real aggregates, which is what gives
-        // `historyDays` an identity worth asserting on. `houseForecastWh` only
-        // where the read asked for it, as the backend does.
+        // Measured days for every past day in reach of the ribbon and the
+        // calendar. `houseForecastWh` only where the read asked for it, as the
+        // backend does.
         const dayAggregates = (start: string, end: string, houseForecast: boolean) => ({
             days: Array.from({ length: 31 }, (_, index) => isoDay(index - 30))
                 .filter((date) => date >= start && date <= end && date < isoDay(0))

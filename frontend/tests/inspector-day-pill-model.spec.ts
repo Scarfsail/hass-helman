@@ -5,15 +5,18 @@ import {
     buildDayPillForecast,
     buildHistoryDaysFromAggregates,
     buildSolarInspectorDayPills,
+    type DaySource,
+    type SolarInspectorDayAggregateRow,
     type SolarInspectorDayPill,
 } from "../cards/helman-solar-inspector/day-pill-model";
-import { EMPTY_NORMALIZED_SCHEDULE } from "../cards/shared/schedule/model/schedule-normalizer";
-import { forecastPayload } from "./support/payload-builders";
+import { EMPTY_NORMALIZED_SCHEDULE, buildNormalizedScheduleStructure } from "../cards/shared/schedule/model/schedule-normalizer";
+import { forecastPayload, scheduleSlots } from "./support/payload-builders";
 
 /**
- * The battery's day by the hour, as the day ribbon draws it: the level each hour
- * ends at, what the battery did over it, and whether that was measured. Pure, so
- * it runs here directly; what the ribbon makes of it is `inspector-day-ribbon.spec.ts`.
+ * The days as the ribbon and the calendar draw them: what of a day was measured
+ * and what is forecast, and the battery's day by the hour -- the level each hour
+ * ends at, and what the battery did over it. Pure, so it runs here directly; what
+ * is drawn of it is `inspector-day-ribbon.spec.ts`.
  */
 
 const YESTERDAY = "2026-10-20";
@@ -35,7 +38,7 @@ function daysOf({ measured = {}, forecast = [], currentHour = 10 }: Given, drawn
         ...base.battery_capacity, status: "available",
         series: forecast.map(([start, socPct]) => ({ timestamp: `${start}:00+02:00`, durationHours: 0.25, socPct }) as BatteryCapacityForecastHourDTO),
     } });
-    const { pills } = buildSolarInspectorDayPills({
+    const pills = buildSolarInspectorDayPills({
         dayKeys: drawn,
         ...buildDayPillForecast(EMPTY_NORMALIZED_SCHEDULE, payload, "en", "Europe/Prague"),
         historyDays: buildHistoryDaysFromAggregates(Object.entries(measured).map(([date, hours]) => ({
@@ -45,9 +48,7 @@ function daysOf({ measured = {}, forecast = [], currentHour = 10 }: Given, drawn
         }))),
         currentDayKey: TODAY,
         currentHour,
-        locale: "en",
         timeZone: "Europe/Prague",
-        todayLabel: "Today", tomorrowLabel: "Tomorrow", yesterdayLabel: "Yesterday",
     });
     return Object.fromEntries(pills.map((pill) => [pill.dayKey, pill]));
 }
@@ -150,3 +151,68 @@ test("today's bounds are kept apart, and the forecast's cover only what is still
         [null, { minPct: 35, maxPct: 35 }],
     ]);
 });
+
+/** Today's forecast from ten o'clock on: 1 kWh of sun by eleven, and 0.5 kWh from the grid in the hour after. */
+const ahead = () => {
+    const base = forecastPayload();
+    return forecastPayload({
+        solar: { ...base.solar, status: "available", points: [{ timestamp: `${TODAY}T10:00:00+02:00`, value: 1000 }] },
+        grid: { ...base.grid, status: "available", series: [{ timestamp: `${TODAY}T11:00:00+02:00`, durationHours: 1, importedFromGridKwh: 0.5, exportedToGridKwh: 0 }] },
+    });
+};
+const byHour = (hours: Record<number, number>) => Array.from({ length: 24 }, (_, hour) => hours[hour] ?? null);
+/** The schedule reaches ten to eleven; the forecast goes on alone from there. */
+const scheduled = buildNormalizedScheduleStructure({
+    schedule: scheduleSlots({ slotMinutes: 60, start: `${TODAY}T08:00:00.000Z`, count: 1 }), locale: "en", timeZone: "Europe/Prague",
+});
+const noTotals = { solarWh: null, gridImportKwh: null, gridExportKwh: null, batteryMinSocPct: null, batteryMaxSocPct: null };
+/** A day's meters with a reading of the grid at eight o'clock and nothing else, not even the day's totals. */
+const gridOnly = (date: string) => ({ date, ...noTotals, gridImportHourlyWh: byHour({ 8: 700 }) });
+
+for (const { name, rows, forecast, day = TODAY, source = "grid", expected } of [
+    {
+        name: "a past day only its grid meters measured is measured, with its hours",
+        rows: [gridOnly(YESTERDAY)], day: YESTERDAY,
+        expected: { dayState: "measured", solarWh: null, measuredSolarWh: null, hours: [{ 8: 700 }, null] },
+    },
+    {
+        name: "and so is one only the battery's discharge was measured on",
+        rows: [{ date: YESTERDAY, ...noTotals, batteryDischargeHourlyWh: byHour({ 20: 900 }) }], day: YESTERDAY, source: "battery",
+        expected: { dayState: "measured", solarWh: null, measuredSolarWh: null, hours: [{ 20: 900 }, null] },
+    },
+    {
+        name: "today only its grid meters measured is mixed, with both kinds of hours",
+        rows: [gridOnly(TODAY)], forecast: true,
+        expected: { dayState: "mixed", solarWh: 1000, measuredSolarWh: null, hours: [{ 8: 700 }, { 11: 500 }] },
+    },
+    {
+        name: "today's measured sun and the forecast rest add up",
+        rows: [{ ...gridOnly(TODAY), solarWh: 400 }], forecast: true,
+        expected: { dayState: "mixed", solarWh: 1400, measuredSolarWh: 400, hours: [{ 8: 700 }, { 11: 500 }] },
+    },
+    {
+        name: "today without a forecast is measured, and nothing more",
+        rows: [{ ...gridOnly(TODAY), solarWh: 400 }],
+        expected: { dayState: "measured", solarWh: 400, measuredSolarWh: null, hours: [{ 8: 700 }, null] },
+    },
+    {
+        name: "a day known for its house alone is still the forecast's",
+        rows: [{ ...gridOnly(TODAY), gridImportHourlyWh: null, houseWh: 5000 }], forecast: true,
+        expected: { dayState: "forecast", solarWh: 1000, measuredSolarWh: null, hours: [null, { 11: 500 }] },
+    },
+] as Array<{ name: string; rows: SolarInspectorDayAggregateRow[]; forecast?: boolean; day?: string; source?: DaySource; expected: { dayState: string; solarWh: number | null; measuredSolarWh: number | null; hours: Array<Record<number, number> | null> } }>) {
+    test(name, () => {
+        const [pill] = buildSolarInspectorDayPills({
+            dayKeys: [day],
+            ...buildDayPillForecast(scheduled, forecast ? ahead() : null, "en", "Europe/Prague"),
+            historyDays: buildHistoryDaysFromAggregates(rows),
+            currentDayKey: TODAY,
+            currentHour: 10,
+            timeZone: "Europe/Prague",
+        });
+        const { dayState, solarWh, measuredSolarWh, sourceHours: { [source]: { measuredWh, forecastWh } } } = pill;
+        const filled = (hours: readonly (number | null)[] | null) =>
+            hours && Object.fromEntries(hours.flatMap((wh, hour) => (wh ? [[hour, Math.round(wh)]] : [])));
+        expect({ dayState, solarWh, measuredSolarWh, hours: [filled(measuredWh), filled(forecastWh)] }).toEqual(expected);
+    });
+}

@@ -827,7 +827,6 @@
     "forecast": {
       "battery_label": "Baterie",
       "solar_label": "Solár",
-      "grid_label": "Síť",
       "price_label": "Prodejní cena",
       "net": "Netto",
       "import": "Import",

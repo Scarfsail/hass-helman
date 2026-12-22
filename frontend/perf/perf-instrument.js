@@ -9,6 +9,7 @@
     "helman-solar-inspector",
     "helman-solar-day-pills",
     "helman-solar-day-ribbon",
+    "helman-solar-day-line",
     "helman-solar-schedule-band-strip",
     "helman-solar-price-strip",
     "helman-forecast-health-banner",
@@ -26,7 +27,6 @@
     "simple-card-grid",
     "simple-card-house",
     "scheduling-entity-day-band",
-    "helman-day-aggregate-gauge",
     "helman-slot-gridlines",
     "helman-soc-columns",
   ];

@@ -23,13 +23,17 @@ import type {
   SchedulingDayEditorHost,
 } from "../shared/schedule/dialogs/scheduling-day-editor-host";
 import "./helman-solar-day-pills";
+import type { CalendarReveal } from "./helman-solar-day-pills";
+import "./helman-solar-day-ribbon";
+import type { RibbonReveal } from "./helman-solar-day-ribbon";
 import type {
   DayPillHoverDetail,
   DayPillOpenDetail,
   DayPillSelectDetail,
-} from "./helman-solar-day-pills";
-import "./helman-solar-day-ribbon";
-import type { RibbonFrameDetail, RibbonReveal, RibbonSpotDetail, RibbonViewDetail } from "./helman-solar-day-ribbon";
+  RibbonFrameDetail,
+  RibbonSpotDetail,
+} from "./helman-solar-day-line";
+import type { RibbonViewDetail } from "./solar-days-element";
 import { DayHistoryBlocks } from "./day-history-blocks";
 import type { DaySpan } from "./day-ribbon-geometry";
 import "./helman-solar-span-pills";
@@ -48,9 +52,7 @@ import {
   type TreePayload,
 } from "../helman-api";
 import {
-  buildHistoryDaysFromAggregates,
   resolveFirstWeekdayIndex,
-  type SolarInspectorHistoryDay,
 } from "./day-pill-model";
 import "./helman-solar-day-chart";
 import { chartGridTicks, type DayChartTooltipDetail } from "./helman-solar-day-chart";
@@ -177,20 +179,9 @@ function defaultSlotMinutesForViewport(): number {
 }
 
 /**
- * One array for every "no measured days" answer.
- *
- * `historyDays` crosses into `helman-solar-day-pills`, where the model memo is
- * keyed on its identity. A fresh `[]` per assignment would make that memo
- * structurally unable to hit and reproject the whole forecast horizon on every
- * render, so the empty case is a single frozen value instead. Read-only at both
- * consumers (`day-pill-model.ts` iterates it, the pills only read `.length`).
- */
-const EMPTY_HISTORY_DAYS: readonly SolarInspectorHistoryDay[] = Object.freeze([]);
-
-/**
  * The empty chart selection, for a pill row whose pills are not the columns.
  *
- * Same reason as `EMPTY_HISTORY_DAYS`: `selectedBuckets` is a property Lit
+ * One array for all of them: `selectedBuckets` is a property Lit
  * compares by identity, and a fresh `[]` per render would re-render both pill
  * rows on every pointer move over the day chart -- where the answer is always
  * "no buckets", the columns being slots there rather than days.
@@ -407,7 +398,7 @@ export class HelmanSolarInspector extends LitElement {
    */
   @state() private _window: DayWindow | null = null;
   /**
-   * The time last pressed on the ribbon, for as long as the window stands where
+   * The time last pressed on the ribbon or in the calendar, for as long as the window stands where
    * that press put it: a slot width that changes meanwhile, as the day loads,
    * snaps the window from there rather than a second time from its start.
    */
@@ -477,7 +468,7 @@ export class HelmanSolarInspector extends LitElement {
     return this._navigationRangeOf(this._payloadRange, this.houseFocus ? this._todayIso() : null);
   }
 
-  /** The measured days behind the ribbon, read as the reader comes to them. */
+  /** The measured days behind the ribbon and the calendar, read as the reader comes to them. */
   private readonly _dayHistory = new DayHistoryBlocks(
     (start, end) => fetchDayAggregates(this.hass!, {
       start_date: start,
@@ -490,27 +481,16 @@ export class HelmanSolarInspector extends LitElement {
   private _dayHistoryConnection: unknown = null;
   /** The connection listened to for coming back; it stays the same object when it does. */
   private _reconnects: HomeAssistant["connection"] | undefined;
-  /** The days the reader last settled on while scrolling the ribbon. */
-  private _ribbonView: DaySpan | null = null;
+  /** The days the reader last settled on, on the ribbon or in the calendar, since it came up. */
+  private _daysInView: DaySpan | null = null;
   /** The last action that is to bring the window into the ribbon's view. */
   @state() private _ribbonReveal: RibbonReveal = { frameOnly: false };
-  /** The frame being dragged on the ribbon, and the window it set off from. */
+  /** The frame being dragged, and the window it set off from. */
   private _frameDrag: {
     detail: RibbonFrameDetail;
     from: { date: string; follow: boolean; resumeFollow: boolean; sunFit: boolean; minutes: number; window: DayWindow | null };
   } | null = null;
   private readonly _forecastEndOf = memoOne(forecastEnd);
-  /** Whole-day measurements for the past days the calendar is showing. */
-  @state() private _historyDays: readonly SolarInspectorHistoryDay[] = EMPTY_HISTORY_DAYS;
-  /**
-   * The `start..end` those measurements were decided for.
-   *
-   * Every decided window stamps it, including a forward one that has no
-   * measurements — re-entering the same window is then a genuine no-op. Only
-   * "no connection yet" leaves it null, because that has decided nothing and
-   * the fetch must still happen when `hass` arrives.
-   */
-  private readonly _historyRequest = new LatestRequest<string>();
   /**
    * Today, and the window the calendar is showing, derived once per update
    * cycle in `willUpdate`. `render()` reads them; it never computes them, and
@@ -522,7 +502,7 @@ export class HelmanSolarInspector extends LitElement {
   /**
    * The span request in flight, keyed by what it asks for.
    *
-   * Same discipline as `_loadDayAggregates`: a response that no longer matches
+   * A response that no longer matches
    * the key wins nothing, so a fast click through three months cannot let the
    * first answer land last.
    */
@@ -573,7 +553,9 @@ export class HelmanSolarInspector extends LitElement {
   @state() private _navExpanded = false;
   @state() private _browsedMonth = "";
   @state() private _calendarAnchor = "";
-  @state() private _calendarReveal = 0;
+  /** The last action that is to bring a month or a day into the calendar's view. */
+  @state() private _calendarReveal: CalendarReveal | null = null;
+  /** The selected day the calendar has been taken to, or that was chosen in it. */
   private _calendarSelection = "";
   private _calendarWasOpen = false;
   /** The span the aggregate views draw, or null before the first load. */
@@ -1024,7 +1006,7 @@ export class HelmanSolarInspector extends LitElement {
   disconnectedCallback() {
     super.disconnectedCallback();
     this._listenForReconnects(undefined);
-    this._ribbonView = null;
+    this._daysInView = null;
     this.removeEventListener(NODE_DETAIL_REQUEST_EVENT, this._handleNodeDetailRequest);
     this._stopNowClock?.();
     this._stopNowClock = undefined;
@@ -1106,9 +1088,7 @@ export class HelmanSolarInspector extends LitElement {
    * spending a second update cycle to correct it. And it is a function of the
    * selection, the loaded range and the wall clock at once, so driving it from
    * the mutation sites would mean keeping six triggers in step with one derived
-   * value. Here Lit folds anything written into the current cycle, so the only
-   * extra update left is the one `_loadDayAggregates` asks for when data
-   * actually lands.
+   * value. Here Lit folds anything written into the current cycle.
    */
   protected willUpdate(_changed: PropertyValues<this>) {
     if (!this.hasUpdated && this.openingWindow !== undefined) {
@@ -1145,8 +1125,6 @@ export class HelmanSolarInspector extends LitElement {
     }
     this._calendarWasOpen = open;
     this._calendarSelection = this._selectedDate;
-    // Only for a calendar that is going to be drawn: what it costs is the
-    // aggregates read behind it.
     if (this._calendarVisible()) {
       const pillWindow = navigationPillWindow({
         today: this._todayKey,
@@ -1159,7 +1137,6 @@ export class HelmanSolarInspector extends LitElement {
       });
       this._pillWindowStart = pillWindow.start;
       this._pillWindowEnd = pillWindow.end;
-      void this._loadDayAggregates(pillWindow.start, pillWindow.end);
     }
     this._rebuildDayModelIfNeeded();
     if (this.hass?.connection !== this._dayHistoryConnection || (this.hasUpdated && _changed.has("houseFocus"))) {
@@ -1167,8 +1144,11 @@ export class HelmanSolarInspector extends LitElement {
       this._listenForReconnects(this.hass?.connection);
       this._dayHistory.clear();
     }
+    // Another set of days on screen reports its own view, and asks again for the days that failed.
+    const own = _changed as Map<string, unknown>;
+    if (own.has("_navExpanded") || own.has("_viewMode")) this._daysInView = null;
     if (this._ribbonVisible()) this._loadRibbonDays();
-    else this._ribbonView = null;
+    else if (this._calendarVisible()) this._loadCalendarDays();
     if (this._view !== this._tooltipView) {
       this._tooltipView = this._view;
       if (this._tooltip.content !== null) this._tooltip.hide();
@@ -1233,10 +1213,29 @@ export class HelmanSolarInspector extends LitElement {
     const reached = shown === null ? [] : windowDayOffsets(shown).map((offset) => addDays(this._selectedDate || today, offset));
     for (const { first, last } of [
       ...(reached.length === 0 ? [] : [{ first: reached[0], last: reached[reached.length - 1] }]),
-      ...(this._ribbonView === null ? [] : [this._ribbonView]),
+      ...(this._daysInView === null ? [] : [this._daysInView]),
     ]) {
       this._dayHistory.ensureSpan(first < floor ? floor : first, last > today ? today : last, floor);
     }
+  }
+
+  /** The first day the calendar reads, or empty while it is not known. */
+  private _calendarFloor(): string {
+    return this._viewMode === "day" ? this._dayRange?.minDate ?? "" : this._navFloor();
+  }
+
+  /**
+   * Ask for the measured days the calendar is short of: only the ones the reader
+   * has settled on, from the first that can be reached to today -- a later one
+   * would be remembered as empty.
+   */
+  private _loadCalendarDays(): void {
+    if (!this.hass || this._daysInView === null) return;
+    const today = this._todayKey;
+    const floor = this._calendarFloor() || today;
+    const { first, last } = this._daysInView;
+    const from = first < floor ? floor : first;
+    this._dayHistory.ensureSpan(from, last > today ? today : last, from);
   }
 
   private _listenForReconnects(connection: HomeAssistant["connection"] | undefined): void {
@@ -1252,10 +1251,11 @@ export class HelmanSolarInspector extends LitElement {
     this.requestUpdate();
   };
 
-  private _handleRibbonView = (event: CustomEvent<RibbonViewDetail>): void => {
-    this._dayHistory.forgetFailuresEntering(event.detail, this._ribbonView);
-    this._ribbonView = event.detail;
-    this._loadRibbonDays();
+  private _handleDaysInView = (event: CustomEvent<RibbonViewDetail>): void => {
+    this._dayHistory.forgetFailuresEntering(event.detail, this._daysInView);
+    this._daysInView = event.detail;
+    if (this._ribbonVisible()) this._loadRibbonDays();
+    else this._loadCalendarDays();
   };
 
   protected updated(changed: Map<string, unknown>) {
@@ -1559,36 +1559,43 @@ export class HelmanSolarInspector extends LitElement {
             .reveal=${this._ribbonReveal}
             @day-pill-select=${this._handleDayPillSelect}
             @ribbon-spot=${this._handleRibbonSpot}
-            @ribbon-view=${this._handleRibbonView}
+            @ribbon-view=${this._handleDaysInView}
             @ribbon-frame=${this._handleRibbonFrame}
           ></helman-solar-day-ribbon>`}
           ${!this._calendarVisible() ? "" : html`<helman-solar-day-pills
             class="day-pills"
-            .hass=${this.hass}
+            .localize=${this._localize}
+            .locale=${resolveLocale(this.hass)}
+            .timeZone=${this._haTimeZone() ?? "UTC"}
+            .firstWeekday=${resolveFirstWeekdayIndex(this.hass?.locale)}
             .continuous=${this._viewMode === "day"}
-            .browsedMonth=${this._browsedMonth}
-            .revealMonth=${this._calendarAnchor}
-            .revealVersion=${this._calendarReveal}
-            @calendar-month=${(event: CustomEvent<{ month: string }>) => { this._browsedMonth = event.detail.month; }}
-            @calendar-buffer=${(event: CustomEvent<{ month: string }>) => { this._calendarAnchor = event.detail.month; }}
-            @calendar-return=${() => this._slideDayCalendar(this._selectedDate)}
-            .selectedDate=${this._viewMode === "day" ? this._selectedDate : ""}
-            .currentDate=${today}
             .startDate=${this._pillWindowStart}
             .endDate=${this._pillWindowEnd}
             .reachableFrom=${this._pillReach().from}
             .reachableTo=${this._pillReach().to}
-            .hoveredDate=${this._shapedKey("day", this._hoveredBucketKey)}
-            .selectedBuckets=${this._shapedKeys("day")}
-            .selectsSlot=${this._correlatedRow() === "day"}
-            .historyDays=${this._historyDays}
+            .measuredFrom=${this._calendarFloor()}
+            .browsedMonth=${this._browsedMonth}
+            .reveal=${this._calendarReveal}
+            .currentDate=${today}
+            .selectedDate=${this._selectedDate}
+            .window=${this._viewMode === "day" ? this._shownWindow : null}
+            .history=${this._dayHistory.history}
             .normalizedSchedule=${this._normalizedSchedule}
             .forecast=${this._forecast}
+            .chartSeries=${this.chartSeries}
             .houseFocus=${this.houseFocus}
-            .timeZone=${this._haTimeZone() ?? "UTC"}
+            .selectsSlot=${this._correlatedRow() === "day"}
+            .hoveredDate=${this._shapedKey("day", this._hoveredBucketKey)}
+            .selectedBuckets=${this._shapedKeys("day")}
+            @calendar-month=${(event: CustomEvent<{ month: string }>) => { this._browsedMonth = event.detail.month; }}
+            @calendar-buffer=${(event: CustomEvent<{ month: string }>) => { this._calendarAnchor = event.detail.month; }}
+            @calendar-return=${() => this._slideDayCalendar(this._selectedDate)}
             @day-pill-select=${this._handleDayPillSelect}
             @day-pill-open=${this._handleDayPillOpen}
             @day-pill-hover=${this._handleDayPillHover}
+            @ribbon-spot=${this._handleRibbonSpot}
+            @ribbon-view=${this._handleDaysInView}
+            @ribbon-frame=${this._handleRibbonFrame}
           ></helman-solar-day-pills>`}
         </div>
         <helman-inspector-window-control
@@ -1913,7 +1920,7 @@ export class HelmanSolarInspector extends LitElement {
   }
 
   /**
-   * A spot pressed on the ribbon: its day is selected, and the window goes there
+   * A spot pressed on the ribbon or in the calendar: its day is selected, and the window goes there
    * with the pressed time in its middle, as long as it is on screen. Like a
    * chosen start, it is the reader's own place: Sun and following end.
    */
@@ -1922,6 +1929,7 @@ export class HelmanSolarInspector extends LitElement {
     const { startMinutes, endMinutes } = this._currentWindow();
     const width = Math.max(MIN_WINDOW_MINUTES, endMinutes - startMinutes);
     this._chooseDay(date);
+    this._calendarSelection = date;
     this._stopFollowing(snapWindow(windowAround(minutes, width), this._slotMinutes));
     this._spotMinutes = minutes;
     this._revealInRibbon(true);
@@ -2100,7 +2108,7 @@ export class HelmanSolarInspector extends LitElement {
     // would want -- so the card, which already owns the question of whether a
     // pill click is a move, answers it here.
     if (this._viewMode === "day") {
-      this._slideDayCalendar(event.detail.date);
+      this._slideDayCalendar(event.detail.date, true);
       return;
     }
     // At M the month row *is* the chart's columns, so pressing one picks the
@@ -2114,15 +2122,15 @@ export class HelmanSolarInspector extends LitElement {
     this._showSpan(event.detail.date, this._viewMode);
   };
 
-  /** Explicit browsing reveals a month; viewport feedback only updates its highlight. */
-  private _slideDayCalendar(spanKey: string): void {
+  /** Take the calendar to a day, or to a month from its 1st; viewport feedback only updates the month's highlight. */
+  private _slideDayCalendar(spanKey: string, month = false): void {
     const floor = this._dayRange?.minDate?.slice(0, 7) ?? "";
     const horizon = this._dayRange?.maxDate?.slice(0, 7) ?? "";
-    let month = spanKey.slice(0, 7);
-    if (floor && month < floor) month = floor;
-    if (horizon && month > horizon) month = horizon;
-    this._browsedMonth = this._calendarAnchor = `${month}-01`;
-    this._calendarReveal++;
+    let shown = spanKey.slice(0, 7);
+    if (floor && shown < floor) shown = floor;
+    if (horizon && shown > horizon) shown = horizon;
+    this._browsedMonth = this._calendarAnchor = `${shown}-01`;
+    this._calendarReveal = { date: month ? this._calendarAnchor : spanKey, month };
   }
 
   /**
@@ -2159,9 +2167,7 @@ export class HelmanSolarInspector extends LitElement {
    *
    * The same command the day pills use, with the bucket the view needs. Keyed
    * by what it asks for and checked again on arrival, so paging quickly through
-   * months cannot let an older answer land on top of a newer one -- the
-   * discipline `_loadDayAggregates` established for the pills, which share this
-   * endpoint.
+   * months cannot let an older answer land on top of a newer one.
    */
   private async _loadSpan(silent = false) {
     if (!this.hass) return;
@@ -2913,19 +2919,17 @@ export class HelmanSolarInspector extends LitElement {
    * marked instead, and `_ensureDayLoaded` spends the request when the reader
    * comes back to it.
    *
-   * Both request keys are cleared rather than left standing, because they
-   * answer "is this the window we asked for" and the answer is still yes -- it
+   * The span's request key is cleared rather than left standing, because it
+   * answers "is this the window we asked for" and the answer is still yes -- it
    * is the *contents* that moved. Without this the guard in `_loadSpan` reads
    * the announcement as nothing to do, which is exactly the case that needs the
-   * fetch. The pills are keyed the same way and re-read on the next update, but
-   * only where they are drawn: `willUpdate` asks that question already.
+   * fetch.
    */
   private _refreshActiveView(silent: boolean): void {
     // Before the views part: an announcement at D or M must reach the lane the
     // day view comes back with.
     void this._loadHouseModes();
     this._spanRequest.reset();
-    this._historyRequest.reset();
     // Past days do not change with a new plan; today's figures do.
     this._dayHistory.refresh(this._todayIso());
     // The neighbours held went stale with the day beside them. The one the
@@ -3435,6 +3439,7 @@ export class HelmanSolarInspector extends LitElement {
         this._dayPayloads = payloads;
       }
       this._selectedDate = date;
+      if (this._frameDrag !== null) this._calendarSelection = date;
       // The failed read of the day left behind says nothing about this one.
       this._error = "";
       this._window = clampWindow(shiftWindow(window, -offset), date, this._dayRange);
@@ -3464,9 +3469,9 @@ export class HelmanSolarInspector extends LitElement {
   }
 
   /**
-   * The window's frame, dragged on the ribbon.
+   * The window's frame, dragged on the ribbon or in the calendar.
    *
-   * The ribbon moves the frame itself, any distance; the chart goes along as
+   * They move the frame themselves, any distance; the chart goes along as
    * long as it holds the days under it. Where the frame is dropped decides the
    * day: the one covering most of the window is selected, and loaded where it
    * is not at hand, unless the card is still following.
@@ -3545,11 +3550,11 @@ export class HelmanSolarInspector extends LitElement {
     this._selectDay(addDays(this._selectedDate, offset));
   }
 
-  /** Select a day without moving the window: drawn from what is at hand, or loaded. */
+  /** Select the day a drag of the frame ended on, without moving the window: drawn from what is at hand, or loaded. */
   private _selectDay(date: string): void {
     if (date === this._selectedDate) return;
     this._error = "";
-    this._selectedDate = date;
+    this._calendarSelection = this._selectedDate = date;
     const payload = this._dayPayloads.get(date);
     if (payload === undefined || this._dayStale || this._dayRequest.pending) this._ensureDayLoaded();
     else this._showDayPayload(payload, date);
@@ -3709,66 +3714,13 @@ export class HelmanSolarInspector extends LitElement {
   }
 
   /**
-   * Fill the past days of the calendar with what was measured for them.
-   *
-   * The schedule and the forecast only reach forward, so without this every
-   * pill of a past week would be a bare label — the calendar would be a picker
-   * and stop being a comparison. One backend read covers the whole window:
-   * asking for an inspector day per pill would be a full day of actuals,
-   * forecast history and training for three numbers each.
-   *
-   * Keyed by the window, so paging is one request and clicking a pill inside
-   * it is none.
-   */
-  private async _loadDayAggregates(start: string, end: string) {
-    // No connection yet: decide nothing, so the window is still fetched once
-    // `hass` arrives. This is the one branch that must not stamp the key.
-    if (!this.hass) {
-      return;
-    }
-    // Never ask past today: nothing after it has been measured, so the days
-    // beyond are always an empty answer. Clamped in the key, so a range that
-    // only widens ahead asks for nothing again.
-    const floor = this._viewMode === "day" ? this._dayRange?.minDate : this._spanRange?.minDate;
-    if (floor && start < floor) start = floor;
-    const measuredEnd = end > this._todayKey ? this._todayKey : end;
-    // The house focus asks for a field the plain pills do not, so it is part of
-    // what the answer is for.
-    const key = `${start}..${measuredEnd}${this.houseFocus ? ":house" : ""}`;
-    const request = this._historyRequest.begin(key);
-    if (request === null) return;
-    this._historyDays = this._historyDays.filter((day) => day.dayKey >= start && day.dayKey <= end);
-    if (start > measuredEnd) {
-      // A window that begins after today has no measured days; one that begins
-      // today has, up to now. Clearing keeps past measurements from lingering;
-      // Lit drops the assignment on `===` once the constant is already in place.
-      this._historyDays = EMPTY_HISTORY_DAYS;
-      return;
-    }
-    try {
-      const result = await fetchDayAggregates(this.hass, {
-        start_date: start,
-        end_date: measuredEnd,
-        ...(this.houseFocus ? { house_forecast: true } : {}),
-      });
-      if (!this._historyRequest.isCurrent(request)) {
-        return;
-      }
-      this._historyDays = buildHistoryDaysFromAggregates((result?.days ?? []).filter((day) => day.date >= start && day.date <= measuredEnd));
-    } catch {
-      // Keep overlapping measurements available if the replacement read fails.
-    }
-    this.requestUpdate();
-  }
-
-  /**
-   * A day pill was pressed. What that means depends on what the chart is
+   * A day was chosen without a time of it. What that means depends on what the chart is
    * drawing, and in no case is it a change of granularity.
    *
    * At D the columns *are* these days, so the press is the column press: it
    * picks the bucket the panel describes, exactly as clicking the column does.
    * In the day view there is no column for a day, and the press simply opens it:
-   * in the calendar, by keyboard on the ribbon, or with the house in focus there.
+   * by keyboard, or with the house in focus.
    */
   private _handleDayPillSelect = (event: CustomEvent<DayPillSelectDetail>) => {
     event.stopPropagation();

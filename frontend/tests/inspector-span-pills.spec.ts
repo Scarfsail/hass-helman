@@ -19,6 +19,7 @@ import {
     clickDayPill,
     clickSpanPill,
     dayPillDates,
+    dayPillsWithClass,
     spanPillRow,
     spanStarts,
     unreachableDayPills,
@@ -26,7 +27,7 @@ import {
     waitForAggregateChart,
     waitForDayChart,
 } from "./support/inspector-aggregate-harness";
-import { FIXED_NOW_ISO } from "./support/fixed-clock";
+import { FIXED_NOW_ISO, FIXED_TODAY } from "./support/fixed-clock";
 
 /**
  * The aggregate views' span picker: a row of years over a row of months.
@@ -507,10 +508,8 @@ test.describe("day pills inside an aggregate view", () => {
         await waitForAggregateChart(page);
         await toggleMore(page);
 
-        const lit = await page.evaluate(() => (document.querySelector("helman-solar-inspector") as SolarInspector)
-            .shadowRoot!.querySelector("helman-solar-day-pills")
-            ?.shadowRoot?.querySelectorAll(".pill.selected").length ?? -1);
-        expect(lit).toBe(0);
+        await expect.poll(() => dayPillDates(page).then((days) => days.length)).toBeGreaterThan(27);
+        expect(await dayPillsWithClass(page, "selected")).toEqual([]);
     });
 
     test("a day pill picks the column, and a minutes stop opens it at the width last used", async ({ page }) => {
@@ -543,10 +542,7 @@ test.describe("day pills inside an aggregate view", () => {
         await clickStop(page, STOP_SLOT_60);
         await waitForDayChart(page);
         expect(await windowSummary(page)).toBe("24 h | 60 min");
-        const lit = await page.evaluate(() => (document.querySelector("helman-solar-inspector") as SolarInspector)
-            .shadowRoot!.querySelector("helman-solar-day-pills")!
-            .shadowRoot!.querySelector(".pill.selected")?.getAttribute("data-day"));
-        expect(lit).toBe(wanted);
+        await expect.poll(() => dayPillsWithClass(page, "selected")).toEqual([wanted]);
     });
 });
 
@@ -611,7 +607,7 @@ test.describe("the expanded picker in the day view", () => {
         await waitForDayChart(page);
         await toggleMore(page);
 
-        const from = await selectedDayPill(page);
+        await expect.poll(() => dayPillsWithClass(page, "selected")).toEqual([FIXED_TODAY]);
         const requests = await page.evaluate(() => ((window as any).__dayRequests as string[]).length);
         const target = `${THIS_YEAR - 1}-03-01`;
         await clickSpanPill(page, "years", `${THIS_YEAR - 1}-01-01`);
@@ -621,8 +617,8 @@ test.describe("the expanded picker in the day view", () => {
         // Still the day view -- the window control is the tell, since only the
         // day view names a slot width in minutes.
         expect(await windowSummary(page)).toBe("24 h | 30 min");
-        // The same day of the month, in the month that was picked.
-        expect(await page.locator("helman-solar-day-pills").evaluate((pills: HelmanSolarDayPills) => pills.selectedDate)).toBe(from);
+        // And still the day that was open.
+        expect(await page.locator("helman-solar-day-pills").evaluate((pills: HelmanSolarDayPills) => pills.selectedDate)).toBe(FIXED_TODAY);
         expect(await page.evaluate(() => ((window as any).__dayRequests as string[]).length)).toBe(requests);
         // And the calendar moved with it.
         expect(await dayPillDates(page)).toContain(`${THIS_YEAR - 1}-03-01`);
@@ -642,8 +638,7 @@ test.describe("the expanded picker in the day view", () => {
 
         await clickSpanPill(page, "months", `${THIS_YEAR - 1}-02-01`);
         await waitForDayChart(page);
-        const landed = await selectedDayPill(page);
-        expect(landed).toBe(`${THIS_YEAR - 1}-01-31`);
+        expect(await dayPillsWithClass(page, "selected")).toEqual([`${THIS_YEAR - 1}-01-31`]);
         expect(await dayPillDates(page)).not.toContain(`${THIS_YEAR - 1}-02-30`);
     });
 });
@@ -678,13 +673,6 @@ test.describe("days the calendar cannot open", () => {
         expect(await dayPillDates(page)).toContain(`${floorMonth}-01`);
     });
 });
-
-/** The lit day pill's date, or "" when the row lights none. */
-async function selectedDayPill(page: Page): Promise<string> {
-    return page.evaluate(() => (document.querySelector("helman-solar-inspector") as SolarInspector)
-        .shadowRoot!.querySelector("helman-solar-day-pills")
-        ?.shadowRoot?.querySelector(".pill.selected")?.getAttribute("data-day") ?? "");
-}
 
 /** `YYYY-MM` for the month `count` months before this one. */
 function monthsBack(count: number): string {

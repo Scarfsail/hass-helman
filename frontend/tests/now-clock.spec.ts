@@ -3,6 +3,7 @@ import { test, expect, type Page } from "@playwright/test";
 
 import { installFakeHass } from "./support/mock-hass";
 import { dayChart } from "./support/inspector";
+import { YESTERDAY, pressDay } from "./support/pan-inspector";
 import { FIXED_NOW_ISO } from "./support/fixed-clock";
 import { CARD_BUNDLE, loadBundle } from "./support/card-page";
 import { scheduleSlots } from "./support/payload-builders";
@@ -61,20 +62,10 @@ function cardNowMs(page: Page): Promise<number> {
     return dayChart(page).evaluate((chart) => chart.nowMs);
 }
 
-/** Open the picker and take the last day before today out of the month. */
+/** Open the calendar and choose yesterday. */
 async function selectPreviousDay(page: Page): Promise<void> {
-    await page.evaluate(() => {
-        const root = document.querySelector("helman-solar-inspector")?.shadowRoot;
-        (root?.querySelector(".nav-more") as HTMLButtonElement | undefined)?.click();
-    });
-    await page.evaluate(() => {
-        const today = new Date().toISOString().slice(0, 10);
-        const pills = document.querySelector("helman-solar-inspector")?.shadowRoot
-            ?.querySelector("helman-solar-day-pills")?.shadowRoot;
-        const days = [...(pills?.querySelectorAll(".pill") ?? [])];
-        const other = days.filter((pill) => (pill.getAttribute("data-day") ?? "") < today).pop();
-        (other as HTMLButtonElement | undefined)?.click();
-    });
+    await page.locator("helman-solar-inspector .nav-more").click();
+    await pressDay(page, YESTERDAY);
     await expect.poll(() => page.evaluate(() => window.__pendingInspector())).toBe(1);
     await page.evaluate(() => window.__releaseInspector());
     await expect.poll(() => dayChart(page).evaluate((chart) =>

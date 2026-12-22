@@ -1,8 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 
-import type { DayAggregatesPayload } from "../cards/shared/data/helman-commands";
-import type { FramePart } from "../cards/helman-solar-inspector/day-ribbon-geometry";
 import { nextFrame } from "./support/card-page";
+import { answerHeld, cell, dragFrame, heldRanges, holdAggregates, holdFrame, previewBands, readRanges, socBars, spotAt, touchDrag } from "./support/day-line";
 import type { SolarInspector } from "./support/elements";
 import { dayChart, pressStop, pressWindow, windowControl } from "./support/inspector";
 import { OFFERED_DAYS, dayAt, loadCardBundle, mountManyDays, type ManyDaysOptions } from "./support/many-days-inspector";
@@ -23,7 +22,6 @@ const TODAY = dayAt(0);
 const OPENING = { selected: TODAY, start: 11 * HOUR, end: 23 * HOUR, following: true };
 
 const ribbon = (page: Page) => page.locator("helman-solar-day-ribbon");
-const cell = (page: Page, day: string) => ribbon(page).locator(`.day[data-day="${day}"]`);
 
 async function mount(page: Page, options: ManyDaysOptions = {}): Promise<void> {
     await page.setViewportSize({ width: 1200, height: 1000 });
@@ -51,10 +49,11 @@ function readRibbon(page: Page): Promise<RibbonState> {
         const root = host.shadowRoot!;
         const scroller = root.querySelector<HTMLElement>(".scroller")!;
         const box = scroller.getBoundingClientRect();
-        const cells = [...root.querySelectorAll<HTMLElement>(".day")];
+        const line = root.querySelector("helman-solar-day-line")?.shadowRoot;
+        const cells = [...line?.querySelectorAll<HTMLElement>(".day") ?? []];
         const rects = new Map(cells.map((cell) => [cell.dataset.day!, cell.getBoundingClientRect()]));
-        const selected = root.querySelector<HTMLElement>(".day.selected")?.getBoundingClientRect();
-        const frame = root.querySelector(".frame")?.getBoundingClientRect();
+        const selected = line?.querySelector<HTMLElement>(".day.selected")?.getBoundingClientRect();
+        const frame = line?.querySelector(".frame")?.getBoundingClientRect();
         const minutes = (x: number) => ((x - selected!.left) / selected!.width) * 1440;
         return {
             scroll: scroller.scrollLeft,
@@ -71,7 +70,7 @@ function readRibbon(page: Page): Promise<RibbonState> {
 async function scrollToDay(page: Page, day: string): Promise<void> {
     await ribbon(page).evaluate((host, offset) => {
         const root = host.shadowRoot!;
-        const cell = root.querySelector<HTMLElement>(".day")!;
+        const cell = root.querySelector("helman-solar-day-line")!.shadowRoot!.querySelector<HTMLElement>(".day")!;
         const scroller = root.querySelector<HTMLElement>(".scroller")!;
         const width = cell.getBoundingClientRect().width;
         const from = Math.round((Date.parse(`${cell.dataset.day}T00:00:00Z`) - offset.day) / 86_400_000);
@@ -94,80 +93,6 @@ async function expectFrameOnChart(page: Page): Promise<void> {
         // A pixel of a 130 px day is 11 minutes.
         return frame !== null && Math.abs(frame.start - view.start) < 12 && Math.abs(frame.end - view.end) < 12;
     }).toBe(true);
-}
-
-/** The bands a day's preview draws anything of, from the baseline up. */
-function previewBands(page: Page, day: string): Promise<string[]> {
-    return cell(page, day).locator(".lane path:not(.tick)").evaluateAll((paths) => paths
-        .filter((path) => path.getAttribute("d") !== "")
-        .map((path) => path.getAttribute("class")!));
-}
-
-/** A day's SoC bars by hour, as "measured charging". */
-function socBars(page: Page, day: string): Promise<Record<number, string>> {
-    return cell(page, day).locator(".soc .bar").evaluateAll((bars) => Object.fromEntries(bars.map((bar) => [
-        (bar as SVGElement).dataset.hour!,
-        bar.getAttribute("class")!.split(" ").slice(1).reverse().join(" "),
-    ])));
-}
-
-/** Where a time stands on the ribbon, over the previews or another part of the day, in client pixels. */
-async function spotAt(page: Page, day: string, minutes: number, part = ".lane"): Promise<{ x: number; y: number }> {
-    const [box, lane] = [(await cell(page, day).boundingBox())!, (await cell(page, day).locator(part).boundingBox())!];
-    return { x: box.x + (minutes / 1440) * box.width, y: lane.y + lane.height / 2 };
-}
-
-/** Press a part of the frame and move `hours` along the ribbon; the button stays down. */
-async function holdFrame(page: Page, part: FramePart, hours: number): Promise<void> {
-    const { dayWidth } = await readRibbon(page);
-    const box = (await ribbon(page).locator(part === "middle" ? ".frame" : `.grip.${part}`).boundingBox())!;
-    const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
-    await page.mouse.move(x, y);
-    await page.mouse.down();
-    await page.mouse.move(x + (hours * dayWidth) / 24, y, { steps: 8 });
-}
-
-async function dragFrame(page: Page, part: FramePart, hours: number): Promise<void> {
-    await holdFrame(page, part, hours);
-    await page.mouse.up();
-}
-
-type AggregatesRequest = { start_date: string; end_date: string; source_hourly?: boolean; house_forecast?: boolean };
-
-/** The day-aggregate reads so far, as `first..last`. */
-async function readRanges(page: Page): Promise<string[]> {
-    return page.evaluate(() => [...(window as unknown as { __requestedRanges: string[] }).__requestedRanges]);
-}
-
-/** Hold every day-aggregate read from here on, until `answerHeld` or `failHeld`. */
-async function holdAggregates(page: Page): Promise<void> {
-    await page.evaluate(() => {
-        const page = window as unknown as {
-            __held: Array<{ message: AggregatesRequest; resolve: (reply: unknown) => void; reject: (error: Error) => void }>;
-        };
-        page.__held = [];
-        const inspector = document.querySelector("helman-solar-inspector") as SolarInspector;
-        window.__setMockReply(inspector.hass, "helman/solar_bias/day_aggregates", (message: unknown) =>
-            new Promise((resolve, reject) => page.__held.push({ message: message as AggregatesRequest, resolve, reject })));
-    });
-}
-
-function heldRanges(page: Page): Promise<string[]> {
-    return page.evaluate(() => (window as unknown as { __held: Array<{ message: AggregatesRequest }> }).__held
-        .map(({ message }) => `${message.start_date}..${message.end_date}`));
-}
-
-/** Answer the held read `index`, with `extra` over the usual reply; without days in `empty`. */
-async function answerHeld(page: Page, index: number, extra: Partial<DayAggregatesPayload> = {}, empty: string[] = []): Promise<void> {
-    await page.evaluate(({ index, extra, empty }) => {
-        const page = window as unknown as {
-            __held: Array<{ message: AggregatesRequest; resolve: (reply: unknown) => void }>;
-            __dayAggregates: (message: AggregatesRequest) => DayAggregatesPayload;
-        };
-        const { message, resolve } = page.__held[index];
-        const reply = page.__dayAggregates(message);
-        resolve({ ...reply, days: reply.days.filter((row) => !empty.includes(row.date)), ...extra });
-    }, { index, extra, empty });
 }
 
 test.describe("what the ribbon shows", () => {
@@ -578,7 +503,7 @@ test.describe("the frame", () => {
             const mutated: string[] = [];
             Object.assign(window, { __mutatedDays: mutated });
             const observer = new MutationObserver((records) => mutated.push(...records.map((record) => (record.target as Element).className)));
-            for (const day of host.shadowRoot!.querySelectorAll(".day")) {
+            for (const day of host.shadowRoot!.querySelector("helman-solar-day-line")!.shadowRoot!.querySelectorAll(".day")) {
                 observer.observe(day, { subtree: true, childList: true, attributes: true, characterData: true });
             }
         });
@@ -919,18 +844,6 @@ test.describe("reading the past", () => {
 
 test.describe("with a finger", () => {
     test.use({ hasTouch: true });
-
-    /** A one-finger drag from a point, as the browser itself sees it: native scrolling included. */
-    async function touchDrag(page: Page, from: { x: number; y: number }, dx: number): Promise<void> {
-        const session = await page.context().newCDPSession(page);
-        const send = (type: "touchStart" | "touchMove" | "touchEnd", x?: number) => session.send("Input.dispatchTouchEvent", {
-            type, touchPoints: x === undefined ? [] : [{ x, y: from.y }],
-        });
-        await send("touchStart", from.x);
-        for (let step = 1; step <= 10; step += 1) await send("touchMove", from.x + (dx * step) / 10);
-        await send("touchEnd");
-        await session.detach();
-    }
 
     /** A swipe runs on after the finger is gone: wait until the ribbon stands. */
     async function flingEnded(page: Page): Promise<void> {

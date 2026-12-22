@@ -8,6 +8,7 @@ import {
 } from "./support/inspector-aggregate-harness";
 import { loadBundle } from "./support/card-page";
 import { pressWindow } from "./support/inspector";
+import { YESTERDAY, pressDay } from "./support/pan-inspector";
 
 declare global {
     interface Window {
@@ -80,7 +81,8 @@ function readCard(page: Page): Promise<CardReadout> {
     return page.evaluate(() => {
         const root = document.querySelector("helman-solar-inspector")?.shadowRoot;
         const days = root?.querySelector("helman-solar-day-ribbon, helman-solar-day-pills")?.shadowRoot;
-        const pressed = days?.querySelector('[data-day][aria-pressed="true"]');
+        const pressed = [...days?.querySelectorAll("helman-solar-day-line") ?? []]
+            .map((line) => line.shadowRoot!.querySelector('[data-day][aria-pressed="true"]')).find((day) => day !== null);
         return {
             hasChart: !!root?.querySelector(".chart-wrap, helman-solar-day-chart"),
             notes: Array.from(root?.querySelectorAll(".body > .note") ?? []).map(
@@ -94,33 +96,17 @@ function readCard(page: Page): Promise<CardReadout> {
     });
 }
 
-/**
- * Leave today by picking an earlier day out of the calendar, as a user would:
- * the last pill before today is yesterday.
- */
-async function pressPreviousWeek(page: Page): Promise<void> {
-    await page.evaluate(() => {
-        const root = document.querySelector("helman-solar-inspector")?.shadowRoot;
-        (root?.querySelector(".nav-more") as HTMLButtonElement | undefined)?.click();
-    });
-    await page.evaluate(() => {
-        const today = new Date().toISOString().slice(0, 10);
-        const pills = document.querySelector("helman-solar-inspector")?.shadowRoot
-            ?.querySelector("helman-solar-day-pills")?.shadowRoot;
-        const days = [...(pills?.querySelectorAll(".pill") ?? [])];
-        // Behind today by preference; on the 1st the month offers nothing
-        // behind, and what the callers need is only a day that is not today.
-        const other = days.filter((pill) => (pill.getAttribute("data-day") ?? "") < today).pop()
-            ?? days.find((pill) => (pill.getAttribute("data-day") ?? "") > today);
-        (other as HTMLButtonElement | undefined)?.click();
-    });
+/** Leave today by choosing yesterday in the calendar, as a user would. */
+async function pressYesterday(page: Page): Promise<void> {
+    await page.locator("helman-solar-inspector .nav-more").click();
+    await pressDay(page, YESTERDAY);
 }
 
 test("a navigation keeps the old day drawn, dimmed, under the loading overlay", async ({ page }) => {
     await mountInspector(page);
     const startingDay = (await readCard(page)).selectedDay;
 
-    await pressPreviousWeek(page);
+    await pressYesterday(page);
     await page.waitForFunction(() => window.__pendingInspector() === 1);
 
     // Mid-flight: the old day's chart is still up rather than gone, but it
@@ -141,7 +127,7 @@ test("an announced change refreshes the drawn day without disturbing it", async 
     await mountInspector(page);
 
     // Leave today, so a refresh that quietly fell back to today would show up.
-    await pressPreviousWeek(page);
+    await pressYesterday(page);
     await page.waitForFunction(() => window.__pendingInspector() === 1);
     await page.evaluate(() => window.__releaseInspector());
     await expect.poll(() => readCard(page)).toMatchObject({ hasChart: true });

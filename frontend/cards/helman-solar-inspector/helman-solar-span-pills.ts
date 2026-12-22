@@ -16,12 +16,9 @@ import {
  * The aggregate views' span picker: a row of years over a row of months.
  *
  * Deliberately *not* a variant of `helman-solar-day-pills`, and it imports
- * nothing from it. That element is a day gauge — a forecast loader, a schedule
- * owner, a normalized-schedule cache and three strips — and every one of those
- * describes something that only exists inside a day. A month has no schedule to
- * draw and no forecast to compare against. What the two share is a scrollable
- * row with a selected state, so that is what is shared: the row's shape, not
- * its machinery. A pill here is its label and nothing else.
+ * nothing from it. That element draws days by the hour, with the chart's window
+ * over them, and every bit of that describes something that only exists inside
+ * a day. A pill here is its label and nothing else.
  */
 
 /**

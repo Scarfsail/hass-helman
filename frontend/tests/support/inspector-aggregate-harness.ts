@@ -289,24 +289,18 @@ export async function isExpanded(page: Page): Promise<boolean> {
         .shadowRoot!.querySelector(".nav-more")?.getAttribute("aria-expanded") === "true");
 }
 
-/** The day pills on screen: their dates, in the order the row draws them. */
+/** The calendar's days, or the one named. */
+const dayPills = (page: Page, day?: string) =>
+    page.locator(`helman-solar-day-pills .day${day === undefined ? "" : `[data-day="${day}"]`}`);
+
+/** The day pills on screen: their dates, in order. */
 export async function dayPillDates(page: Page): Promise<string[]> {
-    return page.evaluate(() => {
-        const root = (document.querySelector("helman-solar-inspector") as SolarInspector)
-            .shadowRoot!.querySelector("helman-solar-day-pills")?.shadowRoot;
-        if (!root) return [];
-        return [...root.querySelectorAll(".pill")]
-            .map((pill: Element) => pill.getAttribute("data-day") ?? "");
-    });
+    return dayPills(page).evaluateAll((pills) => pills.map((pill) => pill.getAttribute("data-day")!));
 }
 
 /** Click the day pill carrying the given date. */
 export async function clickDayPill(page: Page, day: string): Promise<void> {
-    await page.evaluate((wanted) => {
-        const root = (document.querySelector("helman-solar-inspector") as SolarInspector)
-            .shadowRoot!.querySelector("helman-solar-day-pills")!.shadowRoot;
-        (root!.querySelector(`.pill[data-day="${wanted}"]`) as HTMLElement).click();
-    }, day);
+    await dayPills(page, day).evaluate((pill: HTMLElement) => pill.click());
 }
 
 /** One pill to press, named by the row it is in and the span it carries. */
@@ -453,14 +447,9 @@ export async function spanPillsWithClass(
 
 /** The day pills that cannot be clicked, by date. */
 export async function unreachableDayPills(page: Page): Promise<string[]> {
-    return page.evaluate(() => {
-        const root = (document.querySelector("helman-solar-inspector") as SolarInspector)
-            .shadowRoot!.querySelector("helman-solar-day-pills")?.shadowRoot;
-        if (!root) return [];
-        return [...root.querySelectorAll(".pill")]
-            .filter((pill: Element) => (pill as HTMLButtonElement).disabled)
-            .map((pill: Element) => pill.getAttribute("data-day") ?? "");
-    });
+    return dayPills(page).evaluateAll((pills) => pills
+        .filter((pill) => (pill as HTMLButtonElement).disabled)
+        .map((pill) => pill.getAttribute("data-day")!));
 }
 
 /** Whether the span picker is offering anywhere further back. */
@@ -471,9 +460,9 @@ export async function canPageBack(page: Page): Promise<boolean> {
 /**
  * The `start_date` of every span asked for with the given bucket, in order.
  *
- * The bucket is the filter because the day pills share this endpoint: they ask
- * for `"day"` over their own seven-day window whatever view is on screen, and
- * those requests are not what a test about span navigation is looking at.
+ * The bucket is the filter because the ribbon and the calendar share this
+ * endpoint: they ask for their days without one, and those requests are not
+ * what a test about span navigation is looking at.
  */
 export async function spanStarts(page: Page, bucket: "day" | "month"): Promise<string[]> {
     return page.evaluate((want) =>
@@ -577,28 +566,14 @@ export async function hoverColumn(page: Page, index: number): Promise<void> {
 
 /** Move the pointer onto one day pill, or off it when `day` is null. */
 export async function hoverDayPill(page: Page, day: string | null): Promise<void> {
-    await page.evaluate((wanted) => {
-        const host = (document.querySelector("helman-solar-inspector") as SolarInspector);
-        const root = host.shadowRoot!.querySelector("helman-solar-day-pills")!.shadowRoot;
-        const selector = wanted === null ? ".pill" : `.pill[data-day="${wanted}"]`;
-        (root!.querySelector(selector) as HTMLElement)
-            .dispatchEvent(new MouseEvent(wanted === null ? "mouseleave" : "mouseenter", {
-                bubbles: true,
-                composed: true,
-            }));
-        return host.updateComplete;
-    }, day);
+    await dayPills(page, day ?? undefined).first().dispatchEvent(day === null ? "mouseleave" : "mouseenter");
 }
 
 /** The days whose pill carries the given class, in row order. */
 export async function dayPillsWithClass(page: Page, cls: string): Promise<string[]> {
-    return page.evaluate((wanted) => {
-        const root = (document.querySelector("helman-solar-inspector") as SolarInspector)
-            .shadowRoot!.querySelector("helman-solar-day-pills")?.shadowRoot;
-        if (!root) return [];
-        return [...root.querySelectorAll(`.pill.${wanted}`)]
-            .map((pill: Element) => pill.getAttribute("data-day") ?? "");
-    }, cls);
+    return dayPills(page).evaluateAll((pills, wanted) => pills
+        .filter((pill) => pill.classList.contains(wanted))
+        .map((pill) => pill.getAttribute("data-day")!), cls);
 }
 
 /**
@@ -729,11 +704,7 @@ export async function dblClickSpanPill(
 
 /** Double-click a day pill: at D the day row is the chart's columns. */
 export async function dblClickDayPill(page: Page, day: string): Promise<void> {
-    await dblClickAt(
-        page,
-        `(root) => root.querySelector("helman-solar-day-pills")`
-        + `.shadowRoot.querySelector('.pill[data-day="${day}"]')`,
-    );
+    await dayPills(page, day).dblclick();
 }
 
 /**

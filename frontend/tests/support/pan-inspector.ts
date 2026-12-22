@@ -196,7 +196,8 @@ export function readView(page: Page): Promise<ViewState> {
         const days = root.querySelector("helman-solar-day-ribbon, helman-solar-day-pills") as HTMLElement & { selectedDate: string };
         return {
             selected: days.selectedDate || null,
-            start: chart.layout.dayStartMinutes,
+            // A window placed at a midnight may start at -0.
+            start: chart.layout.dayStartMinutes + 0,
             end: chart.layout.dayEndMinutes,
             overlayDate: overlay?.date ?? null,
             overlayStart: overlay?.layout?.dayStartMinutes ?? null,
@@ -256,14 +257,9 @@ export async function touchDrag(page: Page, dx: number, dy: number): Promise<voi
     }, { dx, dy });
 }
 
-/** Choose a day without a spot to go to: in the open calendar, or on the ribbon as the keyboard does. */
+/** Choose a day without a spot to go to, as the keyboard does on the ribbon or in the open calendar. */
 export async function pressDay(page: Page, day: string): Promise<void> {
-    await page.evaluate((day) => {
-        const cell = document.querySelector("helman-solar-inspector")!.shadowRoot!
-            .querySelector("helman-solar-day-ribbon, helman-solar-day-pills")!.shadowRoot!
-            .querySelector(`[data-day="${day}"]`) as HTMLButtonElement;
-        cell.click();
-    }, day);
+    await page.locator(`helman-solar-day-line .day[data-day="${day}"]`).evaluate((cell: HTMLButtonElement) => cell.click());
 }
 
 /** The two panels under the strips: the selected slot's detail, and the day's totals. */

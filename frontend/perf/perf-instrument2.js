@@ -34,7 +34,7 @@
     "_rebuildDayModelIfNeeded", "_renderContent",
     "_renderChart", "_renderStackSet", "_renderSocSection", "_renderPriceStrip",
     "_renderScheduleActionsStrip", "_renderSelectedSlotDetails", "_renderTotals",
-    "_renderContributionTable", "_renderNavigation", "_loadDayAggregates",
+    "_renderContributionTable", "_renderNavigation",
     "_syncScheduleOwner", "_syncChartResizeObserver",
   ]);
   out.band = timeIt("bandStrip", customElements.get("helman-solar-schedule-band-strip"), [
@@ -42,7 +42,10 @@
     "_buildHighlights", "_selectedDay",
   ]);
   out.pills = timeIt("dayPills", customElements.get("helman-solar-day-pills"), [
-    "_rebuildNormalizedIfNeeded", "_rebuildModelIfNeeded", "_syncOwner",
+    "_buildDays", "_measureView",
+  ]);
+  out.dayLine = timeIt("dayLine", customElements.get("helman-solar-day-line"), [
+    "_renderPictures",
   ]);
   out.priceStrip = timeIt("priceStrip", customElements.get("helman-solar-price-strip"), [
     "_load",

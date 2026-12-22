@@ -27,6 +27,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const TAGS = [
   "helman-card", "helman-simple-card", "helman-solar-inspector-card",
   "helman-solar-inspector", "helman-solar-day-pills", "helman-solar-day-ribbon",
+  "helman-solar-day-line",
   "helman-solar-schedule-band-strip", "helman-solar-price-strip",
   "scheduling-entity-day-band", "helman-tree-item", "helman-power-history-bars",
   "helman-power-history-area",
