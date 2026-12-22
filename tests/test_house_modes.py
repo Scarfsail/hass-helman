@@ -570,11 +570,10 @@ def test_a_save_during_reload_does_not_repeat_the_first_deletion(documents, monk
     asyncio.run(run())
 
 
-def test_nothing_is_saved_when_the_periods_cannot_be_removed(documents, monkeypatch):
+def test_nothing_is_saved_when_the_periods_cannot_be_removed(documents):
     async def run():
         saves = await _Saves.start(documents)
-        with monkeypatch.context() as patched:
-            lose_writes(patched, HOUSE_MODES_STORAGE_KEY)
+        with lose_writes(HOUSE_MODES_STORAGE_KEY):
             reply = await saves.save_config(saves.AWAY, remove_house_modes=["guests"])
         assert reply == "house_mode_periods_not_removed"
         assert await saves.modes_with_periods() == ["vacation", "guests"]
@@ -584,11 +583,10 @@ def test_nothing_is_saved_when_the_periods_cannot_be_removed(documents, monkeypa
     asyncio.run(run())
 
 
-def test_a_config_that_cannot_be_stored_says_the_periods_are_gone(documents, monkeypatch):
+def test_a_config_that_cannot_be_stored_says_the_periods_are_gone(documents):
     async def run():
         saves = await _Saves.start(documents)
-        with monkeypatch.context() as patched:
-            lose_writes(patched, STORAGE_KEY)
+        with lose_writes(STORAGE_KEY):
             more = _modes_config(("vacation", "Away"), ("guests", "Guests"), ("trip", "Trip"))
             assert await saves.save_config(more) == "config_not_stored"
             reply = await saves.save_config(saves.AWAY, remove_house_modes=["guests"])
@@ -601,21 +599,21 @@ def test_a_config_that_cannot_be_stored_says_the_periods_are_gone(documents, mon
     asyncio.run(run())
 
 
-def test_a_second_save_of_the_same_revision_waits_and_conflicts(documents, monkeypatch):
+def test_a_second_save_of_the_same_revision_waits_and_conflicts(documents):
     async def run():
         saves = await _Saves.start(documents)
-        entered, release = hold_writes(monkeypatch, STORAGE_KEY)
         revision = config_revision(saves.storage.config)
-        first = asyncio.create_task(
-            saves.save_config(
-                saves.AWAY, remove_house_modes=["guests"], expected_revision=revision
+        with hold_writes(STORAGE_KEY) as (entered, release):
+            first = asyncio.create_task(
+                saves.save_config(
+                    saves.AWAY, remove_house_modes=["guests"], expected_revision=revision
+                )
             )
-        )
-        await entered.wait()
-        second = asyncio.create_task(
-            saves.save_config(_modes_config(), expected_revision=revision)
-        )
-        release.set()
+            await entered.wait()
+            second = asyncio.create_task(
+                saves.save_config(_modes_config(), expected_revision=revision)
+            )
+            release.set()
         async with asyncio.timeout(5):
             assert (await first)["success"]
             assert (await second)["conflict"]
@@ -624,7 +622,7 @@ def test_a_second_save_of_the_same_revision_waits_and_conflicts(documents, monke
     asyncio.run(run())
 
 
-def test_a_period_being_saved_keeps_its_unconfirmed_mode(documents, monkeypatch):
+def test_a_period_being_saved_keeps_its_unconfirmed_mode(documents):
     """The config was valid when checked; the period lands before the removal."""
 
     async def run():
@@ -632,11 +630,11 @@ def test_a_period_being_saved_keeps_its_unconfirmed_mode(documents, monkeypatch)
         for period in await saves.periods():
             if period["mode"] == "guests":
                 await saves.call("delete_house_mode_period", period_id=period["id"])
-        entered, release = hold_writes(monkeypatch, HOUSE_MODES_STORAGE_KEY)
-        period = asyncio.create_task(saves.save("2026-08-01T18:00", mode="guests"))
-        await entered.wait()
-        config = asyncio.create_task(saves.save_config(saves.AWAY))
-        release.set()
+        with hold_writes(HOUSE_MODES_STORAGE_KEY) as (entered, release):
+            period = asyncio.create_task(saves.save("2026-08-01T18:00", mode="guests"))
+            await entered.wait()
+            config = asyncio.create_task(saves.save_config(saves.AWAY))
+            release.set()
         async with asyncio.timeout(5):
             assert await period == {"success": True}
             assert await config == "house_mode_in_use"

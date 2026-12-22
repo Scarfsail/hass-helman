@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from copy import deepcopy
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -447,18 +447,18 @@ def test_changing_back_at_once_ends_with_everything_on(run, late, raises):
 
 
 @pytest.mark.parametrize("preparing", [None, SOCKET, BREAKER])
-def test_cancelling_during_a_write_keeps_only_commands_actually_sent(run, monkeypatch, preparing):
+def test_cancelling_during_a_write_keeps_only_commands_actually_sent(run, preparing):
     async def scenario(house):
         house.devices.hangs[SOCKET] = 1
-        entered, release = hold_writes(
-            monkeypatch, HOUSE_MODE_DEVICES_STORAGE_KEY,
+        with hold_writes(
+            HOUSE_MODE_DEVICES_STORAGE_KEY,
             when=lambda data: preparing is None or preparing in data["unconfirmed"],
-        )
-        await house.select("away")
-        await house.until(entered.is_set)
-        pause = asyncio.create_task(house.switch.async_turn_off())
-        await house.settled()
-        release.set()
+        ) as (entered, release):
+            await house.select("away")
+            await house.until(entered.is_set)
+            pause = asyncio.create_task(house.switch.async_turn_off())
+            await house.settled()
+            release.set()
         await pause
         sent = [SOCKET] if preparing == BREAKER else []
         assert house.take() == _turned("off", *sent)
@@ -489,10 +489,9 @@ def test_pausing_during_confirmation_or_retry_stops_further_calls(run, attempt):
     run(scenario)
 
 
-def test_failed_initial_write_prevents_dispatch_until_retry(run, monkeypatch):
+def test_failed_initial_write_prevents_dispatch_until_retry(run):
     async def scenario(house):
-        with monkeypatch.context() as patched:
-            lose_writes(patched, HOUSE_MODE_DEVICES_STORAGE_KEY)
+        with lose_writes(HOUSE_MODE_DEVICES_STORAGE_KEY):
             await house.select("away")
             await house.settled()
             assert house.stored["mode"] == "normal"
@@ -505,13 +504,15 @@ def test_failed_initial_write_prevents_dispatch_until_retry(run, monkeypatch):
 
 
 @pytest.mark.parametrize("enabled", [False, True])
-def test_a_failed_switch_write_leaves_the_previous_state(run, monkeypatch, enabled):
+def test_a_failed_switch_write_leaves_the_previous_state(run, enabled):
     async def scenario(house):
         if enabled:
             await house.switch.async_turn_off()
             await house.select("away")
-        lose_writes(monkeypatch, HOUSE_MODE_DEVICES_STORAGE_KEY)
-        with pytest.raises(HomeAssistantError, match=HOUSE_MODE_DEVICES_STORAGE_KEY):
+        with (
+            lose_writes(HOUSE_MODE_DEVICES_STORAGE_KEY),
+            pytest.raises(HomeAssistantError, match=HOUSE_MODE_DEVICES_STORAGE_KEY),
+        ):
             await (house.switch.async_turn_on() if enabled else house.switch.async_turn_off())
         assert house.switch.is_on == house.stored["enabled"] == (not enabled)
         assert house.take() == []
@@ -538,17 +539,17 @@ def test_a_mode_changed_by_the_command_itself_wins(run):
 
 
 @pytest.mark.parametrize("state", ["off", "unavailable"])
-def test_first_send_checks_state_after_writing_the_marker(run, monkeypatch, state):
+def test_first_send_checks_state_after_writing_the_marker(run, state):
     async def scenario(house):
-        entered, release = hold_writes(
-            monkeypatch, HOUSE_MODE_DEVICES_STORAGE_KEY,
+        with hold_writes(
+            HOUSE_MODE_DEVICES_STORAGE_KEY,
             when=lambda data: SOCKET in data["unconfirmed"],
-        )
-        await house.select("night")
-        await house.until(entered.is_set)
-        # The state is already visible but its event has not arrived yet.
-        house.hass.states.set(SOCKET, FakeState(state))
-        release.set()
+        ) as (entered, release):
+            await house.select("night")
+            await house.until(entered.is_set)
+            # The state is already visible but its event has not arrived yet.
+            house.hass.states.set(SOCKET, FakeState(state))
+            release.set()
         await house.settled()
         assert house.take() == _turned("off", TV)
         assert house.ids("waiting") == (["socket"] if state == "unavailable" else [])
@@ -800,20 +801,21 @@ def test_a_waiting_device_that_is_no_longer_there_is_forgotten(run, change):
 
 
 @pytest.mark.parametrize("fail", [False, True])
-def test_config_write_stops_queued_commands_and_failure_resumes_them(run, monkeypatch, fail):
+def test_config_write_stops_queued_commands_and_failure_resumes_them(run, fail):
     async def scenario(house):
         house.devices.delays[SOCKET] = [2]
         await house.select("away")
         await house.until(lambda: house.devices.sent)
-        if fail:
-            lose_writes(monkeypatch, STORAGE_KEY)
-        entered, release = hold_writes(monkeypatch, STORAGE_KEY)
-        save = asyncio.create_task(house.save_config(_edited(_schedulable)))
-        await house.until(entered.is_set)
-        await house.until(lambda: SOCKET in house.off())
-        assert house.take() == _turned("off", SOCKET)
-        release.set()
-        reply = await save
+        with (
+            lose_writes(STORAGE_KEY) if fail else nullcontext(),
+            hold_writes(STORAGE_KEY) as (entered, release),
+        ):
+            save = asyncio.create_task(house.save_config(_edited(_schedulable)))
+            await house.until(entered.is_set)
+            await house.until(lambda: SOCKET in house.off())
+            assert house.take() == _turned("off", SOCKET)
+            release.set()
+            reply = await save
         await house.settled()
         if fail:
             assert reply == "config_not_stored"
@@ -867,11 +869,11 @@ def test_unload_stops_the_queue_before_waiting_for_platforms_or_periods(run, mon
             unload = asyncio.create_task(async_unload_entry(house.hass, house.entry))
             await house.until(entered.is_set)
         else:
-            entered, release = hold_writes(monkeypatch, HOUSE_MODES_STORAGE_KEY)
-            edit = asyncio.create_task(
-                house.save("2026-07-01T10:00", "2026-07-02T10:00", mode="night")
-            )
-            await house.until(entered.is_set)
+            with hold_writes(HOUSE_MODES_STORAGE_KEY) as (entered, release):
+                edit = asyncio.create_task(
+                    house.save("2026-07-01T10:00", "2026-07-02T10:00", mode="night")
+                )
+                await house.until(entered.is_set)
             unload = asyncio.create_task(house.coordinator.async_unload())
         await house.until(lambda: SOCKET in house.off())
         assert house.take() == _turned("off", SOCKET)
