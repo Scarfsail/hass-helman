@@ -1,4 +1,4 @@
-import type { ConfigDocument, ForecastPayload, InspectorPayload, SchedulePayload, TreeItemDTO, TreePayload } from "../../cards/helman-api";
+import type { ConfigDocument, ForecastPayload, HouseModePeriodDTO, HouseModesPayload, InspectorPayload, SchedulePayload, TreeItemDTO, TreePayload } from "../../cards/helman-api";
 import type { ConfigSnapshot } from "../../cards/shared/config/types";
 import type {
     ExplanationConditionColumnRow,
@@ -26,6 +26,19 @@ export function inspectorDay(overrides: InspectorDayOverrides = {}): InspectorPa
         availability: { hasProfile: false, ...availability },
         batterySocBounds: [], priceUnit: null, layersStored: true, unrecordedLayerSlots: [],
         ...rest,
+    };
+}
+
+/** What `helman/get_house_modes` answers: Normal, Vacation and Guests, which has no forecast of its own. */
+export function houseModesPayload(forecastPeriods: HouseModePeriodDTO[], periods = forecastPeriods): HouseModesPayload {
+    return {
+        modes: [
+            { id: "normal", option: "normal", name: null, icon: null, color: null, ownForecast: true, learnedHours: 1344, inUse: true },
+            { id: "vacation", option: "vacation", name: null, icon: "mdi:beach", color: "#f97316", ownForecast: true, learnedHours: 237, inUse: true },
+            { id: "guests", option: "guests", name: "Guests", icon: "mdi:account-group", color: "#14b8a6", ownForecast: false, learnedHours: 0, inUse: false },
+        ],
+        periods,
+        forecastPeriods,
     };
 }
 

@@ -268,12 +268,18 @@ test("the select alone updates all three House badges without reading periods", 
     const badge = page.locator("simple-card-house .badge");
     await expect(page.locator("simple-card-house")).toHaveCount(3);
     await push(page, "vacation");
-    await expect(badge).toContainText(["Vacation", "Vacation", "Vacation"]);
-    await expect(badge.first()).toHaveCSS("color", "rgb(99, 102, 241)");
-    await expect(badge.first().locator("ha-icon")).toHaveJSProperty("icon", "mdi:beach");
+    // The name is for a screen reader only; what shows is the icon on a disc in the mode's colour.
+    const expectDiscs = async (name: string, icon: string, color: string) => {
+        await expect(page.locator("simple-card-house").getByRole("img", { name, exact: true })).toHaveCount(3);
+        await expect(badge).toHaveText(["", "", ""]);
+        for (const disc of await badge.all()) {
+            await expect(disc).toHaveCSS("background-color", color);
+            await expect(disc.locator("ha-icon")).toHaveJSProperty("icon", icon);
+        }
+    };
+    await expectDiscs("Vacation", "mdi:beach", "rgb(99, 102, 241)");
     await push(page, "helman_id_test");
-    await expect(page.locator('simple-card-house [aria-label="Very long house mode name"]')).toHaveCount(3);
-    expect(await badge.evaluateAll((items) => items.every((item) => item.clientWidth <= 50 && item.scrollWidth > item.clientWidth))).toBe(true);
+    await expectDiscs("Very long house mode name", "mdi:home-clock-outline", "rgb(59, 130, 246)");
     for (const option of ["normal", "unknown", "unavailable"]) {
         await push(page, option);
         await expect(badge).toHaveCount(0);

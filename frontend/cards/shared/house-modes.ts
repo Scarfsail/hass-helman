@@ -5,6 +5,7 @@ import { asJsonArray, asJsonObject, getValueAtPath, stringItems } from "./config
 import type { JsonObject, PathSegment } from "./config/types";
 import type { LocalizeFunction } from "../localize/localize";
 import { HOUSE_COLOR, NEUTRAL_COLOR } from "../color-utils";
+import { formatScheduleTime, getScheduleDayKey } from "./schedule/model/schedule-time";
 
 /** The built-in mode: every hour no period marks. */
 export const NORMAL_HOUSE_MODE = "normal";
@@ -120,6 +121,23 @@ export function houseModeName(modes: readonly Pick<HouseModeOption, "id" | "name
     const mode = modes.find((candidate) => candidate.id === id);
     if (mode?.name) return mode.name;
     return mode && (id === NORMAL_HOUSE_MODE || id === VACATION_HOUSE_MODE) ? localize(`house_mode.names.${id}`) : id;
+}
+
+/** A period's edge as a clock time: "18:00", with seconds when it is not on a whole minute. */
+export function houseModeTime(ms: number, locale: string, timeZone: string): string {
+    return ms % 60_000 ? new Intl.DateTimeFormat(locale, {
+        timeZone, hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+    }).format(ms) : formatScheduleTime(ms, locale, timeZone);
+}
+
+/** A period's edge as a date: "Sat 11 Jul 18:00", with the year when it is not the one of `now`. */
+export function houseModeDateTime(ms: number, now: number, locale: string, timeZone: string): string {
+    const year = (at: number) => getScheduleDayKey(new Date(at), timeZone)?.slice(0, 4);
+    const date = new Intl.DateTimeFormat(locale, {
+        timeZone, weekday: "short", day: "numeric", month: "short",
+        year: year(ms) === year(now) ? undefined : "numeric",
+    }).format(ms);
+    return `${date} ${houseModeTime(ms, locale, timeZone)}`.replace(/ /g, "\u00a0");
 }
 
 export interface HouseModeBadge {

@@ -7,7 +7,8 @@ export type NodeType = "solar" | "battery" | "grid" | "house" | "inverter";
 /** What a detail shows: an energy node by its type, or a config device by its tree item. */
 export type NodeDetailTarget = NodeType | TreeItem;
 
-export type NodeDetailSection = "schedule";
+/** `house_mode` is the house's alone. */
+export type NodeDetailSection = "schedule" | "house_mode";
 
 /**
  * The section a detail was asked to open, one object per request: asking for

@@ -21,7 +21,7 @@ import type { SchedulePayload } from "../helman-api";
 import { formatScheduleTime } from "../shared/schedule/model/schedule-time";
 import { laneActionLabel, laneNowAndNext, laneRuns, nextLaneStart } from "./node-detail-schedule";
 import { houseControlLanes } from "./node-control-rollup";
-import { boldTemplate } from "./detail-section";
+import { boldTemplate, type HelmanDetailSection } from "./detail-section";
 import "./detail-section";
 import "./node-detail-battery-content";
 import "./node-detail-solar-content";
@@ -163,8 +163,7 @@ export class NodeDetailDialog extends LitElement {
             this._sectionRequest = request;
             this._scheduleExpanded = request?.section === "schedule";
             void this.updateComplete.then(() => {
-                const section = this.shadowRoot?.querySelector<HTMLElement>("helman-detail-section[data-schedule]");
-                if (section && request?.section === "schedule") { section.scrollIntoView({ block: "nearest" }); section.shadowRoot?.querySelector<HTMLElement>("button")?.focus(); }
+                if (request?.section === "schedule") this.shadowRoot?.querySelector<HelmanDetailSection>("helman-detail-section[data-schedule]")?.reveal();
             });
         }
     }

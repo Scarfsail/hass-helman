@@ -1,12 +1,12 @@
 import { test, expect, type Page } from "@playwright/test";
-import { installFakeHass, type FakeHassOptions } from "./support/mock-hass";
+import { installFakeHass, mockRequests, type FakeHassOptions, type MockHass } from "./support/mock-hass";
 import {
     HOUSE_INSPECTOR_EMBED_CONFIG,
     SOLAR_INSPECTOR_EMBED_CONFIG,
 } from "../config-editor/solar-inspector-embed";
 import { loadBundle } from "./support/card-page";
 import { dayAt } from "./support/pan-inspector";
-import { daySeries, scheduleSlots, type InspectorDayOverrides } from "./support/payload-builders";
+import { daySeries, houseModesPayload, scheduleSlots, type InspectorDayOverrides } from "./support/payload-builders";
 import { FIXED_TODAY } from "./support/fixed-clock";
 import { dayChart, hoverDayChart, pickSlot, pressStop, type PopupRow } from "./support/inspector";
 import type { HelmanSolarDayPills } from "../cards/helman-solar-inspector/helman-solar-day-pills";
@@ -776,6 +776,23 @@ test("the popup quotes an invalidated solar slot as measured", async ({ page }) 
     expect(solar).toEqual({ label: "Solar production", actual: true, forecast: true });
 });
 
+
+for (const [name, config, bars] of [["house embed", HOUSE_ONLY, 1], ["solar embed", SOLAR_ONLY, 0]] as const) {
+    test(`the ${name} ${bars ? "has the house mode lane" : "neither has the house mode lane nor reads the modes"}`, async ({ page }) => {
+        await mountCard(page, config, { day: EVERY_SERIES });
+        await page.evaluate((modes) => {
+            window.__setMockReply(window.__fakeHass as unknown as MockHass, "helman/get_house_modes", modes);
+            window.__fireDataChanged("house_modes");
+        }, houseModesPayload([{ id: "trip", mode: "vacation", start: `${dayAt(-1)}T00:00:00+00:00`, end: null }]));
+        // The refresh the announcement brings asks for the day, whatever the card draws.
+        await page.waitForFunction(() => window.__pendingInspector() === 1);
+        await page.evaluate(() => window.__releaseInspector());
+        await expect(inspectorRoot(page).locator("helman-solar-house-mode-lane").getByRole("button")).toHaveCount(bars);
+        const reads = (await mockRequests(page)).filter((request) => request.type === "helman/get_house_modes");
+        // On opening and with the refresh.
+        expect(reads).toHaveLength(2 * bars);
+    });
+}
 
 test("hiding the aggregate views from inside one returns the card to the day view", async ({ page }) => {
     await mountCard(page, {});

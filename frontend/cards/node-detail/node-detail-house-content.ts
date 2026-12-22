@@ -20,7 +20,7 @@ import { IDLE_W, NodeDetailContentBase } from "./node-detail-base";
 import { readPowerW } from "../shared/power-reading";
 import { dayKey, laneRuns, withinTodayTomorrow } from "./node-detail-schedule";
 import { nodeDetailQuestionStyles, nodeDetailSharedStyles } from "./node-detail-shared-styles";
-import type { HouseDetailParams } from "./node-detail-types";
+import type { NodeDetailParams, NodeDetailSectionRequest } from "./node-detail-types";
 import "../helman-simple/simple-card-house";
 import "./detail-headline";
 import "./flow-gauge";
@@ -34,6 +34,7 @@ import { getSharedHelmanStore } from "../shared/data/store";
 import { callHelman } from "../shared/data/helman-commands";
 import { NORMAL_HOUSE_MODE, houseModeColor, houseModeIcon, houseModeName, learnedDays } from "../shared/house-modes";
 import "./house-mode-devices";
+import type { HelmanHouseModeSection } from "./house-mode-section";
 import "./house-mode-section";
 import "./mode-tiles";
 import type { HomeAssistant } from "../../types/ha";
@@ -87,7 +88,12 @@ export class NodeDetailHouseContent extends NodeDetailContentBase<HouseDetailPay
 
     protected readonly _node = "house" as const;
 
-    @property({ attribute: false }) public params!: HouseDetailParams;
+    @property({ attribute: false }) public params!: Extract<NodeDetailParams, { nodeType: "house" }>;
+
+    /** The request to open the House mode section, as last seen. */
+    private _houseModeRequest: NodeDetailSectionRequest | null = null;
+    /** That request still has to bring the section into view: what is above it has yet to load. */
+    private _revealHouseMode = false;
 
     /**
      * The appliances' planned runs from now through tomorrow: consecutive
@@ -159,6 +165,28 @@ export class NodeDetailHouseContent extends NodeDetailContentBase<HouseDetailPay
         if (id && previous && previous.states[id]?.state !== this.hass.states[id]?.state) {
             void this._houseModes.load();
         }
+        const request = this.params.sectionRequest?.section === "house_mode" ? this.params.sectionRequest : null;
+        if (request !== this._houseModeRequest) {
+            this._houseModeRequest = request;
+            this._revealHouseMode = request !== null;
+        }
+    }
+
+    /**
+     * A requested House mode section is brought into view once, when both the
+     * overview and the modes have landed or failed: the overview and its mode
+     * buttons sit above it and would push it down again. On the next frame, by
+     * when every element they brought has rendered.
+     */
+    protected updated(changed: Map<string, unknown>): void {
+        super.updated(changed);
+        const pending = (status?: string) => status === undefined || status === "loading";
+        if (!this._revealHouseMode || pending(this._overview.status) || pending(this._houseModes.state?.status)) return;
+        requestAnimationFrame(() => {
+            if (!this._revealHouseMode) return;
+            this._revealHouseMode = false;
+            this.renderRoot.querySelector<HelmanHouseModeSection>("helman-house-mode-section")!.reveal();
+        });
     }
 
     protected _start(): void {
@@ -215,6 +243,7 @@ export class NodeDetailHouseContent extends NodeDetailContentBase<HouseDetailPay
     protected _renderBelowSchedule() {
         return html`<helman-house-mode-section .hass=${this.hass} .localize=${this.localize}
             .now=${Date.now()} .state=${this._houseModes.state} .slotStart=${Math.floor(Date.now() / SLOT_MS) * SLOT_MS}
+            .request=${this._houseModeRequest} @expanded-changed=${() => { this._revealHouseMode = false; }}
             @house-modes-reload=${() => void this._houseModes.load()}></helman-house-mode-section>`;
     }
 

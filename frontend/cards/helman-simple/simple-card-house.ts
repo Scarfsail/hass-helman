@@ -33,10 +33,11 @@ export class SimpleCardHouse extends LitElement {
             gap: 4px;
             width: fit-content;
         }
-        .badge { position: absolute; bottom: 0; max-width: 100%; padding: 1px 2px; box-sizing: border-box;
-            pointer-events: none; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
-            border-radius: 4px; background: var(--card-background-color, #222); font: bold 9px/11px sans-serif; }
-        .badge ha-icon { --mdc-icon-size: 10px; display: inline-flex; height: 11px; vertical-align: top; }
+        .badge { position: absolute; right: 0; bottom: 0; display: flex; align-items: center; justify-content: center;
+            width: 17px; height: 17px; border-radius: 50%; color: #111; pointer-events: none;
+            /* Separates the disc from the house. */
+            box-shadow: 0 0 0 1.5px var(--card-background-color, #222); }
+        .badge ha-icon { --mdc-icon-size: 12px; display: flex; }
         .svg-wrapper {
             position: relative;
             width: 50px;
@@ -156,7 +157,7 @@ export class SimpleCardHouse extends LitElement {
                      style="${v.windowColorStyle}">
                     ${this._renderHouse(v)}
                 </svg>
-                ${this.badge ? html`<span class="badge" style="color: ${this.badge.color}" aria-label=${this.badge.name}><ha-icon .icon=${this.badge.icon}></ha-icon> ${this.badge.name}</span>` : ""}
+                ${this.badge ? html`<span class="badge" role="img" style="background: ${this.badge.color}" aria-label=${this.badge.name}><ha-icon .icon=${this.badge.icon}></ha-icon></span>` : ""}
             </div>
             ${v.showPowerLabel ? html`
             <div class="power-label ${v.powerLabelClass}">
