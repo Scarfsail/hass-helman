@@ -1,5 +1,5 @@
 import type { SolarInspector } from "./support/elements";
-import type { HelmanSolarDayPills } from "../cards/helman-solar-inspector/helman-solar-day-pills";
+import type { HelmanSolarDayRibbon } from "../cards/helman-solar-inspector/helman-solar-day-ribbon";
 import type { HelmanSolarDayChart } from "../cards/helman-solar-inspector/helman-solar-day-chart";
 import { test, expect, type Page } from "@playwright/test";
 import { installFakeHass } from "./support/mock-hass";
@@ -90,10 +90,10 @@ test.describe("the forecast-health banner", () => {
             await expect.poll(() => page.evaluate(() => !!document
                 .querySelector("helman-solar-inspector")?.shadowRoot
                 ?.querySelector("helman-solar-aggregate-chart"))).toBe(true);
-            // The view the reader is on draws no day pills.
+            // The view the reader is on draws no day ribbon.
             expect(await page.evaluate(() => !!document
                 .querySelector("helman-solar-inspector")?.shadowRoot
-                ?.querySelector("helman-solar-day-pills"))).toBe(false);
+                ?.querySelector("helman-solar-day-ribbon"))).toBe(false);
 
             // The backend re-plans, and the forecast it now serves has gone
             // stale. Past the loader's burst window, so the re-read is real.
@@ -108,16 +108,16 @@ test.describe("the forecast-health banner", () => {
     }
 });
 
-test.describe("the schedule the day pills draw", () => {
+test.describe("the schedule the day ribbon draws", () => {
     test("is normalized in the payload's zone once the payload names one other than hass's", async ({ page }) => {
         await mountInspector(page, { timeZone: "America/New_York" });
-        // The pills are handed the payload's zone and a schedule normalized in it:
+        // The ribbon is handed the payload's zone and a schedule normalized in it:
         // each slot falls on its UTC day, not New York's (the first, at 00:00 UTC, is the day before there).
         await expect.poll(() => page.evaluate(() => {
             const el = document.querySelector("helman-solar-inspector") as SolarInspector;
-            const pills = el.shadowRoot!.querySelector("helman-solar-day-pills") as HelmanSolarDayPills;
-            const [slot] = pills.normalizedSchedule.slots;
-            return pills.timeZone === "UTC" && slot !== undefined
+            const ribbon = el.shadowRoot!.querySelector("helman-solar-day-ribbon") as HelmanSolarDayRibbon;
+            const [slot] = ribbon.normalizedSchedule.slots;
+            return ribbon.timeZone === "UTC" && slot !== undefined
                 && slot.dayKey === new Date(slot.startMs).toISOString().slice(0, 10);
         })).toBe(true);
     });

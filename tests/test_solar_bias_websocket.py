@@ -127,7 +127,8 @@ class SolarBiasWebsocketTests(unittest.IsolatedAsyncioTestCase):
         # the aggregate views draw each bucket's composition (house_breakdown),
         # the day pills read six scalars a bucket, and the house-focused
         # inspector's pills compare each day's actual house energy with its
-        # prediction (house_forecast). The flags are how they say which, so
+        # prediction (house_forecast), and the day ribbon draws each day's sources
+        # by the hour (source_hourly). The flags are how they say which, so
         # they have to reach the service rather than being defaulted away here.
         cases = (
             (
@@ -137,13 +138,13 @@ class SolarBiasWebsocketTests(unittest.IsolatedAsyncioTestCase):
                 "defaults to day buckets",
                 {"start_date": "2026-04-19", "end_date": "2026-04-25"},
                 ("2026-04-19", "2026-04-25", "day"),
-                {"house_breakdown": False, "house_forecast": False},
+                {"house_breakdown": False, "house_forecast": False, "source_hourly": False},
             ),
             (
                 "month bucket",
                 {"start_date": "2025-06-01", "end_date": "2026-05-31", "bucket": "month"},
                 ("2025-06-01", "2026-05-31", "month"),
-                {"house_breakdown": False, "house_forecast": False},
+                {"house_breakdown": False, "house_forecast": False, "source_hourly": False},
             ),
             (
                 "house breakdown",
@@ -154,13 +155,19 @@ class SolarBiasWebsocketTests(unittest.IsolatedAsyncioTestCase):
                     "house_breakdown": True,
                 },
                 ("2025-06-01", "2026-05-31", "month"),
-                {"house_breakdown": True, "house_forecast": False},
+                {"house_breakdown": True, "house_forecast": False, "source_hourly": False},
             ),
             (
                 "house forecast, default day bucket",
                 {"start_date": "2026-04-19", "end_date": "2026-04-25", "house_forecast": True},
                 ("2026-04-19", "2026-04-25", "day"),
-                {"house_breakdown": False, "house_forecast": True},
+                {"house_breakdown": False, "house_forecast": True, "source_hourly": False},
+            ),
+            (
+                "hourly sources",
+                {"start_date": "2026-04-19", "end_date": "2026-04-25", "source_hourly": True},
+                ("2026-04-19", "2026-04-25", "day"),
+                {"house_breakdown": False, "house_forecast": False, "source_hourly": True},
             ),
         )
         for name, request, expected_args, expected_flags in cases:

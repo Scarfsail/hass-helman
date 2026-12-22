@@ -151,6 +151,9 @@ export class HelmanInspectorWindowControl extends LitElement {
       display: flex;
       align-items: center;
       gap: 6px;
+      padding: 6px 0;
+      border: none;
+      background: none;
       color: var(--secondary-text-color);
     }
 
@@ -269,6 +272,15 @@ export class HelmanInspectorWindowControl extends LitElement {
       color: var(--primary-text-color);
     }
 
+    /* The settings page's box on a phone has no room for one row: what does
+       not fit goes on a second line, whole. */
+    @container (max-width: 300px) {
+      .bar {
+        flex-wrap: wrap;
+        gap: 4px 18px;
+      }
+    }
+
     /* Beside the days rather than under them: two lines in a narrow column,
        and a picker wider than it, held to its right edge. */
     @container (min-width: 600px) {
@@ -318,9 +330,12 @@ export class HelmanInspectorWindowControl extends LitElement {
         <!-- Right after its button, so the keyboard goes there next. -->
         ${this.open ? this._renderPicker() : nothing}
         <div class="status-row">
-          ${this.following
-            ? html`<span class="following">${this._t("following")}</span>`
-            : html`<button class="back-to-now" type="button" @click=${() => this._act({ type: "follow", on: true })}>${this._t("back_to_now")}</button>`}
+          <button
+            class=${this.following ? "following" : "back-to-now"}
+            type="button"
+            title=${this.following ? this._t("following_title") : nothing}
+            @click=${() => this._act({ type: "follow", on: true })}
+          >${this._t(this.following ? "following" : "back_to_now")}</button>
           <slot></slot>
         </div>
       </div>

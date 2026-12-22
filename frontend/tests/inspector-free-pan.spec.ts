@@ -22,7 +22,7 @@ import {
     mountThreeDays,
     mouseDrag,
     plotBox,
-    pressPill,
+    pressDay,
     readPanels,
     readView,
     releaseDay,
@@ -170,11 +170,11 @@ test.describe("dragging the inspector's day view", () => {
         await expect.poll(() => readView(page).then((view) => view.selection)).toEqual(["14:00"]);
 
         // What the panels say about each day, read the ordinary way.
-        await pressPill(page, TOMORROW);
+        await pressDay(page, TOMORROW);
         await expect.poll(() => readView(page).then((view) => view.selected)).toBe(TOMORROW);
         await expect.poll(() => readPanels(page)).not.toEqual([]);
         const tomorrowPanels = await readPanels(page);
-        await pressPill(page, TODAY);
+        await pressDay(page, TODAY);
         await expect.poll(() => readPanels(page)).not.toEqual(tomorrowPanels);
         const requestsBefore = await page.evaluate(() => (window as any).__requestedDates.length);
 
@@ -478,7 +478,7 @@ test.describe("dragging the inspector's day view", () => {
         await page.setViewportSize({ width: 1200, height: 1000 });
         await loadCardBundle(page);
         await mountAggregateInspector(page);
-        await expect(page.locator("helman-solar-day-pills .pill.selected")).toBeAttached();
+        await expect(page.locator("helman-solar-day-ribbon .day.selected")).toBeAttached();
         await mouseDrag(page, 0.25);
         await expect.poll(() => readView(page)).toMatchObject({ selected: TODAY, start: -360, end: 1080 });
 

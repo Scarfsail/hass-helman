@@ -8,6 +8,7 @@
     "helman-solar-inspector-card",
     "helman-solar-inspector",
     "helman-solar-day-pills",
+    "helman-solar-day-ribbon",
     "helman-solar-schedule-band-strip",
     "helman-solar-price-strip",
     "helman-forecast-health-banner",

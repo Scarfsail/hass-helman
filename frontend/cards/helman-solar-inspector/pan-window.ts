@@ -13,6 +13,12 @@ import { MINUTES_PER_DAY, type DayWindow } from "./inspector-day-model";
 /** The shortest window the reader can set; the longest is a whole day. */
 export const MIN_WINDOW_MINUTES = 180;
 
+/**
+ * How far a press travels before it is a drag rather than a click, on the
+ * chart and on the day ribbon.
+ */
+export const PAN_THRESHOLD_PX = 6;
+
 /** Which neighbour the window reaches into: -1 the day before, 1 the day after, 0 neither. */
 export function overhangSide(window: DayWindow): -1 | 0 | 1 {
   if (window.startMinutes < 0) return -1;
@@ -20,17 +26,21 @@ export function overhangSide(window: DayWindow): -1 | 0 | 1 {
   return 0;
 }
 
+/** The days the window has any part of, as offsets from the selected one: one, or the two around a midnight. */
+export function windowDayOffsets(window: DayWindow): number[] {
+  const first = Math.floor(window.startMinutes / MINUTES_PER_DAY);
+  const last = Math.ceil(window.endMinutes / MINUTES_PER_DAY) - 1;
+  return first === last ? [first] : [first, last];
+}
+
 /**
- * The day covering more than half of the window, as an offset from the
- * selected one. A tie keeps the selected day.
+ * The day covering most of the window, as an offset from the selected one,
+ * however far off a drag took it. A tie keeps the selected day.
  */
-export function majorityDayOffset(window: DayWindow): -1 | 0 | 1 {
-  const width = window.endMinutes - window.startMinutes;
-  const before = Math.max(0, Math.min(window.endMinutes, 0) - window.startMinutes);
-  const after = Math.max(0, window.endMinutes - Math.max(window.startMinutes, MINUTES_PER_DAY));
-  if (before * 2 > width) return -1;
-  if (after * 2 > width) return 1;
-  return 0;
+export function majorityDayOffset(window: DayWindow): number {
+  const covered = (day: number) =>
+    Math.min(window.endMinutes, (day + 1) * MINUTES_PER_DAY) - Math.max(window.startMinutes, day * MINUTES_PER_DAY);
+  return windowDayOffsets(window).reduce((most, day) => (covered(day) > covered(most) ? day : most), 0);
 }
 
 /** The window moved by whole days, e.g. into the frame of a neighbouring day. */

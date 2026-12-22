@@ -11,6 +11,7 @@ import { accumulateBands, bandRuns, bandShares, stackSlots, steppedEdgePaths, ty
 import { slotToMinutes, type SocBar } from "./chart-soc";
 import { SOC_DIRECTION_COLOR } from "../shared/soc-columns";
 import { CHART_COLORS } from "./chart-colors";
+import { hatchId, renderHatch } from "./chart-hatch";
 import { BAND_FILL_OPACITY, renderEdgePaths } from "../shared/band-look";
 import type { TooltipBody, TooltipRow } from "../shared/hover-tooltip";
 import { breakdownCoversSlots, minutesToSlot, splitHouseByDeferrable, sumWhOverSlots } from "./slot-aggregation.js";
@@ -79,11 +80,6 @@ const STACK_HATCH_COLORS = [
   CHART_COLORS.battery,
   CHART_COLORS.grid,
 ] as const;
-
-/** Patterns are referenced by url(#id), so each colour needs a stable id. */
-function hatchId(color: string): string {
-  return `stack-hatch-${color.replace("#", "")}`;
-}
 
 /**
  * The time grid for a layout: a line per slot, hours labelled as densely as
@@ -721,12 +717,7 @@ export class HelmanSolarDayChart extends LitElement {
     return svg`
       ${this.overlay ? "" : svg`<rect x="0" y="0" width=${layout.width} height=${layout.height} fill="var(--card-background-color)"></rect>`}
       <defs>
-        ${STACK_HATCH_COLORS.map((color) => svg`
-          <pattern id=${hatchId(color)} patternUnits="userSpaceOnUse" width="5" height="5" patternTransform="rotate(45)">
-            <rect width="5" height="5" fill=${color} fill-opacity="0.12"></rect>
-            <line x1="0" y1="0" x2="0" y2="5" stroke=${color} stroke-width="1.5" stroke-opacity="0.7"></line>
-          </pattern>
-        `)}
+        ${STACK_HATCH_COLORS.map(renderHatch)}
         <pattern id="impact-interpolated-positive" patternUnits="userSpaceOnUse" width="4" height="4" patternTransform="rotate(45)">
           <rect width="4" height="4" fill=${CHART_COLORS.impactPositive} fill-opacity="0.12"></rect>
           <line x1="0" y1="0" x2="0" y2="4" stroke=${CHART_COLORS.impactPositive} stroke-width="1.6" stroke-opacity="0.85"></line>

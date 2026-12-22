@@ -1,4 +1,3 @@
-import { formatKwh } from "../shared/format";
 import { LitElement, css, html, type PropertyValues } from "lit-element";
 import { customElement, property, state } from "lit/decorators.js";
 import { nothing } from "lit-html";
@@ -8,21 +7,17 @@ import type { ForecastPayload } from "../helman-api";
 import { getLocalizeFunction, type LocalizeFunction } from "../localize/localize";
 import { resolveLocale } from "../shared/resolve-locale";
 import { EMPTY_NORMALIZED_SCHEDULE } from "../shared/schedule/model/schedule-normalizer";
-import { buildScheduleTimelineModel } from "../shared/schedule/model/schedule-timeline-builder";
-import {
-    buildSlotForecastMap,
-    EMPTY_SLOT_FORECAST_MAP,
-    type SlotForecastMap,
-} from "../shared/schedule/model/slot-forecast-model";
 import type { NormalizedScheduleModel } from "../shared/schedule/schedule-types";
 import { dayAggregateGaugeStyles, renderDayAggregateGauge } from "../shared/day-aggregate-gauge";
 import {
     buildDayPillCalendarCells,
     calendarWindow,
     MAX_CALENDAR_DAYS,
+    buildDayPillForecast,
     buildDayPillKeys,
     buildDayPillScaleForDays,
     buildSolarInspectorDayPills,
+    houseMaxWhForDays,
     resolveFirstWeekdayIndex,
     EMPTY_DAY_PILL_MODEL,
     type SolarInspectorDayPill,
@@ -31,20 +26,19 @@ import {
 } from "./day-pill-model";
 import type { ScheduleTableDayAggregateScale } from "../shared/schedule/schedule-table-types";
 import { helmanColorVars } from "../color-vars";
-
-import { formatHouseForecastErrorPct, houseForecastError } from "./solar-inspector-model";
+import { houseDayGaugeStyles, renderHouseDayGauge } from "./house-day-gauge";
 
 /**
- * The inspector's day picker: one pill per day from today to the end of the
- * forecast, each showing that whole day at a glance.
+ * The inspector's calendar of days: one pill per day in seven weekday columns,
+ * each showing that whole day at a glance. The closed day view browses its days
+ * on `helman-solar-day-ribbon` instead.
  *
- * Stepping through days with the arrows told you nothing about where you were
- * going. The two strips — solar and SoC — are the schedule card's day gauges,
- * so a day looks the same in both cards, and each carries its own figures:
- * solar's total, and the two ends of the SoC band the bar draws. The grid bar
- * the schedule card also shows is left off: at pill width three bars was one
- * more than the row could be read at a glance, and the day's import and export
- * are what the chart below spells out anyway.
+ * The two strips — solar and SoC — are the schedule card's day gauges, so a day
+ * looks the same in both cards, and each carries its own figures: solar's
+ * total, and the two ends of the SoC band the bar draws. The grid bar the
+ * schedule card also shows is left off: at pill width three bars was one more
+ * than a pill could be read at a glance, and the day's import and export are
+ * what the chart below spells out anyway.
  */
 
 /** The day a pill was clicked for; the inspector loads it. */
@@ -76,33 +70,22 @@ export interface DayPillHoverDetail {
 
 @customElement("helman-solar-day-pills")
 export class HelmanSolarDayPills extends LitElement {
-    static styles = [helmanColorVars, dayAggregateGaugeStyles, css`
+    static styles = [helmanColorVars, dayAggregateGaugeStyles, houseDayGaugeStyles, css`
         :host {
             display: block;
             min-width: 0;
         }
 
+        /* A month reads as a month only in seven fixed columns: equal fractions
+           rather than the pills' own width, which is what keeps the 1st under
+           the same weekday heading as the 8th. */
         .pill-row {
-            display: flex;
-            align-items: stretch;
-            gap: 6px;
-            overflow-x: auto;
-            scrollbar-width: thin;
-        }
-
-        /* A whole month reads as a month only in seven fixed columns, so the
-           row stops being a row: the columns are equal fractions rather than
-           the pills' own width, which is what keeps the 1st under the same
-           weekday heading as the 8th. The horizontal scroll goes with the flex
-           layout — a grid this wide wraps by construction and has nothing to
-           scroll past. */
-        .pill-row.calendar {
             display: grid;
             grid-template-columns: repeat(7, minmax(0, 1fr));
-            overflow-x: visible;
+            gap: 6px;
         }
 
-        .pill-row.calendar.continuous {
+        .pill-row.continuous {
             height: 426px;
             grid-auto-rows: 66px;
             align-content: start;
@@ -111,6 +94,7 @@ export class HelmanSolarDayPills extends LitElement {
             overflow-anchor: none;
             overscroll-behavior-y: contain;
             touch-action: pan-y;
+            scrollbar-width: thin;
         }
         .continuous .pill { min-width: 0; padding: 3px; position: relative; }
         .continuous .pill-label { overflow: hidden; text-overflow: ellipsis; }
@@ -118,27 +102,15 @@ export class HelmanSolarDayPills extends LitElement {
         .return-row { height: 30px; display: flex; align-items: center; }
         .return-selected { font: inherit; font-size: 0.75rem; color: var(--primary-text-color); background: var(--card-background-color); border: 1px solid var(--divider-color); border-radius: 6px; cursor: pointer; }
 
-        /* The fixed width is what a scrolling row needs and what a grid column
-           must not have: 74px in a seven-column grid overflows every card
-           narrower than about 560px. */
-        .pill-row.calendar .pill {
-            width: auto;
-        }
-
         /* The days before the 1st. Inert and invisible, present only so the
            grid's auto-placement puts the first pill in the right column. */
         .pill-blank {
             visibility: hidden;
         }
 
-        /* 74px is the comfortable width, not a floor: when the row runs out of
-           room the pills give it back until they are as wide as their own label
-           and no wider. Only past that does the row scroll. */
         .pill {
             display: grid;
             gap: 2px;
-            flex: 0 1 auto;
-            width: 74px;
             box-sizing: border-box;
             padding: 4px 6px 5px;
             border: 1px solid var(--divider-color);
@@ -223,8 +195,6 @@ export class HelmanSolarDayPills extends LitElement {
             background: var(--card-background-color);
         }
 
-        /* The label sets the pill's floor, so it is never clipped: a day nobody
-           can read is not worth a pill. */
         .pill-label {
             font-size: 0.72rem;
             font-weight: 600;
@@ -264,38 +234,14 @@ export class HelmanSolarDayPills extends LitElement {
             padding: 0 3px;
             font-size: 0.58rem;
         }
-
-        /* The house-focused pill: one bar, the measured day solid, with a tick
-           where the forecast had put it -- so an under-prediction is a fill
-           running past its tick and an over-prediction one stopping short. */
-        .day-aggregate-gauge.house {
-            background: color-mix(in srgb, var(--helman-house) 8%, transparent);
-            color: color-mix(in srgb, var(--helman-house) 30%, var(--primary-text-color));
-            box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--helman-house) 14%, var(--divider-color));
-        }
-
-        .day-aggregate-gauge.house .day-aggregate-gauge-fill {
-            background: color-mix(in srgb, var(--helman-house) 34%, transparent);
-        }
-
-        .day-aggregate-gauge.house .house-forecast-tick {
-            position: absolute;
-            top: 0;
-            bottom: 0;
-            width: 2px;
-            z-index: 1;
-            background: var(--helman-house);
-            transform: translateX(-50%);
-        }
-
     `];
 
     @property({ attribute: false }) public hass?: HomeAssistant;
-    /** The inspector's selected day, `YYYY-MM-DD`; empty until it settles. */
+    /** The inspector's selected day, `YYYY-MM-DD`; empty in the month view, which has none. */
     @property({ type: String }) public selectedDate = "";
-    /** First day to offer. Today, or the start of a past week being paged to. */
+    /** First day to offer. */
     @property({ type: String }) public startDate = "";
-    /** Last day of the window: the forecast's end, or the week's last day. */
+    /** Last day to offer. */
     @property({ type: String }) public endDate = "";
     /**
      * The reachable range, which is not the same thing as the window.
@@ -334,19 +280,8 @@ export class HelmanSolarDayPills extends LitElement {
      */
     @property({ type: String }) public currentDate = "";
     @property({ type: String }) public timeZone = "UTC";
-    /**
-     * The past days of this window, rebuilt from what was measured for them.
-     * Empty while the row looks forward, which is why it carries no history
-     * until the week buttons are used.
-     */
+    /** The past days of this window, rebuilt from what was measured for them. */
     @property({ attribute: false }) public historyDays: readonly SolarInspectorHistoryDay[] = [];
-    /**
-     * How the pills are arranged. `"row"` is the scrolling strip the card shows
-     * while its window is a rolling week; `"calendar"` is the seven-column grid
-     * a whole month is read in. The window itself is the card's decision — this
-     * only says how to lay out whatever days arrive.
-     */
-    @property({ type: String }) public layout: "row" | "calendar" = "row";
     /**
      * Whether pressing a pill picks a chart column rather than choosing the day
      * being browsed. It decides the hover colour and nothing else -- see the
@@ -396,8 +331,6 @@ export class HelmanSolarDayPills extends LitElement {
         timeZone: string;
         continuous: boolean;
     } | null = null;
-    /** The day the row was last scrolled to, so a re-render does not re-scroll. */
-    private _scrolledTo: string | null = null;
 
     protected willUpdate(_changed: PropertyValues<this>): void {
         if (this.continuous && (_changed.has("startDate") || _changed.has("endDate"))) {
@@ -423,7 +356,6 @@ export class HelmanSolarDayPills extends LitElement {
             this._restore = undefined;
             this._visibleScale = null;
             this._visibleHouseMaxWh = null;
-            this._revealSelectedPill();
             return;
         }
         const row = this.renderRoot.querySelector<HTMLElement>(".pill-row");
@@ -499,10 +431,7 @@ export class HelmanSolarDayPills extends LitElement {
             this._visibleScale = scale;
         }
         if (this.houseFocus) {
-            const days = new Set(visible.map((pill) => pill.dataset.day!));
-            const houseMaxWh = Math.max(0, ...this._model.pills
-                .filter((pill) => days.has(pill.dayKey))
-                .flatMap((pill) => [pill.house?.actualWh ?? 0, pill.house?.forecastWh ?? 0]));
+            const houseMaxWh = houseMaxWhForDays(this._model.pills, new Set(visible.map((pill) => pill.dataset.day!)));
             if (houseMaxWh !== this._visibleHouseMaxWh) this._visibleHouseMaxWh = houseMaxWh;
         }
         // Only replace the buffer close to an edge. A visible date's offset is
@@ -520,56 +449,17 @@ export class HelmanSolarDayPills extends LitElement {
         this.dispatchEvent(new CustomEvent(type, { bubbles: true, composed: true, detail: { month } }));
     }
 
-    /**
-     * Bring the shown day into view when the row is too narrow to hold every
-     * pill — stepping with the arrows past the edge of a phone-width row would
-     * otherwise highlight a pill nobody can see.
-     *
-     * Only ever on a change of day: re-running it on every render would fight
-     * whoever is scrolling the row by hand, and the point is to follow the
-     * selection, not to own the scroll position.
-     */
-    private _revealSelectedPill(): void {
-        if (this._scrolledTo === this.selectedDate) {
-            return;
-        }
-
-        const root = this.renderRoot as unknown as ParentNode;
-        const row = root.querySelector(".pill-row") as HTMLElement | null;
-        const pill = root.querySelector(".pill.selected") as HTMLElement | null;
-        if (row === null || pill === null) {
-            return;
-        }
-
-        this._scrolledTo = this.selectedDate;
-        const rowBox = row.getBoundingClientRect();
-        const pillBox = pill.getBoundingClientRect();
-        // A pill's own margin of daylight, so a revealed pill does not sit flush
-        // against the edge looking like it is the last one.
-        const margin = 8;
-        const short = pillBox.left - rowBox.left - margin;
-        const over = pillBox.right - rowBox.right + margin;
-        if (short < 0) {
-            row.scrollBy({ left: short, behavior: "smooth" });
-        } else if (over > 0) {
-            row.scrollBy({ left: over, behavior: "smooth" });
-        }
-    }
-
     render() {
         const pills = this._model.pills;
         if (pills.length === 0) {
             return nothing;
         }
 
-        const calendar = this.layout === "calendar";
-        const cells = calendar
-            ? buildDayPillCalendarCells(pills, resolveFirstWeekdayIndex(this.hass?.locale))
-            : pills;
+        const cells = buildDayPillCalendarCells(pills, resolveFirstWeekdayIndex(this.hass?.locale));
 
         return html`
             <div
-                class=${`pill-row${calendar ? " calendar" : ""}${this.continuous ? " continuous" : ""}${this.selectsSlot ? " selects-slot" : ""}`}
+                class=${`pill-row${this.continuous ? " continuous" : ""}${this.selectsSlot ? " selects-slot" : ""}`}
                 @scroll=${this._queueViewport}
                 role="group"
                 aria-label=${this._localize("bias_correction.inspector.day_pills")}
@@ -594,9 +484,8 @@ export class HelmanSolarDayPills extends LitElement {
      * What the bars are measured against.
      *
      * `_visibleScale` is cleared in `updated()`, which runs after the render
-     * that closed the picker -- so the layout is asked here rather than trusting
-     * the field to be null already, and the collapsed row never draws a frame
-     * against the calendar's viewport.
+     * that made the calendar a single month -- so `continuous` is asked here
+     * rather than trusting the field to be null already.
      */
     private _scale(): ScheduleTableDayAggregateScale {
         return this.continuous ? this._visibleScale ?? this._model.scale : this._model.scale;
@@ -634,7 +523,10 @@ export class HelmanSolarDayPills extends LitElement {
                 @mouseleave=${() => this._hover(null)}
             >
                 <span class="pill-label">${pill.label}</span>
-                ${this.houseFocus ? this._renderHouseGauge(pill) : html`${renderDayAggregateGauge({
+                ${this.houseFocus
+                    // Rescaled to the viewport in the scrolling calendar, as `_scale()` is.
+                    ? renderHouseDayGauge(pill, (this.continuous ? this._visibleHouseMaxWh : null) ?? this._model.houseMaxWh, this._localize)
+                    : html`${renderDayAggregateGauge({
                     kind: "solar",
                     aggregate: pill.aggregate,
                     scale: this._scale(),
@@ -655,49 +547,6 @@ export class HelmanSolarDayPills extends LitElement {
                     localize: this._localize,
                 })}`}
             </button>
-        `;
-    }
-
-    /**
-     * A past day's house energy: the actual as the fill, the prediction as a
-     * tick, both on the row's house scale. Any day without an actual -- today
-     * and later among them, which the model gives no house figures -- reads
-     * unavailable, the same as the other gauges on a day they have nothing for.
-     */
-    private _renderHouseGauge(pill: SolarInspectorDayPill) {
-        const actualWh = pill.house?.actualWh ?? null;
-        if (actualWh === null) {
-            return html`<div class="day-aggregate-gauge house unavailable" aria-hidden="true"></div>`;
-        }
-        const forecastWh = pill.house?.forecastWh ?? null;
-        // Rescaled to the viewport in the calendar, as `_scale()` is.
-        const maxWh = this.continuous ? this._visibleHouseMaxWh ?? this._model.houseMaxWh : this._model.houseMaxWh;
-        const scalePct = (wh: number) => maxWh > 0 ? Math.min(Math.max(wh / maxWh, 0) * 100, 100) : 0;
-        const widthPct = scalePct(actualWh);
-        const error = houseForecastError(forecastWh, actualWh);
-        const title = [
-            forecastWh === null
-                ? null
-                : `${this._localize("bias_correction.inspector.house_pill_predicted")} ${(formatKwh((forecastWh) / 1000, { precision: "gauge" }) + " kWh")}`,
-            `${this._localize("bias_correction.inspector.house_pill_actual")} ${(formatKwh((actualWh) / 1000, { precision: "gauge" }) + " kWh")}`,
-            error === null
-                ? null
-                : `${this._localize("bias_correction.inspector.house_pill_error")} ${formatHouseForecastErrorPct(error)}`,
-        ].filter((part) => part !== null).join(" · ");
-        return html`
-            <div class="day-aggregate-gauge house" role="img" aria-label=${title} title=${title}>
-                ${widthPct > 0 ? html`<span
-                    class="day-aggregate-gauge-fill"
-                    style=${`width:${widthPct}%;`}
-                    aria-hidden="true"
-                ></span>` : nothing}
-                ${forecastWh === null ? nothing : html`<span
-                    class="house-forecast-tick"
-                    style=${`left:${scalePct(forecastWh)}%;`}
-                    aria-hidden="true"
-                ></span>`}
-                <span class="day-aggregate-gauge-value">${formatKwh((actualWh) / 1000, { precision: "gauge" })}</span>
-            </div>
         `;
     }
 
@@ -789,28 +638,10 @@ export class HelmanSolarDayPills extends LitElement {
             return;
         }
 
-        // The schedule stops well short of the forecast — it only reaches as far
-        // as the optimizer has placed actions. The timeline builder pads the rest
-        // of the horizon with forecast-only slots, which is how the schedule card
-        // fills its later day rows, and is what the later pills need too.
-        const slots = buildScheduleTimelineModel({
-            normalizedSchedule: this.normalizedSchedule,
-            forecast: this.forecast,
-            locale: this._locale,
-            timeZone: this.timeZone,
-        }).slots;
-        const slotForecastMap: SlotForecastMap = this.forecast === null || slots.length === 0
-            ? EMPTY_SLOT_FORECAST_MAP
-            : buildSlotForecastMap(this.forecast, slots);
-
         this._model = buildSolarInspectorDayPills({
             dayKeys,
-            slots,
-            slotForecastMap,
+            ...buildDayPillForecast(this.normalizedSchedule, this.forecast, this._locale, this.timeZone),
             historyDays: this.historyDays,
-            // The card's own "today" leads: `startDate` is only today while the
-            // row looks forward, and a past week must not label its first day
-            // "Today".
             currentDayKey: this.currentDate || this.normalizedSchedule.currentDayKey || this.startDate,
             locale: this._locale,
             timeZone: this.timeZone,

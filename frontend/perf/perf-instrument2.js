@@ -42,7 +42,7 @@
     "_buildHighlights", "_selectedDay",
   ]);
   out.pills = timeIt("dayPills", customElements.get("helman-solar-day-pills"), [
-    "_rebuildNormalizedIfNeeded", "_rebuildModelIfNeeded", "_syncOwner", "_revealSelectedPill",
+    "_rebuildNormalizedIfNeeded", "_rebuildModelIfNeeded", "_syncOwner",
   ]);
   out.priceStrip = timeIt("priceStrip", customElements.get("helman-solar-price-strip"), [
     "_load",

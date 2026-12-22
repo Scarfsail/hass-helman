@@ -546,11 +546,10 @@ async function offersSpans(page: Page): Promise<boolean> {
     return await control.locator('[data-action="month"], [data-action="year"]').count() === 2;
 }
 
-/** Open the day `offset` days from today through its pill, and let its read return. */
+/** Open the day `offset` days from today through the calendar, and let its read return. */
 async function redateDay(page: Page, offset: number): Promise<void> {
     const date = dayAt(offset);
     const pill = page.locator(`helman-solar-day-pills .pill[data-day="${date}"]`);
-    // The row starts at today; the expanded calendar reaches the past.
     if (await pill.count() === 0) await page.locator("helman-solar-inspector .nav-more").click();
     await pill.click();
     // Every read the move started returns, and the chart then draws the day.

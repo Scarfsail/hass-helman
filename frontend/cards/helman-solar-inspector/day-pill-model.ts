@@ -1,15 +1,21 @@
 import type { DayAggregateRow } from "../shared/data/helman-commands";
 import { addDays, parseDayKey } from "../shared/time/day-key";
 import { getScheduleGridScaleMagnitude } from "../shared/schedule/model/grid-surplus-display";
-import { formatScheduleDayLabel } from "../shared/schedule/model/schedule-time";
-import type { SlotForecastMap } from "../shared/schedule/model/slot-forecast-model";
+import { formatScheduleDayLabel, getScheduleLocalTimeParts } from "../shared/schedule/model/schedule-time";
+import { buildScheduleTimelineModel } from "../shared/schedule/model/schedule-timeline-builder";
+import {
+    buildSlotForecastMap,
+    EMPTY_SLOT_FORECAST_MAP,
+    type SlotForecastMap,
+} from "../shared/schedule/model/slot-forecast-model";
 import type {
     ScheduleTableDayAggregateModel,
     ScheduleTableForecastMeta,
     ScheduleTableDayAggregateScale,
     ScheduleTableSectionModel,
 } from "../shared/schedule/schedule-table-types";
-import type { ScheduleDisplaySlot } from "../shared/schedule/schedule-types";
+import type { NormalizedScheduleModel, ScheduleDisplaySlot } from "../shared/schedule/schedule-types";
+import type { ForecastPayload } from "../helman-api";
 
 /**
  * The days the inspector can be switched to, each carrying the whole-day
@@ -79,6 +85,22 @@ export interface SolarInspectorDayHouse {
     forecastWh: number | null;
 }
 
+/** Where a day's power came from, in the order the chart stacks it above zero. */
+export const DAY_SOURCES = ["solar", "battery", "grid"] as const;
+export type DaySource = (typeof DAY_SOURCES)[number];
+
+/** Energy by local hour, 24 values: null where there is no figure for the hour. */
+type HourlyWh = readonly (number | null)[];
+
+/**
+ * One source's gross energy by the hour: what was measured, and what is still
+ * forecast. The current hour has both, and they add up.
+ */
+export interface SolarInspectorSourceHours {
+    measuredWh: HourlyWh | null;
+    forecastWh: HourlyWh | null;
+}
+
 export interface SolarInspectorDayPill {
     /** Local ISO date; the same string the inspector selects days by. */
     dayKey: string;
@@ -101,6 +123,8 @@ export interface SolarInspectorDayPill {
     measuredSolarWh: number | null;
     /** The house's actual vs predicted energy; only on a fully elapsed day. */
     house: SolarInspectorDayHouse | null;
+    /** What each source gave in each of the day's hours. */
+    sourceHours: Record<DaySource, SolarInspectorSourceHours>;
 }
 
 /** A past day, rebuilt from what the inspector measured for it. */
@@ -109,6 +133,8 @@ export interface SolarInspectorHistoryDay {
     aggregate: ScheduleTableDayAggregateModel | null;
     availability: SolarInspectorDayPillAvailability;
     house: SolarInspectorDayHouse | null;
+    /** Null unless the read asked for the hours. */
+    hourlyWh: Record<DaySource, HourlyWh | null>;
 }
 
 export interface SolarInspectorDayPillModel {
@@ -206,6 +232,33 @@ export function resolveFirstWeekdayIndex(
     return 1;
 }
 
+/** The forecast the days ahead are filled from: its slots, and each one's figures. */
+export interface DayPillForecast {
+    slots: readonly ScheduleDisplaySlot[];
+    slotForecastMap: SlotForecastMap;
+}
+
+/**
+ * The schedule stops well short of the forecast — it only reaches as far as the
+ * optimizer has placed actions. The timeline builder pads the rest of the
+ * horizon with forecast-only slots, which is how the schedule card fills its
+ * later day rows, and is what the later pills need too.
+ */
+export function buildDayPillForecast(
+    normalizedSchedule: NormalizedScheduleModel,
+    forecast: ForecastPayload | null,
+    locale: string,
+    timeZone: string,
+): DayPillForecast {
+    const slots = buildScheduleTimelineModel({ normalizedSchedule, forecast, locale, timeZone }).slots;
+    return {
+        slots,
+        slotForecastMap: forecast === null || slots.length === 0
+            ? EMPTY_SLOT_FORECAST_MAP
+            : buildSlotForecastMap(forecast, slots),
+    };
+}
+
 export function buildSolarInspectorDayPills({
     dayKeys,
     slots,
@@ -272,6 +325,8 @@ export function buildSolarInspectorDayPills({
         grid: forecast.gridAvailable,
     };
 
+    const forecastHours = new Map(dayKeys.map((dayKey) =>
+        [dayKey, _forecastByHour(slotsByDayKey.get(dayKey) ?? [], slotForecastMap, timeZone)]));
     const pills: SolarInspectorDayPill[] = sections.map((section) => ({
         dayKey: section.dayKey,
         label: section.dayLabel,
@@ -280,6 +335,7 @@ export function buildSolarInspectorDayPills({
         dayState: "forecast",
         measuredSolarWh: null,
         house: null,
+        sourceHours: _sourceHours(null, forecastHours.get(section.dayKey)!),
     }));
 
     // The schedule and the forecast only reach forward, so a past day's pill can
@@ -328,6 +384,7 @@ export function buildSolarInspectorDayPills({
             dayState: mixed ? "mixed" : "measured",
             measuredSolarWh: mixed ? historyDay.aggregate!.solarWh : null,
             house,
+            sourceHours: _sourceHours(historyDay.hourlyWh, mixed ? forecastHours.get(historyDay.dayKey)! : null),
         };
         // What was measured belongs on the same scale as what is forecast:
         // yesterday's sun is only worth showing next to tomorrow's if the two
@@ -343,7 +400,7 @@ export function buildSolarInspectorDayPills({
 /** One day of `helman/solar_bias/day_aggregates`. */
 export type SolarInspectorDayAggregateRow = Pick<DayAggregateRow,
     "date" | "solarWh" | "gridImportKwh" | "gridExportKwh" | "batteryMinSocPct" | "batteryMaxSocPct" | "houseForecastWh">
-    & Partial<Pick<DayAggregateRow, "houseWh">>;
+    & Partial<Pick<DayAggregateRow, "houseWh" | "solarHourlyWh" | "batteryDischargeHourlyWh" | "gridImportHourlyWh">>;
 
 /**
  * The measured days the backend read in one go, as pills can carry them.
@@ -391,6 +448,11 @@ export function buildHistoryDaysFromAggregates(
             },
             availability: { battery: hasBattery, solar: hasSolar, grid: hasGrid },
             house: hasHouse ? { actualWh: houseActualWh, forecastWh: houseForecastWh } : null,
+            hourlyWh: {
+                solar: row.solarHourlyWh ?? null,
+                battery: row.batteryDischargeHourlyWh ?? null,
+                grid: row.gridImportHourlyWh ?? null,
+            },
         });
     }
     return days;
@@ -500,6 +562,48 @@ export function buildDayPillScaleForDays(
     }
 
     return drawn ? scale : rowScale;
+}
+
+/** The largest house figure, actual or predicted, of the days named. */
+export function houseMaxWhForDays(pills: readonly SolarInspectorDayPill[], dayKeys: ReadonlySet<string>): number {
+    return Math.max(0, ...pills
+        .filter((pill) => dayKeys.has(pill.dayKey))
+        .flatMap((pill) => [pill.house?.actualWh ?? 0, pill.house?.forecastWh ?? 0]));
+}
+
+/** The forecast's energy by the hour on the clock; a source is null on a day it has no forecast for. */
+function _forecastByHour(
+    slots: readonly ScheduleDisplaySlot[],
+    slotForecastMap: SlotForecastMap,
+    timeZone: string,
+): Record<DaySource, HourlyWh | null> {
+    const hours: Record<DaySource, (number | null)[] | null> = { solar: null, battery: null, grid: null };
+    const kwhToWh = (kwh: number | null) => (kwh === null ? null : kwh * 1000);
+    for (const slot of slots) {
+        const point = slotForecastMap.points.get(slot.id);
+        const hour = point && getScheduleLocalTimeParts(slot.startMs, timeZone)?.hour;
+        if (point === undefined || hour === undefined) continue;
+        const slotWh = {
+            solar: point.solarWh,
+            battery: kwhToWh(point.batteryDischargeKwh),
+            grid: kwhToWh(point.gridImportKwh),
+        };
+        for (const source of DAY_SOURCES) {
+            const wh = slotWh[source];
+            if (wh === null) continue;
+            const day = hours[source] ??= Array<number | null>(24).fill(null);
+            day[hour] = (day[hour] ?? 0) + wh;
+        }
+    }
+    return hours;
+}
+
+function _sourceHours(
+    measured: Record<DaySource, HourlyWh | null> | null,
+    forecast: Record<DaySource, HourlyWh | null> | null,
+): Record<DaySource, SolarInspectorSourceHours> {
+    const of = (source: DaySource) => ({ measuredWh: measured?.[source] ?? null, forecastWh: forecast?.[source] ?? null });
+    return { solar: of("solar"), battery: of("battery"), grid: of("grid") };
 }
 
 function _extendScaleWithAggregate(

@@ -217,6 +217,7 @@ test.describe("solar inspector aggregate views", () => {
             const root = (document.querySelector("helman-solar-inspector") as SolarInspector).shadowRoot!;
             const has = (selector: string) => !!root.querySelector(selector);
             return {
+                ribbon: has("helman-solar-day-ribbon"),
                 pills: has("helman-solar-day-pills"),
                 price: has("helman-solar-price-strip"),
                 actions: has("helman-solar-schedule-band-strip"),
@@ -226,6 +227,7 @@ test.describe("solar inspector aggregate views", () => {
         });
 
         expect(present.aggregate).toBe(true);
+        expect(present.ribbon).toBe(false);
         expect(present.pills).toBe(false);
         expect(present.price).toBe(false);
         expect(present.actions).toBe(false);
@@ -343,7 +345,7 @@ test.describe("solar inspector aggregate views", () => {
         await page.waitForFunction((day) => ((window as any).__dayRequests as string[]).includes(day), keys[1]);
         // Back in the day view, on the day that was pointed at.
         await page.waitForFunction(() => !!(document.querySelector("helman-solar-inspector") as SolarInspector)
-            .shadowRoot!.querySelector("helman-solar-day-pills"));
+            .shadowRoot!.querySelector("helman-solar-day-ribbon"));
         expect(await columns(page)).toEqual([]);
     });
 
@@ -375,7 +377,7 @@ test.describe("solar inspector aggregate views", () => {
         await waitForAggregateChart(page);
         await clickStop(page, STOP_SLOT_60);
         await page.waitForFunction(() => !!(document.querySelector("helman-solar-inspector") as SolarInspector)
-            .shadowRoot!.querySelector("helman-solar-day-pills"));
+            .shadowRoot!.querySelector("helman-solar-day-ribbon"));
 
         const after = await page.evaluate(() => {
             const root = (document.querySelector("helman-solar-inspector") as SolarInspector).shadowRoot!;

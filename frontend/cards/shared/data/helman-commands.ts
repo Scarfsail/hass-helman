@@ -27,6 +27,14 @@ export interface DayAggregateRow {
     /** Only when the request asks for house_forecast. */
     houseForecastWh?: number | null;
     /**
+     * What the day's meters counted by local hour, 24 values each; null where
+     * nothing was recorded. Only in a day row, and when the request asks for
+     * source_hourly.
+     */
+    solarHourlyWh?: (number | null)[];
+    batteryDischargeHourlyWh?: (number | null)[];
+    gridImportHourlyWh?: (number | null)[];
+    /**
      * The solar forecast after each correction layer, as recorded: raw, after
      * the slot profile, after snow, after the live day ratio. Null where the
      * bucket has nothing recorded for that layer.
@@ -68,6 +76,8 @@ export interface DayAggregatesPayload {
     priceUnit: string | null;
     days: DayAggregateRow[];
     range?: NavigationRange;
+    /** Only when the statistics could not be read: the rows are then empty for want of an answer. */
+    statisticsFailed?: true;
 }
 
 export interface ConditionTracePayload {
@@ -199,7 +209,7 @@ export interface HelmanCommands {
     "helman/preview_energy_import": { req: { config: object }; res: Api.EnergyImportPreview };
     "helman/preview_energy_export": { req: Record<string, never>; res: Api.EnergyExportPreview };
     "helman/apply_energy_export": { req: { fingerprint: string }; res: { written: boolean } };
-    "helman/solar_bias/day_aggregates": { req: { start_date: string; end_date: string; bucket?: "day" | "month"; house_breakdown?: boolean; house_forecast?: boolean }; res: DayAggregatesPayload };
+    "helman/solar_bias/day_aggregates": { req: { start_date: string; end_date: string; bucket?: "day" | "month"; house_breakdown?: boolean; house_forecast?: boolean; source_hourly?: boolean }; res: DayAggregatesPayload };
     "helman/solar_bias/inspector": { req: { date: string }; res: Api.InspectorPayload };
     "helman/solar_bias/explainability": { req: Record<string, never>; res: TrainingExplainability | null };
     "helman/training/status": { req: Record<string, never>; res: TrainingStatus };

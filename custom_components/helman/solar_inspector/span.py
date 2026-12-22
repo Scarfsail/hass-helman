@@ -11,7 +11,7 @@ from ..solar_bias_correction.forecast_slot_history import (
 )
 from ..solar_bias_correction.statistics_day import finite_mean
 from ..span_buckets import add_months, bucket_key, bucket_keys, bucket_start
-from ..span_history_model import period_hours
+from ..span_history_model import period_hours, recorder_tail_start
 from .day import _consumer_own_energy, _round_kwh, _round_wh
 
 #: How many buckets one span read may return, per bucket size.
@@ -66,13 +66,13 @@ def _resolve_span_bounds(
     local_start = datetime.combine(start_date, time(0, 0), tzinfo=local_tz)
     local_end = datetime.combine(end_date + timedelta(days=1), time(0, 0), tzinfo=local_tz)
 
-    tail_start = None
-    if end_date == local_now.date():
-        newest_bucket_start = end_date if valid_bucket == "day" else end_date.replace(day=1)
-        tail_start = max(
-            local_start,
-            datetime.combine(newest_bucket_start, time(0, 0), tzinfo=local_tz),
-        )
+    # A span ending today leaves the clamp to the reader, which goes six hours
+    # back; one that ended a moment ago still lacks its last hours.
+    tail_start = (
+        local_start
+        if end_date == local_now.date()
+        else recorder_tail_start(local_start, local_end, local_now)
+    )
 
     return valid_bucket, start_date, end_date, local_start, local_end, tail_start
 
@@ -98,6 +98,24 @@ def _energy_by_bucket(
         key = bucket_key(utc_hour, bucket, local_tz)
         totals[key] = totals.get(key, 0.0) + kwh
     return totals
+
+
+def _energy_by_local_hour(
+    hourly_kwh: dict[datetime, float],
+    local_tz: ZoneInfo,
+) -> dict[str, list[float | None]]:
+    """A meter's energy per local day, as 24 values by the hour on the clock.
+
+    The repeated hour of the autumn clock change adds up in its one value, and
+    the hour the spring one skips stays None like any hour nothing was recorded
+    in, so a day has 24 values whatever its length.
+    """
+    days: dict[str, list[float | None]] = {}
+    for utc_hour, kwh in hourly_kwh.items():
+        hour = utc_hour.astimezone(local_tz).hour
+        day = days.setdefault(bucket_key(utc_hour, "day", local_tz), [None] * 24)
+        day[hour] = (day[hour] or 0.0) + kwh
+    return days
 
 
 def _soc_bounds_by_bucket(
@@ -366,9 +384,23 @@ def _fold_span_aggregates_days(
     local_tz: ZoneInfo,
     *,
     house_forecast: bool,
+    source_hourly: bool,
 ) -> list[dict[str, Any]]:
     """Fold energy series, SoC, house forecast, and money into span bucket rows."""
     solar_kwh = _energy_by_bucket(history.energy_for(meters.solar), bucket, local_tz)
+    # What the house was supplied from, by the hour: the day ribbon's preview.
+    hourly_kwh_by_row_key = (
+        {
+            row_key: _energy_by_local_hour(history.energy_for(meter), local_tz)
+            for row_key, meter in (
+                ("solarHourlyWh", meters.solar),
+                ("batteryDischargeHourlyWh", meters.battery_discharge),
+                ("gridImportHourlyWh", meters.grid_import),
+            )
+        }
+        if source_hourly and bucket == "day"
+        else {}
+    )
     imported_kwh = _energy_by_bucket(
         history.energy_for(meters.grid_import), bucket, local_tz
     )
@@ -465,6 +497,8 @@ def _fold_span_aggregates_days(
         row["layersPartial"] = key in partial_layers
         if house_forecast:
             row["houseForecastWh"] = _round_wh(house_forecast_kwh.get(key))
+        for row_key, hourly_kwh in hourly_kwh_by_row_key.items():
+            row[row_key] = [_round_wh(kwh) for kwh in hourly_kwh.get(key, [None] * 24)]
         days.append(row)
     return days
 

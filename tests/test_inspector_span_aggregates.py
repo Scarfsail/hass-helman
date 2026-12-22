@@ -487,7 +487,9 @@ class TestDayBuckets(unittest.IsolatedAsyncioTestCase):
         _set_rows({})
         service = _make_service()
 
-        payload = await service.async_get_span_aggregates("2020-01-01", "2026-05-25")
+        payload = await service.async_get_span_aggregates(
+            "2020-01-01", "2026-05-25", source_hourly=True
+        )
 
         # Trimmed to the cap, keeping the recent end.
         self.assertEqual(
@@ -1082,6 +1084,97 @@ class TestHouseForecast(unittest.IsolatedAsyncioTestCase):
         self.assertIn(HOUSE_FORECAST_ENTITY, _calls("hour")[0]["statistic_ids"])
 
 
+class TestSourceHourly(unittest.IsolatedAsyncioTestCase):
+    """The hours a day's supply totals are the sum of, only for whoever asks."""
+
+    # Each source's row key and meter, and how much more its meter counts than
+    # the readings below, so that no source can pass for another.
+    SOURCES = (
+        ("solarHourlyWh", SOLAR_METER, 1),
+        ("batteryDischargeHourlyWh", BATTERY_DISCHARGE_METER, 2),
+        ("gridImportHourlyWh", GRID_IMPORT_METER, 3),
+    )
+
+    async def test_each_day_carries_its_local_hours_from_the_same_read(self):
+        # Every clock change is a case of the one fold: midnight to midnight is
+        # 25 hours in autumn, whose two 02:00 hours land on one value, and 23 in
+        # spring, which has no 02:00 hour at all.
+        every_hour = {hour: 1000.0 for hour in range(24)}
+        # The day's readings, by hours since its midnight.
+        cases = (
+            ("a gap stays unknown", "2026-04-23", {7: 10.0, 8: 11.0, 9: 12.0, 11: 14.0},
+             {8: 1000.0, 9: 1000.0, 11: 2000.0}),
+            ("autumn adds up", "2025-10-26", {hour: hour + 1.0 for hour in range(-1, 25)},
+             {**every_hour, 2: 2000.0}),
+            ("spring skips an hour", "2026-03-29", {hour: hour + 1.0 for hour in range(-1, 23)},
+             {hour: wh for hour, wh in every_hour.items() if hour != 2}),
+        )
+        for name, day, readings, expected in cases:
+            with self.subTest(name):
+                midnight = datetime.fromisoformat(day).replace(tzinfo=PRAGUE).astimezone(timezone.utc)
+                _set_rows({meter: [
+                    _row(midnight + timedelta(hours=hour), state=state * factor)
+                    for hour, state in readings.items()
+                ] for _, meter, factor in self.SOURCES})
+
+                payload = await _make_service().async_get_span_aggregates(
+                    day, day, source_hourly=True
+                )
+
+                (row,) = payload["days"]
+                for row_key, _, factor in self.SOURCES:
+                    self.assertEqual(
+                        row[row_key],
+                        [
+                            expected[hour] * factor if hour in expected else None
+                            for hour in range(24)
+                        ],
+                        row_key,
+                    )
+                self.assertEqual(sum(expected.values()), row["solarWh"])
+                self.assertEqual(len(_calls("hour")), 1)
+
+    async def test_a_day_without_readings_has_24_unknown_hours(self):
+        _set_rows({})
+
+        payload = await _make_service().async_get_span_aggregates(
+            "2026-04-23", "2026-04-23", source_hourly=True
+        )
+
+        for row_key, _, _ in self.SOURCES:
+            self.assertEqual(payload["days"][0][row_key], [None] * 24, row_key)
+
+    async def test_only_day_rows_of_a_request_that_asks_carry_the_hours(self):
+        _set_rows({})
+        service = _make_service()
+
+        for bucket, asked in (("day", False), ("month", True)):
+            with self.subTest(bucket=bucket, asked=asked):
+                payload = await service.async_get_span_aggregates(
+                    "2026-04-01", "2026-04-30", bucket, source_hourly=asked
+                )
+                self.assertTrue(payload["days"])
+                for row_key, _, _ in self.SOURCES:
+                    self.assertNotIn(row_key, payload["days"][0])
+
+
+class TestFailedStatistics(unittest.IsolatedAsyncioTestCase):
+    async def test_only_a_reply_whose_read_failed_says_so(self):
+        _set_rows({})
+        service = _make_service()
+
+        def _explode(*args, **kwargs):
+            raise RuntimeError("recorder is down")
+
+        with patch.object(span_mod, "statistics_during_period", _explode):
+            failed = await service.async_get_span_aggregates("2026-04-23", "2026-04-23")
+        answered = await service.async_get_span_aggregates("2026-04-23", "2026-04-23")
+
+        # Both rows are empty; only the flag tells an outage from an empty day.
+        self.assertIs(failed["statisticsFailed"], True)
+        self.assertNotIn("statisticsFailed", answered)
+
+
 class TestSolarForecastLayers(unittest.IsolatedAsyncioTestCase):
     """Each correction layer's forecast per bucket, for the corrections tile (#806).
 
@@ -1506,6 +1599,36 @@ class TestTailRead(unittest.IsolatedAsyncioTestCase):
             tail[0]["end_time"],
             _hour("2026-05-26T00:00:00+02:00").astimezone(timezone.utc),
         )
+
+    async def test_just_after_midnight_the_day_that_ended_keeps_its_last_hours(self):
+        with frozen_now(datetime(2026, 5, 25, 0, 20, tzinfo=PRAGUE)):
+            _set_rows(
+                {
+                    SOLAR_METER: [
+                        _row(_hour("2026-05-23T23:00:00+02:00"), state=100.0),
+                        # Compiled only this far: the evening is still missing.
+                        _row(_hour("2026-05-24T21:00:00+02:00"), state=120.0),
+                    ],
+                },
+                {
+                    SOLAR_METER: [
+                        _five_minute_row(_hour("2026-05-24T22:55:00+02:00"), state=121.0),
+                        _five_minute_row(_hour("2026-05-24T23:55:00+02:00"), state=123.0),
+                        # Today's, which is not asked for.
+                        _five_minute_row(_hour("2026-05-25T00:15:00+02:00"), state=130.0),
+                    ],
+                },
+            )
+            service = _make_service()
+
+            payload = await service.async_get_span_aggregates(
+                "2026-05-24", "2026-05-24", source_hourly=True
+            )
+
+        day = payload["days"][0]
+        self.assertEqual(day["solarWh"], 23000.0)
+        self.assertEqual(day["solarHourlyWh"][22:], [1000.0, 2000.0])
+        self.assertEqual(len(_calls("5minute")), 1)
 
     async def test_a_span_entirely_in_the_past_costs_no_tail_read(self):
         _set_rows(

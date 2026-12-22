@@ -71,7 +71,7 @@ type CardReadout = {
     overlayText: string;
     /** Whether the content shell is dimming and disabling what it holds. */
     dimmed: boolean;
-    /** The day pill currently pressed. */
+    /** The day currently pressed, on the ribbon or in the calendar. */
     selectedDay: string;
     totals: string;
 };
@@ -79,8 +79,8 @@ type CardReadout = {
 function readCard(page: Page): Promise<CardReadout> {
     return page.evaluate(() => {
         const root = document.querySelector("helman-solar-inspector")?.shadowRoot;
-        const pills = root?.querySelector("helman-solar-day-pills")?.shadowRoot;
-        const pressed = pills?.querySelector('.pill[aria-pressed="true"]');
+        const days = root?.querySelector("helman-solar-day-ribbon, helman-solar-day-pills")?.shadowRoot;
+        const pressed = days?.querySelector('[data-day][aria-pressed="true"]');
         return {
             hasChart: !!root?.querySelector(".chart-wrap, helman-solar-day-chart"),
             notes: Array.from(root?.querySelectorAll(".body > .note") ?? []).map(
@@ -95,11 +95,8 @@ function readCard(page: Page): Promise<CardReadout> {
 }
 
 /**
- * Leave today by picking an earlier day out of the row, as a user would.
- *
- * The row starts on today and reaches forward, so the day behind it comes from
- * the picker: opening it turns the row into the whole current month, and the
- * last pill before today is yesterday.
+ * Leave today by picking an earlier day out of the calendar, as a user would:
+ * the last pill before today is yesterday.
  */
 async function pressPreviousWeek(page: Page): Promise<void> {
     await page.evaluate(() => {
