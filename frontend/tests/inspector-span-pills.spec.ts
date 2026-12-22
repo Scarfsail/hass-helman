@@ -451,19 +451,17 @@ test.describe("solar inspector span pills", () => {
     });
 
     /**
-     * Collapsed, each view shows only the rows it navigates by: the day view its
-     * days, the aggregate views their spans. The rows no longer replace each
-     * other — the toggle decides how many are up — so what is pinned here is
-     * that the *closed* picker is still the minimal one.
+     * Collapsed, each view shows only what it navigates by: the day view its
+     * ribbon of days, the aggregate views their spans.
      */
     test("the closed picker shows only the row its view navigates by", async ({ page }) => {
         await mountAggregateInspector(page, false, "", `${THIS_YEAR - 1}-06-15`);
         await waitForDayChart(page);
-        expect(await visibleRows(page)).toEqual({ day: true, span: false });
+        expect(await visibleRows(page)).toEqual({ ribbon: true, day: false, span: false });
 
         await clickStop(page, STOP_MONTH_VIEW);
         await waitForAggregateChart(page);
-        expect(await visibleRows(page)).toEqual({ day: false, span: true });
+        expect(await visibleRows(page)).toEqual({ ribbon: false, day: false, span: true });
     });
 
     /**
@@ -476,14 +474,14 @@ test.describe("solar inspector span pills", () => {
         await waitForDayChart(page);
 
         await toggleMore(page);
-        expect(await visibleRows(page)).toEqual({ day: true, span: true });
+        expect(await visibleRows(page)).toEqual({ ribbon: false, day: true, span: true });
 
         await clickStop(page, STOP_MONTH_VIEW);
         await waitForAggregateChart(page);
-        expect(await visibleRows(page)).toEqual({ day: true, span: true });
+        expect(await visibleRows(page)).toEqual({ ribbon: false, day: true, span: true });
 
         await toggleMore(page);
-        expect(await visibleRows(page)).toEqual({ day: false, span: true });
+        expect(await visibleRows(page)).toEqual({ ribbon: false, day: false, span: true });
     });
 });
 
@@ -552,11 +550,12 @@ test.describe("day pills inside an aggregate view", () => {
     });
 });
 
-/** Which of the two pill rows the card currently has mounted. */
-async function visibleRows(page: Page): Promise<{ day: boolean; span: boolean }> {
+/** Which of the ways to navigate the card currently has mounted: the ribbon, the calendar's days, the spans. */
+async function visibleRows(page: Page): Promise<{ ribbon: boolean; day: boolean; span: boolean }> {
     return page.evaluate(() => {
         const root = (document.querySelector("helman-solar-inspector") as SolarInspector).shadowRoot!;
         return {
+            ribbon: !!root.querySelector("helman-solar-day-ribbon"),
             day: !!root.querySelector("helman-solar-day-pills"),
             span: !!root.querySelector("helman-solar-span-pills"),
         };
@@ -668,7 +667,6 @@ test.describe("days the calendar cannot open", () => {
         const dayFloor = `${floorMonth}-10`;
         await mountAggregateInspector(page, false, "", `${THIS_YEAR - 2}-01-01`, dayFloor);
         await waitForDayChart(page);
-        await clickDayPill(page, isoDay(0));
         await toggleMore(page);
         await clickSpanPill(page, "months", `${floorMonth}-01`);
         await waitForDayChart(page);
@@ -686,11 +684,6 @@ async function selectedDayPill(page: Page): Promise<string> {
     return page.evaluate(() => (document.querySelector("helman-solar-inspector") as SolarInspector)
         .shadowRoot!.querySelector("helman-solar-day-pills")
         ?.shadowRoot?.querySelector(".pill.selected")?.getAttribute("data-day") ?? "");
-}
-
-/** A date `offset` days from today, as the card keys days. */
-function isoDay(offset: number): string {
-    return new Date(NOW.getTime() + offset * 86_400_000).toISOString().slice(0, 10);
 }
 
 /** `YYYY-MM` for the month `count` months before this one. */

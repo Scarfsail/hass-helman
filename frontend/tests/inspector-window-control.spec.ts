@@ -9,7 +9,7 @@ import {
     mountThreeDays,
     mouseDrag,
     plotBox,
-    pressPill,
+    pressDay,
     readView,
     releaseDay,
     requestedDates,
@@ -50,7 +50,7 @@ async function switchFollow(page: Page, on: boolean): Promise<void> {
 /** Leave for tomorrow and come back: whether today then follows the clock. */
 async function todayFollowsAgain(page: Page): Promise<boolean> {
     for (const day of [TOMORROW, TODAY]) {
-        await pressPill(page, day);
+        await pressDay(page, day);
         await expect.poll(() => readView(page)).toMatchObject({ selected: day, loading: false });
     }
     return (await readView(page)).following;
@@ -105,7 +105,7 @@ test.describe("what each action does to the window", () => {
 
     test("24 h on another day places the window, so today no longer follows", async ({ page }) => {
         await mountThreeDays(page, { nowIso: NOON });
-        await pressPill(page, TOMORROW);
+        await pressDay(page, TOMORROW);
         await pressWindow(page, "whole-day");
         await expect.poll(() => readView(page)).toMatchObject({ selected: TOMORROW, start: 0, end: 1440, loading: false });
         expect(await todayFollowsAgain(page)).toBe(false);
@@ -113,7 +113,7 @@ test.describe("what each action does to the window", () => {
 
     test("the length stays between 3 and 24 hours, and at the last day's end the start moves", async ({ page }) => {
         await mountThreeDays(page, { nowIso: NOON });
-        await pressPill(page, TOMORROW);
+        await pressDay(page, TOMORROW);
         await pressWindow(page, "noon", "longer");
         await expect.poll(() => readView(page)).toMatchObject({ selected: TOMORROW, start: 660, end: 1440 });
         await pressWindow(page, "shorter");
@@ -162,6 +162,8 @@ test.describe("what each action does to the window", () => {
     for (const [name, act] of [
         ["+ takes it to 3 h", (page: Page) => pressWindow(page, "longer")],
         ["a start takes it to 3 h", (page: Page) => pressWindow(page, "six")],
+        ["a spot pressed on the ribbon takes it to 3 h", (page: Page) =>
+            page.locator("helman-solar-day-ribbon .day.selected").click({ position: { x: 60, y: 8 } })],
         ["a drag keeps it, and following then takes it to 3 h", async (page: Page) => {
             await mouseDrag(page, -0.9);
             expect(await windowSummary(page)).toMatch(/^1 h/);
@@ -222,7 +224,7 @@ test.describe("the start", () => {
 
     test("a start the last day has no room for is not offered", async ({ page }) => {
         await mountThreeDays(page, { nowIso: NOON });
-        await pressPill(page, TOMORROW);
+        await pressDay(page, TOMORROW);
         await expect.poll(() => readView(page)).toMatchObject({ selected: TOMORROW, loading: false });
         const picker = await openPicker(page);
         const offered = starts(page).locator("option:enabled");
@@ -317,7 +319,7 @@ test.describe("the month and the year", () => {
         await mountThreeDays(page, { nowIso: NOON, heldDates: [YESTERDAY] });
         // Yesterday is in the calendar, not in the row of days ahead.
         await page.locator("helman-solar-inspector .nav-more").click();
-        await pressPill(page, YESTERDAY);
+        await pressDay(page, YESTERDAY);
         await expect.poll(() => requestedDates(page)).toContain(YESTERDAY);
         // Through the year, so the month comes up on its first day rather than on yesterday.
         await pressStop(page, "year");
@@ -388,12 +390,15 @@ test.describe("the header's layout", () => {
         expect(at.picker.width).toBeCloseTo(at.body.width, 0);
     });
 
-    for (const language of ["en", "cs"]) {
-        test(`in ${language} the row fits the card of a 360 px phone in every view`, async ({ page }) => {
+    // What the padding around the header leaves of a 360 px phone.
+    for (const [language, place, width] of [
+        ["en", "the card", 318], ["cs", "the card", 318],
+        ["en", "the settings page", 224], ["cs", "the settings page", 224],
+    ] as const) {
+        test(`in ${language} the controls fit ${place} on a 360 px phone in every view`, async ({ page }) => {
             await mountThreeDays(page, { nowIso: NOON, language });
             await page.addStyleTag({ content: "body { margin: 0; font-family: Roboto, Arial, sans-serif; }" });
-            // What the card's and the dashboard's own padding leave of the 360.
-            await page.setViewportSize({ width: 318, height: 900 });
+            await page.setViewportSize({ width, height: 900 });
             const inspector = page.locator("helman-solar-inspector");
             const fits = async (status: string) => {
                 const box = async (selector: string) => (await inspector.locator(selector).first().boundingBox())!;

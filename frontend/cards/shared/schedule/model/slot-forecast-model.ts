@@ -12,6 +12,7 @@ import type { ScheduleDisplaySlot } from "../schedule-types";
 export interface SlotForecastPoint {
     socPct: number | null;
     solarWh: number | null;
+    batteryDischargeKwh: number | null;
     gridNetKwh: number | null;
     gridImportKwh: number | null;
     gridExportKwh: number | null;
@@ -94,6 +95,9 @@ export function buildSlotForecastProjection(
     const batteryBySlot = batteryAvailable
         ? _buildBatteryLookup(forecast.battery_capacity)
         : new Map<number, number>();
+    const dischargeBySlot = batteryAvailable
+        ? _buildDischargeProjection(forecast.battery_capacity, slots)
+        : new Map<string, number>();
     const solarBySlot = solarAvailable
         ? _buildSolarLookup(forecast.solar)
         : new Map<number, number>();
@@ -125,6 +129,7 @@ export function buildSlotForecastProjection(
         points.set(slot.id, {
             socPct,
             solarWh,
+            batteryDischargeKwh: dischargeBySlot.get(slot.id) ?? null,
             gridNetKwh: gridPoint?.gridNetKwh ?? null,
             gridImportKwh: gridPoint?.gridImportKwh ?? null,
             gridExportKwh: gridPoint?.gridExportKwh ?? null,
@@ -167,6 +172,7 @@ export function materializeSlotForecastMap(
         points.set(slot.id, {
             socPct,
             solarWh: point?.solarWh ?? null,
+            batteryDischargeKwh: point?.batteryDischargeKwh ?? null,
             gridNetKwh: point?.gridNetKwh ?? null,
             gridImportKwh: point?.gridImportKwh ?? null,
             gridExportKwh: point?.gridExportKwh ?? null,
@@ -228,19 +234,19 @@ function _buildSolarLookup(solar: SolarForecastDTO): Map<number, number> {
     return points;
 }
 
-function _buildGridProjection(
-    grid: GridForecastDTO,
+/**
+ * What of a feed's entries falls into each slot: the entries that overlap it,
+ * each with the share of its duration that does. A slot no entry overlaps is
+ * not in the map.
+ */
+function _overlapsBySlot<T extends { timestamp: string; durationHours: number }>(
+    series: readonly T[],
     slots: readonly ScheduleDisplaySlot[],
-): {
-    points: Map<string, Pick<SlotForecastPoint, "gridNetKwh" | "gridImportKwh" | "gridExportKwh" | "availableSurplusKwh">>;
-    maxAbsKwh: number;
-} {
-    const points = new Map<string, Pick<SlotForecastPoint, "gridNetKwh" | "gridImportKwh" | "gridExportKwh" | "availableSurplusKwh">>();
-    let maxAbsKwh = 0;
+): Map<string, { entry: T; ratio: number }[]> {
     // A feed entry can cover several schedule slots. Index it under each
     // quarter it touches, then count it once per slot before applying overlap.
-    const entriesBySlot = new Map<number, typeof grid.series>();
-    for (const entry of grid.series) {
+    const entriesBySlot = new Map<number, T[]>();
+    for (const entry of series) {
         const entryStartMs = Date.parse(entry.timestamp);
         const entryDurationMs = entry.durationHours * 3_600_000;
         if (!Number.isFinite(entryStartMs) || !(entryDurationMs > 0)) continue;
@@ -253,43 +259,61 @@ function _buildGridProjection(
         }
     }
 
+    const overlaps = new Map<string, { entry: T; ratio: number }[]>();
     for (const slot of slots) {
-        let importedKwh = 0;
-        let exportedKwh = 0;
-        let availableSurplusKwh = 0;
-        let hasAvailableSurplus = false;
-        let hasOverlap = false;
-
-        const candidates = new Set<typeof grid.series[number]>();
+        const candidates = new Set<T>();
         for (let key = Math.floor(slot.startMs / SLOT_MS);
             key < Math.ceil(slot.endMs / SLOT_MS); key += 1) {
             for (const entry of entriesBySlot.get(key) ?? []) candidates.add(entry);
         }
+        const parts: { entry: T; ratio: number }[] = [];
         for (const entry of candidates) {
             const entryStartMs = Date.parse(entry.timestamp);
             const entryDurationMs = entry.durationHours * 3_600_000;
-            const entryEndMs = entryStartMs + entryDurationMs;
-            const overlapMs = Math.min(slot.endMs, entryEndMs) - Math.max(slot.startMs, entryStartMs);
-            if (overlapMs <= 0) {
-                continue;
-            }
+            const overlapMs = Math.min(slot.endMs, entryStartMs + entryDurationMs) - Math.max(slot.startMs, entryStartMs);
+            if (overlapMs > 0) parts.push({ entry, ratio: overlapMs / entryDurationMs });
+        }
+        if (parts.length > 0) overlaps.set(slot.id, parts);
+    }
+    return overlaps;
+}
 
-            const overlapRatio = overlapMs / entryDurationMs;
-            importedKwh += entry.importedFromGridKwh * overlapRatio;
-            exportedKwh += entry.exportedToGridKwh * overlapRatio;
+/** The energy the battery gives up in each slot. By overlap: the feed's first entry can be short and off the slot grid. */
+function _buildDischargeProjection(
+    battery: BatteryCapacityForecastDTO,
+    slots: readonly ScheduleDisplaySlot[],
+): Map<string, number> {
+    return new Map([..._overlapsBySlot(battery.series, slots)].map(([slotId, parts]) => [
+        slotId, parts.reduce((sum, { entry, ratio }) => sum + entry.dischargedKwh * ratio, 0),
+    ]));
+}
+
+function _buildGridProjection(
+    grid: GridForecastDTO,
+    slots: readonly ScheduleDisplaySlot[],
+): {
+    points: Map<string, Pick<SlotForecastPoint, "gridNetKwh" | "gridImportKwh" | "gridExportKwh" | "availableSurplusKwh">>;
+    maxAbsKwh: number;
+} {
+    const points = new Map<string, Pick<SlotForecastPoint, "gridNetKwh" | "gridImportKwh" | "gridExportKwh" | "availableSurplusKwh">>();
+    let maxAbsKwh = 0;
+    for (const [slotId, parts] of _overlapsBySlot(grid.series, slots)) {
+        let importedKwh = 0;
+        let exportedKwh = 0;
+        let availableSurplusKwh = 0;
+        let hasAvailableSurplus = false;
+
+        for (const { entry, ratio } of parts) {
+            importedKwh += entry.importedFromGridKwh * ratio;
+            exportedKwh += entry.exportedToGridKwh * ratio;
             if (
                 entry.availableSurplusKwh !== undefined
                 && Number.isFinite(entry.availableSurplusKwh)
                 && entry.availableSurplusKwh >= 0
             ) {
-                availableSurplusKwh += entry.availableSurplusKwh * overlapRatio;
+                availableSurplusKwh += entry.availableSurplusKwh * ratio;
                 hasAvailableSurplus = true;
             }
-            hasOverlap = true;
-        }
-
-        if (!hasOverlap) {
-            continue;
         }
 
         const netKwh = exportedKwh - importedKwh;
@@ -300,7 +324,7 @@ function _buildGridProjection(
             exportedKwh,
             hasAvailableSurplus ? availableSurplusKwh : 0,
         );
-        points.set(slot.id, {
+        points.set(slotId, {
             gridNetKwh: netKwh,
             gridImportKwh: importedKwh,
             gridExportKwh: exportedKwh,

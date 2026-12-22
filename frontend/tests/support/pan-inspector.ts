@@ -156,7 +156,7 @@ export async function mountThreeDays(
     });
     if (!drawn) return;
     const inspector = page.locator("helman-solar-inspector");
-    await expect(inspector.locator("helman-solar-day-pills .pill.selected")).toBeAttached();
+    await expect(inspector.locator("helman-solar-day-ribbon .day.selected")).toBeAttached();
     await expect(inspector.locator("helman-solar-schedule-band-strip scheduling-entity-day-band")).toBeAttached();
 }
 
@@ -187,15 +187,15 @@ export type ViewState = {
     following: boolean;
 };
 
-/** What the day view is showing: the lit pill, the window and the neighbour overlay. */
+/** What the day view is showing: the selected day, the window and the neighbour overlay. */
 export function readView(page: Page): Promise<ViewState> {
     return page.evaluate(() => {
         const root = document.querySelector("helman-solar-inspector")!.shadowRoot!;
         const chart = root.querySelector("helman-solar-day-chart:not([overlay])") as any;
         const overlay = root.querySelector("helman-solar-day-chart[overlay]") as any;
-        const pill = root.querySelector("helman-solar-day-pills")!.shadowRoot!.querySelector(".pill.selected");
+        const days = root.querySelector("helman-solar-day-ribbon, helman-solar-day-pills") as HTMLElement & { selectedDate: string };
         return {
-            selected: pill?.getAttribute("data-day") ?? null,
+            selected: days.selectedDate || null,
             start: chart.layout.dayStartMinutes,
             end: chart.layout.dayEndMinutes,
             overlayDate: overlay?.date ?? null,
@@ -256,13 +256,13 @@ export async function touchDrag(page: Page, dx: number, dy: number): Promise<voi
     }, { dx, dy });
 }
 
-/** Press a day's pill. */
-export async function pressPill(page: Page, day: string): Promise<void> {
+/** Choose a day without a spot to go to: in the open calendar, or on the ribbon as the keyboard does. */
+export async function pressDay(page: Page, day: string): Promise<void> {
     await page.evaluate((day) => {
-        const pill = document.querySelector("helman-solar-inspector")!.shadowRoot!
-            .querySelector("helman-solar-day-pills")!.shadowRoot!
-            .querySelector(`.pill[data-day="${day}"]`) as HTMLButtonElement;
-        pill.click();
+        const cell = document.querySelector("helman-solar-inspector")!.shadowRoot!
+            .querySelector("helman-solar-day-ribbon, helman-solar-day-pills")!.shadowRoot!
+            .querySelector(`[data-day="${day}"]`) as HTMLButtonElement;
+        cell.click();
     }, day);
 }
 

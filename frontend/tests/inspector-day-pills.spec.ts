@@ -1,205 +1,23 @@
 import type { SolarInspector } from "./support/elements";
 import { test, expect, type Page } from "@playwright/test";
 
-import { FIXED_NOW_ISO, FIXED_TODAY, installFixedClock } from "./support/fixed-clock";
-import { loadBundle, nextFrame } from "./support/card-page";
-import { forecastPayload, scheduleSlots } from "./support/payload-builders";
-import type { BatteryCapacityForecastHourDTO, GridForecastSlotDTO } from "../cards/helman-api";
-import { mountInspector, pressStop } from "./support/inspector";
+import { FIXED_NOW_ISO, FIXED_TODAY } from "./support/fixed-clock";
+import { pressStop } from "./support/inspector";
+import { FORECAST_DAYS, OFFERED_DAYS, SCHEDULED_DAYS, dayAt, loadCardBundle, mountManyDays, type ManyDaysOptions } from "./support/many-days-inspector";
 import { selectedSpan } from "./support/inspector-aggregate-harness";
 import type { HelmanSolarDayPills } from "../cards/helman-solar-inspector/helman-solar-day-pills";
 import type { HelmanSolarInspector } from "../cards/helman-solar-inspector/helman-solar-inspector";
 
 /**
- * The solar inspector's day pills.
+ * The solar inspector's day pills: the calendar of days the picker opens.
  *
- * The row is the card's day picker *and* its comparison: one pill per day from
- * today to the end of the forecast, each drawing that whole day with the
- * schedule card's own gauges. What is worth pinning is exactly what makes it
- * usable — that every offered day gets a pill whether or not the schedule
- * reaches it, that the selected day is the highlighted one, that a click
+ * One pill per day, each drawing that whole day with the schedule card's own
+ * gauges. What is worth pinning is exactly what makes it usable — that every
+ * offered day gets a pill whether or not the schedule reaches it, that a click
  * actually loads the day, and that each of its two bars writes the figures it
- * draws: solar's total, and the SoC band's two ends.
+ * draws: solar's total, and the SoC band's two ends. The closed day view's
+ * days are `inspector-day-ribbon.spec.ts`.
  */
-
-/** Days the inspector offers, counting today as day 0 — one pill each. As many
- * as a real horizon, since how the row copes with them is half of its design. */
-const PILL_DAYS = 8;
-/** Days the forecast reaches: short of the pills, so the last ones have no data. */
-const FORECAST_DAYS = 6;
-/** Days the schedule covers. It stops well before the forecast does, as in the
- * real house — the days between the two still have to fill their pills. */
-const SCHEDULED_DAYS = 2;
-
-async function loadCardBundle(page: Page): Promise<void> {
-    // The fixture is dated from the page's clock and the expectations below are
-    // built from the same one. See `fixed-clock`.
-    await installFixedClock(page);
-    await loadBundle(page, "helman-solar-inspector");
-}
-
-/**
- * Mount the inspector against a fake backend: an empty-ish inspector day, a
- * two-day hourly schedule, and a forecast whose solar total falls day by day so
- * the pills' shared scale is visible in the bar widths.
- */
-async function mount(
-    page: Page,
-    minDaysBack = 30,
-    firstWeekday = "language",
-    // Off by default: the fixture deliberately answers the day-aggregate read
-    // with past days only, so today's pill is pure forecast and every
-    // expectation written against that still holds. On, the meters have the
-    // part of today that has already happened -- which is what the real backend
-    // answers mid-day, and what makes today a mixed day.
-    measureToday = false,
-    // Off by default: the measured days are otherwise all equally bright, which
-    // says nothing about which of them a bar is scaled against. On, the days
-    // more than five weeks back are far brighter than today -- a summer the
-    // continuous calendar still holds in its buffer while an autumn month is on
-    // screen.
-    brightPast = false,
-): Promise<void> {
-    const fixtureTodayMs = Date.parse(`${FIXED_TODAY}T00:00:00Z`);
-    const slotIds: string[] = [];
-    for (let day = 0; day < SCHEDULED_DAYS; day += 1) {
-        const firstHour = day === 0 && measureToday ? new Date(FIXED_NOW_ISO).getUTCHours() : 0;
-        for (let hour = firstHour; hour < 24; hour += 1) {
-            slotIds.push(new Date(fixtureTodayMs + day * 86_400_000 + hour * 3_600_000).toISOString());
-        }
-    }
-    const schedule = scheduleSlots({
-        slotMinutes: 60,
-        overrides: { slots: slotIds.map((id) => ({ id, controllables: {} })) },
-    });
-
-    const solarPoints: Array<{ timestamp: string; value: number }> = [];
-    const batterySeries: BatteryCapacityForecastHourDTO[] = [];
-    const gridSeries: GridForecastSlotDTO[] = [];
-    for (let day = 0; day < FORECAST_DAYS; day += 1) {
-        for (let hour = 0; hour < 24; hour += 1) {
-            const timestamp = new Date(fixtureTodayMs + day * 86_400_000 + hour * 3_600_000).toISOString();
-            const daylight = hour >= 8 && hour < 16;
-            solarPoints.push({ timestamp, value: daylight ? 1000 / 2 ** day : 0 });
-            batterySeries.push({
-                timestamp, durationHours: 1, socPct: 40 + hour,
-                solarKwh: 0, baselineHouseKwh: 0, netKwh: 0, chargedKwh: 0,
-                dischargedKwh: 0, remainingEnergyKwh: 0, importedFromGridKwh: 0,
-                exportedToGridKwh: 0, hitMinSoc: false, hitMaxSoc: false,
-                limitedByChargePower: false, limitedByDischargePower: false,
-            });
-            gridSeries.push({
-                timestamp, durationHours: 1,
-                importedFromGridKwh: daylight ? 0 : 0.4,
-                exportedToGridKwh: daylight ? 0.6 : 0,
-                availableSurplusKwh: 0,
-            });
-        }
-    }
-    const base = forecastPayload();
-    const forecast = forecastPayload({
-        solar: { ...base.solar, status: "available", points: solarPoints },
-        grid: { ...base.grid, status: "available", series: gridSeries },
-        battery_capacity: {
-            ...base.battery_capacity, status: "available",
-            nominalCapacityKwh: 10, currentRemainingEnergyKwh: 5, currentSoc: 50,
-            minSoc: 10, maxSoc: 100, chargeEfficiency: 1, dischargeEfficiency: 1,
-            maxChargePowerW: 5000, maxDischargePowerW: 5000, series: batterySeries,
-        },
-    });
-    await mountInspector(page, {
-        replies: ({ pillDays, minDaysBack, measureToday, brightPast, schedule, forecast }) => {
-            const dayMs = 86_400_000;
-            const todayMs = Date.parse(`${new Date().toISOString().slice(0, 10)}T00:00:00Z`);
-            const isoDay = (offset: number) => new Date(todayMs + offset * dayMs).toISOString().slice(0, 10);
-
-            // A day already lived through carries actuals instead of a schedule:
-            // production, a measured SoC range, and grid samples signed the
-            // payload's way — positive leaves the house's demand (export).
-            const isPast = (date: string) => date < isoDay(0);
-            const historySeries = (date: string) => isPast(date)
-                ? {
-                    batterySocActual: [
-                        { slot: "00:00", pct: 30 },
-                        { slot: "12:00", pct: 84 },
-                        { slot: "23:00", pct: 47 },
-                    ],
-                    gridActual: Array.from({ length: 24 }, (_, hour) => ({
-                        slot: `${String(hour).padStart(2, "0")}:00`,
-                        valueWh: hour >= 8 && hour < 16 ? 500 : -300,
-                    })),
-                }
-                : { batterySocActual: [], gridActual: [] };
-
-            const inspectorPayload = (date: string) => (window.__inspectorDay({ date,
-                status: "ok",
-                range: { minDate: isoDay(-minDaysBack),
-                    maxDate: isoDay(pillDays - 1),
-                    canGoPrevious: true,
-                    canGoNext: date < isoDay(pillDays - 1),
-                    isToday: date === isoDay(0),
-                    isFuture: date > isoDay(0),
-                },
-                series: historySeries(date),
-                totals: { actualWh: isPast(date) ? 6000 : null },
-                availability: { hasProfile: true },
-            }));
-
-            const requestedDates: string[] = [];
-            (window as unknown as Record<string, unknown>).__requestedDates = requestedDates;
-            /** Every `start..end` the day-aggregate read was asked for, in order. */
-            const requestedRanges: string[] = [];
-            (window as unknown as Record<string, unknown>).__requestedRanges = requestedRanges;
-
-            return {
-                "helman/get_forecast": forecast,
-                "helman/get_schedule": schedule,
-                "helman/solar_bias/inspector": async (msg: { date?: string }) => {
-                    requestedDates.push(msg.date ?? "");
-                    return inspectorPayload(msg.date ?? "");
-                },
-                "helman/solar_bias/day_aggregates": async (msg: { start_date?: string; end_date?: string }) => {
-                    const start = msg.start_date ?? "";
-                    const end = msg.end_date ?? "";
-                    requestedRanges.push(`${start}..${end}`);
-                    const days: unknown[] = [];
-                    for (let cursor = Date.parse(`${start}T00:00:00Z`); cursor <= Date.parse(`${end}T00:00:00Z`); cursor += dayMs) {
-                        const day = new Date(cursor).toISOString().slice(0, 10);
-                        if (day === isoDay(0) && measureToday) {
-                            // Today so far: a morning's production and a
-                            // battery that has been round part of a cycle.
-                            days.push({
-                                date: day,
-                                solarWh: 1400,
-                                gridImportKwh: 0.9,
-                                gridExportKwh: 0.4,
-                                batteryMinSocPct: 44,
-                                batteryMaxSocPct: 71,
-                            });
-                            continue;
-                        }
-                        if (!isPast(day)) {
-                            continue;
-                        }
-                        days.push({
-                            date: day,
-                            solarWh: brightPast && day < isoDay(-35) ? 30000 : 6000,
-                            gridImportKwh: 3.2,
-                            gridExportKwh: 1.4,
-                            batteryMinSocPct: 30,
-                            batteryMaxSocPct: 84,
-                        });
-                    }
-                    return { days };
-                },
-            };
-        },
-        arg: { pillDays: PILL_DAYS, minDaysBack, measureToday, brightPast, schedule, forecast },
-        hass: { locale: { language: "en", first_weekday: firstWeekday } },
-        ready: "helman-solar-day-pills .pill",
-    });
-    await expect(page.locator("helman-solar-inspector helman-solar-day-pills .pill")).toHaveCount(PILL_DAYS);
-}
 
 type PillReadout = {
     day: string;
@@ -245,6 +63,18 @@ async function readPills(page: Page): Promise<PillReadout[]> {
     });
 }
 
+/** Today's pill and the ones after it. */
+async function readPillsAhead(page: Page): Promise<PillReadout[]> {
+    return (await readPills(page)).filter((pill) => pill.day >= dayAt(0));
+}
+
+/** Mount the inspector with its calendar open on this month. */
+async function mountCalendar(page: Page, options: ManyDaysOptions = {}): Promise<void> {
+    await mountManyDays(page, options);
+    await pressMore(page);
+    await waitForDays(page, daysOfThisMonth());
+}
+
 /** Open or close the picker with its own toggle. */
 async function pressMore(page: Page): Promise<void> {
     await page.evaluate(() => {
@@ -261,12 +91,6 @@ function daysOfThisMonth(): string[] {
     const last = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
     return Array.from({ length: last }, (_, i) =>
         new Date(Date.UTC(year, month, i + 1)).toISOString().slice(0, 10));
-}
-
-/** The day `offset` days from today, as the fixture writes its dates. */
-function dayAt(offset: number): string {
-    const todayMs = Date.parse(`${FIXED_TODAY}T00:00:00Z`);
-    return new Date(todayMs + offset * 86_400_000).toISOString().slice(0, 10);
 }
 
 /** Wait until this many pills are drawn from measurements rather than forecast. */
@@ -316,85 +140,14 @@ async function waitForDays(page: Page, days: string[]): Promise<void> {
     }, days);
 }
 
-async function clickPill(page: Page, index: number): Promise<void> {
-    await page.evaluate((i) => {
-        const pills = document.querySelector("helman-solar-inspector")
-            ?.shadowRoot?.querySelector("helman-solar-day-pills")
-            ?.shadowRoot?.querySelectorAll(".pill");
-        (pills?.[i] as HTMLElement | undefined)?.click();
-    }, index);
-}
-
-type NavLayout = {
-    scrolls: boolean;
-    pillWidths: number[];
-    pills: Array<{ width: number; labelWidth: number }>;
-};
-
-async function readNavLayout(page: Page): Promise<NavLayout> {
-    return page.evaluate(() => {
-        const root = (document.querySelector("helman-solar-inspector") as HTMLElement).shadowRoot!;
-        const pillsRoot = (root.querySelector("helman-solar-day-pills") as HTMLElement).shadowRoot!;
-        const row = pillsRoot.querySelector(".pill-row") as HTMLElement;
-        const pills = Array.from(pillsRoot.querySelectorAll(".pill")) as HTMLElement[];
-        return {
-            scrolls: row.scrollWidth > row.clientWidth,
-            pillWidths: pills.map((pill) => pill.getBoundingClientRect().width),
-            pills: pills.map((pill) => ({
-                width: pill.getBoundingClientRect().width,
-                labelWidth: pill.querySelector(".pill-label")!.getBoundingClientRect().width,
-            })),
-        };
-    });
-}
-
 test.describe("solar inspector day pills", () => {
     test.beforeEach(async ({ page }) => {
         await loadCardBundle(page);
-        await mount(page);
-    });
-
-    test("one pill per day from today to the end of the forecast", async ({ page }) => {
-        const pills = await readPills(page);
-        expect(pills).toHaveLength(PILL_DAYS);
-
-        const days = pills.map((pill) => pill.day);
-        expect(days).toEqual([...days].sort());
-        expect(new Set(days).size).toBe(PILL_DAYS);
-        // Today and tomorrow name themselves; the days after carry a date.
-        expect(pills[0].label).not.toMatch(/\d/);
-        expect(pills[1].label).not.toMatch(/\d/);
-        expect(pills[2].label).toMatch(/\d/);
-    });
-
-    test("the shown day is the highlighted one, and it is the only one", async ({ page }) => {
-        const pills = await readPills(page);
-        expect(pills.filter((pill) => pill.selected).map((pill) => pill.day)).toEqual([pills[0].day]);
-    });
-
-    test("clicking a pill loads that day and moves the highlight", async ({ page }) => {
-        await clickPill(page, 1);
-
-        const target = (await readPills(page))[1].day;
-        await page.waitForFunction(
-            (day) => ((window as any).__requestedDates as string[]).includes(day),
-            target,
-        );
-
-        const pills = await readPills(page);
-        expect(pills.filter((pill) => pill.selected).map((pill) => pill.day)).toEqual([target]);
-    });
-
-    test("re-clicking the shown day does not reload it", async ({ page }) => {
-        const before = await page.evaluate(() => ((window as any).__requestedDates as string[]).length);
-        await clickPill(page, 0);
-        await nextFrame(page);
-        const after = await page.evaluate(() => ((window as any).__requestedDates as string[]).length);
-        expect(after).toBe(before);
+        await mountCalendar(page);
     });
 
     test("a pill draws solar and SoC only, each with its figures", async ({ page }) => {
-        const [today] = await readPills(page);
+        const [today] = await readPillsAhead(page);
         const byKind = new Map(today.gauges.map((gauge) => [gauge.kind, gauge]));
 
         // Grid is the schedule card's third bar and deliberately not here.
@@ -404,8 +157,8 @@ test.describe("solar inspector day pills", () => {
         expect(byKind.get("battery")!.text).toMatch(/^\d+\s*:\s*\d+$/);
     });
 
-    test("the solar bars share one scale across the row", async ({ page }) => {
-        const pills = await readPills(page);
+    test("the solar bars share one scale across the calendar", async ({ page }) => {
+        const pills = await readPillsAhead(page);
         const width = (pill: PillReadout) =>
             Number.parseFloat(pill.gauges.find((gauge) => gauge.kind === "solar")!.fillWidth);
 
@@ -419,7 +172,7 @@ test.describe("solar inspector day pills", () => {
         // the schedule card fills its later day rows from exactly that. A pill
         // that greyed out the moment the optimizer stopped placing actions would
         // hide most of the row.
-        const pills = await readPills(page);
+        const pills = await readPillsAhead(page);
         for (const pill of pills.slice(SCHEDULED_DAYS, FORECAST_DAYS)) {
             expect(pill.gauges.some((gauge) => gauge.unavailable)).toBe(false);
             expect(pill.gauges.find((gauge) => gauge.kind === "solar")!.text).not.toBe("");
@@ -427,11 +180,10 @@ test.describe("solar inspector day pills", () => {
     });
 
     test("a day past the forecast still gets a usable pill", async ({ page }) => {
-        const pills = await readPills(page);
-        const unforecast = pills[PILL_DAYS - 1];
+        const unforecast = (await readPillsAhead(page))[OFFERED_DAYS - 1];
         expect(unforecast.gauges.every((gauge) => gauge.unavailable)).toBe(true);
 
-        await clickPill(page, PILL_DAYS - 1);
+        await page.locator(`helman-solar-day-pills .pill[data-day="${unforecast.day}"]`).click();
         await page.waitForFunction(
             (day) => ((window as any).__requestedDates as string[]).includes(day),
             unforecast.day,
@@ -453,10 +205,10 @@ test.describe("solar inspector today, half measured", () => {
     });
 
     test("today's pill adds the measured half to the expected rest", async ({ page }) => {
-        await mount(page, 30, "language", true);
+        await mountCalendar(page, { measureToday: true });
         await waitForMixedToday(page);
 
-        const [today] = await readPills(page);
+        const [today] = await readPillsAhead(page);
         expect(today.dayState).toBe("mixed");
         const byKind = new Map(today.gauges.map((gauge) => [gauge.kind, gauge]));
         // 1.4 kWh measured so far, and the schedule that is left runs from
@@ -470,27 +222,22 @@ test.describe("solar inspector today, half measured", () => {
     });
 
     test("the mixed solar bar draws the measured part inside the expected one", async ({ page }) => {
-        await mount(page, 30, "language", true);
+        await mountCalendar(page, { measureToday: true });
         await waitForMixedToday(page);
 
-        const solar = (await readPills(page))[0].gauges.find((gauge) => gauge.kind === "solar")!;
+        const solar = (await readPillsAhead(page))[0].gauges.find((gauge) => gauge.kind === "solar")!;
         expect(solar.fills).toHaveLength(2);
         expect(solar.fills[0].measured).toBe(false);
         expect(solar.fills[1].measured).toBe(true);
-        // Today is the brightest day of the row once its two halves are added,
-        // so it pins the shared scale and its expected fill is the full bar.
-        expect(Number.parseFloat(solar.fills[0].width)).toBeCloseTo(100, 1);
-        expect(Number.parseFloat(solar.fills[1].width))
-            .toBeLessThan(Number.parseFloat(solar.fills[0].width));
+        // Both on one scale: 1.4 kWh of the 5.4 expected.
+        expect(Number.parseFloat(solar.fills[1].width) / Number.parseFloat(solar.fills[0].width)).toBeCloseTo(1.4 / 5.4, 2);
     });
 
     test("a predicted bar is hatched and a measured one is not", async ({ page }) => {
-        await mount(page, 30, "language", true);
+        await mountCalendar(page, { measureToday: true });
         await waitForMixedToday(page);
         const month = daysOfThisMonth();
         const pastDays = month.filter((day) => day < dayAt(0)).length;
-        await pressMore(page);
-        await waitForDays(page, month);
         await waitForHistoryPills(page, pastDays);
 
         // A bar with nothing to draw carries no treatment either -- an
@@ -514,7 +261,7 @@ test.describe("solar inspector today, half measured", () => {
     });
 
     test("today's frame is dashed but solid on the edge it has crossed", async ({ page }) => {
-        await mount(page, 30, "language", true);
+        await mountCalendar(page, { measureToday: true });
         await waitForMixedToday(page);
         // `border: 1px solid var(--divider-color)` computes to `none` while the
         // token is unset, so the bare test page has to supply it before any
@@ -529,13 +276,13 @@ test.describe("solar inspector today, half measured", () => {
     });
 
     test("with nothing measured for today, today is a forecast like any other", async ({ page }) => {
-        await mount(page);
+        await mountCalendar(page);
         await page.evaluate(() => {
             (document.querySelector("helman-solar-inspector") as HTMLElement)
                 .style.setProperty("--divider-color", "#d4d4d8");
         });
 
-        const [today] = await readPills(page);
+        const [today] = await readPillsAhead(page);
         expect(today.dayState).toBe("forecast");
         expect(today.gauges.find((gauge) => gauge.kind === "solar")!.text).not.toContain("/");
         expect(await pillBorder(page, dayAt(0))).toEqual({ top: "dashed", left: "dashed" });
@@ -564,36 +311,22 @@ async function pillBorder(page: Page, day: string): Promise<{ top: string; left:
 test.describe("solar inspector past days", () => {
     test.beforeEach(async ({ page }) => {
         await loadCardBundle(page);
-        await mount(page);
-    });
-
-    test("no past day is offered until the picker is opened", async ({ page }) => {
-        const pills = await readPills(page);
-        expect(pills.some((pill) => pill.dayState === "measured")).toBe(false);
+        await mountManyDays(page);
     });
 
     /**
-     * What the toggle is for. Closed, the row is today and the days ahead;
-     * opened, it is the whole calendar month, which is what makes every day of
-     * it one click away instead of a week's paging apiece.
+     * What the toggle is for: the whole calendar month at once, every day of it
+     * one click away.
      */
-    test("opening the picker widens the row to the whole month", async ({ page }) => {
+    test("opening the picker shows the whole month", async ({ page }) => {
         const month = daysOfThisMonth();
         await pressMore(page);
         await waitForDays(page, month);
 
         const pills = await readMonthPills(page);
         expect(pills.map((pill) => pill.day)).toEqual(month);
-        // Today is still the day on screen: widening the row is not a move.
+        // Today is still the day on screen: opening the calendar is not a move.
         expect(pills.filter((pill) => pill.selected).map((pill) => pill.day)).toEqual([dayAt(0)]);
-    });
-
-    test("closing the picker puts the rolling row back", async ({ page }) => {
-        await pressMore(page);
-        await waitForDays(page, daysOfThisMonth());
-
-        await pressMore(page);
-        await waitForDays(page, Array.from({ length: PILL_DAYS }, (_, i) => dayAt(i)));
     });
 
     /**
@@ -648,8 +381,8 @@ test.describe("solar inspector past days", () => {
         await waitForDays(page, month);
         await waitForHistoryPills(page, pastDays);
 
-        // Two reads, and only one of them is the month's: the closed row asks
-        // for today, the only day it holds that can have been measured, and the
+        // Two reads, and only one of them is the month's: the ribbon asks for
+        // today, the only day it opens with that can have been measured, and the
         // month asks for its own days up to today. Neither reaches past today,
         // because nothing there has happened yet.
         const afterOpening = await readRequestedRanges(page);
@@ -715,9 +448,7 @@ test.describe("solar inspector calendar layout", () => {
 
     test("a Monday-first locale offsets the month to its Monday column", async ({ page }) => {
         await loadCardBundle(page);
-        await mount(page, 30, "monday");
-        await pressMore(page);
-        await waitForDays(page, daysOfThisMonth());
+        await mountCalendar(page, { firstWeekday: "monday" });
 
         const grid = await readGrid(page);
         expect(grid.blanks).toBe(0);
@@ -727,116 +458,10 @@ test.describe("solar inspector calendar layout", () => {
 
     test("a Sunday-first locale offsets it one column further", async ({ page }) => {
         await loadCardBundle(page);
-        await mount(page, 30, "sunday");
-        await pressMore(page);
-        await waitForDays(page, daysOfThisMonth());
+        await mountCalendar(page, { firstWeekday: "sunday" });
 
         expect((await readGrid(page)).blanks).toBe(0);
         await expectFirstColumn(page, 0);
-    });
-
-    test("the closed row is not a grid", async ({ page }) => {
-        await loadCardBundle(page);
-        await mount(page, 30, "monday");
-
-        const closed = await page.evaluate(() => {
-            const root = document.querySelector("helman-solar-inspector")
-                ?.shadowRoot?.querySelector("helman-solar-day-pills")?.shadowRoot;
-            const row = root?.querySelector(".pill-row") as HTMLElement;
-            return {
-                blanks: root?.querySelectorAll(".pill-blank").length ?? 0,
-                display: getComputedStyle(row).display,
-            };
-        });
-        expect(closed).toEqual({ blanks: 0, display: "flex" });
-    });
-});
-
-test.describe("solar inspector header layout", () => {
-    test.beforeEach(async ({ page }) => {
-        await loadCardBundle(page);
-    });
-
-    /**
-     * A phone-width card. The pills are the widest thing in the header and the
-     * one part that cannot get much narrower, so if anything about them is
-     * allowed to set the card's width, every chart below inherits it and the
-     * card runs off the screen. The row has to scroll inside itself instead.
-     */
-    test("the day row never widens the card", async ({ page }) => {
-        await page.setViewportSize({ width: 360, height: 900 });
-        await mount(page);
-
-        const layout = await page.evaluate(() => {
-            const root = document.querySelector("helman-solar-inspector")!.shadowRoot!;
-            const body = root.querySelector(".body") as HTMLElement;
-            const row = (root.querySelector("helman-solar-day-pills") as HTMLElement)
-                .shadowRoot!.querySelector(".pill-row") as HTMLElement;
-            return {
-                bodyScroll: body.scrollWidth,
-                bodyClient: body.clientWidth,
-                rowScroll: row.scrollWidth,
-                rowClient: row.clientWidth,
-            };
-        });
-
-        expect(layout.bodyScroll).toBe(layout.bodyClient);
-        expect(layout.rowScroll).toBeGreaterThan(layout.rowClient);
-    });
-
-    /**
-     * On a phone the row holds two or three pills and scrolls for the rest.
-     * Selecting one that is off to the right — with the arrows, or from a
-     * hand-scrolled row — has to bring it into view, or the highlight lands
-     * somewhere nobody can see.
-     */
-    test("selecting a day off the edge scrolls it into view", async ({ page }) => {
-        await page.setViewportSize({ width: 360, height: 900 });
-        await mount(page);
-
-        const offscreen = await page.evaluate(() => {
-            const root = (document.querySelector("helman-solar-inspector") as HTMLElement)
-                .shadowRoot!.querySelector("helman-solar-day-pills")!.shadowRoot!;
-            const row = root.querySelector(".pill-row")!.getBoundingClientRect();
-            const pills = Array.from(root.querySelectorAll(".pill"));
-            const last = pills[pills.length - 1].getBoundingClientRect();
-            return { hidden: last.right > row.right, count: pills.length };
-        });
-        expect(offscreen.hidden).toBe(true);
-
-        await clickPill(page, offscreen.count - 1);
-        await page.waitForFunction(() => {
-            const root = (document.querySelector("helman-solar-inspector") as HTMLElement)
-                .shadowRoot!.querySelector("helman-solar-day-pills")!.shadowRoot!;
-            const row = root.querySelector(".pill-row")!.getBoundingClientRect();
-            const selected = root.querySelector(".pill.selected")?.getBoundingClientRect();
-            return !!selected && selected.left >= row.left - 1 && selected.right <= row.right + 1;
-        });
-    });
-
-    test("pills shrink to their labels before the row scrolls", async ({ page }) => {
-        await page.setViewportSize({ width: 600, height: 900 });
-        await mount(page);
-
-        const layout = await readNavLayout(page);
-        // Narrower than the comfortable width they hold when there is room...
-        expect(Math.max(...layout.pillWidths)).toBeLessThan(74);
-        // ...but never narrower than what they have to say.
-        for (const pill of layout.pills) {
-            expect(pill.width).toBeGreaterThanOrEqual(pill.labelWidth);
-        }
-        expect(layout.scrolls).toBe(false);
-    });
-
-    test("a row that cannot fit even at label width scrolls", async ({ page }) => {
-        await page.setViewportSize({ width: 360, height: 900 });
-        await mount(page);
-
-        const layout = await readNavLayout(page);
-        expect(layout.scrolls).toBe(true);
-        for (const pill of layout.pills) {
-            expect(pill.width).toBeGreaterThanOrEqual(pill.labelWidth);
-        }
     });
 });
 
@@ -883,10 +508,8 @@ test.describe("the scrolling calendar scales to what is on screen", () => {
     test.beforeEach(async ({ page }) => {
         await page.emulateMedia({ reducedMotion: "reduce" });
         await loadCardBundle(page);
-        await mount(page, 1100, "monday", true, true);
+        await mountCalendar(page, { minDaysBack: 1100, firstWeekday: "monday", measureToday: true, brightPast: true });
         await waitForMixedToday(page);
-        await pressMore(page);
-        await waitForDays(page, daysOfThisMonth());
     });
 
     test("a brighter day still in the buffer does not shrink today's bar", async ({ page }) => {
@@ -932,14 +555,6 @@ test.describe("the scrolling calendar scales to what is on screen", () => {
         // The 30 kWh day on screen now sets the scale: this month's 6 kWh day fills a fifth.
         await expect.poll(async () => (await solarFills(page)).sixKwh).toBeCloseTo(20, 1);
     });
-
-    test("closing the picker gives the row its own scale back", async ({ page }) => {
-        await pressMore(page);
-        await waitForDays(page, Array.from({ length: 8 }, (_, offset) => dayAt(offset)));
-        // Today's 5.4 kWh is the brightest of the row's own days, so it fills its bar again,
-        // rather than the 90 % the calendar's on-screen 6 kWh scale drew.
-        await expect.poll(async () => (await solarFills(page)).today).toBe(100);
-    });
 });
 
 /**
@@ -965,9 +580,7 @@ test.describe("continuous detail calendar", () => {
     test.beforeEach(async ({ page }) => {
         await page.emulateMedia({ reducedMotion: "reduce" });
         await loadCardBundle(page);
-        await mount(page, 1100, "monday");
-        await pressMore(page);
-        await waitForDays(page, daysOfThisMonth());
+        await mountCalendar(page, { minDaysBack: 1100, firstWeekday: "monday" });
     });
 
     test("August 1 to July 31 scrolls without loading, then loads exactly once at the click position", async ({ page }) => {

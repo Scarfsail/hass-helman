@@ -257,12 +257,13 @@ class SolarInspector:
         *,
         house_breakdown: bool = False,
         house_forecast: bool = False,
+        source_hourly: bool = False,
     ) -> dict[str, Any]:
         """Measured figures for a span of history, bucketed into local days or months.
 
         One statistics read for the whole span, however wide it is -- plus a
-        short second one over the last few hours when the span reaches today,
-        because the hourly table stops at the last compiled hour and the bucket
+        short second one over the last few hours when the span reaches today or
+        ended only a moment ago, because the hourly table stops at the last compiled hour and the bucket
         in progress would otherwise be hours short. The inspector
         has two consumers for this: the day pills, which compare a week of days,
         and the aggregate views, which draw a month of days or a year of months.
@@ -286,6 +287,13 @@ class SolarInspector:
         forecast predicted for the bucket, folded from the forecast sensor's
         hourly means. It joins the one read rather than adding a second, which
         is why the pills can carry it for a month of days.
+
+        ``source_hourly`` adds ``solarHourlyWh``, ``batteryDischargeHourlyWh`` and
+        ``gridImportHourlyWh`` to every day row: the hours the day's totals are the
+        sum of, already in hand from the same read.
+
+        ``statisticsFailed`` is in the reply only when the statistics could not be
+        read: its rows are then empty for want of an answer, not of data.
 
         Note that the DST hazard :func:`_money_points` documents does *not* carry
         over. That one is about repeated ``"HH:MM"`` slot labels colliding on the
@@ -358,14 +366,18 @@ class SolarInspector:
             bucket=bucket,
             local_tz=local_tz,
             house_forecast=house_forecast,
+            source_hourly=source_hourly,
         )
 
-        return {
+        payload = {
             "bucket": bucket,
             "priceUnit": await self._resolve_span_currency(import_price_config),
             "days": days,
             "range": navigation_range,
         }
+        if history.statistics_failed:
+            payload["statisticsFailed"] = True
+        return payload
 
     # --- What a span read needs, for callers outside this service -------------
     #

@@ -10,7 +10,7 @@ import {
     dayAt,
     mountThreeDays,
     mouseDrag,
-    pressPill,
+    pressDay,
     readPanels,
     readView,
     releaseDay,
@@ -118,12 +118,12 @@ test.describe("following the clock", () => {
 test.describe("a change of day", () => {
     test("from following, the other day keeps the hours and today follows again", async ({ page }) => {
         await mountThreeDays(page, { nowIso: NOON });
-        await pressPill(page, TOMORROW);
+        await pressDay(page, TOMORROW);
         await expect.poll(() => readView(page))
             .toMatchObject({ selected: TOMORROW, start: 660, end: 1380, following: false, loading: false });
 
         await setClock(page, `${TODAY}T14:10:00.000Z`);
-        await pressPill(page, TODAY);
+        await pressDay(page, TODAY);
         await expect.poll(() => readView(page)).toMatchObject({ selected: TODAY, start: 780, end: 1500, following: true });
     });
 
@@ -134,13 +134,13 @@ test.describe("a change of day", () => {
         const dragged = { start: 780, end: 1500, following: false };
         await expect.poll(() => readView(page)).toMatchObject({ selected: TODAY, ...dragged });
         // The day already selected changes nothing.
-        await pressPill(page, TODAY);
+        await pressDay(page, TODAY);
         expect(await readView(page)).toMatchObject({ selected: TODAY, ...dragged });
 
-        await pressPill(page, TOMORROW);
+        await pressDay(page, TOMORROW);
         // Tomorrow is the last day there is, so the window is held inside it.
         await expect.poll(() => readView(page)).toMatchObject({ selected: TOMORROW, start: 720, end: 1440, loading: false });
-        await pressPill(page, TODAY);
+        await pressDay(page, TODAY);
         await expect.poll(() => readView(page)).toMatchObject({ selected: TODAY, start: 720, end: 1440, following: false });
     });
 
@@ -148,7 +148,7 @@ test.describe("a change of day", () => {
         await mountThreeDays(page, { nowIso: NOON });
         await pressWindow(page, "sun");
         for (const [day, offset] of [[TODAY, 0], [TOMORROW, 1], [TODAY, 0]] as const) {
-            await pressPill(page, day);
+            await pressDay(page, day);
             await expect.poll(() => readView(page)).toMatchObject({
                 selected: day, start: solarHours(offset).start * 60, end: solarHours(offset).end * 60, following: false,
             });
@@ -159,7 +159,7 @@ test.describe("a change of day", () => {
         const dayAfter = dayAt(2);
         await mountThreeDays(page, { nowIso: `${TODAY}T21:20:00.000Z`, lastDay: dayAfter, heldDates: [dayAfter] });
         await expect.poll(() => readView(page)).toMatchObject({ start: 1200, end: 1920, overlayDate: TOMORROW });
-        await pressPill(page, TOMORROW);
+        await pressDay(page, TOMORROW);
         await expect.poll(() => requestedDates(page)).toContain(dayAfter);
         await releaseDay(page, dayAfter);
         await expect.poll(() => readView(page))
@@ -169,7 +169,7 @@ test.describe("a change of day", () => {
     test("while the next day loads, the old one stays up in the same minutes with no day beside it", async ({ page }) => {
         await mountThreeDays(page, { nowIso: `${TODAY}T00:20:00.000Z`, heldDates: [TOMORROW] });
         await expect.poll(() => readView(page)).toMatchObject({ start: -60, end: 660, overlayDate: YESTERDAY });
-        await pressPill(page, TOMORROW);
+        await pressDay(page, TOMORROW);
         await expect.poll(() => readView(page)).toMatchObject({ start: -60, end: 660, overlayDate: null, loading: true });
         // The totals are still the old day's, and say so.
         expect((await readPanels(page)).at(-1)).toContain("Daily totals · Wed, Oct 21");
@@ -182,9 +182,9 @@ test.describe("a change of day", () => {
     test("a day that failed to load leaves no error on the next one", async ({ page }) => {
         await mountThreeDays(page, { nowIso: NOON, failedDates: [TOMORROW] });
         const error = page.locator("helman-solar-inspector .note", { hasText: "No such day" });
-        await pressPill(page, TOMORROW);
+        await pressDay(page, TOMORROW);
         await expect(error).toBeVisible();
-        await pressPill(page, TODAY);
+        await pressDay(page, TODAY);
         await expect(error).toHaveCount(0);
         await expect(page.locator("helman-solar-inspector .content-shell.is-loading")).toHaveCount(0);
         expect(await readView(page)).toMatchObject({ selected: TODAY, following: true });
@@ -192,7 +192,7 @@ test.describe("a change of day", () => {
 
     test("back to now reads the clock afresh after two hours on another day", async ({ page }) => {
         await mountThreeDays(page, { nowIso: NOON });
-        await pressPill(page, TOMORROW);
+        await pressDay(page, TOMORROW);
         await expect.poll(() => readView(page)).toMatchObject({ selected: TOMORROW, loading: false });
         await setClock(page, `${TODAY}T14:20:00.000Z`);
         await windowControl(page).locator.locator(".back-to-now").click();

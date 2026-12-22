@@ -1182,6 +1182,7 @@
         "year": "Rok",
         "by_month": "po měsících",
         "following": "Sleduje čas",
+        "following_title": "Okno se posouvá s časem. Stisknutím zobrazíte aktuální čas.",
         "back_to_now": "Zpět na teď",
         "time_on_screen": "Čas na obrazovce",
         "shorter": "O hodinu méně",
@@ -1193,6 +1194,12 @@
         "detail": "Detail v minutách",
         "follow_now": "Sledovat aktuální čas",
         "show_a_whole": "Zobrazit celý"
+      },
+      "ribbon": {
+        "earlier": "Dřívější dny",
+        "later": "Pozdější dny",
+        "longest": "{count} h max.",
+        "shortest": "{count} h min."
       },
       "show_selected_day": "Zobrazit vybraný den",
       "selected_above": "výše",

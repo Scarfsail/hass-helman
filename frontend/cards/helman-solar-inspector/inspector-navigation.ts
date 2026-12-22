@@ -1,10 +1,10 @@
-import { addDays, daysBetween, formatIsoDate, parseDayKey } from "../shared/time/day-key";
+import { formatIsoDate, parseDayKey } from "../shared/time/day-key";
 import { calendarWindow } from "./day-pill-model";
 
 /**
  * Where the inspector can be navigated to, as pure functions of the dates and
  * the view they are asked about. The element owns the state; these answer what
- * a span, a month or the pill row is for it.
+ * a span, a month or the calendar is for it.
  */
 
 /** Day view, or one of the two history-only aggregate widths. */
@@ -29,8 +29,8 @@ export function parseOrToday(dayKey: string, today: string): { year: number; mon
 /**
  * The first and last day of the calendar month a day falls in.
  *
- * View-independent on purpose, unlike {@link spanBounds}: the expanded pill
- * row is a month of days whichever view is on screen, and asking for a span
+ * View-independent on purpose, unlike {@link spanBounds}: the calendar is a
+ * month of days whichever view is on screen, and asking for a span
  * while the year view is up would answer with a year. Every caller goes
  * through here so a month has one definition.
  */
@@ -64,56 +64,29 @@ export function spanBounds(
 }
 
 /**
- * The days the pill row offers, derived from the selected one.
- *
- * Expanded detail uses a three-month buffer around the browsing anchor.
- * Aggregate views keep their single month around the focused bucket.
- *
- * Collapsed, the row is what it has always been: today to the end of the
- * forecast when the selection is not behind, and otherwise a fixed seven-day
- * block. The block is a function of the selection alone — no offset to keep
- * in step with it — and every day inside one block maps back to that same
- * block, so clicking a pill never moves the row out from under the click.
+ * The days the open calendar offers: in the day view a three-month buffer
+ * around the browsing anchor, in an aggregate view the single month around the
+ * focused bucket.
  */
 export function pillWindow(options: {
   today: string;
   selectedDate: string;
   mode: InspectorViewMode;
-  expanded: boolean;
   calendarAnchor: string;
   focusBucket: string | null;
   dayRange: NavigationRange | null;
   firstWeekday: number;
-  houseFocus: boolean;
 }): { start: string; end: string } {
-  const { today, mode, expanded, dayRange } = options;
+  const { today, dayRange } = options;
   const selected = options.selectedDate || today;
-  if (expanded && mode === "day") {
+  if (options.mode === "day") {
     return calendarWindow(options.calendarAnchor || selected, dayRange?.minDate ?? selected,
       dayRange?.maxDate ?? today, options.firstWeekday);
   }
-  if (expanded) {
-    // Anchored on the bucket the aggregate views have selected, when they
-    // have one, and only otherwise on the date. In the year view the selected
-    // date is the span start, so anchoring on it alone drew January under
-    // every month of the year -- and dropped the reader into a January day
-    // when they clicked one.
-    return monthBounds(options.focusBucket ?? selected, today);
-  }
-  if (options.houseFocus) {
-    // House pills only carry elapsed days, so the row is a seven-day block
-    // ending today rather than one starting there -- otherwise the panel
-    // opens on a row of unavailable gauges.
-    const daysBack = Math.max(0, daysBetween(selected, today));
-    const end = addDays(today, -7 * Math.floor(daysBack / 7));
-    return { start: addDays(end, -6), end };
-  }
-  if (selected >= today) {
-    return { start: today, end: dayRange?.maxDate ?? today };
-  }
-
-  const daysBack = daysBetween(selected, today);
-  const weeksBack = Math.ceil(daysBack / 7);
-  const start = addDays(today, -7 * weeksBack);
-  return { start, end: addDays(start, 6) };
+  // Anchored on the bucket the aggregate views have selected, when they
+  // have one, and only otherwise on the date. In the year view the selected
+  // date is the span start, so anchoring on it alone drew January under
+  // every month of the year -- and dropped the reader into a January day
+  // when they clicked one.
+  return monthBounds(options.focusBucket ?? selected, today);
 }

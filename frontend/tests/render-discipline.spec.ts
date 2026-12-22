@@ -48,7 +48,7 @@ const PILL_DAYS = 4;
 const WATCHED_TAGS = [
     "helman-solar-inspector-card",
     "helman-solar-inspector",
-    "helman-solar-day-pills",
+    "helman-solar-day-ribbon",
     "helman-solar-schedule-band-strip",
     "helman-solar-price-strip",
 ] as const;
@@ -174,7 +174,7 @@ test("an idle hass replacement re-renders nothing", async ({ page }) => {
     expect(await updateCounts(page)).toEqual({
         "helman-solar-inspector-card": 0,
         "helman-solar-inspector": 0,
-        "helman-solar-day-pills": 0,
+        "helman-solar-day-ribbon": 0,
         "helman-solar-schedule-band-strip": 0,
         "helman-solar-price-strip": 0,
     });

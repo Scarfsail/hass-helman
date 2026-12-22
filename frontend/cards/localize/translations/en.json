@@ -32,6 +32,7 @@
         "year": "Year",
         "by_month": "by month",
         "following": "Following",
+        "following_title": "The window moves with the clock. Press to bring now into view.",
         "back_to_now": "Back to now",
         "time_on_screen": "Time on screen",
         "shorter": "One hour less",
@@ -43,6 +44,12 @@
         "detail": "Detail, minutes",
         "follow_now": "Follow now",
         "show_a_whole": "Show a whole"
+      },
+      "ribbon": {
+        "earlier": "Earlier days",
+        "later": "Later days",
+        "longest": "{count} h max",
+        "shortest": "{count} h min"
       },
       "show_selected_day": "Show selected day",
       "selected_above": "above",

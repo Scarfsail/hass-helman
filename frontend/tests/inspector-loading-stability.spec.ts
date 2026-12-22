@@ -43,18 +43,17 @@ async function mountDayViewInspector(page: Page): Promise<void> {
 }
 
 /**
- * Move to tomorrow, which the default row already offers -- unlike a past
- * day, it needs no "more" press first, so the only thing that changes on
- * screen is the day itself, not the picker's own layout underneath it.
+ * Move to tomorrow, which the ribbon opens with, so the only thing that changes
+ * on screen is the day itself.
  */
 async function pressNextDay(page: Page): Promise<void> {
     await page.evaluate(() => {
         const todayIso = new Date().toISOString().slice(0, 10);
         const tomorrow = new Date(Date.parse(`${todayIso}T00:00:00Z`) + 86_400_000)
             .toISOString().slice(0, 10);
-        const pills = document.querySelector("helman-solar-inspector")?.shadowRoot
-            ?.querySelector("helman-solar-day-pills")?.shadowRoot;
-        (pills?.querySelector(`.pill[data-day="${tomorrow}"]`) as HTMLButtonElement | null)?.click();
+        const ribbon = document.querySelector("helman-solar-inspector")?.shadowRoot
+            ?.querySelector("helman-solar-day-ribbon")?.shadowRoot;
+        (ribbon?.querySelector(`.day[data-day="${tomorrow}"]`) as HTMLButtonElement | null)?.click();
     });
 }
 

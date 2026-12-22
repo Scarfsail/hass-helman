@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { forecastPayload } from "./support/payload-builders";
-import { buildSlotForecastProjection } from "../cards/shared/schedule/model/slot-forecast-model";
+import { buildSlotForecastMap, buildSlotForecastProjection } from "../cards/shared/schedule/model/slot-forecast-model";
 import type { ScheduleDisplaySlot } from "../cards/shared/schedule/schedule-types";
 
 const start = Date.parse("2026-01-01T00:00:00Z");
@@ -46,14 +46,14 @@ test("preserves hourly and quarter-hour forecast values through a feed gap", () 
     });
 
     const quarters = buildSlotForecastProjection(forecast, [slot(0), slot(1), slot(4), slot(5)]);
-    expect(quarters.points.get(at(0))).toEqual({ socPct: 41, solarWh: 8,
+    expect(quarters.points.get(at(0))).toEqual({ socPct: 41, solarWh: 8, batteryDischargeKwh: null,
         gridNetKwh: -0.5, gridImportKwh: 1, gridExportKwh: 0.5,
         availableSurplusKwh: 0.75, price: 1 });
     expect(quarters.points.get(at(1))?.price).toBeNull();
-    expect(quarters.points.get(at(4))).toEqual({ socPct: 55, solarWh: 12,
+    expect(quarters.points.get(at(4))).toEqual({ socPct: 55, solarWh: 12, batteryDischargeKwh: 0,
         gridNetKwh: 0.5, gridImportKwh: 0, gridExportKwh: 0.5,
         availableSurplusKwh: null, price: 2 });
-    expect(quarters.points.get(at(5))).toEqual({ socPct: null, solarWh: null,
+    expect(quarters.points.get(at(5))).toEqual({ socPct: null, solarWh: null, batteryDischargeKwh: null,
         gridNetKwh: null, gridImportKwh: null, gridExportKwh: null,
         availableSurplusKwh: null, price: null });
     expect(quarters.solarMaxWh).toBe(12);
@@ -69,4 +69,25 @@ test("preserves hourly and quarter-hour forecast values through a feed gap", () 
     expect(hourly.points.get(at(0))?.availableSurplusKwh).toBe(3);
     expect(hourly.points.get(at(4))?.gridExportKwh).toBe(0.5);
     expect(hourly.gridMaxAbsKwh).toBe(4);
+});
+
+test("reads the battery's discharge by overlap, from a first entry that is short and off the slot grid", () => {
+    const base = forecastPayload().battery_capacity;
+    const entry = (startMinutes: number, minutes: number, dischargedKwh: number) => ({
+        timestamp: new Date(start + startMinutes * 60_000).toISOString(), durationHours: minutes / 60, dischargedKwh, socPct: 50,
+    }) as (typeof base.series)[number];
+    const forecast = forecastPayload({
+        battery_capacity: { ...base, status: "available", series: [entry(7, 8, 0.2), entry(15, 15, 0.4), entry(30, 60, 2)] },
+    });
+    for (const [slots, expected] of [
+        [[0, 1, 2, 5, 6].map((index) => slot(index)), [0.2, 0.4, 0.5, 0.5, null]],
+        [[slot(0, 4), slot(4, 4)], [1.6, 1]],
+    ] as const) {
+        const { points } = buildSlotForecastMap(forecast, slots);
+        slots.forEach(({ id }, index) => {
+            const discharged = points.get(id)!.batteryDischargeKwh;
+            if (expected[index] === null) expect(discharged).toBeNull();
+            else expect(discharged).toBeCloseTo(expected[index]!, 9);
+        });
+    }
 });

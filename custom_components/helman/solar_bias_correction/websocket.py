@@ -76,6 +76,7 @@ async def ws_get_solar_bias_explainability(
         vol.Optional("bucket", default="day"): vol.In(("day", "month")),
         vol.Optional("house_breakdown", default=False): bool,
         vol.Optional("house_forecast", default=False): bool,
+        vol.Optional("source_hourly", default=False): bool,
     }
 )
 @websocket_api.async_response
@@ -101,6 +102,13 @@ async def ws_get_solar_bias_day_aggregates(
     (``houseForecastWh``), read from the house forecast sensor's hourly means in
     the same statistics read. Off by default for the same reason: only the
     house-focused inspector's pills look at it.
+
+    ``source_hourly`` asks for each day's solar, battery discharge and grid
+    import energy by local hour as well (``solarHourlyWh``,
+    ``batteryDischargeHourlyWh``, ``gridImportHourlyWh``), folded from the series
+    the daily totals are summed from. Off by default because only the
+    inspector's day ribbon draws the shape of a day; a month bucket never
+    carries them.
     """
     raw_start = msg.get("start_date")
     raw_end = msg.get("end_date")
@@ -118,6 +126,7 @@ async def ws_get_solar_bias_day_aggregates(
             msg.get("bucket", "day"),
             house_breakdown=bool(msg.get("house_breakdown", False)),
             house_forecast=bool(msg.get("house_forecast", False)),
+            source_hourly=bool(msg.get("source_hourly", False)),
         )
     except Exception:
         _LOGGER.exception("Unexpected solar bias day aggregates failure")

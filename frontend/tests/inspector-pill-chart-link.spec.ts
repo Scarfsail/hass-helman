@@ -483,9 +483,6 @@ test.describe("the pill row's border says which days have happened", () => {
         const today = FIXED_TODAY;
         expect(styles.find((pill) => pill.day === today)?.state).toBe("measured");
         expect(styles.find((pill) => pill.day === today)?.border).toBe("solid");
-        await toggleMore(page);
-        const closed = await pillBorderStyles(page);
-        expect(closed.find((pill) => pill.day === today)?.border).toBe("solid");
     });
 });
 

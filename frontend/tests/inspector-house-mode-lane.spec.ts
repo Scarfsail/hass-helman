@@ -5,7 +5,7 @@ import { installFixedClock } from "./support/fixed-clock";
 import { HA_DIALOG_STUB } from "./support/ha-dialog-stub";
 import { inspectorElement, mountInspector, pressStop } from "./support/inspector";
 import { mockRequests, type MockReply } from "./support/mock-hass";
-import { TOMORROW, mountThreeDays, mouseDrag, plotBox, pressPill, readView } from "./support/pan-inspector";
+import { TOMORROW, mountThreeDays, mouseDrag, plotBox, pressDay, readView } from "./support/pan-inspector";
 import { cardTree, daySeries, houseModesPayload } from "./support/payload-builders";
 
 /**
@@ -134,7 +134,7 @@ test("a drag that starts on the lane moves the chart and opens nothing", async (
 test("the modes are read once for every day, and again when a change is announced", async ({ page }) => {
     await mountThreeDays(page, { openingWindow: "day", houseModes: EVERYWHERE });
     await expectMinutes(page, bars(page), [0, 1440]);
-    await pressPill(page, TOMORROW);
+    await pressDay(page, TOMORROW);
     await expect.poll(() => readView(page)).toMatchObject({ selected: TOMORROW, loading: false });
     // Nor does a card taken out and put back on the same connection read them.
     await inspectorElement(page).evaluate(async (inspector) => {
@@ -178,7 +178,7 @@ test("a failed read keeps the lane and the inspector working", async ({ page }) 
     // Checked before the day changes, which would clear a raised error.
     await expect(bars(page)).toHaveCount(1);
     await expect(page.locator("helman-solar-inspector .body > .note")).toHaveCount(0);
-    await pressPill(page, TOMORROW);
+    await pressDay(page, TOMORROW);
     await expect.poll(() => readView(page)).toMatchObject({ selected: TOMORROW, loading: false });
     await expect(bars(page)).toHaveCount(1);
     await expect(page.locator("helman-solar-inspector .body > .note")).toHaveCount(0);

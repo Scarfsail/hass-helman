@@ -29,6 +29,8 @@ export interface MockHass {
     connection: {
         sendMessagePromise: (request: MockRequest) => Promise<unknown>;
         subscribeMessage: (listener: (message: unknown) => void, request: MockRequest) => Promise<() => void>;
+        addEventListener: (event: string, listener: () => void) => void;
+        removeEventListener: (event: string, listener: () => void) => void;
     };
 }
 
@@ -42,6 +44,8 @@ declare global {
         __setMockReply: (hass: { callWS: (request: MockRequest) => Promise<unknown> }, command: string, response: MockReply) => void;
         __clearMockReply: (hass: { callWS: (request: MockRequest) => Promise<unknown> }, command: string) => void;
         __mockHass: (overrides?: MockReplies, onRequest?: (request: MockRequest) => void) => MockHass;
+        /** Home Assistant is back on the connection it had. Answers how many listened. */
+        __fireReconnected: () => number;
         /** The replies `serializeReplies` sent over, built in the page. */
         __pageReplies: (replies: SerializedReplies, arg: unknown) => MockReplies;
         /** An admin's `hass` in `language`, answering through the shared router. */
@@ -89,6 +93,12 @@ export async function installMockHass(page: Page): Promise<void> {
             return JSON.stringify(canonical(value));
         };
         const listeners: Array<(message: unknown) => void> = [];
+        const readyListeners = new Set<() => void>();
+        window.__fireReconnected = () => {
+            const heard = [...readyListeners];
+            for (const listener of heard) listener();
+            return heard.length;
+        };
         const controls = new WeakMap<Function, { set: (command: string, response: MockReply) => void; clear: (command: string) => void }>();
         window.__setMockReply = (hass, command, response) => {
             const control = controls.get(hass.callWS);
@@ -178,6 +188,8 @@ export async function installMockHass(page: Page): Promise<void> {
                             if (index !== -1) listeners.splice(index, 1);
                         };
                     },
+                    addEventListener: (event, listener) => { if (event === "ready") readyListeners.add(listener); },
+                    removeEventListener: (event, listener) => { if (event === "ready") readyListeners.delete(listener); },
                 },
             };
         };
