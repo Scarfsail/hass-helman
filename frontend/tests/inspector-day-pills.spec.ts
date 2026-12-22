@@ -5,7 +5,7 @@ import { FIXED_NOW_ISO, FIXED_TODAY, installFixedClock } from "./support/fixed-c
 import { loadBundle, nextFrame } from "./support/card-page";
 import { forecastPayload, scheduleSlots } from "./support/payload-builders";
 import type { BatteryCapacityForecastHourDTO, GridForecastSlotDTO } from "../cards/helman-api";
-import { mountInspector } from "./support/inspector";
+import { mountInspector, pressStop } from "./support/inspector";
 import { selectedSpan } from "./support/inspector-aggregate-harness";
 import type { HelmanSolarDayPills } from "../cards/helman-solar-inspector/helman-solar-day-pills";
 import type { HelmanSolarInspector } from "../cards/helman-solar-inspector/helman-solar-inspector";
@@ -326,7 +326,6 @@ async function clickPill(page: Page, index: number): Promise<void> {
 }
 
 type NavLayout = {
-    twoRows: boolean;
     scrolls: boolean;
     pillWidths: number[];
     pills: Array<{ width: number; labelWidth: number }>;
@@ -335,13 +334,10 @@ type NavLayout = {
 async function readNavLayout(page: Page): Promise<NavLayout> {
     return page.evaluate(() => {
         const root = (document.querySelector("helman-solar-inspector") as HTMLElement).shadowRoot!;
-        const dayNav = root.querySelector(".day-nav")!.getBoundingClientRect();
-        const actions = root.querySelector(".nav-actions")!.getBoundingClientRect();
         const pillsRoot = (root.querySelector("helman-solar-day-pills") as HTMLElement).shadowRoot!;
         const row = pillsRoot.querySelector(".pill-row") as HTMLElement;
         const pills = Array.from(pillsRoot.querySelectorAll(".pill")) as HTMLElement[];
         return {
-            twoRows: Math.round(actions.top) >= Math.round(dayNav.bottom),
             scrolls: row.scrollWidth > row.clientWidth,
             pillWidths: pills.map((pill) => pill.getBoundingClientRect().width),
             pills: pills.map((pill) => ({
@@ -788,44 +784,6 @@ test.describe("solar inspector header layout", () => {
         expect(layout.rowScroll).toBeGreaterThan(layout.rowClient);
     });
 
-    test("the toolbar drops below the day row when they cannot share a line", async ({ page }) => {
-        await page.setViewportSize({ width: 360, height: 900 });
-        await mount(page);
-
-        const rows = await page.evaluate(() => {
-            const root = document.querySelector("helman-solar-inspector")!.shadowRoot!;
-            const top = (selector: string) =>
-                Math.round((root.querySelector(selector) as HTMLElement).getBoundingClientRect().top);
-            return { dayNav: top(".day-nav"), actions: top(".nav-actions"), more: top(".nav-more") };
-        });
-
-        expect(rows.actions).toBeGreaterThan(rows.dayNav);
-        // Everything that is not a day goes with the toolbar, so the narrow
-        // header is one line of days and one line of controls.
-        expect(rows.more).toBe(rows.actions);
-    });
-
-    /**
-     * The toggle leads the toolbar and is the same height as the controls
-     * beside it — it is read as part of that row, not as an appendage of the
-     * pills.
-     */
-    test("the more toggle leads the toolbar", async ({ page }) => {
-        await page.setViewportSize({ width: 360, height: 900 });
-        await mount(page);
-
-        const geometry = await page.evaluate(() => {
-            const root = document.querySelector("helman-solar-inspector")!.shadowRoot!;
-            const box = (selector: string) =>
-                (root.querySelector(selector) as HTMLElement).getBoundingClientRect();
-            return { more: box(".nav-more"), slotToggle: box(".slot-size-toggle") };
-        });
-
-        // Ahead of the rest of the toolbar, and the same height as it.
-        expect(geometry.more.right).toBeLessThanOrEqual(geometry.slotToggle.left);
-        expect(Math.round(geometry.more.height)).toBe(Math.round(geometry.slotToggle.height));
-    });
-
     /**
      * On a phone the row holds two or three pills and scrolls for the rest.
      * Selecting one that is off to the right — with the arrows, or from a
@@ -856,22 +814,6 @@ test.describe("solar inspector header layout", () => {
         });
     });
 
-    /**
-     * What has to give, and in what order, as the card narrows: the toolbar
-     * leaves the line first, then the pills give up their slack down to their
-     * own labels, and only a row that still does not fit scrolls. Losing that
-     * order means scrolling for days that would have fitted.
-     */
-    test("the toolbar leaves the line before the pills give up any width", async ({ page }) => {
-        await page.setViewportSize({ width: 820, height: 900 });
-        await mount(page);
-
-        const layout = await readNavLayout(page);
-        expect(layout.twoRows).toBe(true);
-        expect(layout.pillWidths.every((width) => width === layout.pillWidths[0])).toBe(true);
-        expect(layout.scrolls).toBe(false);
-    });
-
     test("pills shrink to their labels before the row scrolls", async ({ page }) => {
         await page.setViewportSize({ width: 600, height: 900 });
         await mount(page);
@@ -895,42 +837,6 @@ test.describe("solar inspector header layout", () => {
         for (const pill of layout.pills) {
             expect(pill.width).toBeGreaterThanOrEqual(pill.labelWidth);
         }
-    });
-
-    /**
-     * Wide enough for one line: the days lead it and every control follows,
-     * with the more toggle first among them.
-     */
-    test("a header that fits keeps the days and the controls on one line", async ({ page }) => {
-        await page.setViewportSize({ width: 1280, height: 900 });
-        await mount(page);
-
-        const layout = await page.evaluate(() => {
-            const root = document.querySelector("helman-solar-inspector")!.shadowRoot!;
-            const box = (selector: string) =>
-                (root.querySelector(selector) as HTMLElement).getBoundingClientRect();
-            return {
-                dayNav: box(".day-nav"),
-                more: box(".nav-more"),
-                actions: box(".nav-actions"),
-                slotToggle: box(".slot-size-toggle"),
-                // Direct child: `››` is the last `.icon-button` of its own
-                // group, so a descendant match would find it instead.
-                refresh: box(".nav-actions > .icon-button:last-child"),
-                nav: box(".nav"),
-            };
-        });
-
-        // One line: the toolbar is centred against the taller day row rather
-        // than sitting below it.
-        expect(layout.actions.top).toBeLessThan(layout.dayNav.bottom);
-        // The toggle follows the last pill rather than the card's far edge — it
-        // opens the row, so it belongs where the hand already is.
-        expect(layout.more.left).toBeGreaterThanOrEqual(layout.dayNav.right - 1);
-        expect(layout.more.left - layout.dayNav.right).toBeLessThanOrEqual(12);
-        // The settings take the other end.
-        expect(layout.slotToggle.left).toBeGreaterThan(layout.more.right);
-        expect(layout.nav.right - layout.refresh.right).toBeLessThanOrEqual(2);
     });
 });
 
@@ -1181,14 +1087,14 @@ test.describe("continuous detail calendar", () => {
         await pressMore(page);
         await waitForDays(page, daysOfThisMonth());
         // Selected from outside the calendar: drilled into from a July column of the day-by-day view.
-        await page.locator(".slot-size-button").filter({ hasText: /^D$/ }).click();
+        await pressStop(page, "month");
         await page.locator('helman-solar-span-pills .months .pill[data-span="2026-07-01"]').click();
         await page.locator("helman-solar-aggregate-chart .bucket-column").nth(13).dblclick();
         await expect(calendarRow(page)).toBeAttached();
         await expect.poll(async () => (await calendarState(page)).selected).toBe("2026-07-14");
         await expect.poll(async () => (await calendarState(page)).month).toBe("2026-07-01");
         await browseMonth(page, "2026-02");
-        await page.locator(".slot-size-button").filter({ hasText: /^D$/ }).click();
+        await pressStop(page, "month");
         // The day-by-day view opens on the loaded day's month, not the browsed one.
         await expect.poll(() => selectedSpan(page)).toBe("2026-07-01");
     });

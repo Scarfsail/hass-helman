@@ -16,11 +16,10 @@ import {
     selectDaySlots,
     clickStop,
     columns,
-    activeStops,
     dblClickColumn,
     dblClickDayPill,
     dblClickSpanPill,
-    stopGroups,
+    windowSummary,
     toggleMore,
     loadCardBundle,
     mountAggregateInspector,
@@ -42,7 +41,7 @@ import { FIXED_NOW_ISO, FIXED_TODAY } from "./support/fixed-clock";
  * These are a *separate element* sitting where the day chart normally is, and
  * that is the property most of this file exists to hold. At a month's width a
  * whole day is one column, so the price rail, the planned-actions band, the SoC
- * trajectory, the day pills and the daylight toggle all describe something that
+ * trajectory and the day pills all describe something that
  * only exists inside a day; none of them may appear here, and — the other half
  * of the same claim — none of the day view's behaviour may change because these
  * views exist. The day-view specs assert that half by passing unchanged; this
@@ -164,8 +163,8 @@ test.describe("solar inspector aggregate views", () => {
      * floors rather than one field whichever view loaded last overwrote.
      *
      * The drill button used to say so, with a disabled state and a tooltip. It
-     * is gone -- the width toggle is the one way into a day now -- so what is
-     * left to assert is the quieter answer the toggle gives: it clamps into what
+     * is gone -- the window control is the way into a day now -- so what is
+     * left to assert is the quieter answer the control gives: it clamps into what
      * the day view can actually open rather than drawing an empty chart.
      */
     test("a day the recorder has purged opens the day view at its floor", async ({ page }) => {
@@ -222,8 +221,6 @@ test.describe("solar inspector aggregate views", () => {
                 price: has("helman-solar-price-strip"),
                 actions: has("helman-solar-schedule-band-strip"),
                 money: has("helman-solar-money-strip"),
-                daylight: [...root.querySelectorAll(".nav-actions .icon-button")]
-                    .some((button: Element) => button.textContent?.includes("☀")),
                 aggregate: has("helman-solar-aggregate-chart"),
             };
         });
@@ -233,7 +230,6 @@ test.describe("solar inspector aggregate views", () => {
         expect(present.price).toBe(false);
         expect(present.actions).toBe(false);
         expect(present.money).toBe(false);
-        expect(present.daylight).toBe(false);
     });
 
     test("clicking a column selects it, and a gutter click clears it", async ({ page }) => {
@@ -335,7 +331,7 @@ test.describe("solar inspector aggregate views", () => {
         expect(heading).toContain(" – ");
     });
 
-    /** The two paths the drill button used to serve, now the width toggle's own. */
+    /** The two paths the drill button used to serve, now the window control's own. */
     test("a minutes stop opens the day picked at D", async ({ page }) => {
         await clickStop(page, STOP_MONTH_VIEW);
         await waitForAggregateChart(page);
@@ -1186,7 +1182,7 @@ test.describe("the house composition at D and M", () => {
 /**
  * Drilling in by double-clicking the thing you are reading.
  *
- * The width toggle already reaches every level, and these tests are not about
+ * The window control already reaches every level, and these tests are not about
  * reaching them -- they are about the column in front of the reader being a way
  * in. So each one asserts the arrival, and one asserts the gesture the drill
  * must *not* take over: a modified double-click, which is two modified clicks a
@@ -1196,12 +1192,6 @@ test.describe("solar inspector drill-down", () => {
     test.beforeEach(async ({ page }) => {
         await loadCardBundle(page);
         await mountAggregateInspector(page);
-    });
-
-    test("the width toggle groups its stops by what they read", async ({ page }) => {
-        // Three groups, and the flat order across them unchanged -- the day
-        // view's three widths, a month of days, a year of months.
-        expect(await stopGroups(page)).toEqual([["15", "30", "60"], ["D"], ["M"]]);
     });
 
     test("double-clicking a month column at M opens it at D", async ({ page }) => {
@@ -1232,7 +1222,7 @@ test.describe("solar inspector drill-down", () => {
         await page.waitForFunction((day) => ((window as any).__dayRequests as string[]).includes(day), days[1]);
         await waitForDayChart(page);
         expect(await columns(page)).toEqual([]);
-        expect(await activeStops(page)).toEqual(["60"]);
+        expect(await windowSummary(page)).toBe("24 h | 60 min");
     });
 
     test("a modified double-click builds the selection instead of drilling", async ({ page }) => {
@@ -1251,7 +1241,7 @@ test.describe("solar inspector drill-down", () => {
 
     test("a column the day view cannot draw is not opened at all", async ({ page }) => {
         // The two views are bounded by two different stores, so at D there are
-        // real columns below the day view's own floor. The width toggle clamps
+        // real columns below the day view's own floor. The window control clamps
         // into that floor, which is right for a control that names no column;
         // a drill names exactly the one it was pointed at, so landing on some
         // other day would be the card answering a question nobody asked.

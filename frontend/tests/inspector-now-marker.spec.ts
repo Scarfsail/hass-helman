@@ -49,7 +49,7 @@ async function mount(page: Page, date: string): Promise<void> {
             availability: { hasProfile: true },
         },
         // Onto the day under test; the pills would otherwise leave it on today.
-        props: { daylightOnlyDefault: false, slotMinutesDefault: 60, _selectedDate: date },
+        props: { openingWindow: "day", slotMinutesDefault: 60, _selectedDate: date },
     });
 }
 

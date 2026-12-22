@@ -43,6 +43,8 @@ export const SOLAR_INSPECTOR_EMBED_CONFIG: HelmanSolarInspectorCardConfig = {
   hide_price_strip: true,
   hide_money_strip: true,
   chart_series: ["actual", "corrected"],
+  // What is judged is the whole of today's production, not the hours around now.
+  opening_window: "sun",
 };
 
 /**
@@ -62,9 +64,8 @@ export const HOUSE_INSPECTOR_EMBED_CONFIG: HelmanSolarInspectorCardConfig = {
   // ignore chart_series and would bring every other series back.
   hide_aggregate_views: true,
   house_focus: true,
-  // The house draws all day, so cropping to the sunlit hours would hide most
-  // of what is being judged.
-  daylight_only_default: false,
+  // The house draws all day, so all of today is what is being judged.
+  opening_window: "day",
   chart_series: ["houseForecast", "houseActual"],
 };
 

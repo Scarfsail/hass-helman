@@ -43,7 +43,7 @@ import {
  *
  * Each step takes what it reads as arguments -- the slot width, which series
  * the legend hides (`hidden`) and the config allows (`enabled`), the chart
- * width, the daylight crop -- and returns its result, so the element can
+ * width, the window -- and returns its result, so the element can
  * memoise every step on exactly those arguments (`../shared/memo-one.ts`) and
  * no step can read a field another one has not finished writing yet.
  */
@@ -550,11 +550,13 @@ export function buildStacks(
 /**
  * The minutes the plot spans, relative to the selected day's midnight.
  *
- * Normally a slice of that day, but a drag can carry it below 0 or past 1440
- * into a neighbouring day -- never wider than one day, so it overhangs at most
- * one of them.
+ * It can reach below 0 or past 1440 into a neighbouring day, but is never wider
+ * than one day, so it overhangs at most one of them.
  */
 export type DayWindow = { startMinutes: number; endMinutes: number };
+
+/** The whole of the selected day. */
+export const WHOLE_DAY: Readonly<DayWindow> = Object.freeze({ startMinutes: 0, endMinutes: MINUTES_PER_DAY });
 
 /** One of the forecast-before-a-correction lines the day chart draws. */
 export type CorrectionLine = {
@@ -588,16 +590,15 @@ export function correctionLines(view: InspectorPayload): CorrectionLine[] {
  * threshold to the hour past the last. Cropping to this window fills the plot
  * with the daylight curve instead of squeezing it between empty night hours on
  * either side. With no solar above the threshold anywhere (a fully clouded
- * winter day, or no forecast yet) there is none, and the caller falls back to
- * the whole day so the other series still have somewhere to sit.
+ * winter day, or no forecast yet) there is none.
  */
-function solarWindow(
+export function solarWindow(
   payload: InspectorPayload,
   thresholdW: number,
   hidden: ReadonlySet<SeriesKey>,
   enabled: readonly SeriesKey[] | undefined,
   corrections: boolean,
-): { start: number; end: number } | null {
+): DayWindow | null {
   const threshold = Number.isFinite(thresholdW) ? thresholdW : 100;
   let first = Number.POSITIVE_INFINITY;
   let last = Number.NEGATIVE_INFINITY;
@@ -607,8 +608,8 @@ function solarWindow(
   // allowed: the correction lines are off by default, so they crop only while
   // shown, and a card that hides the solar series would otherwise crop to
   // solar hours while showing none of them, hiding the hours its visible series
-  // live in. The `!isFinite` fallback below already means "show the whole
-  // day", which is what no visible solar wants.
+  // live in. The `!isFinite` answer below already means "no sun hours",
+  // which is what no visible solar wants.
   const drawn = (["corrected", "actual"] as const)
     .filter((key) => isSeriesVisible(hidden, enabled, key))
     .map((key) => payload.series[key]);
@@ -626,40 +627,24 @@ function solarWindow(
   const start = Math.max(0, Math.floor(first / 60) * 60);
   // `last` is the start of a slot, so include the hour it falls in.
   const end = Math.min(MINUTES_PER_DAY, (Math.floor(last / 60) + 1) * 60);
-  return end > start ? { start, end } : null;
+  return end > start ? { startMinutes: start, endMinutes: end } : null;
 }
 
-/** How far before the current hour today's following window starts. */
+/** The sun hours of a day, or all of it when it has none, so the other series still have somewhere to sit. */
+export function sunWindow(...args: Parameters<typeof solarWindow>): DayWindow {
+  return solarWindow(...args) ?? WHOLE_DAY;
+}
+
+/** How far before the current hour a following window starts. */
 const FOLLOW_LEAD_MINUTES = 60;
 
 /**
- * The window a day opens at: its solar hours in the daylight-only view, the
- * whole day otherwise. A day navigation lands here, and a drag that hands the
- * majority to another day takes that day's width from here too.
- *
- * `nowMinutes` is the clock's minute on this day, for today only. Today's sun
- * hours then slide with it, a whole hour at a time: they start an hour before
- * the current one, never before sunrise, and keep their width -- so the chart
- * shows what is still ahead, past sunset into the night and the next morning.
- * A day with no sun keeps the whole day and does not follow.
+ * The window that follows the clock: `windowMinutes` long, from an hour before
+ * the current hour of today. Just after midnight it starts in yesterday.
  */
-export function defaultDayWindow(
-  payload: InspectorPayload,
-  daylightOnly: boolean,
-  thresholdW: number,
-  hidden: ReadonlySet<SeriesKey>,
-  enabled: readonly SeriesKey[] | undefined,
-  corrections: boolean,
-  nowMinutes: number | null = null,
-): DayWindow {
-  const solar = daylightOnly ? solarWindow(payload, thresholdW, hidden, enabled, corrections) : null;
-  if (solar === null) {
-    return { startMinutes: 0, endMinutes: MINUTES_PER_DAY };
-  }
-  const start = nowMinutes === null
-    ? solar.start
-    : Math.max(solar.start, Math.floor(nowMinutes / 60) * 60 - FOLLOW_LEAD_MINUTES);
-  return { startMinutes: start, endMinutes: start + solar.end - solar.start };
+export function followWindow(nowMinutes: number, windowMinutes: number): DayWindow {
+  const startMinutes = Math.floor(nowMinutes / 60) * 60 - FOLLOW_LEAD_MINUTES;
+  return { startMinutes, endMinutes: startMinutes + windowMinutes };
 }
 
 /**
@@ -698,21 +683,18 @@ export function chartPeakW(
 }
 
 /**
- * The chart's scales. `window` replaces the day's own window once a drag has
- * moved it, and `peakW` the day's own peak while a neighbouring day is drawn
- * beside it; left null, each is the day's own.
+ * The chart's scales, over the minutes of `window`. `peakW` replaces the day's
+ * own peak while a neighbouring day is drawn beside it.
  */
 export function chartLayout(
   view: InspectorPayload,
   stacks: ChartStacks,
   slot: number,
   width: number,
-  daylightOnly: boolean,
-  thresholdW: number,
   hidden: ReadonlySet<SeriesKey>,
   enabled: readonly SeriesKey[] | undefined,
   corrections: boolean,
-  window: DayWindow | null = null,
+  window: DayWindow,
   peakW: number | null = null,
 ): ChartLayout {
   const height = 260;
@@ -723,8 +705,7 @@ export function chartLayout(
   const { maxKw, yTicks } = symmetricPowerAxis(peakW ?? chartPeakW(view, stacks, slot, hidden, enabled, corrections));
   const minKw = -maxKw;
   const spanW = (maxKw - minKw) * 1000;
-  const { startMinutes: dayStartMinutes, endMinutes: dayEndMinutes } = window
-    ?? defaultDayWindow(view, daylightOnly, thresholdW, hidden, enabled, corrections);
+  const { startMinutes: dayStartMinutes, endMinutes: dayEndMinutes } = window;
   const daySpan = dayEndMinutes - dayStartMinutes;
   const slotWidth = (plotWidth * slot) / daySpan;
   const xForMinutes = (minutes: number) =>

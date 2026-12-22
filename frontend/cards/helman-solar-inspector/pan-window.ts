@@ -2,13 +2,16 @@ import { daysBetween } from "../shared/time/day-key";
 import { MINUTES_PER_DAY, type DayWindow } from "./inspector-day-model";
 
 /**
- * The arithmetic of the day view's dragged window: which neighbouring day it
- * reaches into, which day holds most of it, and how far it may go.
+ * The arithmetic of the day view's window: which neighbouring day it reaches
+ * into, which day holds most of it, and how far it may go.
  *
  * Pure, and in minutes relative to the selected day's midnight, the frame
  * `DayWindow` is measured in. A day counts as 1440 minutes here exactly as it
  * does everywhere else in the inspector's day model.
  */
+
+/** The shortest window the reader can set; the longest is a whole day. */
+export const MIN_WINDOW_MINUTES = 180;
 
 /** Which neighbour the window reaches into: -1 the day before, 1 the day after, 0 neither. */
 export function overhangSide(window: DayWindow): -1 | 0 | 1 {
@@ -36,9 +39,24 @@ export function shiftWindow(window: DayWindow, days: number): DayWindow {
   return { startMinutes: window.startMinutes + offset, endMinutes: window.endMinutes + offset };
 }
 
+/**
+ * The window moved, where it has to be, so the selected day keeps an hour on
+ * screen: only a drag may leave that day for a neighbour.
+ */
+export function holdSelectedDay(window: DayWindow): DayWindow {
+  const width = window.endMinutes - window.startMinutes;
+  const start = Math.min(Math.max(window.startMinutes, 60 - width), MINUTES_PER_DAY - 60);
+  return { startMinutes: start, endMinutes: start + width };
+}
+
 /** A window `width` minutes wide around `centre`. */
 export function windowAround(centre: number, width: number): DayWindow {
   return { startMinutes: centre - width / 2, endMinutes: centre + width / 2 };
+}
+
+/** Where the last day navigation can reach ends, or Infinity while it is unknown. */
+export function latestWindowEnd(selectedDate: string, range: { maxDate: string } | null): number {
+  return range?.maxDate ? (daysBetween(selectedDate, range.maxDate) + 1) * MINUTES_PER_DAY : Number.POSITIVE_INFINITY;
 }
 
 /**
@@ -51,11 +69,7 @@ export function clampWindow(
   range: { minDate: string; maxDate: string } | null,
 ): DayWindow {
   const width = window.endMinutes - window.startMinutes;
-  let start = window.startMinutes;
-  if (range?.maxDate) {
-    const latestEnd = (daysBetween(selectedDate, range.maxDate) + 1) * MINUTES_PER_DAY;
-    start = Math.min(start, latestEnd - width);
-  }
+  let start = Math.min(window.startMinutes, latestWindowEnd(selectedDate, range) - width);
   if (range?.minDate) {
     start = Math.max(start, daysBetween(selectedDate, range.minDate) * MINUTES_PER_DAY);
   }

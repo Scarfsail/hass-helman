@@ -6,18 +6,18 @@ export interface HelmanSolarInspectorCardConfig extends LovelaceCardConfig {
     transparent_background?: boolean;
     /**
      * Solar power at or above which a slot counts as carrying sun energy, in
-     * watts. Sets where the "hours with solar energy" view crops the day.
-     * Default: 100.
+     * watts. Sets which hours the window control's Sun fits. Default: 100.
      */
     daylight_threshold_w?: number;
     /**
-     * Whether the "hours with solar energy" view is on when the card first opens.
-     * The header toggle still overrides it at runtime. Default: true.
+     * Internal, for the config editor's Diagnostics embeds, and not a documented
+     * card option: open on today's sun hours, or on the whole of today, without
+     * following the clock. Unset, the card opens on 12 hours following now.
      */
-    daylight_only_default?: boolean;
+    opening_window?: "sun" | "day";
     /**
      * Slot width the chart is bucketed into when the card first opens, in
-     * minutes. One of 15, 30 or 60. The header toggle still overrides it at
+     * minutes. One of 15, 30 or 60. The window control still overrides it at
      * runtime. When unset the width is chosen from the page width — a phone opens
      * at 60, a laptop at 30.
      */
@@ -68,9 +68,8 @@ export interface HelmanSolarInspectorCardConfig extends LovelaceCardConfig {
      */
     hide_money_strip?: boolean;
     /**
-     * When true, the month-of-days ("D") and year-of-months ("M") view stops are
-     * not rendered; the 15/30/60 day-view stops stay. A hard hide: there is no
-     * runtime control that brings them back. Default: false.
+     * When true, the month and year views are not offered. A hard hide: there is
+     * no runtime control that brings them back. Default: false.
      */
     hide_aggregate_views?: boolean;
     /**

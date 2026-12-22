@@ -74,7 +74,7 @@ for (const { name, day = "2026-10-21", start, end, minutes, label, shows = "text
         await mountInspector(page, {
             day: { status: "ok", timezone: "Europe/Prague", series: daySeries({ corrected: () => ({ valueWh: 100 }) }) },
             replies: { "helman/get_house_modes": houseModesPayload([vacation(start, end)], exact) },
-            props: { daylightOnlyDefault: false },
+            props: { openingWindow: "day" },
             hass: { config: { time_zone: "Europe/Prague" }, locale: { language: "en-GB" } },
         });
         await expect.poll(() => reads(page)).toBe(1);
@@ -102,7 +102,7 @@ const EVERYWHERE = houseModesPayload([vacation("2026-10-01T00:00:00+00:00", null
 const FROM_TOMORROW = houseModesPayload([vacation(`${TOMORROW}T02:00:00+00:00`, null)]);
 
 test("a drag past midnight continues the lane into the next day", async ({ page }) => {
-    await mountThreeDays(page, { daylightOnly: false, houseModes: FROM_TOMORROW });
+    await mountThreeDays(page, { openingWindow: "day", houseModes: FROM_TOMORROW });
     await expect.poll(() => reads(page)).toBe(1);
     await expect(bars(page)).toHaveCount(0);
     await mouseDrag(page, -1 / 3);
@@ -116,7 +116,7 @@ test("a drag past midnight continues the lane into the next day", async ({ page 
 });
 
 test("a drag that starts on the lane moves the chart and opens nothing", async ({ page }) => {
-    await mountThreeDays(page, { daylightOnly: false, houseModes: EVERYWHERE });
+    await mountThreeDays(page, { openingWindow: "day", houseModes: EVERYWHERE });
     const box = (await bars(page).boundingBox())!;
     const y = box.y + box.height / 2;
     await page.mouse.move(box.x + box.width - 20, y);
@@ -132,7 +132,7 @@ test("a drag that starts on the lane moves the chart and opens nothing", async (
 });
 
 test("the modes are read once for every day, and again when a change is announced", async ({ page }) => {
-    await mountThreeDays(page, { daylightOnly: false, houseModes: EVERYWHERE });
+    await mountThreeDays(page, { openingWindow: "day", houseModes: EVERYWHERE });
     await expectMinutes(page, bars(page), [0, 1440]);
     await pressPill(page, TOMORROW);
     await expect.poll(() => readView(page)).toMatchObject({ selected: TOMORROW, loading: false });
@@ -155,9 +155,9 @@ test("the modes are read once for every day, and again when a change is announce
     await expect.poll(() => reads(page)).toBe(3);
 });
 
-for (const stop of ["D", "M"]) {
-    test(`a change announced at ${stop} is on the lane the day view comes back with`, async ({ page }) => {
-        await mountThreeDays(page, { daylightOnly: false, houseModes: EVERYWHERE });
+for (const stop of ["month", "year"] as const) {
+    test(`a change announced in the ${stop} view is on the lane the day view comes back with`, async ({ page }) => {
+        await mountThreeDays(page, { openingWindow: "day", houseModes: EVERYWHERE });
         await expect(bars(page)).toHaveCount(1);
         await pressStop(page, stop);
         await expect(lane(page)).toHaveCount(0);
@@ -171,7 +171,7 @@ for (const stop of ["D", "M"]) {
 }
 
 test("a failed read keeps the lane and the inspector working", async ({ page }) => {
-    await mountThreeDays(page, { daylightOnly: false, houseModes: EVERYWHERE });
+    await mountThreeDays(page, { openingWindow: "day", houseModes: EVERYWHERE });
     await reply(page, "helman/get_house_modes", "error");
     await announce(page);
     await nextFrame(page);
@@ -185,7 +185,7 @@ test("a failed read keeps the lane and the inspector working", async ({ page }) 
 });
 
 test("an older answer never replaces a newer one", async ({ page }) => {
-    await mountThreeDays(page, { daylightOnly: false });
+    await mountThreeDays(page, { openingWindow: "day" });
     await inspectorElement(page).evaluate((inspector, older) => window.__setMockReply(inspector.hass, "helman/get_house_modes",
         () => new Promise((resolve) => { (window as any).__releaseOlder = () => resolve(older); })), EVERYWHERE);
     await announce(page);
@@ -213,7 +213,7 @@ async function mountForTap(page: Page): Promise<void> {
     await mountInspector(page, {
         day: { status: "ok", series: daySeries({ corrected: () => ({ valueWh: 100 }) }) },
         replies: { "helman/get_house_modes": EVERYWHERE, "helman/get_device_tree": cardTree(), "helman/get_node_detail": OVERVIEW },
-        props: { daylightOnlyDefault: false },
+        props: { openingWindow: "day" },
         hass: { states: {
             "select.mode": { entity_id: "select.mode", state: "vacation", attributes: {} },
             "sensor.house": { entity_id: "sensor.house", state: "400", attributes: { unit_of_measurement: "W" } },

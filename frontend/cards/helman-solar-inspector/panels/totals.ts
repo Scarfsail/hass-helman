@@ -1,4 +1,5 @@
 import { html } from "lit";
+import { resolveLocale } from "../../shared/resolve-locale";
 import type { DayCoverage, InspectorPayload, SeriesKey } from "../inspector-day-model";
 import { formatIncompleteNote } from "../inspector-format";
 import {
@@ -15,8 +16,9 @@ import {
  *
  * Read off `payload.totals`, never summed from the series: the backend counts
  * the slot in progress in them, deliberately, and a sum of the drawn series
- * would not. The forecast corrections lead the solar group, above the
- * production whose forecast is their last layer.
+ * would not. The heading names the day, because the window above can cover two.
+ * The forecast corrections lead the solar group, above the production whose
+ * forecast is their last layer.
  */
 export function renderTotals(
   ctx: PanelContext,
@@ -44,9 +46,12 @@ export function renderTotals(
   // left out they are this day's figures so far, marked; with none recorded
   // the layer rows say so. A day with no forecast at all has nothing to miss.
   const layersRecorded = totals.finalWh !== null;
+  const day = new Date(`${payload.date}T00:00:00Z`).toLocaleDateString(resolveLocale(ctx.hass), {
+    timeZone: "UTC", weekday: "short", day: "numeric", month: "short",
+  });
   return html`
     <div class="metrics-section">
-      <strong>${t("bias_correction.inspector.daily_totals")}</strong>
+      <strong>${t("bias_correction.inspector.daily_totals")} · ${day}</strong>
       ${renderLedger(ctx, {
         solar: [
           renderFamilyRow(ctx, "solar", totals.correctedWh, totals.actualWh, incomplete),

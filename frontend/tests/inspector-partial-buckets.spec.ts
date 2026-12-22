@@ -71,7 +71,7 @@ test.describe("a day with a hole inside one hour", () => {
         // series still draw in those columns, so leaving them unmarked would
         // make the day read as clean here and broken one width later. The
         // harness opens at 30, so this width has to be asked for explicitly.
-        await clickStop(page, 0);
+        await clickStop(page, "15");
         expect(await partialBucketMarks(page)).toEqual([615, 630]); // 10:15, 10:30
 
         await clickStop(page, STOP_SLOT_60);
@@ -141,7 +141,7 @@ test.describe("a complete day", () => {
         await loadCardBundle(page);
         await mountAggregateInspector(page);
 
-        for (const stop of [0, 1, STOP_SLOT_60]) {
+        for (const stop of ["15", "30", STOP_SLOT_60] as const) {
             await clickStop(page, stop);
             expect(await partialBucketMarks(page)).toEqual([]);
         }

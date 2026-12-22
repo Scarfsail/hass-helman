@@ -6,8 +6,12 @@ import {
     correctionLines,
     dayCoverage,
     dayHasSeries,
-    defaultDayWindow,
+    followWindow,
     socBars,
+    sunWindow,
+    WHOLE_DAY,
+    type DayWindow,
+    type InspectorPayload,
     type SeriesKey,
 } from "../cards/helman-solar-inspector/inspector-day-model";
 import type { ApplianceComponent } from "../cards/helman-solar-inspector/solar-inspector-model";
@@ -165,25 +169,28 @@ test.describe("buildStacks", () => {
     });
 });
 
+/** Raw at 5 kW an hour before the corrected forecast starts. */
+const SNOW_DAY = inspectorDay({
+    series: {
+        raw: [wh("09:00", 1250), wh("10:00", 1250)],
+        profiled: [wh("09:00", 1000), wh("10:00", 1000)],
+        snowAware: [wh("09:00", 0), wh("10:00", 750)],
+        corrected: [wh("10:00", 750)],
+    },
+});
+
 test.describe("chartLayout", () => {
     // 750 Wh a quarter hour is 3 kW: the axis rounds to whole kilowatts either side of zero.
     const payload = inspectorDay({
         series: { corrected: [wh("10:00", 750), wh("10:15", 750)] },
     });
-    const layoutOf = (
-        width: number,
-        daylightOnly: boolean,
-        threshold: number,
-        hidden: ReadonlySet<SeriesKey> = NONE_HIDDEN,
-        corrections = false,
-        day = payload,
-    ) => {
+    const layoutOf = (hidden: ReadonlySet<SeriesKey> = NONE_HIDDEN, corrections = false, day = payload, window: DayWindow = WHOLE_DAY) => {
         const view = buildDayView(day, 15);
-        return chartLayout(view, buildStacks(view, 15, hidden, ALL_ENABLED), 15, width, daylightOnly, threshold, hidden, ALL_ENABLED, corrections);
+        return chartLayout(view, buildStacks(view, 15, hidden, ALL_ENABLED), 15, 720, hidden, ALL_ENABLED, corrections, window);
     };
 
     test("the whole day maps onto the plot and the axis fits the tallest stack", () => {
-        const layout = layoutOf(720, false, 100);
+        const layout = layoutOf();
         expect(layout.plotWidth).toBe(648);
         expect(layout.plotHeight).toBe(208);
         expect([layout.dayStartMinutes, layout.dayEndMinutes]).toEqual([0, 1440]);
@@ -195,35 +202,16 @@ test.describe("chartLayout", () => {
         expect(layout.wForY(122)).toBe(0);
     });
 
-    test("daylight-only crops to the hours solar reaches the threshold", () => {
-        const layout = layoutOf(720, true, 100);
+    test("a narrower window spreads its minutes over the whole plot", () => {
+        const layout = layoutOf(NONE_HIDDEN, false, payload, { startMinutes: 600, endMinutes: 660 });
         expect([layout.dayStartMinutes, layout.dayEndMinutes]).toEqual([600, 660]);
         expect(layout.slotWidth).toBe(162);
-        expect([layoutOf(720, true, 5000).dayStartMinutes, layoutOf(720, true, 5000).dayEndMinutes]).toEqual([0, 1440]);
     });
 
-    test("a hidden solar series neither crops the day nor sizes the axis", () => {
-        const layout = layoutOf(720, true, 100, new Set<SeriesKey>(["corrected"]));
-        expect([layout.dayStartMinutes, layout.dayEndMinutes]).toEqual([0, 1440]);
-        expect(layout.maxKw).toBe(1);
-    });
-
-    test("the correction lines size the axis and crop the day only while shown", () => {
-        // Raw at 5 kW an hour before the corrected forecast starts.
-        const snowDay = inspectorDay({
-            series: {
-                raw: [wh("09:00", 1250), wh("10:00", 1250)],
-                profiled: [wh("09:00", 1000), wh("10:00", 1000)],
-                snowAware: [wh("09:00", 0), wh("10:00", 750)],
-                corrected: [wh("10:00", 750)],
-            },
-        });
-        const hidden = layoutOf(720, true, 100, NONE_HIDDEN, false, snowDay);
-        expect(hidden.maxKw).toBe(3);
-        expect([hidden.dayStartMinutes, hidden.dayEndMinutes]).toEqual([600, 660]);
-        const shown = layoutOf(720, true, 100, NONE_HIDDEN, true, snowDay);
-        expect(shown.maxKw).toBeGreaterThanOrEqual(5);
-        expect([shown.dayStartMinutes, shown.dayEndMinutes]).toEqual([540, 660]);
+    test("only what is shown sizes the axis: hidden solar does not, the correction lines do while on", () => {
+        expect(layoutOf(new Set<SeriesKey>(["corrected"])).maxKw).toBe(1);
+        expect(layoutOf(NONE_HIDDEN, false, SNOW_DAY).maxKw).toBe(3);
+        expect(layoutOf(NONE_HIDDEN, true, SNOW_DAY).maxKw).toBeGreaterThanOrEqual(5);
     });
 });
 
@@ -240,43 +228,35 @@ test.describe("correctionLines", () => {
     });
 });
 
-test.describe("defaultDayWindow", () => {
-    // Sun from 07:00 to the end of the 16:00 hour: a ten-hour window, 07:00-17:00.
+test("followWindow starts an hour before the current one, at any hour and any length", () => {
+    for (const [nowMinutes, windowMinutes, start, end] of [
+        [13 * 60 + 40, 720, 720, 1440],
+        // Before sunrise as at any other time.
+        [5 * 60, 720, 240, 960],
+        // Just after midnight it starts in yesterday, just before it runs into tomorrow.
+        [10, 720, -60, 660],
+        [23 * 60 + 50, 720, 1320, 2040],
+        [13 * 60 + 40, 1440, 720, 2160],
+    ]) {
+        expect(followWindow(nowMinutes, windowMinutes)).toEqual({ startMinutes: start, endMinutes: end });
+    }
+});
+
+test("sunWindow is the hours the solar shown reaches the threshold in, or the whole day without any", () => {
+    // Sun from 07:00 to the end of the 16:00 hour.
     const sunny = inspectorDay({
         series: { corrected: [wh("07:00", 500), wh("12:00", 500), wh("16:45", 500)] },
     });
-    const windowAt = (nowMinutes: number | null, daylightOnly = true, payload = sunny) => {
-        const { startMinutes, endMinutes } = defaultDayWindow(
-            payload, daylightOnly, 100, NONE_HIDDEN, ALL_ENABLED, false, nowMinutes,
-        );
+    const windowOf = (day: InspectorPayload, threshold = 100, hidden: ReadonlySet<SeriesKey> = NONE_HIDDEN, corrections = false) => {
+        const { startMinutes, endMinutes } = sunWindow(day, threshold, hidden, ALL_ENABLED, corrections);
         return [startMinutes, endMinutes];
     };
-
-    test("with no clock the day opens at its sun hours", () => {
-        expect(windowAt(null)).toEqual([420, 1020]);
-    });
-
-    test("today starts an hour before the current one, never before sunrise, and keeps the width", () => {
-        // Before sunrise: the sun hours as they are.
-        expect(windowAt(5 * 60)).toEqual([420, 1020]);
-        // 07:59 is still the 07:00 hour.
-        expect(windowAt(7 * 60 + 59)).toEqual([420, 1020]);
-        // Mid-day, snapped to the hour: 13:40 is 12:00 onwards.
-        expect(windowAt(13 * 60 + 40)).toEqual([720, 1320]);
-        // After sunset it slides on into the night and the next morning.
-        expect(windowAt(19 * 60 + 5)).toEqual([1080, 1680]);
-        // Near midnight.
-        expect(windowAt(23 * 60 + 50)).toEqual([1320, 1920]);
-    });
-
-    test("a day with no sun keeps the whole day and ignores the clock", () => {
-        const clouded = inspectorDay({ series: { corrected: [wh("12:00", 5)] } });
-        expect(windowAt(15 * 60, true, clouded)).toEqual([0, 1440]);
-    });
-
-    test("with daylight-only off the whole day ignores the clock", () => {
-        expect(windowAt(15 * 60, false)).toEqual([0, 1440]);
-    });
+    expect(windowOf(sunny)).toEqual([420, 1020]);
+    expect(windowOf(sunny, 5000)).toEqual([0, 1440]);
+    expect(windowOf(sunny, 100, new Set<SeriesKey>(["corrected"]))).toEqual([0, 1440]);
+    // The correction lines count only while they are shown.
+    expect(windowOf(SNOW_DAY)).toEqual([600, 660]);
+    expect(windowOf(SNOW_DAY, 100, NONE_HIDDEN, true)).toEqual([540, 660]);
 });
 
 test.describe("socBars", () => {

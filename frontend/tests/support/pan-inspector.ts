@@ -33,12 +33,21 @@ export function solarHours(offset: number): { start: number; end: number } {
 export async function mountThreeDays(
     page: Page,
     options: {
-        daylightOnly: boolean;
+        /** Opens following the clock unless given. */
+        openingWindow?: "sun" | "day";
         nowIso?: string;
         slotMinutes?: number;
         hourlyDates?: string[];
         /** The last day navigation reaches; tomorrow unless given. */
         lastDay?: string;
+        /** Days whose read is not answered until {@link releaseDay} lets it. */
+        heldDates?: string[];
+        /** Days whose read fails. */
+        failedDates?: string[];
+        /** The trained model's explainability, shown with the forecast corrections; none unless given. */
+        explainability?: { trainedAt: string; slots: Record<string, unknown> };
+        /** The reader's language; English unless given. */
+        language?: string;
         /** The house modes and their periods; the shared mock's, without a period, unless given. */
         houseModes?: HouseModesPayload;
     },
@@ -47,8 +56,11 @@ export async function mountThreeDays(
     await installFixedClock(page);
     if (options.nowIso !== undefined) await page.clock.setFixedTime(new Date(options.nowIso));
     await loadBundle(page, "helman-solar-inspector");
+    // With today's own read held there is no chart to wait for yet.
+    const drawn = !options.heldDates?.includes(TODAY);
+    const language = options.language ?? "en";
     await mountInspector(page, {
-        replies: ({ hourlyDates, today, yesterday, lastDay, houseModes }) => {
+        replies: ({ hourlyDates, heldDates, failedDates, explainability, today, yesterday, lastDay, houseModes }) => {
             const dayMs = 86_400_000;
             const todayMs = Date.parse(`${today}T00:00:00Z`);
             const offsetOf = (date: string) => Math.round((Date.parse(`${date}T00:00:00Z`) - todayMs) / dayMs);
@@ -89,6 +101,7 @@ export async function mountThreeDays(
                     availability: { hasProfile: true },
                     ...(granularity === 15 ? {} : { dataGranularityMinutes: granularity }),
                     priceUnit: "CZK/kWh",
+                    trainedAt: explainability?.trainedAt ?? null,
                 });
             };
 
@@ -103,13 +116,19 @@ export async function mountThreeDays(
             });
 
             const requestedDates: string[] = [];
-            (window as unknown as Record<string, unknown>).__requestedDates = requestedDates;
+            const releases = new Map<string, () => void>();
+            Object.assign(window, { __requestedDates: requestedDates, __releaseDay: (date: string) => releases.get(date)!() });
             return {
                 ...(houseModes ? { "helman/get_house_modes": houseModes } : {}),
                 "helman/solar_bias/inspector": async (message: { date?: string }) => {
                     requestedDates.push(message.date ?? "");
+                    if (failedDates.includes(message.date ?? "")) throw new Error("No such day");
+                    if (heldDates.includes(message.date ?? "")) {
+                        await new Promise<void>((resolve) => releases.set(message.date!, resolve));
+                    }
                     return payload(message.date ?? "");
                 },
+                "helman/solar_bias/explainability": explainability,
                 "helman/get_schedule": { executionEnabled: true, slotMinutes: 15, slots: scheduleSlots },
                 "helman/get_appliances": { appliances: [{
                     id: "boiler", name: "Boiler", kind: "generic", primaryEntityId: "switch.boiler",
@@ -121,9 +140,11 @@ export async function mountThreeDays(
                 "helman/get_appliance_projections": { appliances: [] },
             };
         },
-        arg: { hourlyDates: options.hourlyDates ?? [], today: TODAY, yesterday: YESTERDAY, lastDay: options.lastDay ?? TOMORROW, houseModes: options.houseModes },
-        props: { daylightOnlyDefault: options.daylightOnly, slotMinutesDefault: options.slotMinutes ?? 30 },
+        arg: { hourlyDates: options.hourlyDates ?? [], heldDates: options.heldDates ?? [], failedDates: options.failedDates ?? [], explainability: options.explainability ?? null, today: TODAY, yesterday: YESTERDAY, lastDay: options.lastDay ?? TOMORROW, houseModes: options.houseModes },
+        props: { openingWindow: options.openingWindow, slotMinutesDefault: options.slotMinutes ?? 30, biasRatioDefault: options.explainability !== undefined },
         hass: {
+            language,
+            locale: { language },
             states: {
                 "switch.boiler": {
                     entity_id: "switch.boiler", state: "off",
@@ -131,11 +152,28 @@ export async function mountThreeDays(
                 },
             },
         },
-        ready: "helman-solar-day-chart .main-chart-wrap svg",
+        ready: drawn ? "helman-solar-day-chart .main-chart-wrap svg" : "helman-inspector-window-control .trigger",
     });
+    if (!drawn) return;
     const inspector = page.locator("helman-solar-inspector");
     await expect(inspector.locator("helman-solar-day-pills .pill.selected")).toBeAttached();
     await expect(inspector.locator("helman-solar-schedule-band-strip scheduling-entity-day-band")).toBeAttached();
+}
+
+/** Answer the read of a held day. */
+export function releaseDay(page: Page, date: string): Promise<void> {
+    return page.evaluate((date) => (window as unknown as { __releaseDay: (date: string) => void }).__releaseDay(date), date);
+}
+
+/** The days read so far, in order. */
+export function requestedDates(page: Page): Promise<string[]> {
+    return page.evaluate(() => [...(window as unknown as { __requestedDates: string[] }).__requestedDates]);
+}
+
+/** Move the page's clock and let the card's clock tick, as a return to the tab does. */
+export async function setClock(page: Page, iso: string): Promise<void> {
+    await page.clock.setFixedTime(new Date(iso));
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
 }
 
 export type ViewState = {
@@ -146,6 +184,7 @@ export type ViewState = {
     overlayStart: number | null;
     selection: string[];
     loading: boolean;
+    following: boolean;
 };
 
 /** What the day view is showing: the lit pill, the window and the neighbour overlay. */
@@ -163,6 +202,7 @@ export function readView(page: Page): Promise<ViewState> {
             overlayStart: overlay?.layout?.dayStartMinutes ?? null,
             selection: [...chart.selection.selectedSlots],
             loading: !!root.querySelector(".loading-overlay"),
+            following: root.querySelector("helman-inspector-window-control")!.following,
         };
     });
 }

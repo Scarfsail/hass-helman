@@ -2,6 +2,7 @@ import { test, expect, type Page } from "@playwright/test";
 import { resolve } from "node:path";
 import { installFakeHass } from "./support/mock-hass";
 import { loadBundle, nextFrame } from "./support/card-page";
+import { pressWindow } from "./support/inspector";
 
 /**
  * The regression guard for `frontend/cards/README.md`, "Card rendering
@@ -262,12 +263,8 @@ test("a re-render for an unrelated reason does not hand the pills a new historyD
     await page.evaluate(() => window.__perfReset());
 
     // One legitimate render, for a reason that has nothing to do with the day
-    // window: the daylight-only toggle — the only `.icon-button` that reports a
-    // pressed state.
-    await page.evaluate(() => {
-        const button = window.__inspectorRoot()?.querySelector(".icon-button[aria-pressed]");
-        (button as HTMLButtonElement | null)?.click();
-    });
+    // window: another slot width.
+    await pressWindow(page, "60");
     await settle(page);
 
     const result = await page.evaluate(() => {

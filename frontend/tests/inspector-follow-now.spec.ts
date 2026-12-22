@@ -1,143 +1,201 @@
 import type { SolarInspector } from "./support/elements";
 import { test, expect, type Page } from "@playwright/test";
 import { nextFrame } from "./support/card-page";
+import { pressWindow, windowControl } from "./support/inspector";
 
 import {
     TODAY,
     TOMORROW,
+    YESTERDAY,
+    dayAt,
     mountThreeDays,
     mouseDrag,
     pressPill,
+    readPanels,
     readView,
+    releaseDay,
+    requestedDates,
+    setClock,
     solarHours,
 } from "./support/pan-inspector";
 
 /**
- * Today's day view following the clock, with "solar hours only" on.
+ * Where the day view's window is: following the clock, and across a change of day.
  *
- * Today opens an hour before the current hour, never before sunrise, at the
- * width of its sun hours, and moves on the hour by itself -- into the night and
- * tomorrow's morning once the sun is down. A drag stops it, today's pill starts
- * it again, and at midnight a following view moves to the new day.
+ * It opens on 12 hours that start an hour before the current hour and moves on
+ * the hour by itself, into tomorrow's morning late in the day. Another day keeps
+ * the same hours, or takes its own sun hours while Sun is chosen, and today
+ * follows again unless the reader has placed the window themselves.
  *
  * The fixture's today has sun from 08:00 to 16:00 and tomorrow from 06:00 to
- * 18:00 (see `support/pan-inspector`).
+ * 18:00 (see `support/pan-inspector`). What each press of the window control
+ * does is `inspector-window-control.spec.ts`.
  */
 
-const SUN_WIDTH = (solarHours(0).end - solarHours(0).start) * 60;
+const NOON = `${TODAY}T12:20:00.000Z`;
 
-/** Move the page's clock and let the card's clock tick, as a return to the tab does. */
-async function setClock(page: Page, iso: string): Promise<void> {
-    await page.clock.setFixedTime(new Date(iso));
-    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+/** Place a 12-hour window at 06:00 by hand. */
+async function placeAtSix(page: Page): Promise<void> {
+    await pressWindow(page, "six");
+    expect(await readView(page)).toMatchObject({ start: 360, end: 1080, following: false });
 }
 
-function requestedDates(page: Page): Promise<string[]> {
-    return page.evaluate(() => [...(window as any).__requestedDates]);
-}
+test.describe("following the clock", () => {
+    for (const [time, start, overlayDate] of [
+        ["12:20", 660, null],
+        // Before sunrise as at any other hour.
+        ["05:30", 240, null],
+        // Just after midnight it starts in yesterday, and late in the day it runs into tomorrow.
+        ["00:20", -60, YESTERDAY],
+        ["23:30", 1320, TOMORROW],
+    ] as const) {
+        test(`at ${time} the view opens on 12 hours from an hour before the current one`, async ({ page }) => {
+            await mountThreeDays(page, { nowIso: `${TODAY}T${time}:00.000Z` });
+            await expect.poll(() => readView(page))
+                .toMatchObject({ selected: TODAY, start, end: start + 720, overlayDate, following: true });
+        });
+    }
 
-test.describe("the inspector's today view follows now", () => {
-    test("today opens an hour before the current hour at the sun-hours width, and moves on the hour", async ({ page }) => {
-        await mountThreeDays(page, { daylightOnly: true, nowIso: `${TODAY}T12:20:00.000Z` });
-        expect(await readView(page)).toMatchObject({ selected: TODAY, start: 660, end: 660 + SUN_WIDTH, overlayDate: null });
-
+    test("it moves on the hour, through a silent refresh too", async ({ page }) => {
+        await mountThreeDays(page, { nowIso: NOON });
         // Still the 12:00 hour: nothing moves.
         await setClock(page, `${TODAY}T12:55:00.000Z`);
         await nextFrame(page);
         expect(await readView(page)).toMatchObject({ start: 660 });
 
         await setClock(page, `${TODAY}T13:05:00.000Z`);
-        await expect.poll(() => readView(page)).toMatchObject({ selected: TODAY, start: 720, end: 720 + SUN_WIDTH });
-    });
+        await expect.poll(() => readView(page)).toMatchObject({ selected: TODAY, start: 720, end: 1440 });
 
-    test("before sunrise today opens at its own sun hours", async ({ page }) => {
-        await mountThreeDays(page, { daylightOnly: true, nowIso: `${TODAY}T05:30:00.000Z` });
-        expect(await readView(page)).toMatchObject({ start: solarHours(0).start * 60, end: solarHours(0).end * 60 });
-    });
-
-    test("a silent refresh keeps following", async ({ page }) => {
-        await mountThreeDays(page, { daylightOnly: true, nowIso: `${TODAY}T12:20:00.000Z` });
-        // A data change refreshes the day silently.
         await page.evaluate(() => window.__fireDataChanged("plan"));
         await setClock(page, `${TODAY}T14:10:00.000Z`);
-        await expect.poll(() => readView(page)).toMatchObject({ selected: TODAY, start: 780, end: 780 + SUN_WIDTH });
-    });
-
-    test("a drag stops the following and today's pill starts it again", async ({ page }) => {
-        await mountThreeDays(page, { daylightOnly: true, nowIso: `${TODAY}T12:20:00.000Z` });
-        // A fifth of the plot earlier.
-        await mouseDrag(page, 0.2);
-        await expect.poll(() => readView(page).then((view) => view.start)).toBeLessThan(660);
-        const dragged = await readView(page);
-
-        await setClock(page, `${TODAY}T14:10:00.000Z`);
-        await nextFrame(page);
-        expect(await readView(page)).toMatchObject({ start: dragged.start, end: dragged.end });
-
-        await pressPill(page, TODAY);
-        await expect.poll(() => readView(page)).toMatchObject({ selected: TODAY, start: 780, end: 780 + SUN_WIDTH });
-    });
-
-    test("tomorrow's pill opens at tomorrow's sun hours", async ({ page }) => {
-        await mountThreeDays(page, { daylightOnly: true, nowIso: `${TODAY}T12:20:00.000Z` });
-        await pressPill(page, TOMORROW);
-        await expect.poll(() => readView(page)).toMatchObject({
-            selected: TOMORROW, start: solarHours(1).start * 60, end: solarHours(1).end * 60, overlayDate: null,
-        });
-    });
-
-    test("after sunset the window runs into the night with tomorrow drawn beside today, with no drag", async ({ page }) => {
-        await mountThreeDays(page, { daylightOnly: true, nowIso: `${TODAY}T19:30:00.000Z` });
-        await expect.poll(() => readView(page)).toMatchObject({
-            selected: TODAY, start: 1080, end: 1080 + SUN_WIDTH, overlayDate: TOMORROW,
-        });
-        expect(await requestedDates(page)).toContain(TOMORROW);
+        await expect.poll(() => readView(page)).toMatchObject({ selected: TODAY, start: 780, end: 1500, following: true });
     });
 
     test("with no tomorrow to show, the window stops at 24:00", async ({ page }) => {
-        await mountThreeDays(page, { daylightOnly: true, nowIso: `${TODAY}T19:30:00.000Z`, lastDay: TODAY });
-        expect(await readView(page)).toMatchObject({ selected: TODAY, start: 1440 - SUN_WIDTH, end: 1440, overlayDate: null });
+        await mountThreeDays(page, { nowIso: `${TODAY}T19:30:00.000Z`, lastDay: TODAY });
+        expect(await readView(page)).toMatchObject({ selected: TODAY, start: 720, end: 1440, overlayDate: null });
         expect(await requestedDates(page)).not.toContain(TOMORROW);
     });
 
-    test("at midnight a following view moves to the new day", async ({ page }) => {
-        await mountThreeDays(page, { daylightOnly: true, nowIso: `${TODAY}T23:30:00.000Z` });
-        await setClock(page, `${TOMORROW}T00:10:00.000Z`);
-        await expect.poll(() => readView(page)).toMatchObject({
-            selected: TOMORROW, start: solarHours(1).start * 60, end: solarHours(1).end * 60, overlayDate: null,
+    for (const [name, pass] of [
+        ["the clock ticks", (page: Page) => setClock(page, `${TOMORROW}T00:10:00.000Z`)],
+        // The live hass object is replaced every few seconds, so it often beats the tick.
+        ["a hass update sees it before the clock", async (page: Page) => {
+            await page.clock.setFixedTime(new Date(`${TOMORROW}T00:00:05.000Z`));
+            await page.evaluate(() => {
+                const inspector = document.querySelector("helman-solar-inspector") as SolarInspector;
+                inspector.hass = { ...inspector.hass };
+            });
+        }],
+    ] as const) {
+        test(`at midnight it moves to the new day as ${name}`, async ({ page }) => {
+            await mountThreeDays(page, { nowIso: `${TODAY}T23:30:00.000Z` });
+            await pass(page);
+            await expect.poll(() => readView(page))
+                .toMatchObject({ selected: TOMORROW, start: -60, end: 660, overlayDate: TODAY, following: true });
+            // The day that ended is read again: its last hour is on screen, and was still ahead when it was read.
+            expect((await requestedDates(page)).filter((day) => day === TODAY)).toHaveLength(2);
         });
+    }
+
+    test("a start chosen before the first day is here is held inside the last one", async ({ page }) => {
+        await mountThreeDays(page, { nowIso: NOON, lastDay: TODAY, heldDates: [TODAY] });
+        await pressWindow(page, "whole-day", "six");
+        await releaseDay(page, TODAY);
+        await expect(page.locator("helman-solar-inspector helman-solar-day-chart .main-chart-wrap svg")).toBeAttached();
+        expect(await readView(page)).toMatchObject({ selected: TODAY, start: 0, end: 1440, following: false });
     });
 
-    test("at midnight a following view moves to the new day when a hass update sees it before the clock", async ({ page }) => {
-        await mountThreeDays(page, { daylightOnly: true, nowIso: `${TODAY}T23:30:00.000Z` });
-        // Past midnight, but no tick yet: the live hass object is replaced first,
-        // as Home Assistant does every few seconds.
-        await page.clock.setFixedTime(new Date(`${TOMORROW}T00:00:05.000Z`));
-        await page.evaluate(() => {
-            const inspector = document.querySelector("helman-solar-inspector") as SolarInspector;
-            inspector.hass = { ...inspector.hass };
-        });
-        await expect.poll(() => readView(page)).toMatchObject({
-            selected: TOMORROW, start: solarHours(1).start * 60, end: solarHours(1).end * 60, overlayDate: null,
-        });
-    });
-
-    test("at midnight a dragged view stays on its day", async ({ page }) => {
-        await mountThreeDays(page, { daylightOnly: true, nowIso: `${TODAY}T12:20:00.000Z` });
-        await mouseDrag(page, 0.2);
-        await expect.poll(() => readView(page).then((view) => view.start)).toBeLessThan(660);
-        const dragged = await readView(page);
-
+    test("at midnight a window the reader placed stays on its day", async ({ page }) => {
+        await mountThreeDays(page, { nowIso: NOON });
+        await placeAtSix(page);
         await setClock(page, `${TOMORROW}T00:10:00.000Z`);
         await nextFrame(page);
-        expect(await readView(page)).toMatchObject({ selected: TODAY, start: dragged.start, end: dragged.end });
+        expect(await readView(page)).toMatchObject({ selected: TODAY, start: 360, end: 1080 });
+    });
+});
+
+test.describe("a change of day", () => {
+    test("from following, the other day keeps the hours and today follows again", async ({ page }) => {
+        await mountThreeDays(page, { nowIso: NOON });
+        await pressPill(page, TOMORROW);
+        await expect.poll(() => readView(page))
+            .toMatchObject({ selected: TOMORROW, start: 660, end: 1380, following: false, loading: false });
+
+        await setClock(page, `${TODAY}T14:10:00.000Z`);
+        await pressPill(page, TODAY);
+        await expect.poll(() => readView(page)).toMatchObject({ selected: TODAY, start: 780, end: 1500, following: true });
     });
 
-    test("with daylight-only off, today is the whole day and does not move", async ({ page }) => {
-        await mountThreeDays(page, { daylightOnly: false, nowIso: `${TODAY}T12:20:00.000Z` });
-        expect(await readView(page)).toMatchObject({ selected: TODAY, start: 0, end: 1440 });
-        await setClock(page, `${TODAY}T15:10:00.000Z`);
-        await nextFrame(page);
-        expect(await readView(page)).toMatchObject({ selected: TODAY, start: 0, end: 1440 });
+    test("after a drag, every day keeps the hours and today does not follow", async ({ page }) => {
+        await mountThreeDays(page, { nowIso: NOON });
+        // A sixth of 12 hours later.
+        await mouseDrag(page, -1 / 6);
+        const dragged = { start: 780, end: 1500, following: false };
+        await expect.poll(() => readView(page)).toMatchObject({ selected: TODAY, ...dragged });
+        // The day already selected changes nothing.
+        await pressPill(page, TODAY);
+        expect(await readView(page)).toMatchObject({ selected: TODAY, ...dragged });
+
+        await pressPill(page, TOMORROW);
+        // Tomorrow is the last day there is, so the window is held inside it.
+        await expect.poll(() => readView(page)).toMatchObject({ selected: TOMORROW, start: 720, end: 1440, loading: false });
+        await pressPill(page, TODAY);
+        await expect.poll(() => readView(page)).toMatchObject({ selected: TODAY, start: 720, end: 1440, following: false });
+    });
+
+    test("with Sun chosen, each day gets its own sun hours", async ({ page }) => {
+        await mountThreeDays(page, { nowIso: NOON });
+        await pressWindow(page, "sun");
+        for (const [day, offset] of [[TODAY, 0], [TOMORROW, 1], [TODAY, 0]] as const) {
+            await pressPill(page, day);
+            await expect.poll(() => readView(page)).toMatchObject({
+                selected: day, start: solarHours(offset).start * 60, end: solarHours(offset).end * 60, following: false,
+            });
+        }
+    });
+
+    test("a day chosen with an overnight window stays selected once the day after it loads", async ({ page }) => {
+        const dayAfter = dayAt(2);
+        await mountThreeDays(page, { nowIso: `${TODAY}T21:20:00.000Z`, lastDay: dayAfter, heldDates: [dayAfter] });
+        await expect.poll(() => readView(page)).toMatchObject({ start: 1200, end: 1920, overlayDate: TOMORROW });
+        await pressPill(page, TOMORROW);
+        await expect.poll(() => requestedDates(page)).toContain(dayAfter);
+        await releaseDay(page, dayAfter);
+        await expect.poll(() => readView(page))
+            .toMatchObject({ selected: TOMORROW, start: 1200, end: 1920, overlayDate: dayAfter });
+    });
+
+    test("while the next day loads, the old one stays up in the same minutes with no day beside it", async ({ page }) => {
+        await mountThreeDays(page, { nowIso: `${TODAY}T00:20:00.000Z`, heldDates: [TOMORROW] });
+        await expect.poll(() => readView(page)).toMatchObject({ start: -60, end: 660, overlayDate: YESTERDAY });
+        await pressPill(page, TOMORROW);
+        await expect.poll(() => readView(page)).toMatchObject({ start: -60, end: 660, overlayDate: null, loading: true });
+        // The totals are still the old day's, and say so.
+        expect((await readPanels(page)).at(-1)).toContain("Daily totals · Wed, Oct 21");
+
+        await releaseDay(page, TOMORROW);
+        await expect.poll(() => readView(page)).toMatchObject({ selected: TOMORROW, start: -60, end: 660, overlayDate: TODAY });
+        expect((await readPanels(page)).at(-1)).toContain("Daily totals · Thu, Oct 22");
+    });
+
+    test("a day that failed to load leaves no error on the next one", async ({ page }) => {
+        await mountThreeDays(page, { nowIso: NOON, failedDates: [TOMORROW] });
+        const error = page.locator("helman-solar-inspector .note", { hasText: "No such day" });
+        await pressPill(page, TOMORROW);
+        await expect(error).toBeVisible();
+        await pressPill(page, TODAY);
+        await expect(error).toHaveCount(0);
+        await expect(page.locator("helman-solar-inspector .content-shell.is-loading")).toHaveCount(0);
+        expect(await readView(page)).toMatchObject({ selected: TODAY, following: true });
+    });
+
+    test("back to now reads the clock afresh after two hours on another day", async ({ page }) => {
+        await mountThreeDays(page, { nowIso: NOON });
+        await pressPill(page, TOMORROW);
+        await expect.poll(() => readView(page)).toMatchObject({ selected: TOMORROW, loading: false });
+        await setClock(page, `${TODAY}T14:20:00.000Z`);
+        await windowControl(page).locator.locator(".back-to-now").click();
+        await expect.poll(() => readView(page)).toMatchObject({ selected: TODAY, start: 780, end: 1500, following: true });
     });
 });

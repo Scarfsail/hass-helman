@@ -2,7 +2,7 @@ import type { SolarInspector } from "./support/elements";
 import type { HelmanSolarDayChart } from "../cards/helman-solar-inspector/helman-solar-day-chart";
 import { test, expect, type Page } from "@playwright/test";
 import { loadBundle } from "./support/card-page";
-import { mountInspector } from "./support/inspector";
+import { mountInspector, windowControl } from "./support/inspector";
 import { daySeries, solarBell } from "./support/payload-builders";
 
 /**
@@ -11,7 +11,7 @@ import { daySeries, solarBell } from "./support/payload-builders";
  * Such a day is drawn back from hourly long-term statistics, so its measured
  * series are sixty minutes wide and there is no finer view of it to offer. Two
  * things follow, and both are here because either one failing is silent: the
- * width toggle must not offer 15 or 30, and the reader must be told why the
+ * picker must not offer 15 or 30, and the reader must be told why the
  * chart looks coarser than the one they opened it from. A day inside the purge
  * horizon carries the same payload shape with `dataGranularityMinutes: 15` and
  * must be entirely unaffected.
@@ -37,19 +37,16 @@ async function mount(page: Page, granularity: number): Promise<void> {
         },
         // The narrow default, so a clamp to 60 is a change this test can see
         // rather than the value it would have had anyway.
-        props: { daylightOnlyDefault: false, slotMinutesDefault: 15 },
+        props: { openingWindow: "day", slotMinutesDefault: 15 },
     });
 }
 
-/** Each width stop as the reader sees it: its label and whether it is offered. */
-async function widthStops(page: Page): Promise<Array<{ label: string; disabled: boolean }>> {
-    return page.evaluate(() => {
-        const el = document.querySelector("helman-solar-inspector") as SolarInspector;
-        return [...el.shadowRoot!.querySelectorAll(".slot-size-button")].map((button: any) => ({
-            label: (button.textContent ?? "").trim(),
-            disabled: button.disabled === true,
-        }));
-    });
+/** The slot widths the picker does not offer on this day. */
+async function unofferedWidths(page: Page): Promise<string[]> {
+    const control = windowControl(page).locator;
+    await control.locator(".trigger").click();
+    await expect(control.locator(".picker")).toBeVisible();
+    return control.locator(".picker").getByRole("group", { name: "Detail, minutes" }).locator("button:disabled").allTextContents();
 }
 
 async function notes(page: Page): Promise<string[]> {
@@ -66,21 +63,13 @@ test.describe("a day drawn from hourly statistics", () => {
         await loadBundle(page, "helman-solar-inspector");
         await mount(page, 60);
 
-        expect(await widthStops(page)).toEqual([
-            { label: "15", disabled: true },
-            { label: "30", disabled: true },
-            { label: "60", disabled: false },
-            // The aggregate stops read their own statistics and are never
-            // affected by the day's granularity.
-            { label: "D", disabled: false },
-            { label: "M", disabled: false },
-        ]);
+        expect(await unofferedWidths(page)).toEqual(["15", "30"]);
 
         const hourly = (await notes(page)).find((text) => text.includes("hourly statistics"));
         expect(hourly).toBeTruthy();
     });
 
-    test("clamps the width toggle up to the hour it opened at 15", async ({ page }) => {
+    test("clamps the slot width up to the hour it opened at 15", async ({ page }) => {
         await loadBundle(page, "helman-solar-inspector");
         await mount(page, 60);
 
@@ -132,9 +121,7 @@ test.describe("a day still held in raw states", () => {
         await loadBundle(page, "helman-solar-inspector");
         await mount(page, 15);
 
-        expect((await widthStops(page)).map((stop) => stop.disabled)).toEqual([
-            false, false, false, false, false,
-        ]);
+        expect(await unofferedWidths(page)).toEqual([]);
         expect((await notes(page)).some((text) => text.includes("hourly statistics"))).toBe(false);
 
         const active = await page.evaluate(() => {

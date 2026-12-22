@@ -3,14 +3,12 @@ import {
     monthBounds,
     pillWindow,
     spanBounds,
-    viewStopGroups,
 } from "../cards/helman-solar-inspector/inspector-navigation";
 
 /**
- * Where the inspector can navigate to: spans, months, the pill row's window
- * and the width toggle's stops. Pure functions of the dates they are handed,
- * so they run here directly; the pills and the toggle they feed stay covered
- * by `inspector-day-pills.spec.ts`, `inspector-span-pills.spec.ts` and
+ * Where the inspector can navigate to: spans, months and the pill row's
+ * window. Pure functions of the dates they are handed, so they run here
+ * directly; the pills they feed stay covered by `inspector-day-pills.spec.ts`, `inspector-span-pills.spec.ts` and
  * `inspector-aggregate-views.spec.ts`.
  */
 
@@ -50,9 +48,4 @@ test("the collapsed pill row runs forward from today, or is the selection's week
 test("expanded in an aggregate view, the row is the month around the focused bucket", () => {
     expect(pillWindow({ ...collapsed, mode: "year", expanded: true, selectedDate: "2026-01-01", focusBucket: "2026-05-01" }))
         .toEqual({ start: "2026-05-01", end: "2026-05-31" });
-});
-
-test("hiding the aggregate views leaves only the day stops", () => {
-    expect(viewStopGroups(false).flat().map((stop) => stop.label)).toEqual(["15", "30", "60", "D", "M"]);
-    expect(viewStopGroups(true).flat().map((stop) => stop.label)).toEqual(["15", "30", "60"]);
 });

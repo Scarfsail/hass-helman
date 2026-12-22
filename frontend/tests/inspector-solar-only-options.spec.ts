@@ -8,7 +8,7 @@ import { loadBundle } from "./support/card-page";
 import { dayAt } from "./support/pan-inspector";
 import { daySeries, houseModesPayload, scheduleSlots, type InspectorDayOverrides } from "./support/payload-builders";
 import { FIXED_TODAY } from "./support/fixed-clock";
-import { dayChart, hoverDayChart, pickSlot, pressStop, type PopupRow } from "./support/inspector";
+import { dayChart, hoverDayChart, pickSlot, pressStop, windowControl, type PopupRow } from "./support/inspector";
 import type { HelmanSolarDayPills } from "../cards/helman-solar-inspector/helman-solar-day-pills";
 
 /**
@@ -460,14 +460,9 @@ test("dropping the house series too takes the editor host with them", async ({ p
 
 /** The hover popup's rows for one slot, as label plus which columns it quotes. */
 async function tooltipRows(page: Page, slot: string): Promise<PopupRow[]> {
-    // Today opens on a window rolling past midnight; the whole calendar day is the one the slot is named in.
-    const daylight = page.locator("helman-solar-inspector .icon-button[aria-pressed]");
-    if (await daylight.getAttribute("aria-pressed") === "true") {
-        await daylight.click();
-        await expect.poll(() => dayChart(page).evaluate((chart) => chart.layout?.dayEndMinutes)).toBe(1440);
-    }
     const [hours, minutes] = slot.split(":").map(Number);
-    return hoverDayChart(page, hours * 60 + minutes);
+    // A minute in, off the edge the slot shares with the empty one before it.
+    return hoverDayChart(page, hours * 60 + minutes + 1);
 }
 
 test("the hover popup quotes only the series the config allows", async ({ page }) => {
@@ -501,49 +496,54 @@ test("an aggregate view keeps the editor its own badges open", async ({ page }) 
     await mountCard(page, SOLAR_ONLY, { day: EVERY_SERIES });
     expect((await rowsPresent(page)).editorHost).toBe(false);
 
-    await pressStop(page, "M");
+    await pressStop(page, "month");
 
     await expect.poll(async () => (await rowsPresent(page)).editorHost).toBe(true);
 });
 
-/** The x range the chart is currently cropped to, in minutes of the day, and whether the daylight toggle is on. */
-async function chartWindow(page: Page): Promise<{ start: number; end: number; daylightOnly: boolean }> {
-    const { start, end } = await dayChart(page).evaluate((chart) => ({
-        start: chart.layout!.dayStartMinutes,
-        end: chart.layout!.dayEndMinutes,
-    }));
-    const daylightOnly = await page.locator("helman-solar-inspector .icon-button[aria-pressed]").getAttribute("aria-pressed") === "true";
-    return { start, end, daylightOnly };
+/** The minutes of the day the chart is drawn over. */
+function chartWindow(page: Page): Promise<number[]> {
+    return dayChart(page).evaluate((chart) => [chart.layout!.dayStartMinutes, chart.layout!.dayEndMinutes]);
 }
 
-test("the correction lines crop the day only while they are drawn", async ({ page }) => {
+const SUNNY = HOURS.map((slot, hour) => ({ slot, valueWh: hour >= 9 && hour < 15 ? 400 : 0 }));
+
+test("the correction lines give sun hours to fit only while they are drawn", async ({ page }) => {
     // A `chart_series` from before the `raw` key went still loads: the entry is
-    // ignored, so this card draws no solar series and must not crop to solar
-    // hours, which would hide the hours its house series lives in.
-    // The seed is flat across the day, which is above the daylight threshold
-    // everywhere and so crops to nothing; give the layers real solar hours instead.
-    const sunny = HOURS.map((slot, hour) => ({ slot, valueWh: hour >= 9 && hour < 15 ? 400 : 0 }));
-    await mountCard(page, { chart_series: ["raw", "houseActual"] }, { day: everySeries({ raw: sunny, profiled: sunny, snowAware: sunny }) });
+    // ignored, so this card draws no solar series and has no sun hours to fit --
+    // they would hide the hours its house series lives in.
+    const config = { chart_series: ["raw", "houseActual"], opening_window: "sun" };
+    await mountCard(page, config, { day: everySeries({ raw: SUNNY, profiled: SUNNY, snowAware: SUNNY }) });
+    expect(await chartWindow(page)).toEqual([0, 1440]);
 
-    const hidden = await chartWindow(page);
-    expect(hidden.daylightOnly).toBe(true);
-    expect(hidden).toMatchObject({ start: 0, end: 1440 });
-
-    // With the correction lines drawn, they crop to their solar hours.
-    await reconfigure(page, { chart_series: ["raw", "houseActual"], show_bias_ratio: true });
-    const drawn = await chartWindow(page);
-    expect(drawn.end - drawn.start).toBeLessThan(1440);
+    // With the correction lines drawn, theirs are.
+    await reconfigure(page, { ...config, show_bias_ratio: true });
+    await expect.poll(() => chartWindow(page)).toEqual([540, 900]);
 });
 
-/** The width toggle's stops, as labelled. */
-function viewStops(page: Page): Promise<string[]> {
-    return page.evaluate(() => {
-        const root = (window as unknown as {
-            __inspectorRoot: () => ShadowRoot | null | undefined;
-        }).__inspectorRoot();
-        return [...(root?.querySelectorAll(".slot-size-button") ?? [])]
-            .map((node) => node.textContent?.trim() ?? "");
+for (const [name, config, opening] of [
+    ["solar embed opens on today's sun hours", SOLAR_ONLY, [540, 900]],
+    ["house embed opens on the whole of today", HOUSE_ONLY, [0, 1440]],
+] as const) {
+    test(`the ${name} and does not follow now`, async ({ page }) => {
+        await mountCard(page, config, { day: everySeries({ raw: SUNNY, profiled: SUNNY, snowAware: SUNNY, corrected: SUNNY, actual: SUNNY }) });
+        expect(await chartWindow(page)).toEqual(opening);
+        expect(await windowControl(page).evaluate((control) => control.following)).toBe(false);
+
+        // Nor does a trip to another day and back make it follow.
+        await redateDay(page, -1);
+        await redateDay(page, 0);
+        expect(await chartWindow(page)).toEqual(opening);
+        expect(await windowControl(page).evaluate((control) => control.following)).toBe(false);
     });
+}
+
+/** Whether the picker offers the month and the year. */
+async function offersSpans(page: Page): Promise<boolean> {
+    const control = windowControl(page).locator;
+    await control.locator(".trigger").click();
+    await expect(control.locator(".picker")).toBeVisible();
+    return await control.locator('[data-action="month"], [data-action="year"]').count() === 2;
 }
 
 /** Open the day `offset` days from today through its pill, and let its read return. */
@@ -586,14 +586,14 @@ test("the house embed config draws the house series alone, day view only", async
     expect(colors).not.toContain(BATT_COLOR);
 
     // The month and year views ignore chart_series, so they are not offered.
-    expect(await viewStops(page)).toEqual(["15", "30", "60"]);
+    expect(await offersSpans(page)).toBe(false);
 });
 
-test("a default card keeps the D and M stops and shows no forecast error", async ({ page }) => {
+test("a default card offers the month and the year and shows no forecast error", async ({ page }) => {
     await mountCard(page, {}, { day: EVERY_SERIES });
     await redateDay(page, -1);
 
-    expect(await viewStops(page)).toEqual(["15", "30", "60", "D", "M"]);
+    expect(await offersSpans(page)).toBe(true);
     const labels = await metricLabels(page);
     // The house totals are drawn, so the missing tile is the flag's doing.
     expect(labels).toContain("House");
@@ -796,7 +796,7 @@ for (const [name, config, bars] of [["house embed", HOUSE_ONLY, 1], ["solar embe
 
 test("hiding the aggregate views from inside one returns the card to the day view", async ({ page }) => {
     await mountCard(page, {});
-    await pressStop(page, "M");
+    await pressStop(page, "year");
     await expect(page.locator("helman-solar-aggregate-chart")).toBeAttached();
 
     await reconfigure(page, { hide_aggregate_views: true });

@@ -140,7 +140,7 @@ async function mount(
             });
             return {};
         },
-        props: { daylightOnlyDefault: false, slotMinutesDefault: opts.slotMinutes ?? 60 },
+        props: { openingWindow: "day", slotMinutesDefault: opts.slotMinutes ?? 60 },
         hass: { states },
     });
 }
@@ -1100,7 +1100,7 @@ test.describe("solar inspector deferrable house load", () => {
                     }),
                 }),
             },
-            props: { daylightOnlyDefault: false, slotMinutesDefault: 15 },
+            props: { openingWindow: "day", slotMinutesDefault: 15 },
         });
         await selectSlotAtMinutes(page, 720, "12:00", 15);
         await toggleBreakdownGroup(page, 1);

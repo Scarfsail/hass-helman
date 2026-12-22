@@ -24,7 +24,7 @@ import { renderCorrectionsStrip, renderLedger, renderMetric, type LedgerRow, typ
  * The day view's panel over a coarser grid: every figure is summed across the
  * selection, exactly as the day view's selection panel sums its series, and
  * the heading names the whole selection rather than one column. There is no
- * control to open a bucket -- the width toggle carries the focus bucket into
+ * control to open a bucket -- the window control carries the focus bucket into
  * the finer view in both directions, so a second path to the same place would
  * be a second thing to keep in step.
  */

@@ -21,7 +21,7 @@ async function mount(page: Page): Promise<void> {
             }),
             availability: { hasProfile: true },
         },
-        props: { daylightOnlyDefault: false },
+        props: { openingWindow: "day" },
     });
     const root = page.locator("helman-solar-inspector");
     for (const strip of ["helman-solar-day-chart .soc-strip-wrap svg", "helman-solar-price-strip", "helman-solar-money-strip", "helman-solar-schedule-band-strip"]) {
