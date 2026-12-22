@@ -2,6 +2,7 @@ import { expect, type Locator, type Page } from "@playwright/test";
 
 import type { HelmanSolarDayChart } from "../../cards/helman-solar-inspector/helman-solar-day-chart";
 import type { HelmanSolarInspector } from "../../cards/helman-solar-inspector/helman-solar-inspector";
+import type { HelmanInspectorWindowControl } from "../../cards/helman-solar-inspector/helman-inspector-window-control";
 import type { SlotSelectionMode } from "../../cards/helman-solar-inspector/slot-selection";
 import { elementOf, type ElementOf, type Mocked } from "./elements";
 import { serializeReplies, type PageReplies } from "./mock-hass";
@@ -18,7 +19,7 @@ export interface InspectorOptions<A> {
     /** Replies by command, over the router's defaults; see {@link PageReplies}. */
     replies?: PageReplies<A>;
     arg?: A;
-    /** Fields set on the element before it mounts: `slotMinutesDefault`, `daylightOnlyDefault`, ... */
+    /** Fields set on the element before it mounts: `slotMinutesDefault`, `openingWindow`, ... */
     props?: Record<string, unknown>;
     /** Fields merged over the `hass`: `states`, `locale`. */
     hass?: Record<string, unknown>;
@@ -76,9 +77,40 @@ export async function pickSlot(scope: Page | Locator, minutes: number, mode: Slo
     }, { minutes, mode });
 }
 
-/** Press a stop of the slot-size toggle by its label: "15", "60", "D", "M". */
-export async function pressStop(page: Page, label: string): Promise<void> {
-    await page.locator("helman-solar-inspector .slot-size-toggle .slot-size-button").filter({ hasText: new RegExp(`^${label}$`) }).click();
+/** The control over time on screen, typed. */
+export function windowControl(scope: Page | Locator): ElementOf<HelmanInspectorWindowControl> {
+    return elementOf<HelmanInspectorWindowControl>(scope, "helman-inspector-window-control");
+}
+
+/** Press these choices of the window control's picker, by their `data-action`, and close it again. */
+export async function pressWindow(scope: Page | Locator, ...actions: readonly string[]): Promise<void> {
+    await windowControl(scope).evaluate(async (control, actions) => {
+        const inspector = (control.getRootNode() as ShadowRoot).host as HelmanSolarInspector;
+        const press = async (selector: string) => {
+            control.shadowRoot!.querySelector<HTMLElement>(selector)!.click();
+            await inspector.updateComplete;
+            await control.updateComplete;
+        };
+        for (const action of actions) {
+            if (!control.open) await press(".trigger");
+            await press(`.picker [data-action="${action}"]`);
+        }
+        if (control.open) await press(".trigger");
+    }, actions);
+}
+
+/** A slot width of the day view, or one of the two wider views. */
+export type ViewStop = "15" | "30" | "60" | "month" | "year";
+
+/** Go to a slot width, or to the month or the year. A slot width asked for from those two comes back through 24 h. */
+export async function pressStop(scope: Page | Locator, stop: ViewStop): Promise<void> {
+    const back = !["month", "year"].includes(stop) && await windowControl(scope).evaluate((control) => control.mode !== "day");
+    await pressWindow(scope, ...(back ? ["whole-day", stop] : [stop]));
+}
+
+/** What the closed window control says: "12 h | 30 min", "Month | by day". */
+export async function windowSummary(scope: Page | Locator): Promise<string> {
+    return (await windowControl(scope).locator.locator(".trigger span").allTextContents()).map((text) => text.trim()).join(" | ");
 }
 
 /** Select these "HH:MM" slots, as a click on the first and a toggle-click on each other does. */

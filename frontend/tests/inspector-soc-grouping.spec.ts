@@ -40,7 +40,7 @@ async function mount(page: Page, slotMinutes: number): Promise<void> {
             }),
             availability: { hasProfile: true },
         },
-        props: { daylightOnlyDefault: false, slotMinutesDefault: slotMinutes },
+        props: { openingWindow: "day", slotMinutesDefault: slotMinutes },
         ready: "helman-solar-day-chart .soc-strip-wrap svg",
     });
 }

@@ -5,6 +5,8 @@ import { type Page } from "@playwright/test";
 import { loadBundle } from "./card-page";
 import { installFixedClock } from "./fixed-clock";
 import { mountInspector } from "./inspector";
+
+export { pressStop as clickStop, windowSummary } from "./inspector";
 import { daySeries, solarBell } from "./payload-builders";
 
 /**
@@ -20,10 +22,10 @@ import { daySeries, solarBell } from "./payload-builders";
  * month -- which month it is depends on when the suite runs.
  */
 
-/** Toggle stops, narrowest first: three slot widths, then day and month. */
-export const STOP_MONTH_VIEW = 3;
-export const STOP_YEAR_VIEW = 4;
-export const STOP_SLOT_60 = 2;
+/** Where `clickStop` goes: a month of days, a year of months, or the day view at hour width. */
+export const STOP_MONTH_VIEW = "month";
+export const STOP_YEAR_VIEW = "year";
+export const STOP_SLOT_60 = "60";
 
 export async function loadCardBundle(page: Page): Promise<void> {
     // Before anything is mounted: the fixtures below are generated from the
@@ -254,16 +256,8 @@ export async function mountAggregateInspector(
             };
         },
         arg: { punchHoles: holes, shape: variant, floor: minDate, rawDayFloor: dayMinDate, holdSpan: holdSpanRequests, series: gapped, totals: houseActualGap.length ? { houseActualWh: -18000 } : null },
-        props: { daylightOnlyDefault: false, slotMinutesDefault: 30 },
+        props: { openingWindow: "day", slotMinutesDefault: 30 },
     });
-}
-
-export async function clickStop(page: Page, index: number): Promise<void> {
-    await page.evaluate((i) => {
-        const buttons = (document.querySelector("helman-solar-inspector") as SolarInspector)
-            .shadowRoot!.querySelectorAll(".slot-size-toggle .slot-size-button");
-        (buttons[i] as HTMLElement).click();
-    }, index);
 }
 
 /** The aggregate chart's per-bucket hit rects, in order. */
@@ -740,25 +734,6 @@ export async function dblClickDayPill(page: Page, day: string): Promise<void> {
         `(root) => root.querySelector("helman-solar-day-pills")`
         + `.shadowRoot.querySelector('.pill[data-day="${day}"]')`,
     );
-}
-
-/** The width toggle's stops, grouped as it draws them. */
-export async function stopGroups(page: Page): Promise<string[][]> {
-    return page.evaluate(() => {
-        const toggle = (document.querySelector("helman-solar-inspector") as SolarInspector)
-            .shadowRoot!.querySelector(".slot-size-toggle");
-        return [...toggle!.querySelectorAll(".stop-group")].map((group: Element) =>
-            [...group.querySelectorAll(".slot-size-button")]
-                .map((button: Element) => button.textContent?.trim() ?? ""));
-    });
-}
-
-/** The labels of the stops currently pressed. */
-export async function activeStops(page: Page): Promise<string[]> {
-    return page.evaluate(() =>
-        [...(document.querySelector("helman-solar-inspector") as SolarInspector)
-            .shadowRoot!.querySelectorAll(".slot-size-toggle .slot-size-button.active")]
-            .map((button: Element) => button.textContent?.trim() ?? ""));
 }
 
 /**

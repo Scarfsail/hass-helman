@@ -83,7 +83,7 @@ async function mount(page: Page): Promise<void> {
             }),
             availability: { hasProfile: true },
         },
-        props: { daylightOnlyDefault: false, slotMinutesDefault: SLOT_MINUTES },
+        props: { openingWindow: "day", slotMinutesDefault: SLOT_MINUTES },
     });
     // The price strip lands a render after the chart -- it echoes its columns
     // back up -- so let the opening sequence finish before anything is counted.

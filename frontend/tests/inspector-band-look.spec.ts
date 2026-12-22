@@ -111,7 +111,7 @@ async function mountDay(page: Page): Promise<void> {
             }),
             availability: { hasProfile: true },
         },
-        props: { daylightOnlyDefault: false, slotMinutesDefault: 60 },
+        props: { openingWindow: "day", slotMinutesDefault: 60 },
         ready: "helman-solar-money-strip",
     });
 }

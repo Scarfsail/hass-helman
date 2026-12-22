@@ -28,10 +28,6 @@ export class HelmanSolarInspectorCard extends LitElement implements LovelaceCard
                     selector: { number: { min: 0, step: 10, mode: "box", unit_of_measurement: "W" } },
                 },
                 {
-                    name: "daylight_only_default",
-                    selector: { boolean: {} },
-                },
-                {
                     name: "slot_minutes",
                     selector: {
                         select: {
@@ -183,7 +179,6 @@ export class HelmanSolarInspectorCard extends LitElement implements LovelaceCard
         this._config = {
             transparent_background: false,
             daylight_threshold_w: 100,
-            daylight_only_default: true,
             show_bias_ratio: false,
             hide_corrections: false,
             dim_incomplete_slots: true,
@@ -213,7 +208,7 @@ export class HelmanSolarInspectorCard extends LitElement implements LovelaceCard
                         @helman-watched-entities=${this._handleWatchedEntities}
                         .hass=${this._hass}
                         .daylightThresholdW=${this._config?.daylight_threshold_w ?? 100}
-                        .daylightOnlyDefault=${this._config?.daylight_only_default ?? true}
+                        .openingWindow=${this._config?.opening_window}
                         .slotMinutesDefault=${this._config?.slot_minutes != null ? Number(this._config.slot_minutes) : undefined}
                         .biasRatioDefault=${this._config?.show_bias_ratio ?? false}
                         .hideCorrections=${this._config?.hide_corrections ?? false}

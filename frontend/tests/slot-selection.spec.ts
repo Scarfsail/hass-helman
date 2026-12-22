@@ -46,7 +46,7 @@ async function mount(page: Page, series = daySeries({
             availability: { hasProfile: true },
         },
         // Full-day axis + hour-wide slots so the click geometry is exact and wide.
-        props: { daylightOnlyDefault: false, slotMinutesDefault: 60 },
+        props: { openingWindow: "day", slotMinutesDefault: 60 },
     });
 }
 

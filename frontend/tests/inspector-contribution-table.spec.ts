@@ -77,7 +77,7 @@ async function mountPurgedPastDay(
             availability: { hasProfile: true },
         },
         replies: { "helman/solar_bias/explainability": explainability },
-        props: { daylightOnlyDefault: false, slotMinutesDefault: 15, biasRatioDefault },
+        props: { openingWindow: "day", slotMinutesDefault: 15, biasRatioDefault },
     });
 }
 

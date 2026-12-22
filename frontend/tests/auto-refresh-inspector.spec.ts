@@ -3,11 +3,11 @@ import { installFakeHass, type MockHass } from "./support/mock-hass";
 import { FIXED_TODAY } from "./support/fixed-clock";
 import {
     STOP_MONTH_VIEW,
-    STOP_SLOT_60,
     clickStop,
     waitForAggregateChart,
 } from "./support/inspector-aggregate-harness";
 import { loadBundle } from "./support/card-page";
+import { pressWindow } from "./support/inspector";
 
 declare global {
     interface Window {
@@ -224,7 +224,7 @@ test("returning to the day view spends the day request the aggregate view saved"
     // announcement invalidated, so the day is read again even though the
     // selected date never moved -- which is what the date guard alone would
     // have called "already loaded".
-    await clickStop(page, STOP_SLOT_60);
+    await pressWindow(page, "half-day");
     await page.waitForFunction(
         (count) => window.__requestedDates.length === count + 1,
         daysBefore,
@@ -254,7 +254,7 @@ test("an announced span refresh is silent, the refresh button is not", async ({ 
     await expect.poll(() => heldSpanReads(page)).toBe(reads + 1);
     expect(await readCard(page)).toMatchObject({ overlayText: "", dimmed: false });
 
-    await page.locator("helman-solar-inspector .icon-button", { hasText: "⟳" }).click();
+    await page.locator("helman-solar-inspector .refresh").click();
     await expect.poll(() => heldSpanReads(page)).toBe(reads + 2);
     await expect.poll(() => readCard(page).then((card) => card.overlayText !== "")).toBe(true);
 });

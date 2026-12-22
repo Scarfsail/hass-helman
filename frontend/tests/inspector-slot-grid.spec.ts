@@ -36,7 +36,7 @@ async function mount(page: Page, slotMinutes: number): Promise<void> {
             }),
             availability: { hasProfile: true },
         },
-        props: { daylightOnlyDefault: false, slotMinutesDefault: slotMinutes },
+        props: { openingWindow: "day", slotMinutesDefault: slotMinutes },
     });
 }
 

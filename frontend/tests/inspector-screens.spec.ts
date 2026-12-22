@@ -69,7 +69,7 @@ async function mountDay(page: Page): Promise<void> {
                 moneyActual: { cost: 3.1, gain: 1.2, net: 1.9 }, moneyForecast: { cost: 7.4, gain: 2.6, net: 4.8 } },
             availability: { hasProfile: true },
         },
-        props: { daylightOnlyDefault: false, slotMinutesDefault: 60, biasRatioDefault: true },
+        props: { openingWindow: "day", slotMinutesDefault: 60, biasRatioDefault: true },
         ready: "helman-solar-price-strip",
     });
 }

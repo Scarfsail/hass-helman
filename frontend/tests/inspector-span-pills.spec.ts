@@ -12,6 +12,7 @@ import {
     STOP_SLOT_60,
     STOP_YEAR_VIEW,
     clickStop,
+    windowSummary,
     loadCardBundle,
     mountAggregateInspector,
     selectColumn,
@@ -538,12 +539,12 @@ test.describe("day pills inside an aggregate view", () => {
             .shadowRoot!.querySelector("helman-solar-aggregate-chart")!
             .shadowRoot!.querySelector(".bucket-column.selected")?.getAttribute("data-bucket")))
             .toBe(wanted);
-        expect(await activeStops(page)).toEqual(["D"]);
+        expect(await windowSummary(page)).toBe("Month | by day");
 
         // The minutes stop is what opens it, at the width last used.
         await clickStop(page, STOP_SLOT_60);
         await waitForDayChart(page);
-        expect(await activeStops(page)).toEqual(["60"]);
+        expect(await windowSummary(page)).toBe("24 h | 60 min");
         const lit = await page.evaluate(() => (document.querySelector("helman-solar-inspector") as SolarInspector)
             .shadowRoot!.querySelector("helman-solar-day-pills")!
             .shadowRoot!.querySelector(".pill.selected")?.getAttribute("data-day"));
@@ -618,9 +619,9 @@ test.describe("the expanded picker in the day view", () => {
         await clickSpanPill(page, "months", target);
         await waitForDayChart(page);
 
-        // Still the day view -- the width toggle is the tell, since only the
-        // day view lights a minutes stop.
-        expect(await activeStops(page)).not.toEqual(["D"]);
+        // Still the day view -- the window control is the tell, since only the
+        // day view names a slot width in minutes.
+        expect(await windowSummary(page)).toBe("24 h | 30 min");
         // The same day of the month, in the month that was picked.
         expect(await page.locator("helman-solar-day-pills").evaluate((pills: HelmanSolarDayPills) => pills.selectedDate)).toBe(from);
         expect(await page.evaluate(() => ((window as any).__dayRequests as string[]).length)).toBe(requests);
@@ -685,14 +686,6 @@ async function selectedDayPill(page: Page): Promise<string> {
     return page.evaluate(() => (document.querySelector("helman-solar-inspector") as SolarInspector)
         .shadowRoot!.querySelector("helman-solar-day-pills")
         ?.shadowRoot?.querySelector(".pill.selected")?.getAttribute("data-day") ?? "");
-}
-
-/** The labels of the width toggle's active stops. */
-async function activeStops(page: Page): Promise<string[]> {
-    return page.evaluate(() => [...(document.querySelector("helman-solar-inspector") as SolarInspector)
-        .shadowRoot!.querySelectorAll(".slot-size-button")]
-        .filter((button: Element) => button.classList.contains("active"))
-        .map((button: Element) => button.textContent?.trim() ?? ""));
 }
 
 /** A date `offset` days from today, as the card keys days. */

@@ -21,49 +21,6 @@ export interface NavigationRange {
   maxDate: string;
 }
 
-/** One stop of the width toggle: a view to be in, and how wide its slots are. */
-export interface ViewStop {
-  label: string;
-  mode: InspectorViewMode;
-  minutes?: 15 | 30 | 60;
-}
-
-/**
- * The five stops the width toggle offers, narrowest first, in three groups.
- *
- * One control, because widening the axis is one idea to a reader: quarter hour,
- * half hour, hour, day, month. It is deliberately *not* five slot widths.
- * `_slotMinutes` means minutes everywhere -- some twenty arithmetic sites read
- * it as a number and three child strips re-floor by it -- and a month has no
- * fixed minute count, so the two wider stops carry a view mode instead and the
- * minutes field simply stops applying. Keeping them in one list is what makes
- * the toggle read as one axis while the states behind it stay honest.
- *
- * The grouping says which stops are the same thing. A group is one read of one
- * subject: the day view's slots drawn at three resolutions, a month of days, a
- * year of months. Moving within a group re-draws what is already on screen;
- * moving between groups fetches something else and swaps the chart under the
- * reader. The five stops looked identical while meaning those two very
- * different things, so the frame around each group is the toggle saying which
- * presses are which.
- */
-const VIEW_STOP_GROUPS: readonly (readonly ViewStop[])[] = [
-  [
-    { label: "15", mode: "day", minutes: 15 },
-    { label: "30", mode: "day", minutes: 30 },
-    { label: "60", mode: "day", minutes: 60 },
-  ],
-  [{ label: "D", mode: "month" }],
-  [{ label: "M", mode: "year" }],
-];
-
-/** The toggle's stop groups, without the aggregate ones where the config hides them. */
-export function viewStopGroups(hideAggregateViews: boolean): readonly (readonly ViewStop[])[] {
-  return hideAggregateViews
-    ? VIEW_STOP_GROUPS.filter((group) => group.every((stop) => stop.mode === "day"))
-    : VIEW_STOP_GROUPS;
-}
-
 /** A day key's parts, or today's for one that does not parse. */
 export function parseOrToday(dayKey: string, today: string): { year: number; month: number; day: number } {
   return parseDayKey(dayKey) ?? parseDayKey(today)!;

@@ -61,7 +61,7 @@ async function mount(
             availability: { hasProfile: true },
             priceUnit: "CZK/kWh",
         },
-        props: { daylightOnlyDefault: false, slotMinutesDefault: 15 },
+        props: { openingWindow: "day", slotMinutesDefault: 15 },
         ready: ".metrics-section",
     });
 }
