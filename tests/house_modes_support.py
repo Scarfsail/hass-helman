@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterator
+from contextlib import contextmanager
+from unittest.mock import patch
 
 from _fakes import (
     FakeConnection,
@@ -60,7 +63,8 @@ class HouseModeCommands:
         return (await self.call("get_house_modes"))["periods"]
 
 
-def lose_writes(monkeypatch, key: str) -> None:
+@contextmanager
+def lose_writes(key: str) -> Iterator[None]:
     """Writes of ``key`` fail as on a full disk: Home Assistant only logs them."""
     from homeassistant.helpers.storage import Store
 
@@ -70,12 +74,14 @@ def lose_writes(monkeypatch, key: str) -> None:
         if store.key != key:
             await save(store, data)
 
-    monkeypatch.setattr(Store, "async_save", async_save)
+    with patch.object(Store, "async_save", async_save):
+        yield
 
 
+@contextmanager
 def hold_writes(
-    monkeypatch, key: str, *, when=lambda data: True
-) -> tuple[asyncio.Event, asyncio.Event]:
+    key: str, *, when=lambda data: True
+) -> Iterator[tuple[asyncio.Event, asyncio.Event]]:
     """Park writes of ``key`` until the second event; the first says one is parked."""
     from homeassistant.helpers.storage import Store
 
@@ -87,5 +93,5 @@ def hold_writes(
             await release.wait()
         await save(store, data)
 
-    monkeypatch.setattr(Store, "async_save", async_save)
-    return entered, release
+    with patch.object(Store, "async_save", async_save):
+        yield entered, release

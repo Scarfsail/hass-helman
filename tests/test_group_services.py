@@ -18,7 +18,13 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import voluptuous as vol
-from _fakes import FakeDevices, FakeHass, FakeState, loaded_config_entries
+from _fakes import (
+    FakeDevices,
+    FakeHass,
+    FakeState,
+    loaded_config_entries,
+    run_in_fake_time,
+)
 from homeassistant.core import SupportsResponse
 from homeassistant.exceptions import (
     HomeAssistantError,
@@ -219,7 +225,7 @@ class GroupServicesTests(unittest.TestCase):
         self.addCleanup(patcher.stop)
 
     def _call(self, service: str, **data):
-        return asyncio.run(self._handle(service, **data))
+        return run_in_fake_time(self._handle(service, **data))
 
     async def _handle(self, service: str, **data):
         handler, schema, _ = self.services.registered[service]
@@ -382,7 +388,7 @@ class GroupServicesTests(unittest.TestCase):
                     started.append(self._called())
 
                 with patch.object(group_services.asyncio, "sleep", fake_sleep):
-                    asyncio.run(self._guarded(action="turn_on", verify=verify))
+                    run_in_fake_time(self._guarded(action="turn_on", verify=verify))
                 self.assertEqual(sleeps, [0.5, 1.0])
                 # switch.boiler's call still hangs when the next start comes.
                 self.assertEqual(started[0], ["switch.boiler"])
@@ -516,7 +522,7 @@ class GroupServicesTests(unittest.TestCase):
             patch.object(verified_send, "CONFIRM_TIMEOUT_S", 60),
             self.assertLogs(LOGGER, "WARNING") as logs,
         ):
-            result = asyncio.run(self._guarded(action="turn_on", delay_ms=0))
+            result = run_in_fake_time(self._guarded(action="turn_on", delay_ms=0))
         self.assertEqual(
             result,
             {"confirmed": ["switch.boiler", "climate.ac"], "failed": [], "unavailable": ["light.boiler"]},
@@ -536,7 +542,7 @@ class GroupServicesTests(unittest.TestCase):
         self.services.on_call["light.boiler"] = lambda: states_at_retry.append(
             {e: self.hass.states.get(e).state for e in NIGHT}
         )
-        result = asyncio.run(self._guarded(action="turn_on", delay_ms=0))
+        result = run_in_fake_time(self._guarded(action="turn_on", delay_ms=0))
         self.assertEqual(result["confirmed"], NIGHT)
         self.assertEqual(self._called(), NIGHT + ["light.boiler"])
         # The others were confirmed while the light's first call hung.
@@ -600,7 +606,7 @@ class GroupServicesTests(unittest.TestCase):
             with self.assertRaises(asyncio.CancelledError):
                 await task
 
-        asyncio.run(scenario())
+        run_in_fake_time(scenario())
         self.assertEqual(self.tracker.removed, self.tracker.tracked)
         self.assertEqual(self._called(), NIGHT)
 
