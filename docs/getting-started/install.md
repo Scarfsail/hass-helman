@@ -54,6 +54,16 @@ views:
 
 Card options are listed in [Card options](../reference/cards.md).
 
+## Previews
+
+Every new version comes out as a preview first. From time to time one of them is made stable, with the same version number and the same files. The Marketplace offers you stable versions only, unless you ask for previews. Turn previews on to get new features and fixes earlier, at the price of more updates and less tested ones.
+
+1. Go to **Settings → Devices & services → Marketplace → Helman Energy**.
+2. Enable the **Pre-release** entity, which is disabled by default.
+3. Turn it on. The Marketplace then offers previews as updates.
+
+[GitHub](https://github.com/Scarfsail/hass-helman/releases) marks previews as *Pre-release*.
+
 ## Moving from `hass-helman-card`
 
 The card used to be a separate repository, `hass-helman-card`. It is now part of this integration and that repository is archived. If you had it installed:
