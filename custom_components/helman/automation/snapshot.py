@@ -15,6 +15,7 @@ if TYPE_CHECKING:
         ComputeInputs,
         CustomConditionGroupResult,
         EvHoldLiveState,
+        EvSolarLiveState,
     )
     from .input_bundle import AutomationInputBundle
     from ..scheduling.forecast_overlay import ScheduleForecastOverlay
@@ -139,6 +140,16 @@ class OptimizationContext:
         doing, not what the schedule said they would.
         """
         return self.live.ev_hold_live
+
+    @property
+    def ev_solar_live(self) -> "EvSolarLiveState":
+        """The solar charge's session and sensors, for the current slot only."""
+        return self.live.ev_solar_live
+
+    @property
+    def battery_reserve_floor_soc(self) -> float | None:
+        """The highest level a met ``battery_reserve`` group keeps back."""
+        return self.live.battery_reserve_floor_soc
 
 
 def _w_to_kw(value_w: float | None) -> float | None:

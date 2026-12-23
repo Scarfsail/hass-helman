@@ -3,9 +3,9 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
-from typing import Any, Awaitable, Callable
+from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from homeassistant.components.select import DATA_COMPONENT as SELECT_DATA_COMPONENT
 from homeassistant.core import HomeAssistant, callback
@@ -16,12 +16,16 @@ from homeassistant.util import dt as dt_util
 from ..appliances.execution import (
     ApplianceExecutionMemory,
     AppliancesExecutor,
+    SolarChargePass,
+    owned_memory,
 )
 from ..appliances.schedule import ApplianceScheduleActionDict
 from ..appliances.state import AppliancesRuntimeRegistry
+from ..automation.ownership import is_user_owned
 from ..battery_state import BatteryLiveState
 from ..controllables.controllers import SelectEntityController
 from ..const import (
+    EV_SOLAR_CHARGING_KIND,
     INVERTER_MODE_ENTITY_ID,
     INVERTER_MODE_UNIQUE_ID,
     SCHEDULE_ACTION_EMPTY,
@@ -51,6 +55,7 @@ from .schedule import (
     ScheduleError,
     ScheduleExecutionUnavailableError,
     ScheduleNotConfiguredError,
+    SlotAction,
     appliance_actions,
     build_horizon_start,
     find_active_slot,
@@ -60,6 +65,9 @@ from .schedule import (
     strip_candidate_actions,
 )
 
+if TYPE_CHECKING:
+    from ..automation.ev_solar_watcher import EvSolarWatcher
+
 _LOGGER = logging.getLogger(__name__)
 # Names the inverter's mode entity in every diagnostic the shared select
 # controller raises, so a failure still says which select failed.
@@ -68,9 +76,9 @@ _INVERTER_MODE_DESCRIPTION = "Schedule mode"
 
 @dataclass(frozen=True)
 class ScheduleExecutorDependencies:
-    # The pruned document as of the given time, read under the schedule lock and
-    # released before it returns -- the one prune the schedule service owns.
-    read_schedule_document: Callable[[datetime], Awaitable[ScheduleDocument]]
+    # The pruned document as of the given time, lock-free: a planning run holds
+    # the schedule lock from start to finish, and a stop must not wait for it.
+    read_schedule_document: Callable[[datetime], ScheduleDocument]
     # The stored document as it is, lock-free: what the actuation gate reads
     # the execution flag from on every write.
     load_schedule_document: Callable[[], ScheduleDocument]
@@ -85,6 +93,8 @@ class ScheduleExecutorDependencies:
         None
     )
     announce_schedule_changed: Callable[[], None] | None = None
+    # The solar charge's live permit, and who hears of its starts and stops.
+    solar_charging: EvSolarWatcher | None = None
 
 
 @dataclass
@@ -548,10 +558,11 @@ class ScheduleExecutor:
             self._runtime,
             read_battery_state=lambda: self._dependencies.read_battery_state(),
         )
-        self._appliances_executor = AppliancesExecutor(self._actuator)
+        self._appliances_executor = AppliancesExecutor(
+            self._actuator, charger_reports=self._dependencies.solar_charging
+        )
         # Serializes every hardware-touching path -- reconcile and explicit
-        # restore. The schedule lock is only ever taken inside it, briefly, to
-        # snapshot the document; never the other way round.
+        # restore. The document is read inside it without the schedule lock.
         self._execution_lock = asyncio.Lock()
         self._unsub_interval: Callable[[], None] | None = None
         # The coalesced reconcile worker: at most one attempt running and one
@@ -729,6 +740,9 @@ class ScheduleExecutor:
 
         async with self._execution_lock:
             request_now = reference_time or self._now()
+            # First of all: a solar charge that lost its permit stops whatever
+            # the plan, its conditions or a deferred cycle say.
+            withdrawn = await self._async_withdraw_solar_charge(request_now)
             # Reality check before execution: if the plan is stale and
             # conditions have changed since it was built, a re-plan is queued and
             # we defer this cycle. Execution itself never re-checks conditions —
@@ -737,21 +751,114 @@ class ScheduleExecutor:
             check_reality = self._dependencies.check_reality_and_maybe_replan
             if check_reality is not None and await check_reality(request_now):
                 return
-            # The schedule lock covers the snapshot only: reads, saves and the
-            # execution toggle must stay responsive while hardware is slow.
-            schedule_document = await self._dependencies.read_schedule_document(
-                request_now
-            )
+            # Read right before it is applied, after everything awaited above.
+            schedule_document = self._dependencies.read_schedule_document(request_now)
             await self._async_execute_snapshot(
                 schedule_document=schedule_document,
                 request_now=request_now,
+                withdrawn=withdrawn,
             )
+
+    async def _async_withdraw_solar_charge(
+        self, request_now: datetime
+    ) -> dict[str, ControllableRuntimeStatus]:
+        """Stop a solar charge that may no longer stay; returns what was done.
+
+        Only a run the solar optimizer owns, never in a slot the user owns, and
+        nothing while execution is off. A stop that fails stays pending and is
+        sent again by every reconcile until it succeeds.
+        """
+        solar = self._dependencies.solar_charging
+        if solar is None:
+            return {}
+        document = self._dependencies.read_schedule_document(request_now)
+        if not document.execution_enabled:
+            return {}
+        current_slot_id = format_slot_id(build_horizon_start(request_now))
+        actions = document.slots.get(current_slot_id, {})
+
+        def slot_is_users(appliance_id: str) -> bool:
+            return is_user_owned(actions.get(appliance_id))
+
+        memories = self._runtime.appliance_memories
+        takeover = solar.take_over_at_startup(request_now, slot_is_users=slot_is_users)
+        if takeover is not None:
+            memories[takeover.charger_id] = replace(
+                owned_memory(current_slot_id), stop_pending=not takeover.goes_on
+            )
+        solar.evaluate(request_now)
+        registry = self._dependencies.read_appliances_registry()
+        withdrawn: dict[str, ControllableRuntimeStatus] = {}
+        for appliance_id, memory in list(memories.items()):
+            if (
+                memory.owner is None
+                or slot_is_users(appliance_id)
+                or (solar.permit.may_stay and not memory.stop_pending)
+            ):
+                continue
+            runtime = await self._appliances_executor.solar.async_stop(
+                appliance=registry.get_appliance(appliance_id),
+                action_kind="slot_stop",
+                reference_time=request_now,
+            )
+            withdrawn[appliance_id] = runtime
+            if runtime.outcome == "success":
+                memories.pop(appliance_id, None)
+            else:
+                memories[appliance_id] = replace(memory, stop_pending=True)
+                _LOGGER.warning(
+                    "Stopping the solar charge of %s failed, trying again: %s",
+                    appliance_id,
+                    runtime.message,
+                )
+        return withdrawn
+
+    def _solar_charge_pass(
+        self,
+        document: ScheduleDocument,
+        slot_id: str,
+        withdrawn: Mapping[str, ControllableRuntimeStatus],
+    ) -> SolarChargePass | None:
+        solar = self._dependencies.solar_charging
+        if solar is None:
+            return None
+
+        def still_permitted(appliance_id: str) -> bool:
+            now = self._now()
+            solar.evaluate(now)
+            action = (
+                self._dependencies.load_schedule_document()
+                .slots.get(format_slot_id(build_horizon_start(now)), {})
+                .get(appliance_id)
+            )
+            return (
+                solar.permit.may_start
+                and action is not None
+                and _is_solar_action(action)
+                and action.condition_met
+            )
+
+        return SolarChargePass(
+            action_ids=frozenset(
+                appliance_id
+                for appliance_id, action in document.slots.get(slot_id, {}).items()
+                if _is_solar_action(action)
+            ),
+            withdrawn=withdrawn,
+            may_start=lambda: solar.permit.may_start,
+            still_permitted=still_permitted,
+            handed_over=lambda appliance_id: solar.start_issued(
+                appliance_id, solar=False
+            ),
+            record=self._runtime.appliance_memories.__setitem__,
+        )
 
     async def _async_execute_snapshot(
         self,
         *,
         schedule_document: ScheduleDocument,
         request_now: datetime,
+        withdrawn: Mapping[str, ControllableRuntimeStatus],
     ) -> None:
         if not schedule_document.execution_enabled:
             self.reset_runtime()
@@ -762,10 +869,19 @@ class ScheduleExecutor:
         # they are neither applied nor treated as the last scheduled state.
         # They remain in the stored document for display and promotion.
         committed_document = strip_candidate_actions(schedule_document)
+        # A solar action never counts as the last scheduled one: only the
+        # withdraw step ends its run. Without a permit it is not applied either.
+        without_solar = _without_solar_actions(committed_document)
+        solar = self._dependencies.solar_charging
+        active_document = (
+            committed_document
+            if solar is None or solar.permit.may_stay
+            else without_solar
+        )
 
         current_slot_id = format_slot_id(build_horizon_start(request_now))
         active_slot = find_active_slot(
-            stored_slots=committed_document.slots,
+            stored_slots=active_document.slots,
             reference_time=request_now,
         )
         active_action = (
@@ -777,10 +893,14 @@ class ScheduleExecutor:
             {} if active_slot is None else appliance_actions(active_slot.controllables)
         )
         last_scheduled_actions = _build_last_scheduled_appliance_actions(
-            stored_slots=committed_document.slots,
+            stored_slots=without_solar.slots,
             reference_time=request_now,
         )
 
+        runtime = self._runtime
+        solar_pass = self._solar_charge_pass(
+            active_document, current_slot_id, withdrawn
+        )
         control_config = self._dependencies.read_schedule_control_config()
         inverter_runtime, first_error = (
             await self._inverter_executor.async_reconcile(
@@ -796,13 +916,16 @@ class ScheduleExecutor:
             active_slot_id=current_slot_id,
             active_actions=active_actions,
             last_scheduled_actions=last_scheduled_actions,
-            previous_memories=self._runtime.appliance_memories,
+            previous_memories=runtime.appliance_memories,
             reference_time=request_now,
+            solar=solar_pass,
         )
         if first_error is None:
             first_error = appliance_result.first_error
 
-        self._runtime.appliance_memories = appliance_result.memories
+        # Not into a runtime that replaced this one: execution was switched off
+        # meanwhile, and whatever runs is nobody's any more.
+        runtime.appliance_memories = appliance_result.memories
         self._set_execution_status(
             ScheduleExecutionStatus(
                 active_slot_id=current_slot_id,
@@ -838,8 +961,8 @@ class ScheduleExecutor:
 
         async with self._execution_lock:
             reference_time = self._now()
-            schedule_document = await self._dependencies.read_schedule_document(
-                reference_time
+            schedule_document = _without_solar_actions(
+                self._dependencies.read_schedule_document(reference_time)
             )
             control_config = self._dependencies.read_schedule_control_config()
             if control_config is None:
@@ -860,8 +983,10 @@ class ScheduleExecutor:
                 active_actions=active_actions,
                 reference_time=reference_time,
             )
-            if appliance_result.first_error is not None:
-                raise appliance_result.first_error
+            solar_error = await self._async_restore_solar_charge(reference_time)
+            restore_error = appliance_result.first_error or solar_error
+            if restore_error is not None:
+                raise restore_error
 
             await self._inverter_executor.async_restore_normal(
                 control_config=control_config
@@ -874,6 +999,28 @@ class ScheduleExecutor:
             )
             self._runtime.appliance_memories = {}
             self._runtime.last_error = None
+
+    async def _async_restore_solar_charge(
+        self, reference_time: datetime
+    ) -> ScheduleError | None:
+        """Stop an owned solar charge, whatever its slot holds; keep it if that fails."""
+        memories = self._runtime.appliance_memories
+        registry = self._dependencies.read_appliances_registry()
+        for appliance_id, memory in list(memories.items()):
+            if memory.owner is None:
+                continue
+            runtime = await self._appliances_executor.solar.async_stop(
+                appliance=registry.get_appliance(appliance_id),
+                action_kind="slot_stop",
+                reference_time=reference_time,
+            )
+            if runtime.outcome != "success":
+                memories[appliance_id] = replace(memory, stop_pending=True)
+                return ScheduleExecutionUnavailableError(
+                    runtime.message or f"Appliance {appliance_id!r} restore failed"
+                )
+            memories.pop(appliance_id, None)
+        return None
 
     def clear_appliance_memories(self) -> None:
         self._runtime.appliance_memories = {}
@@ -951,6 +1098,27 @@ class ScheduleExecutor:
     @staticmethod
     def _format_reconciled_at(reference_time: datetime) -> str:
         return dt_util.as_local(reference_time).isoformat(timespec="seconds")
+
+
+def _is_solar_action(action: SlotAction) -> bool:
+    return action.optimizer == EV_SOLAR_CHARGING_KIND
+
+
+def _without_solar_actions(document: ScheduleDocument) -> ScheduleDocument:
+    return ScheduleDocument(
+        execution_enabled=document.execution_enabled,
+        slots={
+            slot_id: kept
+            for slot_id, actions in document.slots.items()
+            if (
+                kept := {
+                    controllable_id: action
+                    for controllable_id, action in actions.items()
+                    if not _is_solar_action(action)
+                }
+            )
+        },
+    )
 
 
 def _build_last_scheduled_appliance_actions(

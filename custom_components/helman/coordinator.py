@@ -29,6 +29,7 @@ from .appliances.registry_holder import AppliancesRegistryHolder
 from .automation.compute_inputs import ComputeInputs
 from .automation.condition_evaluator import ConditionEvaluator
 from .automation.ev_hold_watcher import EvHoldWatcher
+from .automation.ev_solar_watcher import EvSolarWatcher
 from .automation.config import (
     AutomationConfig,
     AutomationConfigError,
@@ -276,7 +277,10 @@ class HelmanCoordinator:
         # regenerates on its own within minutes of a restart, and writing it out
         # would cost ~96 whole-file rewrites/day of a 100-300 KB JSON.
         self._explanation_book = ExplanationBook()
-        self.conditions = ConditionEvaluator(hass)
+        self.conditions = ConditionEvaluator(
+            hass,
+            on_reality_check=lambda results: self.ev_solar.apply_conditions(results),
+        )
         self._automation_triggers = AutomationTriggerCoordinator(
             create_task=self._create_task,
             run_callback=self._async_run_automation_trigger_request,
@@ -292,6 +296,18 @@ class HelmanCoordinator:
         self._appliances_registry = AppliancesRegistryHolder(
             self._hass, lambda: self._active_config
         )
+        #: The solar charge's session and the permit the executor acts on.
+        self.ev_solar = EvSolarWatcher(
+            hass,
+            read_config=lambda: self._active_config,
+            read_automation_config=self._automation_config_or_disabled,
+            read_registry=lambda: self._appliances_registry.current,
+            read_telemetry=lambda: self.live.vendor_telemetry,
+            request_replan=self._automation_triggers.request_debounced,
+            request_reconcile=lambda *, reason: self.schedule.request_reconcile(
+                reason=reason
+            ),
+        )
         #: The stored schedule, its lock and its executor. See ScheduleService.
         self.schedule = ScheduleService(
             hass,
@@ -304,6 +320,7 @@ class HelmanCoordinator:
             read_control_config=self._read_schedule_executor_control_config,
             read_battery_state=self._read_schedule_executor_battery_state,
             check_reality_and_maybe_replan=self._async_reality_check_and_maybe_replan,
+            solar_charging=self.ev_solar,
         )
         self._solar_bias_store: Any = None
         self._solar_bias_service: SolarBiasCorrectionService | None = None
@@ -386,6 +403,7 @@ class HelmanCoordinator:
             publish=self._on_forecast_published,
             request_replan=self._automation_triggers.request_debounced,
             ev_hold=self.ev_hold,
+            ev_solar=self.ev_solar,
         )
         #: The EV charging ledger, its listeners and its store.
         self.ev_sessions = EvSessionService(
@@ -449,6 +467,9 @@ class HelmanCoordinator:
                 result.snapshot.context.condition_met_by_optimizer_id,
             )
             self.ev_hold.record_plan(result.snapshot)
+            self.ev_solar.record_plan(
+                result.ev_solar_basis, result.snapshot.context.ev_solar_live
+            )
         # Fired even when the merged result equalled the stored document and no
         # write happened: the explanation book and the derived forecasts still
         # moved, and the inspector draws those.
@@ -604,6 +625,10 @@ class HelmanCoordinator:
             )
         await self.ev_sessions.async_setup()
         await self.ev_hold.async_setup()
+        await self.ev_solar.async_setup(
+            execution_enabled=self.schedule.load().execution_enabled,
+            stored_charge=self.schedule.stored_solar_charge,
+        )
         self._schedule_startup_schedule_execution()
         self._schedule_startup_forecast_refresh()
         self._run_when_started(self.house_mode_devices.async_start)
@@ -1528,7 +1553,9 @@ class HelmanCoordinator:
             # After every run, successful or failed: a live change that landed
             # while a recorded run computed is re-planned from here; a failed
             # run is retried by the next executor tick.
-            await self.ev_hold.async_check_after_run(dt_util.now(), recorded=recorded)
+            now = dt_util.now()
+            await self.ev_hold.async_check_after_run(now, recorded=recorded)
+            self.ev_solar.check_after_run(now, recorded=recorded)
 
     async def _async_run_automation_trigger_request(
         self,
@@ -1747,6 +1774,7 @@ class HelmanCoordinator:
         await self.schedule.async_unload()
         await self.ev_sessions.async_unload()
         self.ev_hold.async_unload()
+        self.ev_solar.async_unload()
 
         self._async_add_entities = None
         self._dynamic_sensor_factories = {}

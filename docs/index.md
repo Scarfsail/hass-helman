@@ -85,6 +85,7 @@ The **schedule editor** lets you override any slot by hand. Its *Explain automat
 | Always keep, say, 20 % in the battery for a grid outage, topped up with cheap night energy | [Battery reserve](automation/battery-reserve.md) |
 | Stop exporting when the export price goes negative | [Export price](automation/export-price.md) |
 | Charge the car at night from the grid without draining the house battery into it | [Battery hold while EV charges](automation/ev-battery-hold.md) |
+| Charge the car from spare sun, house battery first, and stop when the sun is gone | [EV solar charging](automation/ev-solar-charging.md) |
 | Run the pool filtration 4 hours a day, in the sunniest and cheapest hours | [Appliance runtime](automation/appliance-runtime.md) |
 | Heat the pool only when filtration runs and the sun pays for it | [Appliance runtime, condition groups](automation/condition-groups.md) |
 | Heat with air conditioning only on days with surplus, and never below 30 % battery | [Appliance runtime, self-sustainability](automation/appliance-runtime.md#self-sustainability) |

@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 import pytest
 
+from _fakes import ev_solar_config
 from custom_components.helman.config_validation import validate_config_document
 from custom_components.helman.vendors import (
     PROFILES,
@@ -204,7 +205,7 @@ def registry(entries, devices=None):
         ),
         patch(
             "homeassistant.helpers.device_registry.async_get",
-            return_value=NS(async_get=ha_devices.get),
+            return_value=NS(async_get=ha_devices.get, devices=ha_devices),
         ),
         patch(
             "homeassistant.helpers.device_registry.async_entries_for_config_entry",
@@ -682,6 +683,23 @@ def test_the_resolved_charger_validates():
         ],
     )
     resolved, issues = resolve_chargers([device])
+
+    assert issues == []
+    assert validate_config_document(resolved).errors == []
+
+
+def test_a_profiled_charger_can_charge_from_solar():
+    config = ev_solar_config()
+    custom = config["devices"]["consumers"][0]
+    config["devices"]["consumers"][0] = charger(
+        schedulable=True, limits=custom["limits"], vehicles=custom["vehicles"]
+    )
+    resolved, issues = resolve(
+        config,
+        entries=charger_rows(),
+        hass_entries=[charger_entry()],
+        devices={CHARGER_DEVICE_ID: [CHARGER_ENTRY_ID]},
+    )
 
     assert issues == []
     assert validate_config_document(resolved).errors == []

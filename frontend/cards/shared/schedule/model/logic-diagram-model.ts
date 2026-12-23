@@ -360,6 +360,10 @@ export function gateDetail(
             return ratio(params.projectedSoc, params.requiredSoc, "%");
         case "above_min_soc":
             return ratio(params.socPct, params.minSoc, "%");
+        case "live_sun":
+            return ratio(params.surplusW, params.minimumW, "W");
+        case "battery_first":
+            return ratio(params.soc, params.target, "%");
         case "cheap_window_capacity":
             return ratio(params.slotsAvailable, params.slotsNeeded);
         case "placement_capacity":

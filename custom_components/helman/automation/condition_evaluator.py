@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
@@ -30,8 +31,18 @@ _LOGGER = logging.getLogger(__name__)
 class ConditionEvaluator:
     """Own cached HA checkers, diagnostic traces and plan freshness."""
 
-    def __init__(self, hass: HomeAssistant) -> None:
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        *,
+        on_reality_check: Callable[
+            [dict[str, tuple[CustomConditionGroupResult, ...]]], None
+        ]
+        | None = None,
+    ) -> None:
         self._hass = hass
+        #: Handed the fresh results of every reality check.
+        self._on_reality_check = on_reality_check
         self._optimizer_condition_checkers: dict[
             tuple[str, int], tuple[Any, tuple[Any, ...], tuple[tuple[str, ...], ...]]
         ] = {}
@@ -64,14 +75,16 @@ class ConditionEvaluator:
         if not self.plan_is_stale(reference_time):
             return False
         try:
-            current_map = condition_met_map(await self.evaluate(automation_config))
+            results = await self.evaluate(automation_config)
         except Exception:
             _LOGGER.debug(
                 "Reality-check condition eval failed; executing plan as-is",
                 exc_info=True,
             )
             return False
-        return _any_group_met_by_optimizer(current_map) != _any_group_met_by_optimizer(
+        if self._on_reality_check is not None:
+            self._on_reality_check(results)
+        return _any_group_met_by_optimizer(condition_met_map(results)) != _any_group_met_by_optimizer(
             self._last_plan_condition_map
         )
 

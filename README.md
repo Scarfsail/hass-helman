@@ -53,6 +53,7 @@ Helman replaces fixed rules with a plan built from tomorrow's forecast, your tar
 | Always keep an outage reserve, topped up from the cheap tariff before expensive hours | Battery reserve |
 | Stop exporting when the price goes negative | Export price |
 | Charge the car at night without draining the house battery into it | Battery hold while EV charges |
+| Charge the car from spare sun, house battery first, and stop when the sun is gone | EV solar charging |
 | Run the pool pump 4 h a day in the cheapest sunny hours; heat the pool only on surplus | Appliance runtime |
 
 <img src="https://raw.githubusercontent.com/Scarfsail/hass-helman/main/docs/assets/images/inspector-past-day.png" alt="Inspector: forecast against reality, battery, prices and money for one day">

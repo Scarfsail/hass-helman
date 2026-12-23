@@ -26,11 +26,17 @@ from .ownership import (
     strip_automation_owned_actions,
 )
 from .optimizer import build_optimizer
+from .optimizers.ev_solar_charging import (
+    SolarChargeBasis,
+    resolve_solar_charge_target,
+    solar_charge_basis,
+)
 from .snapshot import OptimizationSnapshot, attach_day_contexts
 from .trace import (
     OptimizerTrace,
     TraceWrite,
 )
+from ..const import EV_SOLAR_CHARGING_KIND
 from ..scheduling.schedule import (
     ScheduleDocument,
     SlotAction,
@@ -84,6 +90,9 @@ class AutomationRunResult:
     cleanup: AutomationCleanupSummary | None = None
     failure: AutomationRunFailure | None = None
     trace: OptimizerTrace | None = None
+    #: What the plan decided ``ev_solar_charging``'s current slot from, before
+    #: its own placement; ``None`` without that optimizer.
+    ev_solar_basis: SolarChargeBasis | None = None
 
     @classmethod
     def skipped(
@@ -116,6 +125,7 @@ class AutomationRunResult:
         optimizers: tuple[OptimizerRunSummary, ...] = (),
         duration_ms: int = 0,
         trace: OptimizerTrace | None = None,
+        ev_solar_basis: SolarChargeBasis | None = None,
     ) -> "AutomationRunResult":
         return cls(
             ran_automation=True,
@@ -124,6 +134,7 @@ class AutomationRunResult:
             optimizers=optimizers,
             duration_ms=duration_ms,
             trace=trace,
+            ev_solar_basis=ev_solar_basis,
         )
 
     @classmethod
@@ -255,6 +266,8 @@ class _PipelineExecutionResult:
     #: cannot persist them itself — it hands them back and the caller writes
     #: them to the hysteresis store on the event loop (#264).
     emitted_day_bands: dict[tuple[date, str], str] = field(default_factory=dict)
+    #: See :attr:`AutomationRunResult.ev_solar_basis`.
+    ev_solar_basis: SolarChargeBasis | None = None
 
 
 @dataclass(frozen=True)
@@ -527,6 +540,7 @@ class AutomationRunner:
                             snapshot=execution_result.snapshot,
                             optimizers=execution_result.optimizers,
                             trace=execution_result.trace,
+                            ev_solar_basis=execution_result.ev_solar_basis,
                         )
                         last_result = result
             if run_post_write_side_effects:
@@ -680,6 +694,7 @@ class AutomationRunner:
             cleanup=result.cleanup,
             failure=result.failure,
             trace=result.trace,
+            ev_solar_basis=result.ev_solar_basis,
         )
         _log_run_result(result=finalized, run_reason=run_reason)
         return finalized
@@ -704,7 +719,8 @@ def run_optimizer_loop_pure(
     #270):
 
     1. ``appliance_optimizers``, in order — earlier appliances only, no
-       inverter actions, untraced.
+       inverter actions, untraced. A kind that does not estimate demand
+       (``OptimizerSpec.estimates_demand``) is skipped here.
     2. ``system_optimizers``, in order — sees the whole phase-1 appliance
        demand, traced.
     3. ``appliance_optimizers`` again, in order, after their lanes are
@@ -727,6 +743,8 @@ def run_optimizer_loop_pure(
     # doing so would report every appliance optimizer twice, once for its
     # phase-1 estimate and once for its phase-3 (authoritative) placement.
     for optimizer_config in appliance_optimizers:
+        if not optimizer_config.spec.estimates_demand:
+            continue
         (
             working_schedule_document,
             snapshot,
@@ -788,7 +806,9 @@ def run_optimizer_loop_pure(
             working_schedule_document, controllable_ids=appliance_lane_ids
         )
         snapshot = build_snapshot(working_schedule_document)
+    ev_solar_basis: SolarChargeBasis | None = None
     for optimizer_config in appliance_optimizers:
+        snapshot_before_step = snapshot
         (
             working_schedule_document,
             snapshot,
@@ -810,6 +830,17 @@ def run_optimizer_loop_pure(
         )
         optimizer_summaries.append(summary)
         emitted_day_bands.update(emitted)
+        if optimizer_config.kind == EV_SOLAR_CHARGING_KIND:
+            # From before the placement: afterwards the car has the surplus.
+            ev_solar_basis = solar_charge_basis(
+                snapshot_before_step,
+                optimizer_config,
+                resolve_solar_charge_target(
+                    optimizer_config,
+                    appliance_registry=appliance_registry,
+                    path="automation",
+                ),
+            )
 
     # The canonical, run-wide reading of each day: the whole planned house, no
     # optimizer's lane excluded — #272 (P2 of #270) moves this from the
@@ -832,6 +863,7 @@ def run_optimizer_loop_pure(
             optimizers=trace.optimizer_explanations(),
         ),
         emitted_day_bands=emitted_day_bands,
+        ev_solar_basis=ev_solar_basis,
     )
 
 

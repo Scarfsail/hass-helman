@@ -31,12 +31,11 @@ from here; the decision logic of the executors stays in the executors.
     Which optimizer kinds may target this controllable kind. Enforced by
     ``_validate_automation_config``, which reads it through
     :func:`controllable_kinds_for_optimizer_kind` — so "what the editor offers"
-    and "what validation accepts" come from this one table. Note ``ev_charger``
-    accepts nothing: ``resolve_appliance_target`` (``automation/base.py``)
-    authors an action only for generic and climate appliances and rejects
-    everything else, so no optimizer can target a charger. Enforcing the flag
-    turns that build-time failure into a config finding, which is the point;
-    making chargers automatable is a feature, not a flag flip.
+    and "what validation accepts" come from this one table. An ``ev_charger``
+    accepts only ``ev_solar_charging``, which authors the charger's own action:
+    ``resolve_appliance_target`` (``automation/base.py``) authors one for
+    generic and climate appliances only, so ``appliance_runtime`` cannot
+    target a charger.
 """
 
 from __future__ import annotations
@@ -78,6 +77,7 @@ from ..appliances.generic_schedule import (
     generic_action_from_state,
     normalize_generic_appliance_schedule_action,
 )
+from ..const import EV_SOLAR_CHARGING_KIND
 from .inverter import inverter_action_from_state
 from .config import RUNNING_ACTIVITY_BY_CONTROL
 from .kinds import (
@@ -249,6 +249,7 @@ CONTROLLABLE_SPECS: dict[str, ControllableSpec] = {
             action_from_state=ev_action_from_state,
             resting_state_default="off",
             affects_consumption=True,
+            optimizer_kinds=(EV_SOLAR_CHARGING_KIND,),
             running_control="charge",
             read=read_ev_charger_appliance,
             normalize_action=normalize_ev_charger_schedule_action,
@@ -258,6 +259,7 @@ CONTROLLABLE_SPECS: dict[str, ControllableSpec] = {
                 charge_on_wait_seconds=options.charge_on_wait_seconds,
                 poll_interval_seconds=options.poll_interval_seconds,
                 sleep=options.sleep,
+                reports=options.charger_reports,
             ),
         ),
         ControllableSpec(

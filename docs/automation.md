@@ -35,7 +35,7 @@ You configure a list of optimizers. Each one owns exactly one **lane** — one c
 | `export_price` | inverter | when to stop exporting because the price is too low |
 | `appliance_runtime` | one appliance | when that appliance runs, and for how long |
 
-They run **in the order you configured them**, one after another. There is no hard-coded priority — position in the list is the priority. Order is scoped to two separate buckets, not one flat list: **appliance optimizers** (`appliance_runtime`) and **system optimizers** (`charge_hold`, `battery_reserve`, `export_price` — the inverter lane). Membership is derived from what each kind affects, never a hand-written list; you order each bucket independently, but the bucket a kind belongs to is fixed.
+They run **in the order you configured them**, one after another. There is no hard-coded priority — position in the list is the priority. Order is scoped to two separate buckets, not one flat list: **appliance optimizers** (`appliance_runtime`, `ev_solar_charging`) and **system optimizers** (`charge_hold`, `battery_reserve`, `export_price` — the inverter lane). Membership is derived from what each kind affects, never a hand-written list; you order each bucket independently, but the bucket a kind belongs to is fixed.
 
 Helman loads a stored config of version 32 or newer, which already uses the `battery_reserve` kind. An older one is refused; see [Troubleshooting](reference/troubleshooting.md).
 
@@ -66,11 +66,13 @@ The actual fix is not a better proxy. It is running the appliance optimizers **t
 
 | Phase | Runs | Sees | Traced |
 | --- | --- | --- | --- |
-| 1 | appliance optimizers, in order | earlier appliances only, in this run; no inverter actions | no |
+| 1 | appliance optimizers, in order, except `ev_solar_charging` | earlier appliances only, in this run; no inverter actions | no |
 | 2 | system optimizers, in order | the total phase-1 appliance demand | yes |
 | 3 | appliance optimizers, in order, again | earlier appliances (this phase) + the phase-2 inverter plan | yes |
 
-Phase 1 is a real run of every appliance optimizer against an empty appliance bucket and no inverter actions — not a restore, not a guess. It produces a genuine, if provisional, placement for every appliance, and the system optimizers in phase 2 read the *sum* of those placements as house demand. Phase 3 then strips the appliance lanes once — clearing phase 1's estimate — and re-plans each appliance for real, this time able to see the battery's phase-2 decisions (a `charge_hold` slot, a `battery_reserve` bridge). Two optimizers on the same appliance lane compose in list order within a phase exactly as they did before: the later one sees the earlier one's writes and may extend or overwrite them.
+Phase 1 is a real run of the appliance optimizers against an empty appliance bucket and no inverter actions — not a restore, not a guess. It produces a genuine, if provisional, placement for every appliance, and the system optimizers in phase 2 read the *sum* of those placements as house demand. Phase 3 then strips the appliance lanes once — clearing phase 1's estimate — and re-plans each appliance for real, this time able to see the battery's phase-2 decisions (a `charge_hold` slot, a `battery_reserve` bridge). Two optimizers on the same appliance lane compose in list order within a phase exactly as they did before: the later one sees the earlier one's writes and may extend or overwrite them.
+
+One kind sits phase 1 out: `ev_solar_charging`. The car takes only what the house battery leaves, and its surplus mode is projected as taking the *whole* surplus. An estimate of it in phase 1 would leave `charge_hold` nothing to plan with and could demote a surplus day. So phase 2 plans the battery as if the car were not there, and phase 3 places the car for real, where the appliances below it do see it.
 
 Only phases 2 and 3 are traced and reported in the run's explanation. Phase 1 is a demand estimate, not a decision anyone should read as "the plan" — its placements are superseded by phase 3 before the run ends, and every optimizer contributes exactly one trace step and one day-context band regardless, keyed for phase 3's reading.
 
@@ -284,7 +286,7 @@ This is not a regression introduced by phasing. It is the **same hazard** the si
 - **The horizon is not a calendar day.** It slides with the clock. "Tomorrow" in a plan means "24–48 hours from now".
 - **Optimizer order is priority, within a bucket.** Earlier optimizers in a bucket get first claim; reordering that bucket's list changes the plan. The two buckets themselves always run appliance → system → appliance, not in a user-configurable order.
 - **An appliance optimizer sees only appliances before it, in its own phase.** Nothing from a previous run, and nothing from later in the same phase.
-- **Appliance optimizers run twice.** Once in phase 1 to estimate demand for the system bucket, once in phase 3 to place for real against the system bucket's decisions. Only phase 3's placement is what ships; phase 1 is invisible in the run's explanation.
+- **Appliance optimizers run twice**, except `ev_solar_charging`, which runs in phase 3 only. Once in phase 1 to estimate demand for the system bucket, once in phase 3 to place for real against the system bucket's decisions. Only phase 3's placement is what ships; phase 1 is invisible in the run's explanation.
 - **The result no longer depends on what was on disk before the run.** Same forecasts, prices, live state and history in, same document out — whatever the previous plan contained.
 - **A run cannot react to mid-run changes.** All inputs are frozen at run start.
 - **The reserve-floor hazard is not fixed by this.** Phase 3 can still move an appliance into a window `charge_hold` sized before seeing that move. Nothing classifies it — see Example 6.

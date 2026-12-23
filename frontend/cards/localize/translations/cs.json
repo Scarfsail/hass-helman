@@ -774,7 +774,8 @@
       "target_soc_reached": "Cílové SoC dosaženo",
       "vehicle_not_accepting": "Vozidlo nepřijímá nabíjení",
       "manual_run": "Spuštěno ručně — běží až do dalšího naplánovaného slotu",
-      "manual_mode": "Nastaveno ručně — drží se až do dalšího naplánovaného okna Helmanu"
+      "manual_mode": "Nastaveno ručně — drží se až do dalšího naplánovaného okna Helmanu",
+      "solar_not_permitted": "Nabíjení ze slunce teď není povolené"
     },
     "runtime": {
       "applied": "Použito",
@@ -994,6 +995,7 @@
         },
         "legend_stages": "Vlevo od čárkované čáry je rozhodnutí, jestli slot vůbec naplánovat – to je hotové a nemění se. Vpravo jsou vlastní podmínky: platily v době plánování a znovu se ověřují těsně před spuštěním, takže se výsledek ještě může změnit.",
         "legend_no_custom": "Vlastní podmínky patří ke skupině. Skupina, pod kterou tento slot spadl, žádné nemá, takže se před spuštěním nic nepřehodnocuje – výsledek je konečný.",
+        "legend_live_sun": "Poslední slovo má naměřené slunce: nabíjení ze slunce se znovu ověřuje těsně před spuštěním i celou dobu, co běží, takže očekávaný slot začne, jen když slunce opravdu svítí.",
         "legend_decisive": "Plná čára a plný jas = větev, která o výsledku rozhodla.",
         "legend_dimmed": "Zeslabená čárkovaná větev byla vyhodnocena, ale výsledek nezměnila.",
         "legend_comparison": "U podmínky je vidět naměřená hodnota, porovnání a nastavený limit; u splněné podmínky se naměřená hodnota nezaznamenává, zůstane jen limit.",
@@ -1079,7 +1081,13 @@
         "spentKwh": "spotřebováno mimo slunce (kWh)",
         "source": "podle čeho",
         "chargers": "nabíjející nabíječky",
-        "inGrace": "nabíjí jen v toleranci"
+        "inGrace": "nabíjí jen v toleranci",
+        "reason": "rozhodnutí",
+        "solarW": "výkon ze slunce (W)",
+        "surplusW": "přebytek (W)",
+        "minimumW": "minimum nabíječky (W)",
+        "soc": "SoC baterie (%)",
+        "target": "cíl baterie (%)"
       },
       "status": {
         "skipped": "Přeskočeno",
@@ -1096,14 +1104,16 @@
         "battery_reserve": "Rezerva baterie",
         "battery_hold_while_ev_charging": "Držení baterie při nabíjení EV",
         "export_price": "Zastavení exportu",
-        "appliance_runtime": "Běh spotřebiče"
+        "appliance_runtime": "Běh spotřebiče",
+        "ev_solar_charging": "Nabíjení EV ze slunce"
       },
       "action": {
         "charge_hold": "držet",
         "battery_reserve": "nabíjet",
         "battery_hold_while_ev_charging": "držet baterii",
         "export_price": "zastavit export",
-        "appliance_runtime": "zapnout"
+        "appliance_runtime": "zapnout",
+        "ev_solar_charging": "nabíjet ze slunce"
       },
       "condition": {
         "run_when": "Kdy spustit",
@@ -1133,7 +1143,12 @@
         "blocked_user_owned": "Slot bez ručního plánu",
         "reserve_hold": "Držení rezervy",
         "above_min_soc": "Nad min. SoC",
-        "ev_charging": "Nabíjení EV"
+        "ev_charging": "Nabíjení EV",
+        "export_price": "Prodej se nevyplatí víc",
+        "car_connected": "Připojené auto",
+        "battery_first": "Nejdřív baterie",
+        "live_sun": "Slunce právě teď",
+        "expected_surplus": "Očekávaný přebytek"
       },
       "condition_detail": {
         "blocked_user_owned": "Automatizace zapisuje jen do slotů, které si nenastavil uživatel. Splněno = slot není obsazen uživatelským plánem, je volný pro automatizaci; nesplněno = slot vlastní uživatel a automatizace do něj nezapíše.",
@@ -1144,12 +1159,45 @@
         "ensure_self_sustainability": "Co běh spotřebiče udělá s baterií: horizont se přepočítá s tímto slotem navíc a porovná se s průběhem bez spotřebiče. Nastavené číslo je denní tolerance energie, kterou nedodalo slunce — vybitá baterie i nákup ze sítě se sčítají. 0 znamená, že se den musí zaplatit sám, 100 toleranci vypíná a hlídá se jen podlaha SoC. Vyhodnocuje se postupně v pořadí podle ceny, takže výsledek závisí i na tom, které sloty byly přijaty před tímto.",
         "reserve_hold": "Zastaví vybíjení, pokud by baterie i po plánu levného nabíjení klesla pod požadované minimum; odebírá ze sítě a uchová rezervu pro výpadek.",
         "above_min_soc": "Zda je předpovězené SoC baterie na začátku tohoto slotu alespoň na nastaveném min. SoC. Splněno = slot se smí zadržet; nesplněno = baterie do slotu vstupuje pod min. SoC, takže nabíjí bez ohledu na cenu.",
-        "ev_charging": "Zda vybraná nabíječka v tomto slotu nabíjí. Budoucí sloty podle plánu, aktuální slot podle skutečného odběru nabíječky (nad 1 kW, s tolerancí výpadku senzoru)."
+        "ev_charging": "Zda vybraná nabíječka v tomto slotu nabíjí. Budoucí sloty podle plánu, aktuální slot podle skutečného odběru nabíječky (nad 1 kW, s tolerancí výpadku senzoru).",
+        "export_price": "Splněno = prodejní cena v tomto slotu není nad nejlevnější nákupní cenou příštích 24 hodin plus rezerva. Chybějící cena se počítá jako splněno.",
+        "car_connected": "Zda nabíječka hlásí připojené auto. Nabíječka, která o něm nic nehlásí, se počítá jako splněno.",
+        "battery_first": "Zda je domácí baterie na svém cíli, nebo předpověď slunce na zbytek dne ještě pokryje, co jí chybí. Pro start je potřeba 20 % navíc.",
+        "live_sun": "O aktuálním slotu rozhoduje naměřené slunce, ne předpověď: výkon ze slunce, přebytek po odečtení domu a pravidla pro start, překlenutí mraku a zastavení.",
+        "expected_surplus": "Předpověď tu čeká po nabití baterie dost přebytku pro auto, nebo běžící nabíjení pokračuje do dalšího slotu. Očekávaný slot začne, jen když slunce opravdu svítí."
       },
       "self_sustainability": {
         "would_break_soc_floor": "S tímto slotem by baterie klesla pod nastavenou podlahu",
         "soc_floor_already_breached": "Baterie klesá pod podlahu i bez spotřebiče, takže se nepřidává nic dalšího — příčinou není tento spotřebič",
         "over_battery_budget": "S tímto slotem by den spotřeboval víc energie mimo slunce, než dovoluje denní tolerance — započítá se jak baterie, která by den skončila níž, tak nákup ze sítě navíc"
+      },
+      "solar_charge_reason": {
+        "execution_off": "vykonávání plánu je vypnuté",
+        "manual_run": "běží ručně spuštěné nabíjení",
+        "stopping": "nabíjení se zastavuje",
+        "no_plan": "chybí aktuální plán",
+        "custom_not_met": "vlastní podmínky nejsou splněné",
+        "slot_taken": "tento slot jste nastavili vy",
+        "export_price": "prodej se vyplatí víc",
+        "no_car": "není připojené auto",
+        "fault": "nabíječka hlásí poruchu",
+        "car_full": "auto je na svém limitu nabití",
+        "sensors_unknown": "senzor slunce, domu nebo baterie je nedostupný",
+        "battery_floor": "domácí baterie je na svém minimu",
+        "stopped_in_slot": "v tomto slotu zastaveno, čeká se na další",
+        "start_pause": "čeká se po startu, který nabíječka odmítla",
+        "solar_low": "výkon ze slunce je pod minimem",
+        "battery_first": "slunce nejdřív potřebuje domácí baterie",
+        "surplus": "slunce nabíjení pokrývá",
+        "surplus_low": "přebytek nestačí dvě minuty v kuse",
+        "trial_pause": "čeká se na další pokus",
+        "trial": "zkouší se, jestli stačí přiškrcené panely",
+        "trial_failed": "při pokusu bylo málo slunce",
+        "loan": "baterie ještě nedostala zpět minulé překlenutí",
+        "bridging": "mrak překlenuje domácí baterie",
+        "bridge_limit": "tolerance na mraky je vyčerpaná",
+        "start_failed": "nabíječka start odmítla",
+        "stopped": "zastaveno"
       }
     }
   },

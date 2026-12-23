@@ -103,6 +103,9 @@ DAY_CONTEXT_DEFAULT_DEFICIT_BELOW_RATIO = 0.7
 DAY_CONTEXT_DEFAULT_SURPLUS_ABOVE_RATIO = 1.3
 IMPORT_BAND_LEVEL_CHEAP = "cheap"
 IMPORT_BAND_LEVEL_EXPENSIVE = "expensive"
+#: The optimizer kind that charges the car from solar surplus. Here because the
+#: executor also reads it off a schedule action, and must not import automation.
+EV_SOLAR_CHARGING_KIND = "ev_solar_charging"
 SCHEDULE_SLOT_MINUTES = SLOT_MINUTES
 SCHEDULE_HORIZON_HOURS = 48
 SCHEDULE_ACTION_EMPTY = "empty"

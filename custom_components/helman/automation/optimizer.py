@@ -8,9 +8,10 @@ from .optimizers import (
     build_battery_reserve_optimizer,
     build_charge_hold_optimizer,
     build_appliance_runtime_optimizer,
+    build_ev_solar_charging_optimizer,
     build_export_price_optimizer,
 )
-from ..const import SCHEDULE_ACTION_STOP_EXPORT
+from ..const import EV_SOLAR_CHARGING_KIND, SCHEDULE_ACTION_STOP_EXPORT
 from .spec import KNOWN_OPTIMIZER_KINDS
 
 if TYPE_CHECKING:
@@ -44,6 +45,7 @@ _BUILDERS: dict[str, Callable[..., "Optimizer"]] = {
     "battery_reserve": build_battery_reserve_optimizer,
     "appliance_runtime": build_appliance_runtime_optimizer,
     "battery_hold_while_ev_charging": build_battery_hold_while_ev_charging_optimizer,
+    EV_SOLAR_CHARGING_KIND: build_ev_solar_charging_optimizer,
 }
 
 

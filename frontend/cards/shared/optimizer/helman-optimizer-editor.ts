@@ -1,6 +1,7 @@
 import type { HomeAssistant } from "../../../types/ha";
 import { LitElement, html, nothing, type PropertyValues, type TemplateResult } from "lit";
 import { property, state } from "lit/decorators.js";
+import { keyed } from "lit/directives/keyed.js";
 
 import {
     asJsonArray,
@@ -34,6 +35,7 @@ import {
     renderItemYamlEditor,
     type YamlEditorValueChangedDetail,
 } from "../config/item-yaml";
+import { iterDevices } from "../config/devices";
 import { loadHaYamlEditor } from "../load-ha-elements";
 import {
     renderDragHandle,
@@ -119,6 +121,20 @@ function differsOnlyByEnabled(current: unknown, snapshot: unknown): boolean {
     const keys = new Set([...Object.keys(left), ...Object.keys(right)]);
     keys.delete("enabled");
     return [...keys].every((key) => jsonEquals(left[key], right[key]));
+}
+
+function targetsVehicle(schema: OptimizerSchema): boolean {
+    return schema.target.some((field) => field.key === "vehicle_id");
+}
+
+/** The cars the draft gives an EV charger, as select options. */
+function draftVehicles(config: JsonObject | null, chargerId: string): { value: string; label: string }[] {
+    const charger = iterDevices(config).find(({ device }) => device.id === chargerId)?.device;
+    return (asJsonArray(charger?.vehicles) ?? []).flatMap((entry) => {
+        const vehicle = asJsonObject(entry);
+        const id = stringValue(vehicle?.id);
+        return id ? [{ value: id, label: stringValue(vehicle?.name) || id }] : [];
+    });
 }
 
 /** What the editor emits when the reader changes something. */
@@ -426,7 +442,7 @@ export class HelmanOptimizerEditor
         const targets =
             selected.join(", ") ||
             (stale ? this.t("editor.dynamic.stale_appliance", { id: stale.selectedId }) : "");
-        if (!this._targetsControllableGroup(schema)) {
+        if (!this._targetsControllableGroup(schema) && schema.bucket !== "appliance") {
             return { title: kindTitle, subtitle: joinSummary([targets, this.t("editor.summaries.system")]) };
         }
         const modes = new Set(
@@ -447,7 +463,7 @@ export class HelmanOptimizerEditor
 
     /**
      * Whether the schema declares a target at all, in either of its two shapes:
-     * a flat `controllable_id` (the inverter kinds) or an ordered
+     * a flat `controllable_id` (the inverter kinds, a solar charged car) or an ordered
      * `controllables` group (`appliance_runtime`).
      */
     private _targetsControllable(schema: OptimizerSchema): boolean {
@@ -616,20 +632,21 @@ export class HelmanOptimizerEditor
         if (!this._targetsControllableGroup(schema)) {
             const targetPath: PathSegment[] = [...this._basePath, "target"];
             const state = this._selectionState(schema, targetPath);
-            // The one inverter, already chosen: nothing to pick.
-            if (state.selectedOption && state.options.length === 1) {
-                return nothing;
-            }
             return html`
-                <div class="field">
-                    ${renderLabelRow(
-                        this,
-                        "editor.fields.optimizer_target",
-                        "editor.help.optimizer_target",
-                        "editor.helpers.optimizer_target",
-                    )}
-                    ${this._renderTargetPicker(schema, targetPath)}
-                </div>
+                ${state.selectedOption && state.options.length === 1
+                    ? nothing // The one there is, already chosen: nothing to pick.
+                    : html`
+                          <div class="field">
+                              ${renderLabelRow(
+                                  this,
+                                  "editor.fields.optimizer_target",
+                                  "editor.help.optimizer_target",
+                                  "editor.helpers.optimizer_target",
+                              )}
+                              ${this._renderTargetPicker(schema, targetPath)}
+                          </div>
+                      `}
+                ${targetsVehicle(schema) ? this._renderVehiclePicker(targetPath) : nothing}
             `;
         }
         const targetPaths = this._targetPaths(schema);
@@ -724,6 +741,33 @@ export class HelmanOptimizerEditor
                 )}
             </select>
             ${notice ? html`<div class="helper">${notice}</div>` : nothing}
+        `;
+    }
+
+    /** The chosen charger's cars, from the draft. */
+    private _renderVehiclePicker(targetPath: PathSegment[]): TemplateResult {
+        const path = [...targetPath, "vehicle_id"];
+        const stored = stringValue(this.getValue(path));
+        const chargerId = stringValue(this.getValue([...targetPath, "controllable_id"]));
+        const options = draftVehicles(this.config, chargerId);
+        if (stored && !options.some((option) => option.value === stored)) {
+            options.unshift({ value: stored, label: this.t("editor.dynamic.stale_appliance", { id: stored }) });
+        }
+        return html`
+            <div class="field vehicle-target">
+                ${renderLabelRow(this, "editor.fields.optimizer_vehicle", "editor.help.optimizer_vehicle")}
+                ${keyed(
+                    // A new charger brings other options: a reused select would lose its choice.
+                    chargerId,
+                    renderOptionalSelect(
+                        this,
+                        path,
+                        "editor.fields.optimizer_vehicle",
+                        options,
+                        this.t("editor.values.select_vehicle"),
+                    ),
+                )}
+            </div>
         `;
     }
 
@@ -952,6 +996,15 @@ export class HelmanOptimizerEditor
         // identity — not params, so they are never overridable by a group.
         this._mutate((draft) => {
             setValueAtPath(draft, [...targetPath, "controllable_id"], controllableId);
+            if (targetsVehicle(schema)) {
+                // The old charger's car is not the new one's; its only car needs no picking.
+                const vehicles = draftVehicles(draft, controllableId);
+                setValueAtPath(
+                    draft,
+                    [...targetPath, "vehicle_id"],
+                    vehicles.length === 1 ? vehicles[0].value : "",
+                );
+            }
             const selectionState = buildControllableSelectionState(
                 draft,
                 this.applianceMetadata,

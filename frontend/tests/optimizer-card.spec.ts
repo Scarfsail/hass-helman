@@ -1351,3 +1351,120 @@ test.describe("appliance runtime", () => {
         expect((await savedOptimizers(panel))[0]).not.toHaveProperty("params");
     });
 });
+
+test.describe("EV solar charging", () => {
+    const param = (key: string, type: string, value: number) => ({ key, type, default: value });
+    /** The kind as the backend serves it. */
+    const SOLAR_SCHEMA = {
+        version: 2,
+        applianceKinds: ["climate", "ev_charger", "generic"],
+        kinds: [
+            {
+                kind: "ev_solar_charging",
+                target: [{ key: "controllable_id", type: "string" }, { key: "vehicle_id", type: "string" }],
+                params: [
+                    param("cloud_tolerance_pct", "number", 5),
+                    param("battery_target_soc", "number", 100),
+                    param("min_solar_w", "integer", 100),
+                    param("export_price_margin", "number", 0),
+                ],
+                conditionTypes: [],
+                controllableKinds: ["ev_charger"],
+                bucket: "appliance",
+                newDraft: {
+                    target: { controllable_id: "", vehicle_id: "" },
+                    params: {
+                        cloud_tolerance_pct: 5, battery_target_soc: 100, min_solar_w: 100, export_price_margin: 0,
+                    },
+                    conditions: [{}],
+                },
+            },
+        ],
+    };
+    const charger = (id: string, name: string, vehicles: string[]) => ({
+        kind: "ev_charger",
+        schedulable: true,
+        id,
+        name,
+        vehicles: vehicles.map((vehicle) => ({ id: vehicle, name: vehicle.toUpperCase() })),
+    });
+    const GARAGE = charger("garage-ev", "Garage EV", ["kona"]);
+    const CARPORT = charger("carport-ev", "Carport EV", ["ioniq"]);
+    const DRIVE = charger("drive-ev", "Drive EV", ["leaf", "zoe"]);
+    const solarConfig = (chargers: object[], target: object) => ({
+        energy_nodes: { grid: { forecast: { import_price_unit: "EUR/kWh" } } },
+        devices: { consumers: chargers },
+        automation: {
+            enabled: true,
+            appliance_optimizers: [
+                { id: "sun", kind: "ev_solar_charging", enabled: true, target, conditions: [{}] },
+            ],
+        },
+    });
+    const savedTarget = (panel: Locator) =>
+        panel.evaluate((element: any) => element.config.automation.appliance_optimizers[0].target);
+
+    test("the card is titled by its charger and says what the settings are", async ({ page }) => {
+        const panel = await mountEditor(
+            page,
+            solarConfig([GARAGE], { controllable_id: "garage-ev", vehicle_id: "kona" }),
+            SOLAR_SCHEMA,
+        );
+        const card = await openCard(panel);
+
+        await expect(card.locator(".card-title strong").first()).toHaveText("Garage EV");
+        await expect(card.locator(":scope > summary .summary-chip")).toHaveText([
+            "tolerance 5 %",
+            "battery first to 100 %",
+        ]);
+        for (const label of ["Cloud tolerance", "Battery first to"]) {
+            await expect(card.getByText(label, { exact: true })).toBeVisible();
+        }
+        await expect(card.getByText("Minimum solar power", { exact: true })).toBeHidden();
+        // No system conditions, so no heading over an empty list.
+        await expect(card.locator(".optimizer-heading")).toHaveCount(0);
+        const limits = foldedRow(card, "sun_and_price");
+        await expect(limits.locator(".more-row-summary")).toHaveText("min solar 100 W · price margin 0 EUR/kWh");
+        await openRow(card, "sun_and_price");
+        await expect(card.getByText("Minimum solar power", { exact: true })).toBeVisible();
+        await expect(limits.getByText("EUR/kWh", { exact: true })).toBeVisible();
+    });
+
+    test("with one charger only its picker is hidden, not the car's", async ({ page }) => {
+        const panel = await mountEditor(
+            page,
+            solarConfig([DRIVE], { controllable_id: "drive-ev", vehicle_id: "leaf" }),
+            SOLAR_SCHEMA,
+        );
+        const card = await openCard(panel);
+        const picker = card.locator(".vehicle-target select");
+
+        await expect(card.locator(".controllable-target-picker")).toHaveCount(0);
+        await expect(picker.locator("option")).toHaveText(["Select car", "LEAF", "ZOE"]);
+        await expect(picker).toHaveValue("leaf");
+        await picker.selectOption("zoe");
+        expect(await savedTarget(panel)).toEqual({ controllable_id: "drive-ev", vehicle_id: "zoe" });
+    });
+
+    test("another charger clears the car, and its only car is preselected", async ({ page }) => {
+        const panel = await mountEditor(
+            page,
+            solarConfig([GARAGE, CARPORT, DRIVE], { controllable_id: "", vehicle_id: "" }),
+            SOLAR_SCHEMA,
+        );
+        const card = await openCard(panel);
+        const chargers = card.locator(".controllable-target-picker");
+        const picker = card.locator(".vehicle-target select");
+
+        await chargers.selectOption("garage-ev");
+        await expect(picker).toHaveValue("kona");
+        expect(await savedTarget(panel)).toEqual({ controllable_id: "garage-ev", vehicle_id: "kona" });
+
+        await chargers.selectOption("carport-ev");
+        await expect(picker).toHaveValue("ioniq");
+
+        await chargers.selectOption("drive-ev");
+        await expect(picker).toHaveValue("");
+        expect(await savedTarget(panel)).toEqual({ controllable_id: "drive-ev", vehicle_id: "" });
+    });
+});

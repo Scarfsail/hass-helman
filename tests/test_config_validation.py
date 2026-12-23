@@ -5,7 +5,7 @@ import unittest
 
 from _fakes import (
     _valid_config, _inverter_controllable, _generic_appliance,
-    _climate_appliance, _ac_breaker, _study_breaker, DummyStore,
+    _climate_appliance, _ac_breaker, _study_breaker, DummyStore, ev_solar_config,
 )
 
 
@@ -829,6 +829,74 @@ class ConfigValidationTests(unittest.TestCase):
             "solar_power_entity_required",
             [issue.code for issue in validate_config_document(config).errors],
         )
+
+    # --- ev_solar_charging --------------------------------------------------
+
+    def test_ev_solar_accepts_a_charger_without_a_profile(self) -> None:
+        # With one: test_vendors.test_a_profiled_charger_can_charge_from_solar.
+        self.assertEqual(validate_config_document(ev_solar_config()).errors, [])
+
+    def test_ev_solar_rejects_what_it_cannot_run_on(self) -> None:
+        def charger(config: dict) -> dict:
+            return config["devices"]["consumers"][0]
+
+        def optimizers(config: dict) -> list:
+            return config["automation"]["appliance_optimizers"]
+
+        path = "automation.appliance_optimizers[0]"
+        cases = {
+            "unknown vehicle": (
+                lambda config: optimizers(config)[0]["target"].update(vehicle_id="nope"),
+                "unknown_vehicle",
+                f"{path}.target.vehicle_id",
+            ),
+            "no surplus mode": (
+                lambda config: charger(config)["controls"]["use_mode"]["values"].pop("ECO"),
+                "surplus_mode_required",
+                f"{path}.target.controllable_id",
+            ),
+            "no charger power sensor": (
+                lambda config: charger(config)["consumption"].pop("power_entity_id"),
+                "ev_charger_power_sensor_required",
+                f"{path}.target.controllable_id",
+            ),
+            "no solar power sensor": (
+                lambda config: config["energy_nodes"]["solar"]["entities"].pop("power"),
+                "solar_power_entity_required",
+                path,
+            ),
+            "no house power sensor": (
+                lambda config: config["energy_nodes"]["house"]["entities"].pop("power"),
+                "house_power_entity_required",
+                path,
+            ),
+            "no battery": (
+                lambda config: config["energy_nodes"]["battery"]["entities"].pop("capacity"),
+                "battery_required",
+                path,
+            ),
+            "a second one": (
+                lambda config: optimizers(config).append({**optimizers(config)[0], "id": "two"}),
+                "duplicate_ev_solar_charging",
+                "automation.appliance_optimizers[1]",
+            ),
+        }
+        for name, (change, code, error_path) in cases.items():
+            with self.subTest(name):
+                config = ev_solar_config()
+                change(config)
+                report = validate_config_document(config)
+                self.assertIn(
+                    (code, error_path),
+                    [(issue.code, issue.path) for issue in report.errors],
+                )
+
+    def test_a_disabled_second_ev_solar_optimizer_is_fine(self) -> None:
+        config = ev_solar_config()
+        optimizers = config["automation"]["appliance_optimizers"]
+        optimizers.append({**optimizers[0], "id": "two", "enabled": False})
+
+        self.assertTrue(validate_config_document(config).valid)
 
     def test_ev_charger_power_lookup_takes_only_a_measured_power_sensor(self) -> None:
         from custom_components.helman.controllables.config import (

@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..appliances.climate_appliance import SUPPORTED_CLIMATE_MODES
-from ..const import DAY_CLASSIFICATIONS
+from ..const import DAY_CLASSIFICATIONS, EV_SOLAR_CHARGING_KIND
 from ..controllables.config import CONTROLLABLE_ID_INVERTER
 from ..controllables.spec import (
     appliance_controllable_kinds,
@@ -56,6 +56,11 @@ class OptimizerSpec:
     #: ``appliance_runtime``, which intersects its window with the resolved group's
     #: slots before ranking.
     param_scope: Scope = Scope.SLOT
+    #: Whether phase 1 plans this kind to estimate its demand for the system
+    #: optimizers. ``False`` for a kind whose demand must not shape the inverter
+    #: plan: the car takes only the solar surplus the battery leaves, so the
+    #: battery is planned as if the car were not there.
+    estimates_demand: bool = True
     #: Cross-field checks over *resolved* params (master merged with a group's
     #: override), so a group cannot produce a combination no single pass sees.
     #: Called as ``validate(params, condition_values, path=…)``; the second
@@ -417,6 +422,33 @@ OPTIMIZER_SPECS: dict[str, OptimizerSpec] = {
                 "params": {
                     "ev_chargers": [{"controllable_id": ""}],
                     "sensor_grace_seconds": 60,
+                },
+                "conditions": [{}],
+            },
+        ),
+        OptimizerSpec(
+            kind=EV_SOLAR_CHARGING_KIND,
+            # The vehicle is identity too: its limits size the expected slots
+            # and its charge limit ends the charge.
+            target=(F.string("controllable_id"), F.string("vehicle_id")),
+            params=(
+                # Percentage points of house battery SoC a charge may use to
+                # bridge missing sun; 0 is no bridging.
+                F.percent("cloud_tolerance_pct", default=5),
+                F.soc("battery_target_soc", default=100),
+                F.non_negative_int("min_solar_w", default=100),
+                # In the import price's unit; may be negative.
+                F.number("export_price_margin", default=0),
+            ),
+            param_scope=Scope.SLOT,
+            estimates_demand=False,
+            new_draft={
+                "target": {"controllable_id": "", "vehicle_id": ""},
+                "params": {
+                    "cloud_tolerance_pct": 5,
+                    "battery_target_soc": 100,
+                    "min_solar_w": 100,
+                    "export_price_margin": 0,
                 },
                 "conditions": [{}],
             },

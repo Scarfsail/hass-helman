@@ -5,10 +5,33 @@ import contextlib
 import functools
 import types
 import unittest
+from copy import deepcopy
+from datetime import timedelta
 from unittest.mock import AsyncMock, Mock, patch
 
 from _fakes import (FakeHass, FakeState, FakeStorage, FakeExecutor, _domains_payload,
-    CURRENT_SLOT_ID, REFERENCE_TIME, frozen_now, make_coordinator, running_coordinator)
+    CURRENT_SLOT_ID, REFERENCE_TIME, ev_solar_config, frozen_now, make_coordinator,
+    run_in_fake_time, running_coordinator)
+from ev_solar_support import (
+    BATTERY_SOC,
+    CHARGE_SWITCH,
+    ECO_GEAR,
+    HOUSE,
+    INVERTER_MODE,
+    SOLAR,
+    START,
+    USE_MODE,
+    fail,
+    solar_execution,
+    solar_schedule,
+)
+from test_vendors import (
+    CHARGER_DEVICE_ID,
+    charger,
+    charger_entry,
+    charger_rows,
+    registry,
+)
 
 from custom_components.helman.automation.config import read_automation_config
 from custom_components.helman.automation.triggers import AutomationTriggerCoordinator
@@ -1587,7 +1610,7 @@ class CoordinatorScheduleExecutionTests(unittest.IsolatedAsyncioTestCase):
 
 
 class OptimizerCustomConditionEvaluationTests(unittest.IsolatedAsyncioTestCase):
-    """``_async_evaluate_optimizer_conditions`` — one result per ``custom`` entry.
+    """``ConditionEvaluator.evaluate`` — one result per ``custom`` entry.
 
     The HA condition machinery is stubbed at ``_build_optimizer_condition_checker``
     (called once per entry), so these cover the fan-out and the fold, not HA's
@@ -2240,6 +2263,547 @@ class EvHoldExecutionTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(
             "inverter", self.storage.schedule_document["slots"].get(CURRENT_SLOT_ID, {})
         )
+
+
+CURRENT = "2026-03-20T11:00:00+01:00"
+NEXT = "2026-03-20T11:15:00+01:00"
+USER_CHARGE = {"charge": True, "vehicleId": "kona", "useMode": "Fast"}
+#: The panels throttled by a blocked export: some sun, no surplus to measure.
+THROTTLED = {SOLAR: "500", HOUSE: "500"}
+
+
+def _in_fake_time(test):
+    """Run an async test on a loop whose clock jumps instead of waiting."""
+
+    @functools.wraps(test)
+    def run(self):
+        run_in_fake_time(test(self))
+
+    return run
+
+
+class EvSolarExecutionTests(unittest.TestCase):
+    """#917 end to end: sensors -> watcher -> re-plan -> executor -> charger."""
+
+    # -- slots -------------------------------------------------------------------
+
+    @_in_fake_time
+    async def test_a_charge_goes_on_over_a_slot_boundary(self) -> None:
+        for first in ("tick", "plan"):
+            with self.subTest(first=first):
+                # Ticks at 10 and 40 seconds past the minute.
+                async with solar_execution(start=START + timedelta(minutes=10, seconds=10)) as run:
+                    await run.start_charging()
+                    await run.wait_until("11:15:02" if first == "plan" else "11:15:12")
+                    await run.plan()
+                    await run.wait(120)
+                    self.assertEqual(run.charger_calls, [])
+                    self.assertTrue(run.is_charging)
+                    self.assertIn("garage-ev", run.slot(NEXT))
+
+    @_in_fake_time
+    async def test_a_trial_goes_on_over_a_slot_boundary_to_its_three_minutes(self) -> None:
+        for first in ("tick", "plan"):
+            with self.subTest(first=first):
+                async with solar_execution(
+                    start=START + timedelta(minutes=13, seconds=10), states=THROTTLED
+                ) as run:
+                    for slot_id in (CURRENT, NEXT):
+                        await run.set_slot(slot_id, inverter={"kind": "stop_export"})
+                    self.assertEqual(run.charger_calls, ["on", "ECO", "6A"])
+                    run.forget_calls()
+                    await run.wait_until("11:15:02" if first == "plan" else "11:15:12")
+                    await run.plan()
+                    await run.wait_until("11:16:05")
+                    self.assertEqual(run.charger_calls, [])
+                    await run.wait(60)
+                    self.assertEqual(run.charger_calls, ["off"])
+
+    @_in_fake_time
+    async def test_a_charge_started_just_before_the_boundary_needs_no_new_plan(self) -> None:
+        async with solar_execution(start=START + timedelta(minutes=12, seconds=50)) as run:
+            await run.start_charging()
+            run.planning_fails = True
+            await run.wait_until("11:29:00")
+            self.assertEqual(run.charger_calls, [])
+            # Without a newer plan the permit ends with the next slot.
+            await run.wait(120)
+            self.assertEqual(run.charger_calls, ["off"])
+
+    @_in_fake_time
+    async def test_a_planned_slot_without_a_permit_never_starts(self) -> None:
+        async with solar_execution(
+            states={SOLAR: "0"}, schedule=solar_schedule(CURRENT, NEXT)
+        ) as run:
+            await run.wait(20 * 60)
+            self.assertIn("garage-ev", run.slot(NEXT))
+            self.assertEqual(run.charger_calls, [])
+
+    # -- while the inverter call blocks ----------------------------------------------
+
+    @_in_fake_time
+    async def test_a_permit_lost_behind_the_inverter_never_switches_on(self) -> None:
+        async with solar_execution() as run:
+            await run.start_behind_the_inverter()
+            await run.set(SOLAR, 50)
+            await run.release_inverter()
+            await run.wait(60)
+            self.assertEqual(run.charger_calls, [])
+
+    @_in_fake_time
+    async def test_a_manual_start_behind_the_inverter_is_left_alone(self) -> None:
+        for mode in ("Fast", "ECO"):
+            with self.subTest(mode=mode):
+                async with solar_execution(states={USE_MODE: mode, ECO_GEAR: "6A"}) as run:
+                    await run.start_behind_the_inverter()
+                    await run.set(CHARGE_SWITCH, "on")
+                    await run.release_inverter()
+                    await run.wait(60)
+                    # Not ours, so losing the sun means nothing to it.
+                    await run.set(SOLAR, 50)
+                    await run.wait(60)
+                    self.assertEqual(run.charger_calls, [])
+
+    @_in_fake_time
+    async def test_a_slot_the_user_replaced_behind_the_inverter_is_the_users(self) -> None:
+        async with solar_execution() as run:
+            await run.start_behind_the_inverter()
+            await run.set_slot(CURRENT, **{"garage-ev": USER_CHARGE})
+            self.assertEqual(run.charger_calls, [])
+            await run.release_inverter()
+            await run.set(SOLAR, 50)
+            await run.wait(60)
+            self.assertEqual(run.charger_calls, ["on"])
+
+    @_in_fake_time
+    async def test_a_running_charge_losing_its_permit_behind_the_inverter_stops(self) -> None:
+        async with solar_execution(start=START + timedelta(minutes=10, seconds=10)) as run:
+            await run.start_charging()
+            await run.set_slot(NEXT, inverter={"kind": "stop_charging"})
+            await run.wait_until("11:15:05")
+            run.block_inverter()
+            await run.wait(10)
+            self.assertTrue(run.inverter_is_blocked)
+            await run.set(SOLAR, 50)
+            self.assertEqual(run.charger_calls, [])
+            await run.release_inverter()
+            self.assertEqual(run.charger_calls, ["off"])
+
+    # -- a stop waits for nothing ----------------------------------------------------
+
+    @_in_fake_time
+    async def test_a_running_plan_holds_up_neither_reconcile_nor_stop_nor_restore(self) -> None:
+        async with solar_execution() as run:
+            await run.start_charging()
+            async with run.coordinator.schedule.locked(START):
+                await asyncio.wait_for(
+                    run.coordinator.schedule.executor.async_reconcile_and_wait(reason="test"), 5
+                )
+                await run.set(SOLAR, 50)
+                self.assertEqual(run.charger_calls, ["off"])
+                await asyncio.wait_for(run.restore(), 5)
+
+    @_in_fake_time
+    async def test_what_stops_a_charge_without_a_plan(self) -> None:
+        async def low_sun(run) -> None:
+            await run.set(SOLAR, 50)
+
+        async def low_sun_without_a_battery_level(run) -> None:
+            await run.set(BATTERY_SOC, "unavailable")
+            await run.set(SOLAR, 50)
+
+        async def sensor_grace_runs_out(run) -> None:
+            await run.set(HOUSE, "unavailable")
+            await run.wait(50)
+            self.assertEqual(run.charger_calls, [])
+            await run.wait(40)
+
+        async def custom_condition(run) -> None:
+            self.enterContext(
+                patch.object(
+                    run.coordinator.conditions,
+                    "evaluate",
+                    AsyncMock(
+                        return_value={
+                            "ev-solar": (CustomConditionGroupResult(index=0, met=False),)
+                        }
+                    ),
+                )
+            )
+            await run.wait(60)
+
+        for lose_permit in (
+            low_sun,
+            low_sun_without_a_battery_level,
+            sensor_grace_runs_out,
+            custom_condition,
+        ):
+            with self.subTest(lose_permit.__name__):
+                async with solar_execution() as run:
+                    await run.start_charging()
+                    run.planning_fails = True
+                    await lose_permit(run)
+                    self.assertEqual(run.charger_calls, ["off"])
+
+    @_in_fake_time
+    async def test_a_failed_stop_is_sent_until_it_succeeds(self) -> None:
+        for suspended in (False, True):
+            with self.subTest(suspended=suspended):
+                async with solar_execution() as run:
+                    await run.start_charging()
+                    if suspended:
+                        await run.set(CHARGE_SWITCH, "off")
+                    run.fail_stops(2)
+                    await run.set(SOLAR, 50)
+                    # Also after the sun is back.
+                    await run.set(SOLAR, 4000)
+                    await run.wait(90)
+                    self.assertEqual(run.charger_calls[:3], ["off"] * 3)
+                    self.assertNotIn("off", run.charger_calls[3:])
+
+    @_in_fake_time
+    async def test_a_stop_is_over_only_once_the_charger_reads_off(self) -> None:
+        async with solar_execution() as run:
+            await run.start_charging()
+            # The charger takes five seconds, and the sun is back before.
+            run.devices.delays[CHARGE_SWITCH] = [5]
+            await run.set(SOLAR, 50)
+            await run.set(SOLAR, 4000)
+            self.assertTrue(run.is_charging)
+            await run.wait(60)
+            # The late off is Helman's own stop, no reason to ban the slot.
+            self.assertEqual(run.charger_calls, ["off", "on"])
+            self.assertTrue(run.is_charging)
+
+    @_in_fake_time
+    async def test_a_stop_sent_to_an_unavailable_charger_is_sent_again(self) -> None:
+        async with solar_execution() as run:
+            await run.start_charging()
+            await run.set(CHARGE_SWITCH, "unavailable")
+            await run.set(SOLAR, 50)
+            self.assertIn("off", run.charger_calls)
+            # It charged on all the time.
+            await run.set(CHARGE_SWITCH, "on")
+            await run.wait(60)
+            self.assertFalse(run.is_charging)
+            self.assertEqual(set(run.charger_calls), {"off"})
+
+    # -- whose charge it is ------------------------------------------------------------
+
+    @_in_fake_time
+    async def test_the_users_scheduled_charge_is_never_withdrawn(self) -> None:
+        async with solar_execution() as run:
+            await run.start_charging()
+            await run.set_slot(CURRENT, **{"garage-ev": USER_CHARGE})
+            self.assertEqual(run.charger_calls, ["Fast"])
+            await run.set(SOLAR, 0)
+            await run.wait(5 * 60)
+            self.assertEqual(run.charger_calls, ["Fast"])
+
+    @_in_fake_time
+    async def test_nothing_is_switched_while_execution_is_off(self) -> None:
+        async with solar_execution() as run:
+            await run.start_charging()
+            await run.coordinator.set_schedule_execution(enabled=False)
+            await run.set(SOLAR, 0)
+            await run.wait(120)
+            self.assertEqual(run.charger_calls, [])
+
+    @_in_fake_time
+    async def test_a_charge_started_by_hand_is_left_alone(self) -> None:
+        async def permitted_and_waiting_for_a_plan(run) -> None:
+            run.planning_fails = True
+            await run.wait(125)
+            await run.set(CHARGE_SWITCH, "on")
+            run.planning_fails = False
+
+        async def without_sun(run) -> None:
+            await run.set(SOLAR, 0)
+            await run.set(CHARGE_SWITCH, "on")
+
+        for start in (permitted_and_waiting_for_a_plan, without_sun):
+            with self.subTest(start.__name__):
+                async with solar_execution() as run:
+                    await run.plan()
+                    await start(run)
+                    await run.plan()
+                    await run.set(SOLAR, 0)
+                    await run.wait(40 * 60)
+                    await run.restore()
+                    self.assertEqual(run.charger_calls, [])
+
+    @_in_fake_time
+    async def test_a_charge_started_by_hand_runs_through_past_planned_slots(self) -> None:
+        async with solar_execution(
+            states={SOLAR: "0"}, schedule=solar_schedule(CURRENT, NEXT)
+        ) as run:
+            await run.wait(60)
+            await run.set(CHARGE_SWITCH, "on")
+            await run.wait(40 * 60)
+            self.assertEqual(run.charger_calls, [])
+
+    @_in_fake_time
+    async def test_restore_leaves_a_charge_started_by_hand_in_a_planned_slot(self) -> None:
+        async with solar_execution(
+            states={SOLAR: "0"}, schedule=solar_schedule(CURRENT)
+        ) as run:
+            await run.wait(60)
+            await run.set(CHARGE_SWITCH, "on")
+            await run.restore()
+            self.assertEqual(run.charger_calls, [])
+
+    # -- off without a stop from Helman ---------------------------------------------------
+
+    @_in_fake_time
+    async def test_one_stopped_by_hand_stays_off_to_the_end_of_the_slot(self) -> None:
+        async with solar_execution() as run:
+            await run.start_charging()
+            await run.set(CHARGE_SWITCH, "off")
+            await run.set(SOLAR, 50)
+            await run.set(SOLAR, 4000)
+            await run.wait_until("11:14:59")
+            self.assertNotIn("on", run.charger_calls)
+            await run.wait_until("11:16:00")
+            self.assertEqual(run.charger_calls[-1], "on")
+
+    @_in_fake_time
+    async def test_a_suspended_charge_that_comes_back_goes_on(self) -> None:
+        async with solar_execution() as run:
+            await run.start_charging()
+            await run.set(CHARGE_SWITCH, "off")
+            await run.wait(60)
+            self.assertNotIn("garage-ev", run.slot(CURRENT))
+            await run.set(CHARGE_SWITCH, "on")
+            await run.wait(60)
+            self.assertEqual(run.charger_calls, [])
+            self.assertIn("garage-ev", run.slot(CURRENT))
+            # And it is still ours to stop.
+            await run.set(SOLAR, 50)
+            self.assertEqual(run.charger_calls, ["off"])
+
+    @_in_fake_time
+    async def test_a_suspended_charge_that_lost_its_permit_is_stopped(self) -> None:
+        async with solar_execution() as run:
+            await run.start_charging()
+            await run.set(CHARGE_SWITCH, "off")
+            await run.set(SOLAR, 50)
+            self.assertEqual(run.charger_calls, ["off"])
+
+    @_in_fake_time
+    async def test_the_users_slot_during_a_suspension(self) -> None:
+        for action, calls in (({"charge": False}, ["off"]), (USER_CHARGE, ["on", "Fast"])):
+            with self.subTest(action=action):
+                async with solar_execution() as run:
+                    await run.start_charging()
+                    await run.set(CHARGE_SWITCH, "off")
+                    await run.set_slot(CURRENT, **{"garage-ev": action})
+                    await run.set(SOLAR, 0)
+                    await run.wait(120)
+                    self.assertEqual(run.charger_calls, calls)
+
+    @_in_fake_time
+    async def test_restore_stops_an_owned_charge_whose_slot_holds_nothing(self) -> None:
+        async with solar_execution() as run:
+            await run.start_charging()
+            await run.set(CHARGE_SWITCH, "off")
+            self.assertNotIn("garage-ev", run.slot(CURRENT))
+            run.fail_stops(1)
+            with self.assertRaises(ScheduleError):
+                await run.restore()
+            # Still ours, so the stop is sent again.
+            await run.wait(60)
+            self.assertEqual(run.charger_calls, ["off", "off"])
+
+    # -- a start that does not take ----------------------------------------------------
+
+    @_in_fake_time
+    async def test_a_failed_start_ends_off_and_waits_the_pause(self) -> None:
+        def refused(run) -> None:
+            run.devices.drops[CHARGE_SWITCH] = 1
+
+        def timed_out(run) -> None:
+            run.devices.hangs[CHARGE_SWITCH] = 1
+
+        def mode_not_selected(run) -> None:
+            run.devices.on_call[USE_MODE] = fail
+
+        for name, fail_start, calls in (
+            ("refused", refused, ["on", "off"]),
+            ("timed out", timed_out, ["on", "off"]),
+            ("mode", mode_not_selected, ["on", "ECO", "off"]),
+        ):
+            with self.subTest(name):
+                async with solar_execution() as run:
+                    fail_start(run)
+                    await run.plan()
+                    await run.wait_until("11:16:00")
+                    self.assertEqual(run.charger_calls, calls)
+                    self.assertFalse(run.is_charging)
+                    run.devices.on_call.clear()
+                    await run.wait_until("11:19:00")
+                    self.assertEqual(run.charger_calls, [*calls, "on", "ECO", "6A"])
+
+    @_in_fake_time
+    async def test_a_users_running_charge_taken_over_without_its_mode_is_stopped(self) -> None:
+        async with solar_execution(start=START + timedelta(minutes=10, seconds=10)) as run:
+            await run.set_slot(CURRENT, **{"garage-ev": USER_CHARGE})
+            self.assertTrue(run.is_charging)
+            run.forget_calls()
+            run.devices.on_call[USE_MODE] = fail
+            # Planned before the tick that would end the user's slot.
+            await run.wait_until("11:15:02")
+            await run.plan()
+            await run.wait_until("11:29:00")
+            self.assertEqual(run.charger_calls, ["ECO", "off"])
+            self.assertFalse(run.is_charging)
+
+    @_in_fake_time
+    async def test_a_mode_that_cannot_be_selected_leaves_the_charger_alone(self) -> None:
+        def unavailable(run) -> None:
+            run.devices.tracker.change(USE_MODE, "unavailable")
+
+        def without_the_option(run) -> None:
+            run.hass.states.get(USE_MODE).attributes["options"] = ["Other"]
+
+        for break_mode in (unavailable, without_the_option):
+            for whose in ("solar", "user"):
+                with self.subTest(break_mode.__name__, whose=whose):
+                    async with solar_execution() as run:
+                        break_mode(run)
+                        if whose == "user":
+                            await run.set_slot(CURRENT, **{"garage-ev": USER_CHARGE})
+                        await run.plan()
+                        await run.wait(5 * 60)
+                        self.assertIn("garage-ev", run.slot(CURRENT))
+                        self.assertEqual(run.charger_calls, [])
+
+    @_in_fake_time
+    async def test_a_users_charge_whose_mode_fails_does_not_stay_on(self) -> None:
+        async with solar_execution(states={SOLAR: "0"}) as run:
+            run.devices.on_call[USE_MODE] = fail
+            await run.set_slot(
+                CURRENT, **{"garage-ev": {**USER_CHARGE, "useMode": "ECO", "ecoGear": "6A"}}
+            )
+            await run.wait(5)
+            self.assertEqual(run.charger_calls[:3], ["on", "ECO", "off"])
+            self.assertFalse(run.is_charging)
+
+    @_in_fake_time
+    async def test_a_failed_enable_leaves_no_solar_charge_running(self) -> None:
+        schedule = solar_schedule(CURRENT, execution_enabled=False)
+        schedule["slots"][CURRENT]["inverter"] = {"kind": "stop_charging", "setBy": "user"}
+        async with solar_execution(schedule=schedule) as run:
+            await run.wait(150)
+            await run.plan()
+
+            async def plan_and_fail() -> None:
+                # The permit is not there yet, however the plan and the sun look.
+                run.fail_inverter()
+                await run.wait(1)
+                await run.plan()
+                fail()
+
+            run.devices.on_call[INVERTER_MODE] = plan_and_fail
+            with self.assertRaises(ScheduleError):
+                await run.coordinator.set_schedule_execution(enabled=True)
+            await run.wait(60)
+            self.assertEqual(run.charger_calls, [])
+
+            run.devices.on_call.clear()
+            await run.coordinator.set_schedule_execution(enabled=True)
+            await run.wait(30)
+            self.assertEqual(run.charger_calls, ["on", "ECO", "6A"])
+
+    # -- restart ---------------------------------------------------------------------
+
+    @_in_fake_time
+    async def test_a_charge_goes_on_after_a_restart_and_can_still_stop(self) -> None:
+        for plan_first in (False, True):
+            with self.subTest(plan_first=plan_first):
+                # Helman's own switch is created after setup; the sensors come later still.
+                async with solar_execution(
+                    states={USE_MODE: "ECO", ECO_GEAR: "6A", BATTERY_SOC: "unavailable"},
+                    missing=(CHARGE_SWITCH,),
+                    schedule=solar_schedule(CURRENT, NEXT),
+                ) as run:
+                    if plan_first:
+                        await run.plan()
+                        self.assertNotIn("garage-ev", run.slot(CURRENT))
+                    await run.set(CHARGE_SWITCH, "on")
+                    await run.wait(45)
+                    await run.set(BATTERY_SOC, 100)
+                    await run.wait(60)
+                    await run.plan()
+                    await run.wait(60)
+                    self.assertEqual(run.charger_calls, [])
+                    self.assertIn("garage-ev", run.slot(CURRENT))
+                    await run.set(SOLAR, 50)
+                    self.assertEqual(run.charger_calls, ["off"])
+
+    @_in_fake_time
+    async def test_moving_the_optimizer_to_another_charger_stops_the_old_ones_charge(
+        self,
+    ) -> None:
+        old_switch = "switch.old_charger"
+        config = ev_solar_config()
+        old = deepcopy(config["devices"]["consumers"][0])
+        old["id"] = "old-ev"
+        old["controls"]["charge"]["entity_id"] = old_switch
+        old["consumption"] = {}
+        config["devices"]["consumers"].append(old)
+        schedule = solar_schedule(CURRENT)
+        schedule["slots"][CURRENT]["old-ev"] = schedule["slots"][CURRENT].pop("garage-ev")
+        async with solar_execution(
+            config=config, states={old_switch: "on"}, schedule=schedule
+        ) as run:
+            run.fail_stops(4, switch=old_switch)
+            await run.plan()
+            await run.wait(180)
+            # The sun permits the new charger's charge, which is no reason to
+            # give up on the old one's stop.
+            self.assertTrue(run.is_charging)
+            self.assertEqual(run.hass.states.get(old_switch).state, "off")
+
+    @_in_fake_time
+    async def test_disabling_the_optimizer_during_a_charge_switches_it_off(self) -> None:
+        run_mode = "sensor.solax_ev_charger_run_mode"
+        command = "select.solax_ev_charger_control_command"
+        config = ev_solar_config()
+        config["automation"]["appliance_optimizers"][0]["enabled"] = False
+        custom = config["devices"]["consumers"][0]
+        config["devices"]["consumers"][0] = charger(
+            schedulable=True, limits=custom["limits"], vehicles=custom["vehicles"]
+        )
+        entry = charger_entry()
+        # Its meters are read from the recorder, which is not there.
+        rows = [row for row in charger_rows() if not row.entity_id.endswith("_total")]
+        with registry(rows, {CHARGER_DEVICE_ID: [entry.entry_id]}):
+            # The save reloads the integration.
+            async with solar_execution(
+                config=config,
+                entries=(entry,),
+                states={run_mode: "Charging", command: "Start Charging"},
+                schedule=solar_schedule(CURRENT),
+            ) as run:
+
+                def commands() -> list[str]:
+                    return [
+                        data["option"]
+                        for _domain, _service, data, _blocking in run.devices.calls
+                        if data["entity_id"] == command
+                    ]
+
+                run.devices.on_call[command] = lambda: asyncio.get_running_loop().call_later(
+                    5, run.devices.tracker.change, run_mode, "Preparing"
+                )
+                await run.wait(45)
+                self.assertEqual(run.devices.calls, [])
+
+                # Helman's own switch comes after setup, from its platform.
+                await run.add_charging_switch()
+                await run.wait(90)
+                self.assertEqual(commands(), ["Stop Charging"])
+                self.assertEqual(run.hass.states.get(run_mode).state, "Preparing")
 
 
 class SolaxProfileScheduleExecutionTests(unittest.IsolatedAsyncioTestCase):
