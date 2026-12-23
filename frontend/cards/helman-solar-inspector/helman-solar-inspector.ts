@@ -721,11 +721,12 @@ export class HelmanSolarInspector extends LitElement {
     }
 
     /* What the header is laid out by is the card's own width. Above the rows
-       under it, some of which layer their own content, for the picker. */
+       under it, some of which layer their own content, for the picker, and
+       below Home Assistant's toolbar, which is at 4. */
     .nav-frame {
       container-type: inline-size;
       position: relative;
-      z-index: 5;
+      z-index: 3;
     }
 
     /* A short card would cut the open picker off at its lower edge. */
@@ -1344,6 +1345,7 @@ export class HelmanSolarInspector extends LitElement {
     return html`
       <div
         class="body"
+        @pointerdown=${{ handleEvent: this._handlePointerDownCapture, capture: true }}
         @click=${{ handleEvent: this._handleClickCapture, capture: true }}
         @helman-open-schedule-editor=${this._handleOpenScheduleEditor}
         @show-device-detail=${this._handleShowDeviceDetail}
@@ -3560,8 +3562,15 @@ export class HelmanSolarInspector extends LitElement {
     else this._showDayPayload(payload, date);
   }
 
+  /** A new press, wherever in the card: the click of the drag before it can no longer come. */
+  private readonly _handlePointerDownCapture = (): void => {
+    this._suppressClick = false;
+  };
+
   /** Whatever the reader presses after a drag, the day that drag still waits for no longer takes over. */
-  private readonly _handleClickCapture = (): void => {
+  private readonly _handleClickCapture = (event: MouseEvent): void => {
+    // A keyboard's click is never the drag's.
+    if (event.detail === 0) this._suppressClick = false;
     // Not the click the drag's own release makes.
     if (!this._suppressClick) this._awaitedDay = null;
   };
@@ -3572,7 +3581,6 @@ export class HelmanSolarInspector extends LitElement {
    * stays the click that selects a slot.
    */
   private readonly _handlePanPointerDown = (event: PointerEvent): void => {
-    this._suppressClick = false;
     const touch = event.pointerType === "touch";
     if (this._press !== null || (touch ? !event.isPrimary : event.button !== 0)) {
       return;
@@ -3642,10 +3650,7 @@ export class HelmanSolarInspector extends LitElement {
         const majority = addDays(this._selectedDate, majorityDayOffset(this._window));
         this._awaitedDay = this._neighbourRequests.has(majority) ? majority : null;
       }
-      // Only the click this release produces, dispatched in the same task: a
-      // touch drag produces none, and a later click must not be swallowed.
       this._suppressClick = true;
-      setTimeout(() => { this._suppressClick = false; });
     }
     this._endPress();
   };

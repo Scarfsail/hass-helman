@@ -88,9 +88,13 @@ const TRACK_HEIGHT_PX = 16;
 @customElement("helman-solar-schedule-band-strip")
 export class HelmanSolarScheduleBandStrip extends LitElement {
     static styles = [helmanColorVars, css`
+        /* A layer of its own: the lane names are at 3, and would show through
+           the inspector's open picker, which has to stay below Home Assistant's
+           toolbar at 4. */
         :host {
             display: block;
             width: 100%;
+            isolation: isolate;
         }
 
         /* The tracks are inset to the chart's plot area, so an hour here is the
