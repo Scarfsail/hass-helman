@@ -301,11 +301,14 @@ test.describe("dragging the inspector's day view", () => {
         await expect.poll(() => readView(page)).toMatchObject({ selected: TOMORROW, start: -120, end: 360, overlayDate: TODAY });
     });
 
-    for (const [name, act, selected] of [
-        ["takes over once it lands", async () => {}, TOMORROW],
-        ["does not once the reader has pressed something else", (page: Page) => page.locator("helman-solar-inspector .nav-more").click(), TODAY],
+    const pressCalendar = (page: Page) => page.locator("helman-solar-inspector .nav-more").click();
+    for (const [name, drag, act, selected] of [
+        ["takes over once it lands", mouseDrag, async () => {}, TOMORROW],
+        ["does not once the reader has pressed something else", mouseDrag, pressCalendar, TODAY],
+        ["does not once the reader has pressed something else after a touch drag, which makes no click",
+            async (page: Page, fraction: number) => touchDrag(page, fraction * (await plotBox(page)).width, 4), pressCalendar, TODAY],
         // A key press that makes no click.
-        ["does not once the keyboard has chosen a training day", (page: Page) =>
+        ["does not once the keyboard has chosen a training day", mouseDrag, (page: Page) =>
             page.locator("helman-solar-inspector .contribution-table tbody tr").press("Enter"), TODAY],
     ] as const) {
         test(`the day a released drag still waits for ${name}`, async ({ page }) => {
@@ -315,7 +318,7 @@ test.describe("dragging the inspector's day view", () => {
             } } } });
             await selectSlots(page, ["12:00"]);
             await page.locator("helman-solar-inspector .contribution-toggle").click();
-            await mouseDrag(page, -0.6);
+            await drag(page, -0.6);
             await expect.poll(() => readView(page)).toMatchObject({ selected: TODAY, start: 870, overlayDate: null });
             await act(page);
             await releaseDay(page, TOMORROW);
@@ -360,22 +363,38 @@ test.describe("dragging the inspector's day view", () => {
         expect((await readView(page)).selection).toEqual(["10:00"]);
     });
 
-    test("a drag swallows only the click its own release makes", async ({ page }) => {
+    // A slow device delivers a drag's click only some time after the release, and a touch drag has none.
+    test("the click of a drag is none, however late, and the next press is one also without it", async ({ page }) => {
         await mountThreeDays(page, { openingWindow: "day" });
         const plot = await plotBox(page);
-        // A touch drag sends no click, so the next click -- here one with no
-        // press before it, as a keyboard activation makes -- is a click.
-        await touchDrag(page, -plot.width / 4, 4);
-        await expect.poll(() => readView(page)).toMatchObject({ start: 360, end: 1800 });
-        await nextFrame(page);
-        await page.evaluate(({ x, y }) => {
+        const spot = (minutes: number) => ({ x: plot.left + plot.width * (minutes / 1440), y: plot.top + 40 });
+        const click = (minutes: number, detail: number) => page.evaluate(async ({ x, y, detail }) => {
+            // Behind every task the release itself has queued.
+            await new Promise((resolve) => setTimeout(resolve));
             const chart = document.querySelector("helman-solar-inspector")!.shadowRoot!
                 .querySelector("helman-solar-day-chart:not([overlay])") as any;
             chart.shadowRoot.querySelector(".main-chart-wrap svg").dispatchEvent(new MouseEvent("click", {
-                clientX: x, clientY: y, bubbles: true, composed: true, cancelable: true,
+                clientX: x, clientY: y, detail, bubbles: true, composed: true, cancelable: true,
             }));
-        }, { x: plot.left + plot.width * ((615 - 360) / 1440), y: plot.top + 40 });
+        }, { ...spot(minutes), detail });
+
+        await touchDrag(page, -plot.width / 4, 4);
+        await expect.poll(() => readView(page)).toMatchObject({ start: 360, end: 1800 });
+        await click(615 - 360, 1);
+        await nextFrame(page);
+        expect((await readView(page)).selection).toEqual([]);
+
+        // A keyboard's click has no press before it.
+        await touchDrag(page, plot.width / 4, 4);
+        await expect.poll(() => readView(page)).toMatchObject({ start: 0, end: 1440 });
+        await click(615, 0);
         await expect.poll(() => readView(page).then((view) => view.selection)).toEqual(["10:00"]);
+
+        await touchDrag(page, -plot.width / 4, 4);
+        await expect.poll(() => readView(page)).toMatchObject({ start: 360, end: 1800 });
+        const { x, y } = spot(735 - 360);
+        await page.mouse.click(x, y);
+        await expect.poll(() => readView(page).then((view) => view.selection)).toEqual(["12:00"]);
     });
 
     test("a mouse moving with no button held ends a press its release never reached", async ({ page }) => {

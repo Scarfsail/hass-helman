@@ -1,7 +1,7 @@
 import { test, expect, type Locator, type Page } from "@playwright/test";
 import { loadBundle, nextFrame } from "./support/card-page";
 import { installFixedClock } from "./support/fixed-clock";
-import { mountInspector, pressStop, pressWindow, windowControl, windowSummary } from "./support/inspector";
+import { hoverDayChart, inspectorElement, mountInspector, pressStop, pressWindow, windowControl, windowSummary } from "./support/inspector";
 import {
     TODAY,
     TOMORROW,
@@ -392,6 +392,45 @@ test.describe("the header's layout", () => {
         // On top of the ribbon, not under it.
         expect(await page.evaluate(({ x, y }) => document.querySelector("helman-solar-inspector")!.shadowRoot!.elementFromPoint(x, y)!.localName,
             { x: at.days.x + at.days.width / 2, y: centre(at.days) })).toBe("helman-inspector-window-control");
+    });
+
+    test("Home Assistant's toolbar lies over the header row and under the tooltip, and the picker covers the lane names", async ({ page }) => {
+        await mountThreeDays(page, { nowIso: NOON });
+        // Narrow and with no row between the chart and the lanes, so the picker reaches down to them.
+        await page.setViewportSize({ width: 224, height: 1000 });
+        await inspectorElement(page).evaluate((inspector) => {
+            Object.assign(inspector, { chartSeries: ["corrected"], hidePriceStrip: true, hideMoneyStrip: true });
+        });
+        const inspector = page.locator("helman-solar-inspector");
+        await expect(inspector.locator(".soc-strip-wrap")).toHaveCount(0);
+        /** What is painted on top at the middle of this; the names and the tooltip are hit only once they take the pointer. */
+        const topAt = (target: Locator) => target.evaluate((element: HTMLElement) => {
+            element.style.pointerEvents = "auto";
+            const box = element.getBoundingClientRect();
+            let root: Document | ShadowRoot | null = document;
+            let hit: Element | null = null;
+            while (root) {
+                hit = root.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+                root = hit?.shadowRoot ?? null;
+            }
+            return hit?.closest(".toolbar, .picker, .track-label, .hover-tooltip")?.className;
+        });
+        const laneName = inspector.locator(".track-label").first();
+        expect(await topAt(laneName)).toBe("track-label");
+        await openPicker(page);
+        expect(await topAt(laneName)).toBe("picker");
+        await control(page).locator(".trigger").click();
+
+        // As high as the page, so it is over the header and the tooltip alike.
+        await page.evaluate(() => {
+            const toolbar = document.createElement("div");
+            toolbar.className = "toolbar";
+            toolbar.style.cssText = "position: fixed; inset: 0; z-index: 4;";
+            document.body.append(toolbar);
+        });
+        expect(await topAt(control(page).locator(".trigger"))).toBe("toolbar");
+        await hoverDayChart(page, 15 * 60);
+        expect(await topAt(inspector.locator(".hover-tooltip"))).toBe("hover-tooltip");
     });
 
     // What the padding around the header leaves of a 360 px phone.
