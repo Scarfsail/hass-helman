@@ -6,6 +6,7 @@ import {
     dragFrame,
     hourlyAreaPath,
     keepScroll,
+    placeSocFigures,
     previewScaleWh,
     revealScroll,
     ribbonDayAt,
@@ -25,23 +26,31 @@ import type { DaySource, SolarInspectorDayPill } from "../cards/helman-solar-ins
  */
 
 const TODAY = "2026-10-21";
-/** A year behind today and a week ahead, 100 px a day on an 800 px ribbon, grips of 22 px. */
-const year = ribbonGeometry("2025-10-21", "2026-10-28", TODAY, 800, 22, false);
+/** A year behind today and a week ahead, 120 px a day on a 960 px ribbon, grips of 22 px. */
+const year = ribbonGeometry("2025-10-21", "2026-10-28", TODAY, 960, 22, false);
 const HOUR = 60;
 
-test("a day is a phone's fixed width, or an eighth of the ribbon", () => {
-    for (const [viewport, width] of [[359, 128], [479, 128], [480, 86], [688, 86], [800, 100], [1090, 136]]) {
-        expect(ribbonDayWidth(viewport), `${viewport} px`).toBe(width);
+test("a day is as wide as the card sets on a phone, elsewhere an eighth of the ribbon", () => {
+    for (const [viewport, configured, width] of [
+        [359, undefined, 72], [479, 72, 72], [479, 100, 100], [359, 48, 48], [359, 160, 160],
+        // Held to the range, and rounded.
+        [359, 47, 48], [359, -5, 48], [359, 161, 160], [359, Infinity, 160], [359, 90.6, 91], [359, 48.4, 48],
+        // Anything that is no number is the default.
+        [359, null, 72], [359, "90", 72], [359, NaN, 72],
+        // From 480 px on the option says nothing.
+        [480, 72, 104], [688, 160, 104], [832, 72, 104], [1090, 72, 136],
+    ] as const) {
+        expect(ribbonDayWidth(viewport, configured), `${viewport} px, ${configured}`).toBe(width);
     }
 });
 
 test("every day is 24 equal hours wide, also the ones the clock changes on", () => {
     // 25 October 2026 has 25 hours, 28 March 2027 has 23.
     for (const date of ["2026-10-25", "2027-03-28"]) {
-        const geometry = ribbonGeometry(date, "2027-04-10", "2027-04-01", 800, 22, false);
+        const geometry = ribbonGeometry(date, "2027-04-10", "2027-04-01", 960, 22, false);
         expect(ribbonX(geometry, date)).toBe(22);
-        expect(ribbonX(geometry, date, 1440) - ribbonX(geometry, date)).toBe(100);
-        expect(ribbonX(geometry, date, 720)).toBe(72);
+        expect(ribbonX(geometry, date, 1440) - ribbonX(geometry, date)).toBe(120);
+        expect(ribbonX(geometry, date, 720)).toBe(82);
     }
 });
 
@@ -49,7 +58,7 @@ test("it opens with today at the left after a grip's width of yesterday, however
     expect(ribbonX(year, TODAY) - year.openingX).toBe(22);
     expect(daysInView(year, year.openingX)).toEqual({ first: TODAY, last: "2026-10-28" });
 
-    const short = ribbonGeometry("2025-10-21", "2026-10-22", TODAY, 800, 22, false);
+    const short = ribbonGeometry("2025-10-21", "2026-10-22", TODAY, 960, 22, false);
     expect(ribbonX(short, TODAY) - short.openingX).toBe(22);
     // The scroller can reach it: the room after the last day is part of the content.
     expect(short.width - short.viewport).toBe(short.openingX);
@@ -57,8 +66,8 @@ test("it opens with today at the left after a grip's width of yesterday, however
 
 test("one that ends today opens with today at the right, with a grip's width free after it", () => {
     for (const minDate of ["2025-10-21", "2026-10-20", TODAY]) {
-        const house = ribbonGeometry(minDate, TODAY, TODAY, 800, 22, true);
-        expect(ribbonX(house, TODAY, 1440) - house.openingX, minDate).toBe(778);
+        const house = ribbonGeometry(minDate, TODAY, TODAY, 960, 22, true);
+        expect(ribbonX(house, TODAY, 1440) - house.openingX, minDate).toBe(938);
         expect(house.width - house.viewport, minDate).toBe(house.openingX);
     }
 });
@@ -70,7 +79,7 @@ test("both ends have room for a grip", () => {
 
 test("a position names its day, and none outside the ribbon", () => {
     const at = ribbonX(year, TODAY);
-    for (const [x, day] of [[at, TODAY], [at + 99, TODAY], [at + 100, "2026-10-22"], [at - 1, "2026-10-20"], [0, "2025-10-21"], [year.width, "2026-10-28"]] as const) {
+    for (const [x, day] of [[at, TODAY], [at + 119, TODAY], [at + 120, "2026-10-22"], [at - 1, "2026-10-20"], [0, "2025-10-21"], [year.width, "2026-10-28"]] as const) {
         expect(ribbonDayAt(year, x)).toBe(day);
     }
 });
@@ -79,15 +88,15 @@ test("a position is a time of its day, and at a grip beyond either end that end"
     const at = ribbonX(year, TODAY);
     for (const [x, spot] of [
         [at, { date: TODAY, minutes: 0 }],
-        [at + 75, { date: TODAY, minutes: 18 * HOUR }],
-        [at - 25, { date: "2026-10-20", minutes: 18 * HOUR }],
+        [at + 90, { date: TODAY, minutes: 18 * HOUR }],
+        [at - 30, { date: "2026-10-20", minutes: 18 * HOUR }],
         [5, { date: "2025-10-21", minutes: 0 }],
         [year.width - 5, { date: "2026-10-28", minutes: 24 * HOUR }],
     ] as const) {
         expect(ribbonSpotAt(year, x), `${x} px`).toEqual(spot);
     }
     // The room after a forecast too short to fill the ribbon belongs to no day.
-    const short = ribbonGeometry("2025-10-21", "2026-10-22", TODAY, 800, 22, false);
+    const short = ribbonGeometry("2025-10-21", "2026-10-22", TODAY, 960, 22, false);
     expect(ribbonSpotAt(short, short.width - 5)).toBeNull();
 });
 
@@ -100,19 +109,19 @@ test("a day counts as in view past the opening's sliver, and is in the page a vi
 
 test("a ribbon measured anew keeps the days that were on screen", () => {
     // The first range arrives: until then the ribbon began today.
-    const before = ribbonGeometry(TODAY, "2026-10-28", TODAY, 800, 22, false);
+    const before = ribbonGeometry(TODAY, "2026-10-28", TODAY, 960, 22, false);
     expect(keepScroll(before, 0, year)).toBe(year.openingX);
     expect(keepScroll(before, 40, year)).toBe(year.openingX + 40);
     // A new day, with the range moved along by one.
-    const tomorrow = ribbonGeometry("2025-10-22", "2026-10-29", "2026-10-22", 800, 22, false);
-    expect(keepScroll(year, year.openingX, tomorrow)).toBe(year.openingX - 100);
+    const tomorrow = ribbonGeometry("2025-10-22", "2026-10-29", "2026-10-22", 960, 22, false);
+    expect(keepScroll(year, year.openingX, tomorrow)).toBe(year.openingX - 120);
     // A wider ribbon: the first whole day stays first, and an opening one stays that.
-    const wide = ribbonGeometry("2025-10-21", "2026-10-28", TODAY, 1200, 22, false);
+    const wide = ribbonGeometry("2025-10-21", "2026-10-28", TODAY, 1440, 22, false);
     expect(keepScroll(year, year.openingX, wide)).toBe(wide.openingX);
     const from = ribbonX(year, "2026-06-10");
     expect(keepScroll(year, from, wide)).toBe(ribbonX(wide, "2026-06-10"));
     // Nothing about its position changed.
-    expect(keepScroll(year, 1234, ribbonGeometry("2025-10-21", "2026-10-29", TODAY, 800, 22, false))).toBe(1234);
+    expect(keepScroll(year, 1234, ribbonGeometry("2025-10-21", "2026-10-29", TODAY, 960, 22, false))).toBe(1234);
 });
 
 test("bringing the window into view scrolls no further than it takes", () => {
@@ -120,11 +129,11 @@ test("bringing the window into view scrolls no further than it takes", () => {
     const scroll = ribbonX(year, "2026-06-10") - 22;
     expect(revealScroll(year, scroll, ...at("2026-06-12"))).toBe(scroll);
     expect(revealScroll(year, scroll, ...at("2026-06-01"))).toBe(ribbonX(year, "2026-06-01") - 22);
-    expect(revealScroll(year, scroll, ...at("2026-06-30"))).toBe(ribbonX(year, "2026-06-30", 1440) + 22 - 800);
-    expect(centreScroll(year, ...at("2026-06-12"))).toBe(ribbonX(year, "2026-06-12", 720) - 400);
+    expect(revealScroll(year, scroll, ...at("2026-06-30"))).toBe(ribbonX(year, "2026-06-30", 1440) + 22 - 960);
+    expect(centreScroll(year, ...at("2026-06-12"))).toBe(ribbonX(year, "2026-06-12", 720) - 480);
     // Not past the ends.
     expect(revealScroll(year, scroll, ...at(year.minDate))).toBe(0);
-    expect(centreScroll(year, ...at(year.maxDate))).toBe(year.width - 800);
+    expect(centreScroll(year, ...at(year.maxDate))).toBe(year.width - 960);
 });
 
 test("the frame is dragged in whole hours, between 3 and 24, and inside the ribbon", () => {
@@ -214,4 +223,46 @@ test("a preview is scaled to the sunniest hour, however tall an import, and to 2
     expect(previewScaleWh([import9, day({ solar: { measured: { 12: 4000 } } }), day({ solar: { measured: { 12: 3000 }, forecast: { 12: 3000 } } })])).toBeCloseTo(6900, 6);
     expect(previewScaleWh([import9, day({ solar: { forecast: { 12: 1000 } } })])).toBe(2000);
     expect(previewScaleWh([])).toBe(2000);
+});
+
+test("the SoC figures stand at the first highest hour and at the lowest one farthest from it, and never touch", () => {
+    // 120 px a day, 5 px an hour. A digit is 5.8 px wide and the percent sign 9: "80%" takes 21 px, "20" 12.
+    const flat = (pct: number) => Array<number>(24).fill(pct);
+    const at = (levels: Record<number, number>, others: number) => Object.assign(flat(others), levels);
+    for (const { name, levels, min, max, figures } of [
+        { name: "far apart", levels: at({ 4: 20, 14: 80 }, 50), min: 18.4, max: 81.6, figures: [["82%", 72.5], ["18", 22.5]] },
+        { name: "tied: the first highest, the lowest farthest from it", levels: at({ 10: 80, 11: 80, 2: 20, 13: 20, 19: 20 }, 50), min: 20, max: 80, figures: [["80%", 52.5], ["20", 97.5]] },
+        { name: "close together, the lowest after", levels: at({ 10: 80, 11: 20 }, 50), min: 20, max: 80, figures: [["80%", 52.5], ["20", 70.6]] },
+        { name: "close together, the lowest before", levels: at({ 10: 20, 11: 80 }, 50), min: 20, max: 80, figures: [["80%", 57.5], ["20", 39.4]] },
+        { name: "the highest at midnight, held inside the day", levels: at({ 0: 80, 1: 20 }, 50), min: 20, max: 80, figures: [["80%", 12.3], ["20", 30.4]] },
+        { name: "the highest at the day's end, with room only before it", levels: at({ 22: 80, 23: 20 }, 50), min: 20, max: 80, figures: [["80%", 107.7], ["20", 89.6]] },
+        { name: "the lowest at both midnights", levels: at({ 0: 20, 23: 20, 12: 100 }, 50), min: 20, max: 100, figures: [["100%", 62.5], ["20", 7.8]] },
+        { name: "the same once rounded", levels: flat(10), min: 9.8, max: 10.4, figures: [["10%", 12.3]] },
+        { name: "a day without bars", levels: Array<null>(24).fill(null), min: 20, max: 80, figures: [["80%", 107.7], ["20", 7.8]] },
+    ] as Array<{ name: string; levels: (number | null)[]; min: number; max: number; figures: Array<[string, number]> }>) {
+        const placed = placeSocFigures({
+            hours: levels.map((pct) => (pct === null ? null : { pct, direction: "idle", forecast: false })), minPct: min, maxPct: max,
+        }, 120, { fontPx: 10, unit: true });
+        expect(placed.map(({ text, x }) => [text, Math.round(x * 10) / 10]), name).toEqual(figures);
+        expect(placed.map(({ kind }) => kind), name).toEqual(["highest", "lowest"].slice(0, figures.length));
+    }
+});
+
+test("on the narrowest day the SoC figures keep apart and inside, wherever the hours are", () => {
+    const [dayWidth, fontPx] = [48, 9];
+    for (let high = 0; high < 24; high += 1) {
+        for (let low = 0; low < 24; low += 1) {
+            if (low === high) continue;
+            const hours = Array.from({ length: 24 }, (_, hour) =>
+                ({ pct: hour === high ? 100 : hour === low ? 10 : 50, direction: "idle", forecast: false }) as const);
+            const [highest, lowest] = placeSocFigures({ hours, minPct: 10, maxPct: 100 }, dayWidth, { fontPx, unit: false });
+            // Three digits and two, by the widest digits a card's font has.
+            const [wide, slim] = [(3 * 0.56 * fontPx) / 2, (2 * 0.56 * fontPx) / 2];
+            expect(Math.abs(highest.x - lowest.x), `${high}/${low}`).toBeGreaterThan(wide + slim);
+            for (const [{ x }, half] of [[highest, wide], [lowest, slim]] as const) {
+                expect(x - half, `${high}/${low}`).toBeGreaterThanOrEqual(0);
+                expect(x + half, `${high}/${low}`).toBeLessThanOrEqual(dayWidth);
+            }
+        }
+    }
 });

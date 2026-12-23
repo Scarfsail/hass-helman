@@ -38,7 +38,8 @@ hide_money_strip: false
 | `hide_money_strip` | `false` | Hide the money row and the money rows of the totals |
 | `hide_aggregate_views` | `false` | Do not offer the **Month** and **Year** views |
 | `house_focus` | `false` | Judge the house consumption forecast: the days and the totals compare actual with predicted, and the days end with today. They show no hours, so pressing one keeps the hours on screen |
-| `chart_series` | all | Limit the chart, and the preview in the day ribbon, to some series: `corrected`, `actual`, `houseForecast`, `houseActual`, `batterySocForecast`, `batterySocActual`, `gridForecast`, `gridActual`, `batteryForecast`…; a `raw` entry from an older config is ignored. A list that names other series but neither `houseForecast` nor `houseActual` also drops the [house mode lane](../using/inspector.md#reading-it-top-to-bottom) |
+| `chart_series` | all | Limit the chart and the day ribbon to some series: `corrected`, `actual`, `houseForecast`, `houseActual`, `batterySocForecast`, `batterySocActual`, `gridForecast`, `gridActual`, `batteryForecast`…; a `raw` entry from an older config is ignored. A list that names other series but neither `houseForecast` nor `houseActual` also drops the [house mode lane](../using/inspector.md#reading-it-top-to-bottom). In the ribbon, `batterySocActual` stands for the measured [battery bars](../using/inspector.md#the-battery-in-the-day-ribbon) and `batterySocForecast` for the forecast ones, and the lowest and highest SoC cover only what is shown. Without both, the ribbon has no battery part and is lower |
+| `phone_day_width` | 72 | Width of a day in the day ribbon on a phone, in pixels, from 48 to 160. The narrower the days, the more of them fit; one may be cut at the edge. It applies while the ribbon is narrower than 480 px. Days under 70 px show the weekday on a line of its own |
 | `transparent_background` | `false` | No card background |
 
 A solar-only inspector:

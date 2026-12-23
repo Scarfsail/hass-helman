@@ -106,9 +106,9 @@ async def ws_get_solar_bias_day_aggregates(
     ``source_hourly`` asks for each day's solar, battery discharge and grid
     import energy by local hour as well (``solarHourlyWh``,
     ``batteryDischargeHourlyWh``, ``gridImportHourlyWh``), folded from the series
-    the daily totals are summed from. Off by default because only the
-    inspector's day ribbon draws the shape of a day; a month bucket never
-    carries them.
+    the daily totals are summed from, and for the battery's mean SoC in each hour
+    (``batterySocHourlyPct``). Off by default because only the inspector's day
+    ribbon draws the shape of a day; a month bucket never carries them.
     """
     raw_start = msg.get("start_date")
     raw_end = msg.get("end_date")

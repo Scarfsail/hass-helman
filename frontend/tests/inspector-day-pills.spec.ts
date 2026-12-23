@@ -216,9 +216,8 @@ test.describe("solar inspector today, half measured", () => {
         // each -- so the day is expected to reach 5.4.
         expect(byKind.get("solar")!.text).toBe("1.4/5.4");
         // The band spans both halves: the floor is where the morning took the
-        // battery, the ceiling too, since the afternoon's forecast stays inside
-        // what has already been measured.
-        expect(byKind.get("battery")!.text).toBe("44 : 71");
+        // battery, the ceiling where the afternoon's forecast takes it.
+        expect(byKind.get("battery")!.text).toBe("44 : 63");
     });
 
     test("the mixed solar bar draws the measured part inside the expected one", async ({ page }) => {

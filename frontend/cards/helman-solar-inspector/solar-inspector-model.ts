@@ -137,7 +137,8 @@ export function houseForecastError(
   return { errorWh, errorPct: (errorWh / actualWh) * 100 };
 }
 
-/** The error's share of the actual, signed so an under-prediction reads "+". */
-export function formatHouseForecastErrorPct(error: HouseForecastError): string {
-  return `${error.errorPct > 0 ? "+" : ""}${error.errorPct.toFixed(1)} %`;
+/** The error's share of the actual, signed so an under-prediction reads "+"; `short` is a whole number without its unit. */
+export function formatHouseForecastErrorPct({ errorPct }: HouseForecastError, short = false): string {
+  const pct = short ? Math.round(errorPct) : errorPct;
+  return `${pct > 0 ? "+" : ""}${short ? pct : `${pct.toFixed(1)} %`}`;
 }

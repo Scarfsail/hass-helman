@@ -291,19 +291,16 @@ test("narrowing chart_series on a mounted card repaints the chart", async ({ pag
     // the day model by itself and hide the bug this pins. The
     // Lovelace editor reconfigures a live card on every keystroke, so the model
     // has to follow the allowlist too -- not just the payload, the slot width
-    // and the legend. `_config` is not reactive, so the repaint comes from the
-    // next render either way; `requestUpdate` stands in for the `hass` tick.
+    // and the legend.
     await page.evaluate(async () => {
         const card = document.querySelector("helman-solar-inspector-card") as HTMLElement & {
             setConfig: (config: unknown) => void;
-            requestUpdate: () => void;
             updateComplete: Promise<unknown>;
         };
         card.setConfig({
             type: "custom:helman-solar-inspector-card",
             chart_series: ["actual", "corrected", "raw"],
         });
-        card.requestUpdate();
         await card.updateComplete;
         const root = (window as unknown as {
             __inspectorRoot: () => ShadowRoot | null | undefined;
@@ -318,6 +315,19 @@ test("narrowing chart_series on a mounted card repaints the chart", async ({ pag
     // The SoC row empties through the same model, so it goes with them.
     expect((await rowsPresent(page)).soc).toBe(false);
     expect(await metricLabels(page)).not.toContain("Energy");
+});
+
+test("phone_day_width reaches the ribbon of a mounted card with no other update", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 900 });
+    await mountCard(page, {});
+    const dayWidth = () => page.locator("helman-solar-day-ribbon .day").first().evaluate((day) => day.getBoundingClientRect().width);
+    await expect.poll(dayWidth).toBe(72);
+    for (const [phone_day_width, width] of [[100, 100], [20, 48], [undefined, 72]]) {
+        await page.evaluate((config) => {
+            (document.querySelector("helman-solar-inspector-card") as HTMLElement & { setConfig: (config: unknown) => void }).setConfig(config);
+        }, { type: "custom:helman-solar-inspector-card", ...(phone_day_width === undefined ? {} : { phone_day_width }) });
+        await expect.poll(dayWidth).toBe(width);
+    }
 });
 
 test("an empty chart_series reads as unset rather than as an empty chart", async ({ page }) => {

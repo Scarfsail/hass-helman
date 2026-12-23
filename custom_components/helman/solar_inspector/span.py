@@ -118,6 +118,28 @@ def _energy_by_local_hour(
     return days
 
 
+def _soc_by_local_hour(
+    rows: dict[datetime, dict[str, Any]],
+    local_tz: ZoneInfo,
+) -> dict[str, list[float | None]]:
+    """The battery's mean SoC per local day, as 24 values by the hour on the clock.
+
+    The repeated hour of the autumn clock change is the mean of the two, and an
+    hour without a reading stays None, the one the spring change skips included.
+    """
+    readings: dict[tuple[str, int], list[float]] = {}
+    for utc_hour, row in rows.items():
+        mean = finite_mean(row)
+        if mean is None:
+            continue
+        key = (bucket_key(utc_hour, "day", local_tz), utc_hour.astimezone(local_tz).hour)
+        readings.setdefault(key, []).append(mean)
+    days: dict[str, list[float | None]] = {}
+    for (day, hour), means in readings.items():
+        days.setdefault(day, [None] * 24)[hour] = round(sum(means) / len(means), 2)
+    return days
+
+
 def _soc_bounds_by_bucket(
     rows: dict[datetime, dict[str, Any]],
     bucket: str,
@@ -414,8 +436,12 @@ def _fold_span_aggregates_days(
     discharged_kwh = _energy_by_bucket(
         history.energy_for(meters.battery_discharge), bucket, local_tz
     )
-    soc_by_bucket = _soc_bounds_by_bucket(
-        history.rows_for(soc_entity), bucket, local_tz
+    soc_rows = history.rows_for(soc_entity)
+    soc_by_bucket = _soc_bounds_by_bucket(soc_rows, bucket, local_tz)
+    soc_hourly = (
+        _soc_by_local_hour(soc_rows, local_tz)
+        if source_hourly and bucket == "day"
+        else None
     )
     house_forecast_kwh = _house_forecast_by_bucket(
         history.rows_for(house_forecast_entity), bucket, local_tz
@@ -499,6 +525,8 @@ def _fold_span_aggregates_days(
             row["houseForecastWh"] = _round_wh(house_forecast_kwh.get(key))
         for row_key, hourly_kwh in hourly_kwh_by_row_key.items():
             row[row_key] = [_round_wh(kwh) for kwh in hourly_kwh.get(key, [None] * 24)]
+        if soc_hourly is not None:
+            row["batterySocHourlyPct"] = soc_hourly.get(key, [None] * 24)
         days.append(row)
     return days
 

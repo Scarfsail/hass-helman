@@ -7,6 +7,7 @@ import {
     watchedEntityChanged,
     type WatchedEntitiesDetail,
 } from "../shared/hass-change";
+import { PHONE_DAY_PX } from "./day-ribbon-geometry";
 import { SERIES_KEYS } from "./inspector-format";
 import "./helman-solar-inspector";
 
@@ -82,6 +83,10 @@ export class HelmanSolarInspectorCard extends LitElement implements LovelaceCard
                         },
                     },
                 },
+                {
+                    name: "phone_day_width",
+                    selector: { number: { min: PHONE_DAY_PX.min, max: PHONE_DAY_PX.max, step: 1, mode: "box", unit_of_measurement: "px" } },
+                },
             ],
         };
     }
@@ -99,7 +104,8 @@ export class HelmanSolarInspectorCard extends LitElement implements LovelaceCard
         }
     `;
 
-    private _config!: HelmanSolarInspectorCardConfig;
+    /** Reactive, so a change in the card editor shows at once. */
+    @state() private _config!: HelmanSolarInspectorCardConfig;
 
     @state() private _hass?: HomeAssistant;
 
@@ -187,6 +193,7 @@ export class HelmanSolarInspectorCard extends LitElement implements LovelaceCard
             hide_money_strip: false,
             hide_aggregate_views: false,
             house_focus: false,
+            phone_day_width: PHONE_DAY_PX.default,
             ...config,
             // A key the card no longer draws (`raw`, since #806) is dropped, so a
             // list of only such keys reads as unset rather than as "draw nothing".
@@ -219,6 +226,7 @@ export class HelmanSolarInspectorCard extends LitElement implements LovelaceCard
                         .chartSeries=${this._config?.chart_series}
                         .hideAggregateViews=${this._config?.hide_aggregate_views ?? false}
                         .houseFocus=${this._config?.house_focus ?? false}
+                        .phoneDayWidth=${this._config?.phone_day_width}
                     ></helman-solar-inspector>
                 </div>
             </ha-card>

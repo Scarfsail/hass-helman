@@ -36,6 +36,8 @@ export interface ManyDaysOptions {
     /** How far back navigation reaches; 30 days unless given. */
     minDaysBack?: number;
     firstWeekday?: string;
+    /** The reader's language; English unless given. */
+    language?: string;
     /**
      * Off by default: the fixture answers the day-aggregate read with past days
      * only, so today is pure forecast. On, the meters have the part of today
@@ -50,6 +52,8 @@ export interface ManyDaysOptions {
      * held while an autumn month is on screen.
      */
     brightPast?: boolean;
+    /** What the house was forecast to use on each measured day; it used 7680 Wh. */
+    houseForecastWh?: number;
     /** Days whose read of the inspector fails. */
     failedDates?: string[];
     /** Fields set on the element before it mounts. */
@@ -66,7 +70,7 @@ export interface ManyDaysOptions {
  * that puts a reply of its own in its place.
  */
 export async function mountManyDays(page: Page, options: ManyDaysOptions = {}): Promise<void> {
-    const { minDaysBack = 30, firstWeekday = "language", measureToday = false, brightPast = false, failedDates = [], props } = options;
+    const { minDaysBack = 30, firstWeekday = "language", language = "en", measureToday = false, brightPast = false, houseForecastWh = 7200, failedDates = [], props } = options;
     const fixtureTodayMs = Date.parse(`${FIXED_TODAY}T00:00:00Z`);
     const slotIds: string[] = [];
     for (let day = 0; day < SCHEDULED_DAYS; day += 1) {
@@ -115,7 +119,7 @@ export async function mountManyDays(page: Page, options: ManyDaysOptions = {}): 
         },
     });
     await mountInspector(page, {
-        replies: ({ pillDays, minDaysBack, measureToday, brightPast, failedDates, schedule, forecast }) => {
+        replies: ({ pillDays, minDaysBack, measureToday, brightPast, houseForecastWh, failedDates, schedule, forecast }) => {
             const dayMs = 86_400_000;
             const todayMs = Date.parse(`${new Date().toISOString().slice(0, 10)}T00:00:00Z`);
             const isoDay = (offset: number) => new Date(todayMs + offset * dayMs).toISOString().slice(0, 10);
@@ -168,6 +172,8 @@ export async function mountManyDays(page: Page, options: ManyDaysOptions = {}): 
             const hourly = (msg: AggregatesRequest, wh: Record<"solar" | "batteryDischarge" | "gridImport", (hour: number) => number | null>) =>
                 (msg.source_hourly ? Object.fromEntries(Object.entries(wh).map(([source, of]) =>
                     [`${source}HourlyWh`, Array.from({ length: 24 }, (_, hour) => of(hour))])) : {});
+            const hourlySoc = (msg: AggregatesRequest, of: (hour: number) => number | null) =>
+                (msg.source_hourly ? { batterySocHourlyPct: Array.from({ length: 24 }, (_, hour) => of(hour)) } : {});
             const dayAggregates = (msg: AggregatesRequest) => {
                 const days: unknown[] = [];
                 for (let cursor = Date.parse(`${msg.start_date}T00:00:00Z`); cursor <= Date.parse(`${msg.end_date}T00:00:00Z`); cursor += dayMs) {
@@ -183,10 +189,12 @@ export async function mountManyDays(page: Page, options: ManyDaysOptions = {}): 
                                 batteryDischarge: (hour) => (hour < 4 ? 200 : hour < 12 ? 0 : null),
                                 gridImport: (hour) => (hour >= 5 && hour < 8 ? 300 : hour < 12 ? 0 : null),
                             }),
+                            // Down to 44 % by four, up from eight on, into the hour that is running.
+                            ...hourlySoc(msg, (hour) => (hour < 4 ? 60 - 4 * hour : hour < 8 ? 44 : hour <= 12 ? 44 + 4 * (hour - 8) : null)),
                             gridImportKwh: 0.9,
                             gridExportKwh: 0.4,
                             batteryMinSocPct: 44,
-                            batteryMaxSocPct: 71,
+                            batteryMaxSocPct: 61,
                         });
                         continue;
                     }
@@ -202,7 +210,9 @@ export async function mountManyDays(page: Page, options: ManyDaysOptions = {}): 
                             batteryDischarge: (hour) => (hour >= 18 ? 400 : 0),
                             gridImport: (hour) => (hour < 8 ? 400 : 0),
                         }),
-                        ...(msg.house_forecast ? { houseWh: 7680, houseForecastWh: 7200 } : {}),
+                        // Down to 38 % by the last hour, and to 30 % as the next day begins.
+                        ...hourlySoc(msg, (hour) => (hour < 8 ? 30 : hour < 16 ? 30 + 6 * (hour - 7) : 78 - 5 * (hour - 15))),
+                        ...(msg.house_forecast ? { houseWh: 7680, houseForecastWh } : {}),
                         gridImportKwh: 3.2,
                         gridExportKwh: 1.4,
                         batteryMinSocPct: 30,
@@ -227,9 +237,9 @@ export async function mountManyDays(page: Page, options: ManyDaysOptions = {}): 
                 },
             };
         },
-        arg: { pillDays: OFFERED_DAYS, minDaysBack, measureToday, brightPast, failedDates, schedule, forecast },
+        arg: { pillDays: OFFERED_DAYS, minDaysBack, measureToday, brightPast, houseForecastWh, failedDates, schedule, forecast },
         props,
-        hass: { locale: { language: "en", first_weekday: firstWeekday } },
+        hass: { language, locale: { language, first_weekday: firstWeekday } },
         ready: "helman-solar-day-chart",
     });
     await expect(page.locator(`helman-solar-day-ribbon .day[data-day="${dayAt(0)}"]`)).toBeAttached();

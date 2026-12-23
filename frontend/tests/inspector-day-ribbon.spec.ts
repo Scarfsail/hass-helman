@@ -103,9 +103,17 @@ function previewBands(page: Page, day: string): Promise<string[]> {
         .map((path) => path.getAttribute("class")!));
 }
 
-/** Where a time stands on the ribbon, over the previews, in client pixels. */
-async function spotAt(page: Page, day: string, minutes: number): Promise<{ x: number; y: number }> {
-    const [box, lane] = [(await cell(page, day).boundingBox())!, (await cell(page, day).locator(".lane").boundingBox())!];
+/** A day's SoC bars by hour, as "measured charging". */
+function socBars(page: Page, day: string): Promise<Record<number, string>> {
+    return cell(page, day).locator(".soc .bar").evaluateAll((bars) => Object.fromEntries(bars.map((bar) => [
+        (bar as SVGElement).dataset.hour!,
+        bar.getAttribute("class")!.split(" ").slice(1).reverse().join(" "),
+    ])));
+}
+
+/** Where a time stands on the ribbon, over the previews or another part of the day, in client pixels. */
+async function spotAt(page: Page, day: string, minutes: number, part = ".lane"): Promise<{ x: number; y: number }> {
+    const [box, lane] = [(await cell(page, day).boundingBox())!, (await cell(page, day).locator(part).boundingBox())!];
     return { x: box.x + (minutes / 1440) * box.width, y: lane.y + lane.height / 2 };
 }
 
@@ -185,7 +193,6 @@ test.describe("what the ribbon shows", () => {
         await expect(cell(page, "2026-10-23").locator(".label")).toHaveText("Fri 23");
         // 1.4 kWh measured by noon, and 1 kWh in each of the four hours of daylight left.
         await expect(cell(page, TODAY).locator(".total")).toHaveText("5.4 kWh");
-        await expect(cell(page, TODAY).locator(".day-aggregate-gauge.battery")).toHaveText("44 : 71");
         await expect(cell(page, dayAt(OFFERED_DAYS - 1)).locator(".total")).toHaveText("—");
         // Each source's past half solid, the rest hatched; a day ahead has only the hatch, and one past the forecast nothing.
         const measured = ["solar measured", "battery measured", "grid measured"];
@@ -193,7 +200,111 @@ test.describe("what the ribbon shows", () => {
         expect((await previewBands(page, TODAY)).sort()).toEqual([...measured, ...forecast].sort());
         expect(await previewBands(page, dayAt(1))).toEqual(forecast);
         expect(await previewBands(page, dayAt(OFFERED_DAYS - 1))).toEqual([]);
+        // The battery went down to four, up from eight on, and is forecast from the running hour.
+        expect(await socBars(page, TODAY)).toMatchObject({
+            3: "measured discharging", 4: "measured idle", 8: "measured charging", 11: "measured charging", 12: "forecast idle", 13: "forecast charging",
+        });
+        expect(Object.keys(await socBars(page, TODAY))).toHaveLength(24);
+        // A day past the forecast has its place, and nothing in it.
+        await expect(cell(page, dayAt(OFFERED_DAYS - 1)).locator(".soc")).toBeAttached();
+        await expect(cell(page, dayAt(OFFERED_DAYS - 1)).locator(".soc svg")).toHaveCount(0);
     });
+
+    // Today was between 44 and 61 % and is forecast between 52 and 63 %: each gives the day one of its bounds.
+    for (const { chartSeries, bars, figures, battery, height } of [
+        { chartSeries: ["batterySocActual", "batterySocForecast"], bars: [12, 12], figures: ["63%", "44"], battery: ["Battery: 44–61% measured · 52–63% expected"], height: 86 },
+        { chartSeries: ["batterySocActual", "actual"], bars: [12, 0], figures: ["61%", "44"], battery: ["Battery: 44–61% measured"], height: 86 },
+        { chartSeries: ["batterySocForecast", "actual"], bars: [0, 12], figures: ["63%", "52"], battery: ["Battery: 52–63% expected"], height: 86 },
+        // The solar Diagnostics chart's own list.
+        { chartSeries: ["actual", "corrected"], bars: [0, 0], figures: [], battery: [], height: 60 },
+    ] as const) {
+        test(`a chart limited to ${chartSeries.join(", ")} limits the battery's bars, figures and tooltip, under one frame`, async ({ page }) => {
+            await mount(page, { props: { chartSeries } });
+            const today = cell(page, TODAY);
+            for (const [index, kind] of ["measured", "forecast"].entries()) {
+                await expect(today.locator(`.soc .bar.${kind}`)).toHaveCount(bars[index]);
+            }
+            await expect(today.locator(".soc text")).toHaveText([...figures]);
+            const title = (await today.getAttribute("title"))!.split("\n");
+            expect(title).toEqual(["Wednesday, October 21, 2026", "Solar: 1.4 kWh measured · 5.4 kWh expected", ...battery]);
+
+            const box = async (selector: string) => (await ribbon(page).locator(selector).boundingBox())!;
+            const [track, frame, now] = [await box(".track"), await box(".frame"), await box(".now")];
+            const lane = (await today.locator(".lane").boundingBox())!;
+            const last = battery.length === 0 ? lane : (await today.locator(".soc").boundingBox())!;
+            expect(track.height).toBe(height);
+            // The frame's border stands around the pictures, the now line runs over them.
+            expect([now.y, now.y + now.height]).toEqual([lane.y, last.y + last.height]);
+            expect([frame.y, frame.y + frame.height]).toEqual([lane.y - 2, last.y + last.height + 2]);
+        });
+    }
+
+    test("the SoC bars go over to the forecast on the full hour, also while another day is selected", async ({ page }) => {
+        await mount(page);
+        await pressDay(page, dayAt(2));
+        await expect.poll(() => readView(page)).toMatchObject({ selected: dayAt(2), loading: false });
+        expect(await socBars(page, TODAY)).toMatchObject({ 11: "measured charging", 12: "forecast idle", 13: "forecast charging" });
+        await setClock(page, `${TODAY}T13:00:10.000Z`);
+        // Nothing read again yet: the hour that ended holds the level it was read at.
+        await expect.poll(() => socBars(page, TODAY)).toMatchObject({ 11: "measured charging", 12: "measured idle", 13: "forecast idle", 14: "forecast charging" });
+        expect(await readView(page)).toMatchObject({ selected: dayAt(2) });
+    });
+
+    // A cell's width alone decides what it writes: today, tomorrow and the day after.
+    for (const { language, dayWidth, viewport, phoneDayWidth, weekdays = [], labels, totals, highest } of [
+        { dayWidth: 125, viewport: 1200, labels: ["Today", "Tomorrow", "Fri 23"], totals: ["5.4 kWh", "4.0 kWh", "2.0 kWh"], highest: "63%" },
+        { dayWidth: 125, phoneDayWidth: 125, labels: ["Today", "Tomorrow", "Fri 23"], totals: ["5.4 kWh", "4.0 kWh", "2.0 kWh"], highest: "63%" },
+        { dayWidth: 104, viewport: 900, labels: ["Today", "Tomorrow", "Fri 23"], totals: ["5.4", "4.0", "2.0"], highest: "63%" },
+        { dayWidth: 100, phoneDayWidth: 100, labels: ["Today", "Tomorrow", "Fri 23"], totals: ["5.4", "4.0", "2.0"], highest: "63%" },
+        { dayWidth: 99, phoneDayWidth: 99, labels: ["Today", "Thu 22", "Fri 23"], totals: ["5.4", "4.0", "2.0"], highest: "63" },
+        { dayWidth: 72, labels: ["Today", "Thu 22", "Fri 23"], totals: ["5.4", "4.0", "2.0"], highest: "63" },
+        { dayWidth: 70, phoneDayWidth: 70, labels: ["Today", "Thu 22", "Fri 23"], totals: ["5.4", "4.0", "2.0"], highest: "63" },
+        { dayWidth: 69, phoneDayWidth: 69, weekdays: ["Today", "Thu", "Fri"], labels: ["21", "22", "23"], totals: ["5.4", "4.0", "2.0"], highest: "63" },
+        { dayWidth: 48, phoneDayWidth: 48, weekdays: ["Today", "Thu", "Fri"], labels: ["21", "22", "23"], totals: ["5.4", "4.0", "2.0"], highest: "63" },
+        { language: "cs", dayWidth: 104, viewport: 900, labels: ["Dnes", "Zítra", "pá 23."], totals: ["5.4", "4.0", "2.0"], highest: "63%" },
+        { language: "cs", dayWidth: 72, labels: ["Dnes", "čt 22.", "pá 23."], totals: ["5.4", "4.0", "2.0"], highest: "63" },
+        { language: "cs", dayWidth: 48, phoneDayWidth: 48, weekdays: ["Dnes", "čt", "pá"], labels: ["21.", "22.", "23."], totals: ["5.4", "4.0", "2.0"], highest: "63" },
+    ] as Array<{ language?: string; dayWidth: number; viewport?: number; phoneDayWidth?: number; weekdays?: string[]; labels: string[]; totals: string[]; highest: string }>) {
+        test(`a day ${dayWidth} px wide ${viewport === undefined ? "on a phone " : ""}reads ${labels.join(", ")}`, async ({ page }) => {
+            await mount(page, { language, props: { phoneDayWidth } });
+            await page.addStyleTag({ content: "body { font-family: Roboto, Arial, sans-serif; }" });
+            await page.setViewportSize({ width: viewport ?? 390, height: 900 });
+            await expect.poll(() => readRibbon(page).then((state) => state.dayWidth)).toBe(dayWidth);
+            const days = [TODAY, dayAt(1), dayAt(2)];
+            const texts = (selector: string) => Promise.all(days.map((day) => cell(page, day).locator(selector).allTextContents())).then((found) => found.flat());
+            expect(await texts(".weekday")).toEqual(weekdays);
+            expect(await texts(".label")).toEqual(labels);
+            expect(await texts(".total")).toEqual(totals);
+            await expect(cell(page, TODAY).locator(".highest")).toHaveText(highest);
+            // No name is cut, yesterday's beside its placeholder included.
+            expect(await ribbon(page).locator(".label").evaluateAll((labels) => labels
+                .filter((label) => label.scrollWidth > label.clientWidth).map((label) => label.textContent))).toEqual([]);
+            expect((await ribbon(page).locator(".track").boundingBox())!.height).toBe(weekdays.length === 0 ? 86 : 100);
+        });
+    }
+
+    // The error at its longest, beside the longest name; a day without room for units writes it as a whole number.
+    for (const { language, dayWidth, viewport, houseForecastWh = 15860, yesterday, error } of [
+        { dayWidth: 125, viewport: 1200, yesterday: "Yesterday", error: "-106.5 %" },
+        { dayWidth: 104, viewport: 900, yesterday: "Yesterday", error: "-107" },
+        { dayWidth: 72, viewport: 390, yesterday: "Tue 20", error: "-107" },
+        { dayWidth: 72, viewport: 390, houseForecastWh: 7200, yesterday: "Tue 20", error: "+6" },
+        { language: "cs", dayWidth: 104, viewport: 900, yesterday: "Včera", error: "-107" },
+        { language: "cs", dayWidth: 72, viewport: 390, yesterday: "út 20.", error: "-107" },
+    ] as Array<{ language?: string; dayWidth: number; viewport: number; houseForecastWh?: number; yesterday: string; error: string }>) {
+        test(`with the house in focus a day ${dayWidth} px wide reads ${yesterday} ${error}`, async ({ page }) => {
+            await mount(page, { language, houseForecastWh, props: { houseFocus: true } });
+            await page.addStyleTag({ content: "body { font-family: Roboto, Arial, sans-serif; }" });
+            await page.setViewportSize({ width: viewport, height: 900 });
+            await expect.poll(() => readRibbon(page).then((state) => state.dayWidth)).toBe(dayWidth);
+            await expect(cell(page, dayAt(-1)).locator(".label")).toHaveText(yesterday);
+            // A week and more, so every weekday's name stands beside an error.
+            for (let back = 1; back <= 8; back += 1) await expect(cell(page, dayAt(-back)).locator(".total")).toHaveText(error);
+            expect(await ribbon(page).locator(".head").evaluateAll((heads) => heads
+                .filter((head) => head.scrollWidth > head.clientWidth || head.firstElementChild!.scrollWidth > head.firstElementChild!.clientWidth)
+                .map((head) => head.textContent))).toEqual([]);
+        });
+    }
 
     for (const [chartSeries, bands] of [
         // The solar Diagnostics chart's own list.
@@ -209,14 +320,14 @@ test.describe("what the ribbon shows", () => {
     test("on a phone the days scroll inside the card, and a day pressed at the edge comes into view", async ({ page }) => {
         await mount(page);
         await page.setViewportSize({ width: 360, height: 900 });
-        await expect.poll(() => readRibbon(page).then((state) => state.dayWidth)).toBe(128);
+        await expect.poll(() => readRibbon(page).then((state) => state.dayWidth)).toBe(72);
         expect(await page.locator("helman-solar-inspector .body").evaluate((body) => body.scrollWidth - body.clientWidth)).toBe(0);
         // Still the opening position, at the new width.
         expect((await readRibbon(page)).todayLeft).toBeCloseTo(22, 0);
 
-        await cell(page, dayAt(3)).evaluate((day: HTMLElement) => day.click());
-        await expect(cell(page, dayAt(3))).toHaveClass(/selected/);
-        await expect(cell(page, dayAt(3))).toBeInViewport({ ratio: 1 });
+        await cell(page, dayAt(4)).evaluate((day: HTMLElement) => day.click());
+        await expect(cell(page, dayAt(4))).toHaveClass(/selected/);
+        await expect(cell(page, dayAt(4))).toBeInViewport({ ratio: 1 });
     });
 
     test("pressing a day loads it, and pressing it again does not", async ({ page }) => {
@@ -232,7 +343,9 @@ test.describe("what the ribbon shows", () => {
     });
 
     test("with the house in focus it ends today, at its right, and reads the days it opens on", async ({ page }) => {
-        await mount(page, { props: { houseFocus: true } });
+        // The house Diagnostics chart's own list names no battery; the bar stays, and so does its height.
+        await mount(page, { props: { houseFocus: true, chartSeries: ["houseForecast", "houseActual"] } });
+        expect((await ribbon(page).locator(".track").boundingBox())!.height).toBe(86);
         const state = await readRibbon(page);
         expect(state.days.at(-1)).toBe(TODAY);
         expect(state.scroll).toBeCloseTo(state.maxScroll, 0);
@@ -242,7 +355,7 @@ test.describe("what the ribbon shows", () => {
         await expect(cell(page, dayAt(-2)).locator(".total")).toHaveText("+6.3 %");
         await expect(cell(page, dayAt(-2)).locator(".day-aggregate-gauge.house")).toHaveText("7.7");
         await expect(cell(page, TODAY).locator(".total")).toHaveText("—");
-        await expect(ribbon(page).locator(".lane svg")).toHaveCount(0);
+        await expect(ribbon(page).locator(".lane svg, .soc svg")).toHaveCount(0);
         // Nothing reaches tomorrow: in the evening the window ends with today, and so does the frame's way.
         await setClock(page, `${TODAY}T20:10:00.000Z`);
         await expect.poll(() => readView(page)).toMatchObject({ selected: TODAY, start: 12 * HOUR, end: 24 * HOUR, following: true });
@@ -294,7 +407,7 @@ test.describe("the frame", () => {
         await mount(page);
         await page.setViewportSize({ width: 900, height: 1000 });
         // An hour is then narrower than the 6 px that make a drag elsewhere.
-        await expect.poll(() => readRibbon(page).then((state) => state.dayWidth)).toBeLessThan(96);
+        await expect.poll(() => readRibbon(page).then((state) => state.dayWidth)).toBe(104);
         await dragFrame(page, "middle", 1);
         await expect.poll(() => readView(page)).toMatchObject({ start: 12 * HOUR, end: 24 * HOUR, following: false });
         await dragFrame(page, "start", -1);
@@ -476,8 +589,9 @@ test.describe("the frame", () => {
 });
 
 test.describe("pressing a spot", () => {
-    for (const { name, before, day, minutes, view, options } of [
+    for (const { name, before, day, minutes, part, view, options } of [
         { name: "a spike ahead", day: dayAt(2), minutes: 15 * HOUR, view: { start: 9 * HOUR, end: 21 * HOUR } },
+        { name: "on the SoC bars", part: ".soc", day: dayAt(2), minutes: 15 * HOUR, view: { start: 9 * HOUR, end: 21 * HOUR } },
         { name: "just after midnight, whose window reaches into the day before", day: dayAt(2), minutes: HOUR, view: { start: -5 * HOUR, end: 7 * HOUR } },
         { name: "on today while following", day: TODAY, minutes: 5 * HOUR, view: { start: -HOUR, end: 11 * HOUR } },
         { name: "inside the frame", day: TODAY, minutes: 20 * HOUR, view: { start: 14 * HOUR, end: 26 * HOUR } },
@@ -486,11 +600,11 @@ test.describe("pressing a spot", () => {
         { name: "at the last day's end, where it stops too", before: (page: Page) => scrollToDay(page, dayAt(OFFERED_DAYS - 1)), day: dayAt(OFFERED_DAYS - 1), minutes: 23 * HOUR, view: { start: 12 * HOUR, end: 24 * HOUR } },
         { name: "with the sun hours on screen, whose length it keeps", before: (page: Page) => pressWindow(page, "sun"), day: dayAt(2), minutes: 17 * HOUR, view: { start: 13 * HOUR, end: 21 * HOUR } },
         { name: "with a whole day on screen", before: (page: Page) => pressWindow(page, "whole-day"), day: dayAt(2), minutes: 15 * HOUR, view: { start: 3 * HOUR, end: 27 * HOUR } },
-    ] as Array<{ name: string; before?: (page: Page) => Promise<void>; day: string; minutes: number; view: { start: number; end: number }; options?: ManyDaysOptions }>) {
+    ] as Array<{ name: string; before?: (page: Page) => Promise<void>; day: string; minutes: number; part?: string; view: { start: number; end: number }; options?: ManyDaysOptions }>) {
         test(name, async ({ page }) => {
             await mount(page, options);
             await before?.(page);
-            const { x, y } = await spotAt(page, day, minutes);
+            const { x, y } = await spotAt(page, day, minutes, part);
             await page.mouse.click(x, y);
             await expect.poll(() => readView(page)).toMatchObject({ ...view, selected: day, following: false, loading: false });
             await expectFrameOnChart(page);
@@ -636,8 +750,8 @@ test.describe("scrolling", () => {
     });
 
     for (const [name, width, props] of [
-        ["one line", 1400, {}],
-        ["two lines", 900, {}],
+        ["wide days", 1400, {}],
+        ["narrow days", 900, {}],
         ["the house's days", 1400, { houseFocus: true }],
     ] as const) {
         test(`the arrows leave the previews and the frame's grips free, with ${name}`, async ({ page }) => {
@@ -689,6 +803,26 @@ test.describe("reading the past", () => {
         await expect(cell(page, dayAt(-8)).locator(".total")).toHaveText("—");
         expect((await readRibbon(page)).scroll).toBe(before.scroll);
         expect(await heldRanges(page)).toHaveLength(1);
+    });
+
+    test("a day's last SoC bar is grey until the day after it arrives, and then takes its level and direction", async ({ page }) => {
+        await mount(page);
+        await holdAggregates(page);
+        await scrollToDay(page, dayAt(-20));
+        await expect.poll(() => heldRanges(page)).toEqual([`${dayAt(-26)}..${dayAt(-13)}`]);
+        await scrollToDay(page, dayAt(-13));
+        await expect.poll(() => heldRanges(page)).toHaveLength(2);
+        const lastBar = async () => {
+            const height = Number(await cell(page, dayAt(-13)).locator('.soc .bar[data-hour="23"]').getAttribute("height"));
+            return { kind: (await socBars(page, dayAt(-13)))[23], pct: Math.round((height / 16) * 100) };
+        };
+        await answerHeld(page, 0);
+        await expect(cell(page, dayAt(-13))).not.toHaveAttribute("data-waiting");
+        await expect(cell(page, dayAt(-12))).toHaveAttribute("data-waiting", "");
+        expect(await lastBar()).toEqual({ kind: "measured idle", pct: 38 });
+        await answerHeld(page, 1);
+        await expect(cell(page, dayAt(-12))).not.toHaveAttribute("data-waiting");
+        expect(await lastBar()).toEqual({ kind: "measured discharging", pct: 30 });
     });
 
     test("a swipe reads only where it ends", async ({ page }) => {
@@ -817,17 +951,17 @@ test.describe("with a finger", () => {
     test("a swipe beside the frame scrolls, and one on the frame moves the window", async ({ page }) => {
         await mount(page);
         await page.setViewportSize({ width: 390, height: 900 });
-        await expect.poll(() => readRibbon(page).then((state) => state.dayWidth)).toBe(128);
+        await expect.poll(() => readRibbon(page).then((state) => state.dayWidth)).toBe(72);
         // Wide enough for a finger, and as much of yesterday to match.
         await expect.poll(() => readRibbon(page).then((state) => state.todayLeft)).toBeCloseTo(34, 0);
-        const { scroll } = await readRibbon(page);
+        const { scroll, dayWidth } = await readRibbon(page);
         await touchDrag(page, { x: 300, y: (await centreOf(page, ".frame")).y }, 140);
         await expect.poll(() => readRibbon(page).then((state) => state.scroll)).toBeLessThan(scroll - 60);
         await flingEnded(page);
         expect(await readView(page)).toMatchObject(OPENING);
 
         await ribbon(page).evaluate((host, scroll) => { host.shadowRoot!.querySelector(".scroller")!.scrollLeft = scroll; }, scroll);
-        await touchDrag(page, await centreOf(page, ".frame"), (-3 * 128) / 24);
+        await touchDrag(page, await centreOf(page, ".frame"), (-3 * dayWidth) / 24);
         await expect.poll(() => readView(page)).toMatchObject({ start: 8 * HOUR, end: 20 * HOUR, following: false });
         expect((await readRibbon(page)).scroll).toBeCloseTo(scroll, 0);
     });
@@ -857,7 +991,8 @@ test.describe("with a finger", () => {
             await pressWindow(page, "whole-day");
             await expect.poll(() => readView(page)).toMatchObject({ selected: day, start: 0, end: 24 * HOUR });
             await expect(ribbon(page).locator(`.grip.${part}`)).toBeInViewport({ ratio: 0.99 });
-            await touchDrag(page, await centreOf(page, `.grip.${part}`), (by * 128) / 24);
+            const { dayWidth } = await readRibbon(page);
+            await touchDrag(page, await centreOf(page, `.grip.${part}`), (by * dayWidth) / 24);
             await expect.poll(() => readView(page)).toMatchObject({ selected: day, ...view });
             await expectFrameOnChart(page);
         }

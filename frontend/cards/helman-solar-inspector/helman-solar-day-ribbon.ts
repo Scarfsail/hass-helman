@@ -5,13 +5,14 @@ import { repeat } from "lit/directives/repeat.js";
 import { helmanColorVars } from "../color-vars";
 import type { ForecastPayload } from "../helman-api";
 import type { LocalizeFunction } from "../localize/localize";
-import { dayAggregateGaugeStyles, renderDayAggregateGauge } from "../shared/day-aggregate-gauge";
+import { dayAggregateGaugeStyles } from "../shared/day-aggregate-gauge";
 import { formatKwh } from "../shared/format";
 import { memoOne } from "../shared/memo-one";
 import { startNowClock } from "../shared/now-clock";
 import { EMPTY_NORMALIZED_SCHEDULE } from "../shared/schedule/model/schedule-normalizer";
 import { getScheduleLocalTimeParts } from "../shared/schedule/model/schedule-time";
 import type { NormalizedScheduleModel } from "../shared/schedule/schedule-types";
+import { SOC_COLUMN_OPACITY, SOC_DIRECTION_COLOR } from "../shared/soc-columns";
 import { daysBetween } from "../shared/time/day-key";
 import { hatchId, renderHatch } from "./chart-hatch";
 import type { DayHistory } from "./day-history-blocks";
@@ -24,27 +25,30 @@ import {
   EMPTY_DAY_PILL_MODEL,
   MAX_CALENDAR_DAYS,
   type DaySource,
+  type SocBounds,
   type SolarInspectorDayPill,
 } from "./day-pill-model";
 import {
-  NARROW_RIBBON_PX,
   centreScroll,
   daysInView,
   daysToRender,
   dragFrame,
   hourlyAreaPath,
   keepScroll,
+  placeSocFigures,
   previewScaleWh,
   revealScroll,
   ribbonGeometry,
   ribbonReach,
   ribbonSpotAt,
   ribbonX,
+  shownSoc,
   stackSources,
   type DaySpan,
   type FramePart,
   type RibbonGeometry,
   type RibbonSpot,
+  type ShownSoc,
 } from "./day-ribbon-geometry";
 import type { DayPillSelectDetail } from "./helman-solar-day-pills";
 import { houseDayGaugeStyles, renderHouseDayGauge } from "./house-day-gauge";
@@ -78,10 +82,22 @@ export interface RibbonReveal {
 
 /** How long scrolling has to pause before the days in view count as looked at. */
 const SETTLE_MS = 150;
-/** The height of the hourly previews, and of the frame over them. */
-const LANE_PX = 44;
-/** Below this a cell has no room for its total beside its label. */
-const ONE_LINE_DAY_PX = 125;
+/** The heights of a day's parts, from the top: its name and total, the power preview, a gap, the battery. */
+const HEAD_PX = 22;
+const LANE_PX = 36;
+const GAP_PX = 1;
+const SOC_PX = 25;
+const BOTTOM_PX = 2;
+/** The line over the head of the narrowest days. */
+const WEEKDAY_PX = 14;
+/** The height of a full battery; the rest of its part is the figures' room. */
+const FULL_SOC_PX = 16;
+/** From these widths on a day has room for its name and the percent sign, for the total's unit and the house error's decimal, and for its weekday on the line of its number. */
+const NAMED_DAY_PX = 100;
+const UNIT_DAY_PX = 125;
+const ONE_LINE_DAY_PX = 70;
+/** An hour narrower than this leaves no gap to the next one's SoC bar. */
+const GAPPED_HOUR_PX = 4;
 /** A held frame this close to an end scrolls the ribbon, the faster the closer. */
 const EDGE_SCROLL_PX = 32;
 const EDGE_SCROLL_PX_PER_MS = 0.9;
@@ -129,6 +145,8 @@ export class HelmanSolarDayRibbon extends LitElement {
   @property({ attribute: false }) chartSeries?: readonly SeriesKey[];
   /** One house gauge a day in place of the preview and the battery; the ribbon then ends today. */
   @property({ attribute: false }) houseFocus = false;
+  /** How wide a day is on a phone, as the card's option has it. */
+  @property({ attribute: false }) phoneDayWidth?: number;
   /** The last action that is to bring the window into view. */
   @property({ attribute: false }) reveal: RibbonReveal = { frameOnly: false };
 
@@ -168,12 +186,13 @@ export class HelmanSolarDayRibbon extends LitElement {
   private readonly _forecastOf = memoOne(buildDayPillForecast);
   private readonly _modelOf = memoOne((
     first: string, last: string, history: DayHistory, forecast: ReturnType<typeof buildDayPillForecast>,
-    today: string, locale: string, timeZone: string,
+    today: string, hour: number, locale: string, timeZone: string,
   ) => buildSolarInspectorDayPills({
     dayKeys: buildDayPillKeys(first, last, MAX_CALENDAR_DAYS),
     ...forecast,
     historyDays: history.days,
     currentDayKey: today,
+    currentHour: hour,
     locale,
     timeZone,
     todayLabel: this.localize("scheduling.day.today"),
@@ -233,11 +252,6 @@ export class HelmanSolarDayRibbon extends LitElement {
 
     .track {
       position: relative;
-      height: 88px;
-    }
-
-    .narrow .track {
-      height: 106px;
     }
 
     .day {
@@ -246,7 +260,7 @@ export class HelmanSolarDayRibbon extends LitElement {
       box-sizing: border-box;
       display: flex;
       flex-direction: column;
-      padding: 4px 4px 3px;
+      padding: 0 0 ${BOTTOM_PX}px;
       border: none;
       border-inline-start: 1px solid var(--divider-color);
       background: none;
@@ -270,35 +284,41 @@ export class HelmanSolarDayRibbon extends LitElement {
       outline-offset: -2px;
     }
 
+    .weekday {
+      height: ${WEEKDAY_PX}px;
+      overflow: hidden;
+      color: var(--secondary-text-color);
+      font-size: 0.625rem;
+      line-height: ${WEEKDAY_PX + 2}px;
+      text-align: center;
+      white-space: nowrap;
+    }
+
     .head {
       display: flex;
       align-items: baseline;
       justify-content: space-between;
       gap: 4px;
-      height: 20px;
-      padding-inline: 3px;
-      line-height: 20px;
+      height: ${HEAD_PX}px;
+      padding-inline: 6px;
+      line-height: ${HEAD_PX}px;
       white-space: nowrap;
     }
 
-    .narrow .head {
-      flex-direction: column;
-      justify-content: flex-start;
-      gap: 0;
-      height: 38px;
-      line-height: 18px;
+    .slim .head {
+      gap: 2px;
+      padding-inline: 3px;
     }
 
     .label {
       min-width: 0;
-      max-width: 100%;
       overflow: hidden;
       text-overflow: ellipsis;
       font-size: 0.75rem;
     }
 
-    .narrow .label {
-      font-weight: 600;
+    .slim .label {
+      font-size: 0.6875rem;
     }
 
     /* The figure a day is compared by. */
@@ -314,8 +334,8 @@ export class HelmanSolarDayRibbon extends LitElement {
       font-weight: 700;
     }
 
-    .narrow .total b {
-      font-size: 1.05rem;
+    .slim .total b {
+      font-size: 0.75rem;
     }
 
     .total.error {
@@ -326,10 +346,16 @@ export class HelmanSolarDayRibbon extends LitElement {
     .lane {
       display: block;
       height: ${LANE_PX}px;
-      margin-inline: -4px;
     }
 
-    .lane svg {
+    .soc {
+      display: block;
+      height: ${SOC_PX}px;
+      margin-top: ${GAP_PX}px;
+    }
+
+    .lane svg,
+    .soc svg {
       display: block;
       overflow: visible;
     }
@@ -339,15 +365,28 @@ export class HelmanSolarDayRibbon extends LitElement {
       stroke-opacity: 0.7;
     }
 
-    .day-aggregate-gauge {
-      min-height: 14px;
-      margin-top: 2px;
-      padding: 0 4px;
-      font-size: 0.64rem;
+    /* In the card's own background, so a figure reads over a bar and over the frame. */
+    .soc text {
+      paint-order: stroke;
+      stroke: var(--card-background-color);
+      stroke-width: 2.5px;
+      stroke-linejoin: round;
+      fill: color-mix(in srgb, var(--primary-text-color) 78%, var(--card-background-color));
+      font-variant-numeric: tabular-nums;
+      text-anchor: middle;
     }
 
-    .day-aggregate-gauge.battery .day-aggregate-gauge-value::after {
-      content: " %";
+    .soc text.highest {
+      fill: var(--primary-text-color);
+      font-weight: 700;
+    }
+
+    .day-aggregate-gauge {
+      width: auto;
+      min-height: 14px;
+      margin: auto 4px 0;
+      padding: 0 4px;
+      font-size: 0.64rem;
     }
 
     .ghost {
@@ -358,13 +397,12 @@ export class HelmanSolarDayRibbon extends LitElement {
 
     .total.ghost {
       align-self: center;
-      width: 44px;
+      width: 26px;
       height: 11px;
     }
 
-    .narrow .total.ghost {
-      align-self: flex-start;
-      margin-top: 4px;
+    .slim .total.ghost {
+      width: 18px;
     }
 
     .lane .ghost {
@@ -375,7 +413,7 @@ export class HelmanSolarDayRibbon extends LitElement {
 
     .soc.ghost {
       height: 14px;
-      margin-top: 2px;
+      margin: auto 4px 0;
     }
 
     .hatches {
@@ -384,22 +422,21 @@ export class HelmanSolarDayRibbon extends LitElement {
       height: 0;
     }
 
+    /* Over the hours: the power preview and the SoC bars. */
     .frame,
     .now {
       position: absolute;
       left: 0;
-      top: 25px;
-      height: ${LANE_PX - 2}px;
+      top: var(--hours-top);
+      height: var(--hours);
     }
 
-    .narrow .frame,
-    .narrow .now {
-      top: 43px;
-    }
-
-    /* Its drags are the card's: a finger on it scrolls neither the ribbon nor the page. */
+    /* Its border stands around the hours. Its drags are the card's: a finger on
+       it scrolls neither the ribbon nor the page. */
     .frame {
       box-sizing: border-box;
+      height: calc(var(--hours) + 4px);
+      margin-top: -2px;
       border: 2px solid var(--frame-color);
       border-radius: 5px;
       /* Faint, so the muted sources still read through it. */
@@ -499,8 +536,8 @@ export class HelmanSolarDayRibbon extends LitElement {
     .arrow {
       display: flex;
       align-self: flex-start;
-      width: 24px;
-      height: 24px;
+      width: ${HEAD_PX}px;
+      height: ${HEAD_PX}px;
       align-items: center;
       justify-content: center;
       padding: 0;
@@ -513,7 +550,7 @@ export class HelmanSolarDayRibbon extends LitElement {
     }
 
     .arrow ha-icon {
-      --mdc-icon-size: 20px;
+      --mdc-icon-size: 18px;
       display: flex;
     }
 
@@ -598,6 +635,7 @@ export class HelmanSolarDayRibbon extends LitElement {
     const previous = this._geometry;
     const geometry = this._geometry = this._geometryOf(
       this.minDate, this.maxDate, this.currentDate, this._viewportPx, this._gripPx, this.houseFocus,
+      this.phoneDayWidth,
     );
     if (previous === null) this._scrollX = this._openingScroll(geometry);
     // From where it was last scrolled: a wider box has already cut the scroller's own position short.
@@ -615,12 +653,21 @@ export class HelmanSolarDayRibbon extends LitElement {
     }
     const forecast = this._forecastOf(this.normalizedSchedule, this.forecast, this.locale, this.timeZone);
     this._model = this._modelOf(
-      this._rendered.first, this._rendered.last, this.history, forecast, this.currentDate, this.locale, this.timeZone,
+      this._rendered.first, this._rendered.last, this.history, forecast, this.currentDate, this._currentHour(), this.locale, this.timeZone,
     );
     // Previews and bars compare the days on screen, not the ones waiting beside them.
     const inView = new Set(this._inView === null ? [] : buildDayPillKeys(this._inView.first, this._inView.last));
     this._houseMaxWh = houseMaxWhForDays(this._model.pills, inView);
     this._previewScaleWh = previewScaleWh(this._model.pills.filter((pill) => inView.has(pill.dayKey)));
+  }
+
+  /**
+   * The hour the clock is in, counted from today's midnight: at the turn of the
+   * day this clock and the card's own may be a tick apart.
+   */
+  private _currentHour(): number {
+    const now = getScheduleLocalTimeParts(this._nowMs, this.timeZone)!;
+    return daysBetween(this.currentDate, now.dayKey) * 24 + now.hour;
   }
 
   protected updated(changed: PropertyValues<this>): void {
@@ -730,18 +777,22 @@ export class HelmanSolarDayRibbon extends LitElement {
 
   render() {
     const geometry = this._geometry;
-    const narrow = this._viewportPx < NARROW_RIBBON_PX || (geometry?.dayWidth ?? 0) < ONE_LINE_DAY_PX;
+    const dayWidth = geometry?.dayWidth ?? 0;
+    const top = HEAD_PX + (dayWidth < ONE_LINE_DAY_PX ? WEEKDAY_PX : 0);
+    const hours = LANE_PX + (this._socShown() ? GAP_PX + SOC_PX : 0);
+    // The house's bar stands where the SoC bars do, but has no hours.
+    const height = top + (this.houseFocus ? LANE_PX + GAP_PX + SOC_PX : hours) + BOTTOM_PX;
     return html`
       <div
-        class="scroller ${narrow ? "narrow" : ""} ${this._pulling ? "pulling" : ""} ${this._more.before ? "more-before" : ""} ${this._more.after ? "more-after" : ""}"
-        style="--grip: ${this._gripPx}px"
+        class="scroller ${dayWidth < NAMED_DAY_PX ? "slim" : ""} ${this._pulling ? "pulling" : ""} ${this._more.before ? "more-before" : ""} ${this._more.after ? "more-after" : ""}"
+        style="--grip: ${this._gripPx}px; --hours-top: ${top}px; --hours: ${hours}px"
         role="group"
         aria-label=${this._t("day_pills")}
         @scroll=${this._handleScroll}
         @pointerdown=${this._handlePointerDown}
         @click=${this._handleClick}
       >
-        <div class="track" style="width: ${geometry?.width ?? 0}px">
+        <div class="track" style="width: ${geometry?.width ?? 0}px; height: ${height}px">
           ${geometry === null ? nothing : html`
             <svg class="hatches" aria-hidden="true"><defs>${DAY_SOURCES.map((source) => renderHatch(FAMILIES[source].color))}</defs></svg>
             ${guard(
@@ -772,20 +823,35 @@ export class HelmanSolarDayRibbon extends LitElement {
     `;
   }
 
-  /** A day's name in its cell: "Today", "Fri 18". */
+  /** A day's name: "Today", "Fri 18". */
   private _dayLabel(date: string): string {
     const near: Record<number, string> = { [-1]: "yesterday", 0: "today", 1: "tomorrow" };
     const key = near[daysBetween(this.currentDate, date)];
-    if (key !== undefined) return this.localize(`scheduling.day.${key}`);
+    return key === undefined ? this._weekdayAndNumber(date).join(" ") : this.localize(`scheduling.day.${key}`);
+  }
+
+  private _weekdayAndNumber(date: string): [string, string] {
     const part = (options: Intl.DateTimeFormatOptions) =>
       new Date(`${date}T00:00:00Z`).toLocaleDateString(this.locale, { timeZone: "UTC", ...options });
-    return `${part({ weekday: "short" })} ${part({ day: "numeric" })}`;
+    return [part({ weekday: "short" }), part({ day: "numeric" })];
+  }
+
+  /** What a cell this wide has room for of a day's name, with what goes on the line above it. */
+  private _cellLabel(date: string, dayWidth: number): { above: string | null; label: string } {
+    if (dayWidth >= NAMED_DAY_PX) return { above: null, label: this._dayLabel(date) };
+    const [weekday, number] = this._weekdayAndNumber(date);
+    const today = date === this.currentDate ? this._dayLabel(date) : null;
+    return dayWidth < ONE_LINE_DAY_PX
+      ? { above: today ?? weekday, label: number }
+      : { above: null, label: today ?? `${weekday} ${number}` };
   }
 
   private _renderDay(geometry: RibbonGeometry, pill: SolarInspectorDayPill) {
     // Only what has elapsed waits for a read; the days ahead are the forecast's.
     const waiting = pill.dayKey <= this.currentDate && !this.history.answered.has(pill.dayKey);
     const selected = pill.dayKey === (this.selectedDate || this.currentDate);
+    const { above, label } = this._cellLabel(pill.dayKey, geometry.dayWidth);
+    const soc = shownSoc(pill.soc, (measured) => this._socSeries(measured));
     return html`
       <button
         class="day ${selected ? "selected" : ""} ${pill.dayKey === geometry.maxDate ? "last" : ""}"
@@ -793,40 +859,67 @@ export class HelmanSolarDayRibbon extends LitElement {
         type="button"
         data-day=${pill.dayKey}
         data-waiting=${waiting ? "" : nothing}
-        title=${new Date(`${pill.dayKey}T00:00:00Z`).toLocaleDateString(this.locale, { timeZone: "UTC", dateStyle: "full" })}
+        title=${this._dayTitle(pill, waiting)}
         aria-pressed=${selected ? "true" : "false"}
       >
+        ${above === null ? nothing : html`<span class="weekday">${above}</span>`}
         <span class="head">
-          <span class="label">${this._dayLabel(pill.dayKey)}</span>
-          ${waiting ? html`<span class="total ghost"></span>` : this._renderTotal(pill)}
+          <span class="label">${label}</span>
+          ${waiting ? html`<span class="total ghost"></span>` : this._renderTotal(geometry, pill)}
         </span>
         <span class="lane">
           ${this.houseFocus ? nothing : waiting ? html`<span class="ghost"></span>` : this._renderPreview(geometry, pill)}
         </span>
-        ${waiting ? html`<span class="soc ghost"></span>`
+        ${!this.houseFocus && !this._socShown() ? nothing
+          : waiting ? html`<span class="soc ghost"></span>`
           : this.houseFocus ? renderHouseDayGauge(pill, this._houseMaxWh, this.localize)
-          : renderDayAggregateGauge({
-            kind: "battery",
-            aggregate: pill.aggregate,
-            scale: this._model.scale,
-            available: pill.availability.battery,
-            forecast: pill.dayState !== "measured",
-            localize: this.localize,
-          })}
+          : html`<span class="soc">${soc === null ? nothing : this._renderSoc(geometry, soc)}</span>`}
       </button>
     `;
   }
 
+  /** Whether the card shows the battery's SoC, as measured or as forecast. */
+  private _socSeries(measured: boolean): boolean {
+    return isSeriesEnabled(this.chartSeries, measured ? "batterySocActual" : "batterySocForecast");
+  }
+
+  private _socShown(): boolean {
+    return !this.houseFocus && (this._socSeries(true) || this._socSeries(false));
+  }
+
+  /** The day in full, with its figures; today's measured ones beside the expected. */
+  private _dayTitle(pill: SolarInspectorDayPill, waiting: boolean): string {
+    const date = new Date(`${pill.dayKey}T00:00:00Z`).toLocaleDateString(this.locale, { timeZone: "UTC", dateStyle: "full" });
+    if (waiting || this.houseFocus) return date;
+    const line = (name: string, measured: string | null, expected: string | null) => {
+      const word = (key: string) => (pill.dayState === "mixed" ? ` ${this.localize(`scheduling.forecast.${key}`)}` : "");
+      const parts = [
+        measured === null ? null : measured + word("measured"),
+        expected === null ? null : expected + word("expected"),
+      ].filter((part) => part !== null);
+      return parts.length === 0 ? [] : [`${this.localize(`scheduling.forecast.${name}`)}: ${parts.join(" · ")}`];
+    };
+    const kwh = (wh: number | null | undefined) => (wh == null ? null : `${formatKwh(wh / 1000, { precision: "axis" })} kWh`);
+    const range = (measured: boolean, bounds: SocBounds | null) =>
+      (bounds === null || !this._socSeries(measured) ? null
+        : `${[...new Set([Math.round(bounds.minPct), Math.round(bounds.maxPct)])].join("–")}%`);
+    return [
+      date,
+      ...line("solar_label", kwh(pill.measuredSolarWh), kwh(pill.aggregate?.solarWh)),
+      ...line("battery_label", range(true, pill.soc.measured), range(false, pill.soc.forecast)),
+    ].join("\n");
+  }
+
   /** The day's solar energy, or how far the house forecast was off. */
-  private _renderTotal(pill: SolarInspectorDayPill) {
+  private _renderTotal(geometry: RibbonGeometry, pill: SolarInspectorDayPill) {
     if (this.houseFocus) {
       const error = houseForecastError(pill.house?.forecastWh ?? null, pill.house?.actualWh ?? null);
-      return html`<span class="total error">${error === null ? "—" : formatHouseForecastErrorPct(error)}</span>`;
+      return html`<span class="total error">${error === null ? "—" : formatHouseForecastErrorPct(error, geometry.dayWidth < UNIT_DAY_PX)}</span>`;
     }
     const solarWh = pill.aggregate?.solarWh ?? null;
     return html`<span class="total">${solarWh === null
       ? "—"
-      : html`<b>${formatKwh(solarWh / 1000, { precision: "axis" })}</b> kWh`}</span>`;
+      : html`<b>${formatKwh(solarWh / 1000, { precision: "axis" })}</b>${geometry.dayWidth < UNIT_DAY_PX ? nothing : " kWh"}`}</span>`;
   }
 
   /** Where the day's power came from, by the hour. */
@@ -846,7 +939,31 @@ export class HelmanSolarDayRibbon extends LitElement {
     </svg>`;
   }
 
-  /** The window over the previews. It lies on nothing else, so it hides no label and no total. */
+  /** The battery's level by the hour, coloured by what it did, with the day's highest and lowest over it. */
+  private _renderSoc(geometry: RibbonGeometry, soc: ShownSoc) {
+    const width = geometry.dayWidth;
+    const slim = width < NAMED_DAY_PX;
+    const pitch = width / 24;
+    const barWidth = pitch - (pitch < GAPPED_HOUR_PX ? 0 : 0.7);
+    const topOf = (pct: number) => SOC_PX - Math.max(1, (FULL_SOC_PX * pct) / 100);
+    const fontPx = slim ? 9 : 10;
+    return html`<svg width=${width} height=${SOC_PX} viewBox="0 0 ${width} ${SOC_PX}" aria-hidden="true">
+      ${soc.hours.map((hour, at) => {
+        if (hour === null) return nothing;
+        const top = topOf(hour.pct);
+        const kind = hour.forecast ? "forecast" : "measured";
+        return svg`
+          <rect class="bar ${hour.direction} ${kind}" data-hour=${at} x=${at * pitch} y=${top} width=${barWidth} height=${SOC_PX - top}
+            style="fill: ${SOC_DIRECTION_COLOR[hour.direction]}" fill-opacity=${SOC_COLUMN_OPACITY[kind]}></rect>
+          <rect x=${at * pitch} y=${top} width=${barWidth} height="1" style="fill: ${SOC_DIRECTION_COLOR[hour.direction]}"></rect>`;
+      })}
+      ${placeSocFigures(soc, width, { fontPx, unit: !slim }).map(({ kind, text, x, pct }) => svg`<text
+        class=${kind} x=${x} y=${topOf(pct) - 2} font-size=${fontPx}
+      >${text}</text>`)}
+    </svg>`;
+  }
+
+  /** The window over the hours. It lies on nothing else, so it hides no label and no total. */
   private _renderFrame(geometry: RibbonGeometry) {
     const frame = this._frameX(geometry);
     if (frame === null) return nothing;
