@@ -76,14 +76,18 @@ Helman replaces fixed rules with a plan built from tomorrow's forecast, your tar
 - A solar forecast integration with daily energy sensors (Forecast.Solar and compatible)
 - Optional but recommended: an export price entity with day-ahead prices, and your import tariff windows
 
+<!-- ha-marketplace:exclude-start -->
 ## Install
 
-1. HACS → ⋮ → **Custom repositories** → add `https://github.com/Scarfsail/hass-helman`, category **Integration**.
-2. Install **Helman Energy** and restart Home Assistant.
+[![Open Helman in the Marketplace of your Home Assistant](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=Scarfsail&repository=hass-helman&category=integration)
+
+1. Open Helman in your Marketplace with the button above and confirm adding the repository. By hand: **Settings → Marketplace → Add from link** → `https://github.com/Scarfsail/hass-helman`. Adding from a link needs a connected GitHub account.
+2. Install **Helman Energy**. The first install needs no restart, an update does.
 3. **Settings → Devices & services → Add integration → Helman Energy**.
 4. Open **Helman Energy Config** in the sidebar and follow [First setup](https://scarfsail.github.io/hass-helman/getting-started/first-setup/).
 
 The Lovelace cards are registered automatically.
+<!-- ha-marketplace:exclude-end -->
 
 ## Documentation
 

@@ -42,3 +42,5 @@ SCREENS=/tmp/shots npm --prefix frontend test -- tests/node-detail-battery.spec.
 ### CI
 
 CI (`.github/workflows/release.yml`) runs both suites on every push and pull request: the backend job runs `python -m pytest -n auto tests/` against `requirements-test.txt` (pip cached), and the frontend job runs `npm --prefix frontend test` with 4 Playwright workers. The release job depends on both passing, so a red test run blocks the release.
+
+A second workflow (`.github/workflows/validate.yml`) runs on every pull request and on pushes to `main`. Its HACS check covers what the Marketplace catalog asks of the repository: description, topics, license, `hacs.json` and the brand icon. `hassfest` checks the integration itself, such as `manifest.json`, the translations and the service descriptions. Both always run at their newest version, so an outside rule change can turn them red; they do not block a release.
