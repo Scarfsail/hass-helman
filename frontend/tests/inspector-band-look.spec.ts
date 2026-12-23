@@ -98,8 +98,7 @@ async function mountDay(page: Page): Promise<void> {
                 corrected: () => ({ valueWh: 500 }),
                 impact: () => ({ rawWh: 500, correctedWh: 500, impactWh: 0, factor: 1 }),
                 actual: (m) => (measured(m) ? { valueWh: 475 } : null),
-                // Consumption-positive, as the payload carries them: a grid import is negative.
-                gridActual: (m) => (measured(m) && (m < 480 || m >= 600) ? { valueWh: -25 } : null),
+                gridImportActual: (m) => (measured(m) && (m < 480 || m >= 600) ? { valueWh: 25 } : null),
                 houseActual: (m) => (measured(m) ? { valueWh: 500 } : null),
                 houseForecast: () => ({ valueWh: 500 }),
                 batterySocForecast: () => ({ pct: 50 }),

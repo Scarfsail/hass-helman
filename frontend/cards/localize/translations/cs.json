@@ -1301,8 +1301,6 @@
         "house": "Spotřeba",
         "house_non_deferrable": "Spotřeba (neodložitelná)",
         "house_deferrable": "Spotřeba (odložitelná)",
-        "grid": "Síť",
-        "battery": "Baterie",
         "battery_soc": "SoC baterie",
         "import_price": "Nákupní cena",
         "export_price": "Výkupní cena"
@@ -1317,8 +1315,7 @@
         "solar": "Solár",
         "grid": "Síť",
         "home": "Dům",
-        "production": "Výroba",
-        "energy": "Energie"
+        "production": "Výroba"
       }
     }
   },

@@ -399,10 +399,22 @@ class SolarBiasInspectorSeries:
     )
     battery_soc_forecast: list[BatterySocPoint] = field(default_factory=list)
     battery_soc_actual: list[BatterySocPoint] = field(default_factory=list)
-    grid_forecast: list[SolarBiasInspectorPoint] = field(default_factory=list)
-    grid_actual: list[SolarBiasInspectorPoint] = field(default_factory=list)
-    battery_forecast: list[SolarBiasInspectorPoint] = field(default_factory=list)
-    battery_actual: list[SolarBiasInspectorPoint] = field(default_factory=list)
+    #: Each grid and battery direction on its own, as a positive amount: one
+    #: slot can hold both, and their difference would hide the smaller one.
+    grid_import_forecast: list[SolarBiasInspectorPoint] = field(default_factory=list)
+    grid_export_forecast: list[SolarBiasInspectorPoint] = field(default_factory=list)
+    grid_import_actual: list[SolarBiasInspectorPoint] = field(default_factory=list)
+    grid_export_actual: list[SolarBiasInspectorPoint] = field(default_factory=list)
+    battery_charge_forecast: list[SolarBiasInspectorPoint] = field(
+        default_factory=list
+    )
+    battery_discharge_forecast: list[SolarBiasInspectorPoint] = field(
+        default_factory=list
+    )
+    battery_charge_actual: list[SolarBiasInspectorPoint] = field(default_factory=list)
+    battery_discharge_actual: list[SolarBiasInspectorPoint] = field(
+        default_factory=list
+    )
     #: What the grid charged and paid per slot. Both rails span the whole day —
     #: recorder history behind the clock, the live price feed ahead of it — so
     #: unlike the forecast/actual pairs above there is no second series to hold
@@ -429,10 +441,14 @@ class SolarBiasInspectorTotals:
     final_wh: float | None = None
     house_forecast_wh: float | None = None
     house_actual_wh: float | None = None
-    grid_forecast_wh: float | None = None
-    grid_actual_wh: float | None = None
-    battery_forecast_wh: float | None = None
-    battery_actual_wh: float | None = None
+    grid_import_forecast_wh: float | None = None
+    grid_export_forecast_wh: float | None = None
+    grid_import_actual_wh: float | None = None
+    grid_export_actual_wh: float | None = None
+    battery_charge_forecast_wh: float | None = None
+    battery_discharge_forecast_wh: float | None = None
+    battery_charge_actual_wh: float | None = None
+    battery_discharge_actual_wh: float | None = None
     #: None where the day priced nothing for that vintage -- a day past the
     #: recorder's reach has real kWh at an unknown rate, and "cost 0" would be a
     #: claim the data does not support.
@@ -545,13 +561,29 @@ def inspector_day_to_payload(day: SolarBiasInspectorDay) -> dict[str, Any]:
             "batterySocActual": [
                 {"slot": p.slot, "pct": p.pct} for p in day.series.battery_soc_actual
             ],
-            "gridForecast": [_inspector_point_payload(p) for p in day.series.grid_forecast],
-            "gridActual": [_inspector_point_payload(p) for p in day.series.grid_actual],
-            "batteryForecast": [
-                _inspector_point_payload(p) for p in day.series.battery_forecast
+            "gridImportForecast": [
+                _inspector_point_payload(p) for p in day.series.grid_import_forecast
             ],
-            "batteryActual": [
-                _inspector_point_payload(p) for p in day.series.battery_actual
+            "gridExportForecast": [
+                _inspector_point_payload(p) for p in day.series.grid_export_forecast
+            ],
+            "gridImportActual": [
+                _inspector_point_payload(p) for p in day.series.grid_import_actual
+            ],
+            "gridExportActual": [
+                _inspector_point_payload(p) for p in day.series.grid_export_actual
+            ],
+            "batteryChargeForecast": [
+                _inspector_point_payload(p) for p in day.series.battery_charge_forecast
+            ],
+            "batteryDischargeForecast": [
+                _inspector_point_payload(p) for p in day.series.battery_discharge_forecast
+            ],
+            "batteryChargeActual": [
+                _inspector_point_payload(p) for p in day.series.battery_charge_actual
+            ],
+            "batteryDischargeActual": [
+                _inspector_point_payload(p) for p in day.series.battery_discharge_actual
             ],
             "importPrice": [
                 {"slot": point.slot, "value": point.value}
@@ -575,10 +607,14 @@ def inspector_day_to_payload(day: SolarBiasInspectorDay) -> dict[str, Any]:
             "actualWh": day.totals.actual_wh,
             "houseForecastWh": day.totals.house_forecast_wh,
             "houseActualWh": day.totals.house_actual_wh,
-            "gridForecastWh": day.totals.grid_forecast_wh,
-            "gridActualWh": day.totals.grid_actual_wh,
-            "batteryForecastWh": day.totals.battery_forecast_wh,
-            "batteryActualWh": day.totals.battery_actual_wh,
+            "gridImportForecastWh": day.totals.grid_import_forecast_wh,
+            "gridExportForecastWh": day.totals.grid_export_forecast_wh,
+            "gridImportActualWh": day.totals.grid_import_actual_wh,
+            "gridExportActualWh": day.totals.grid_export_actual_wh,
+            "batteryChargeForecastWh": day.totals.battery_charge_forecast_wh,
+            "batteryDischargeForecastWh": day.totals.battery_discharge_forecast_wh,
+            "batteryChargeActualWh": day.totals.battery_charge_actual_wh,
+            "batteryDischargeActualWh": day.totals.battery_discharge_actual_wh,
             "moneyActual": _money_totals_payload(day.totals.money_actual),
             "moneyForecast": _money_totals_payload(day.totals.money_forecast),
         },

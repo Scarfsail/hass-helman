@@ -156,9 +156,15 @@ export function renderSelectedSlotDetails(
         grid: [
           renderFamilyRow(
             ctx,
-            "grid",
-            sumWhOverSlots(payload.series.gridForecast, slots),
-            sumWhOverSlots(payload.series.gridActual, slots),
+            "gridImport",
+            sumWhOverSlots(payload.series.gridImportForecast, slots),
+            sumWhOverSlots(payload.series.gridImportActual, slots),
+          ),
+          renderFamilyRow(
+            ctx,
+            "gridExport",
+            sumWhOverSlots(payload.series.gridExportForecast, slots),
+            sumWhOverSlots(payload.series.gridExportActual, slots),
           ),
           !options.hidePriceStrip && payload.importPriceColumns.length
             ? renderMetric(
@@ -184,9 +190,15 @@ export function renderSelectedSlotDetails(
             : "",
           renderFamilyRow(
             ctx,
-            "battery",
-            sumWhOverSlots(payload.series.batteryForecast, slots),
-            sumWhOverSlots(payload.series.batteryActual, slots),
+            "batteryCharge",
+            sumWhOverSlots(payload.series.batteryChargeForecast, slots),
+            sumWhOverSlots(payload.series.batteryChargeActual, slots),
+          ),
+          renderFamilyRow(
+            ctx,
+            "batteryDischarge",
+            sumWhOverSlots(payload.series.batteryDischargeForecast, slots),
+            sumWhOverSlots(payload.series.batteryDischargeActual, slots),
           ),
           renderFamilyRow(ctx, "batterySoc", batterySocFc?.pct ?? null, batterySocAc?.pct ?? null),
         ],

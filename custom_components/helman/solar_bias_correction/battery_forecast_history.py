@@ -41,15 +41,15 @@ GRID_IMPORT_FORECAST_CURRENT_ENTITY = "sensor.helman_grid_import_forecast_curren
 GRID_EXPORT_FORECAST_CURRENT_ENTITY = "sensor.helman_grid_export_forecast_current"
 
 #: The Wh entities in the order this module returns their point lists.
+#: The net grid forecast is not among them: the inspector draws each grid
+#: direction from its own entity.
 _WH_ENTITIES = (
-    GRID_NET_FORECAST_CURRENT_ENTITY,
     BATTERY_NET_FORECAST_CURRENT_ENTITY,
     GRID_IMPORT_FORECAST_CURRENT_ENTITY,
     GRID_EXPORT_FORECAST_CURRENT_ENTITY,
 )
 
 _BatteryForecastPoints = tuple[
-    list[dict[str, Any]],
     list[dict[str, Any]],
     list[dict[str, Any]],
     list[dict[str, Any]],
@@ -64,23 +64,21 @@ async def load_battery_forecast_points_for_day(
 ) -> _BatteryForecastPoints:
     """The recorded battery forecast curves for a day, at each slot's own horizon.
 
-    Reads the recorder history of the five battery-forecast entities and holds
-    each value forward across the slot it covers -- the same hold-forward the
-    house forecast's :func:`load_house_forecast_points_for_day` does for its one
-    sensor, batched into a single recorder read because these
-    five ride one another's beat. The four Wh entities publish a slot's own Wh,
-    so unlike the house forecast (which publishes power) there is nothing to
-    scale.
+    Reads the recorder history of the battery-forecast entities the inspector
+    draws (all but the net grid forecast) and holds each value forward across
+    the slot it covers -- the same hold-forward the house forecast's
+    :func:`load_house_forecast_points_for_day` does for its one sensor, batched
+    into a single recorder read because these ride one another's beat. The three
+    Wh entities publish a slot's own Wh, so unlike the house forecast (which
+    publishes power) there is nothing to scale.
 
-    Returns ``(soc, grid_net, battery_net, grid_import, grid_export)`` for the
-    whole day; the caller trims to the slot in progress. ``soc`` is
+    Returns ``(soc, battery_net, grid_import, grid_export)`` for the whole day;
+    the caller trims to the slot in progress. ``soc`` is
     ``[{"slot": "HH:MM", "pct": float}]`` and the rest are
-    ``[{"timestamp": iso_local, "wh": float}]`` -- the shapes the retired
-    :meth:`SolarBiasCorrectionService._recorded_battery_forecast_points`
-    produced, unchanged so nothing downstream can tell the store is gone. Every
-    list is empty when the recorder has no states for the day.
+    ``[{"timestamp": iso_local, "wh": float}]``. Every list is empty when the
+    recorder has no states for the day.
     """
-    empty: _BatteryForecastPoints = ([], [], [], [], [])
+    empty: _BatteryForecastPoints = ([], [], [], [])
 
     day_start_local = datetime.combine(target_date, time(0, 0), tzinfo=timezone)
     day_end_local = day_start_local + timedelta(days=1)

@@ -74,7 +74,7 @@ async function mount(page: Page): Promise<void> {
                 corrected: (m) => ({ valueWh: solarBell(m) }),
                 actual: (m) => m < 720 ? { valueWh: solarBell(m) * 0.9 } : null,
                 houseForecast: () => ({ valueWh: 120 }),
-                gridForecast: () => ({ valueWh: 60 }),
+                gridExportForecast: () => ({ valueWh: 60 }),
                 batterySocForecast: (m) => ({ pct: 40 + (m % 300) / 10 }),
                 importPrice: (m) => ({ value: 4 + (m % 120) / 60 }),
                 exportPrice: () => ({ value: 1.5 }),

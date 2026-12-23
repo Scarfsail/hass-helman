@@ -36,7 +36,7 @@ async function mount(page: Page, slotMinutes: number): Promise<void> {
                 // 5 points of SoC per charging quarter hour from 40; the point
                 // stamped with the slot carries the level that slot *ends* at.
                 batterySocForecast: (m) => ({ pct: 40 + 5 * Math.min(Math.max(0, (m - CHARGE_FROM) / 15 + 1), (CHARGE_UNTIL - CHARGE_FROM) / 15) }),
-                batteryForecast: (m) => ({ valueWh: charging(m) ? 500 : 0 }),
+                batteryChargeForecast: (m) => ({ valueWh: charging(m) ? 500 : 0 }),
             }),
             availability: { hasProfile: true },
         },

@@ -46,6 +46,7 @@ import {
   formatSlotRange,
   formatWh,
   negateWh,
+  type FamilyKey,
   type Translate,
 } from "./inspector-format";
 import { chartFrameStyles } from "./inspector-styles";
@@ -449,7 +450,7 @@ export class HelmanSolarDayChart extends LitElement {
   }
 
   /** A family's row, named, coloured and signed the way its tiles are. */
-  private _familyRow(family: TooltipFamily, actualWh: number | null, forecastWh: number | null): TooltipRow {
+  private _familyRow(family: FamilyKey, actualWh: number | null, forecastWh: number | null): TooltipRow {
     const { label, color, sign } = FAMILIES[family];
     const signed = (wh: number | null) => (sign < 0 ? negateWh(wh) : wh);
     return this._powerRow(this._t(`bias_correction.inspector.${label}`), color, signed(actualWh), signed(forecastWh));
@@ -530,9 +531,14 @@ export class HelmanSolarDayChart extends LitElement {
       case "grid":
         return [
           this._familyRow(
-            "grid",
-            sumWhOverSlots(payload.series.gridActual, slots),
-            sumWhOverSlots(payload.series.gridForecast, slots),
+            "gridImport",
+            sumWhOverSlots(payload.series.gridImportActual, slots),
+            sumWhOverSlots(payload.series.gridImportForecast, slots),
+          ),
+          this._familyRow(
+            "gridExport",
+            sumWhOverSlots(payload.series.gridExportActual, slots),
+            sumWhOverSlots(payload.series.gridExportForecast, slots),
           ),
         ];
       case "battery":
@@ -540,9 +546,14 @@ export class HelmanSolarDayChart extends LitElement {
         // about power, so it stops at the battery's watts like the others.
         return [
           this._familyRow(
-            "battery",
-            sumWhOverSlots(payload.series.batteryActual, slots),
-            sumWhOverSlots(payload.series.batteryForecast, slots),
+            "batteryCharge",
+            sumWhOverSlots(payload.series.batteryChargeActual, slots),
+            sumWhOverSlots(payload.series.batteryChargeForecast, slots),
+          ),
+          this._familyRow(
+            "batteryDischarge",
+            sumWhOverSlots(payload.series.batteryDischargeActual, slots),
+            sumWhOverSlots(payload.series.batteryDischargeForecast, slots),
           ),
         ];
     }

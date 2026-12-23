@@ -119,11 +119,10 @@ type MergedPart = { value: string; present: boolean; title: string; incomplete: 
 
 /**
  * A family's row label in the ledger, where the group already names what it
- * is about: Solar › Production, Grid › Energy. The rest keep their own.
+ * is about: Solar › Production. The rest keep their own.
  */
 const LEDGER_LABELS: Partial<Record<FamilyKey, string>> = {
   solar: "ledger.production",
-  grid: "ledger.energy",
 };
 
 /**

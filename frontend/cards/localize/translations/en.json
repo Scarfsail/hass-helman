@@ -152,8 +152,6 @@
         "house": "House",
         "house_non_deferrable": "House (non-deferrable)",
         "house_deferrable": "House (deferrable)",
-        "grid": "Grid",
-        "battery": "Battery",
         "battery_soc": "Battery SoC",
         "import_price": "Import price",
         "export_price": "Export price"
@@ -168,8 +166,7 @@
         "solar": "Solar",
         "grid": "Grid",
         "home": "Home",
-        "production": "Production",
-        "energy": "Energy"
+        "production": "Production"
       }
     }
   },

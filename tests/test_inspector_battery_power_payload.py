@@ -7,7 +7,12 @@ from unittest.mock import AsyncMock, patch
 from zoneinfo import ZoneInfo
 
 from _fakes import DummyStore as _DummyStore, inspector_recorder, solar_inspector
-from _fakes import FakeInspectorLiveSources, _bias_service_config, frozen_now
+from _fakes import (
+    FakeInspectorLiveSources,
+    _bias_service_config,
+    flow_directions,
+    frozen_now,
+)
 from homeassistant.components import recorder
 
 from custom_components.helman.solar_bias_correction import (
@@ -57,6 +62,7 @@ def _make_service(
             _make_cfg(),
             battery_charge=charge_entity,
             battery_discharge=discharge_entity,
+            grid_import="sensor.grid_import",
         ),
     )
 
@@ -64,10 +70,10 @@ def _make_service(
 async def _day(service, *, now: datetime, meters=None, archived=None):
     """The inspector day for 2026-05-10 at ``now``.
 
-    ``meters`` are the battery meters' kWh by slot start; ``archived`` is the
-    recorded five-series tuple of the battery forecast.
+    ``meters`` are the meters' kWh by slot start; ``archived`` is what the
+    recorded battery forecast's reader returns, or the exception it raises.
     """
-    loader = AsyncMock(return_value=archived or ([], [], [], [], []))
+    loader = AsyncMock(side_effect=[archived or ([], [], [], [])])
     # A meter batch with something in it keeps an elapsed day with no stated
     # purge horizon on raw states rather than falling back to statistics.
     meters = {"sensor.__probe__": {now: 1.0}, **(meters or {})}
@@ -83,20 +89,29 @@ async def _day(service, *, now: datetime, meters=None, archived=None):
 NEXT_MORNING = datetime(2026, 5, 11, 10, 0, tzinfo=PRAGUE)
 
 
-def _wh(payload, key: str) -> list[float]:
-    return [p["valueWh"] for p in payload["series"][key]]
+def _forecast_flows(payload) -> list[tuple[str, float, float]]:
+    """The battery forecast as ``[(slot, charged Wh, discharged Wh)]``."""
+    return flow_directions(payload, "batteryChargeForecast", "batteryDischargeForecast")
+
+
+def _actual_flows(payload) -> list[tuple[str, float, float]]:
+    """The measured battery as ``[(slot, charged Wh, discharged Wh)]``."""
+    return flow_directions(payload, "batteryChargeActual", "batteryDischargeActual")
+
+
+def _points(payload, key: str) -> list[tuple[str, float]]:
+    return [(p["slot"], p["valueWh"]) for p in payload["series"][key]]
 
 
 class TestFilterBatteryForecastFuture(unittest.IsolatedAsyncioTestCase):
-    """Net battery forecast: positive is charging, negative is discharging."""
+    """The live battery forecast: each direction a positive series of its own."""
 
     async def _forecast(self, series):
         """Today's battery forecast at noon, with ``series`` as the live snapshot."""
         service = _make_service(snapshot={"status": "available", "series": series})
-        payload = await _day(service, now=_slot(12))
-        return _wh(payload, "batteryForecast")
+        return _forecast_flows(await _day(service, now=_slot(12)))
 
-    async def test_nets_charge_against_discharge(self):
+    async def test_a_slot_with_both_directions_keeps_both(self):
         points = await self._forecast(
             [
                 {
@@ -106,12 +121,12 @@ class TestFilterBatteryForecastFuture(unittest.IsolatedAsyncioTestCase):
                 },
                 {
                     "timestamp": _slot(19).isoformat(),
-                    "chargedKwh": 0.0,
+                    "chargedKwh": 0.25,
                     "dischargedKwh": 0.5,
                 },
             ]
         )
-        self.assertEqual(points, [1200.0, -500.0])
+        self.assertEqual(points, [("13:00", 1200.0, 0.0), ("19:00", 250.0, 500.0)])
 
     async def test_skips_slots_already_started(self):
         points = await self._forecast(
@@ -120,7 +135,7 @@ class TestFilterBatteryForecastFuture(unittest.IsolatedAsyncioTestCase):
                 {"timestamp": _slot(18).isoformat(), "chargedKwh": 2.0},
             ]
         )
-        self.assertEqual(points, [2000.0])
+        self.assertEqual(points, [("18:00", 2000.0, 0.0)])
 
     async def test_skips_entries_without_battery_fields(self):
         points = await self._forecast(
@@ -132,27 +147,27 @@ class TestFilterBatteryForecastFuture(unittest.IsolatedAsyncioTestCase):
         points = await self._forecast(
             [{"timestamp": _slot(18).isoformat(), "dischargedKwh": 0.4}]
         )
-        self.assertEqual(points, [-400.0])
+        self.assertEqual(points, [("18:00", 0.0, 400.0)])
 
 
 class TestBatteryActual(unittest.IsolatedAsyncioTestCase):
     async def _actual(self, meters, **service_kwargs):
-        payload = await _day(
-            _make_service(**service_kwargs), now=NEXT_MORNING, meters=meters
+        return _actual_flows(
+            await _day(_make_service(**service_kwargs), now=NEXT_MORNING, meters=meters)
         )
-        return [(p["slot"], p["valueWh"]) for p in payload["series"]["batteryActual"]]
 
-    async def test_nets_the_two_meters_per_slot(self):
+    async def test_a_slot_with_both_directions_keeps_both(self):
         points = await self._actual(
             {
-                "sensor.batt_charge": {_slot(12): 0.8, _slot(13): 0.0},
+                "sensor.batt_charge": {_slot(12): 0.8, _slot(13): 0.25},
                 "sensor.batt_discharge": {_slot(13): 0.5, _slot(19): 0.3},
             }
         )
 
-        # Positive is charged into the battery, negative is discharged out of it.
+        # A meter with no reading in a slot the other one has counts as zero.
         self.assertEqual(
-            points, [("12:00", 800.0), ("13:00", -500.0), ("19:00", -300.0)]
+            points,
+            [("12:00", 800.0, 0.0), ("13:00", 250.0, 500.0), ("19:00", 0.0, 300.0)],
         )
 
     async def test_charge_only_setup_still_yields_a_series(self):
@@ -160,14 +175,14 @@ class TestBatteryActual(unittest.IsolatedAsyncioTestCase):
             {"sensor.batt_charge": {_slot(12): 0.8}}, discharge_entity=None
         )
 
-        self.assertEqual(points, [("12:00", 800.0)])
+        self.assertEqual(points, [("12:00", 800.0, 0.0)])
 
     async def test_discharge_only_setup_still_yields_a_series(self):
         points = await self._actual(
             {"sensor.batt_discharge": {_slot(19): 0.3}}, charge_entity=None
         )
 
-        self.assertEqual(points, [("19:00", -300.0)])
+        self.assertEqual(points, [("19:00", 0.0, 300.0)])
 
     async def test_returns_empty_when_neither_meter_is_configured(self):
         points = await self._actual(
@@ -178,41 +193,111 @@ class TestBatteryActual(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(points, [])
 
 
+class TestFailureStaysContained(unittest.IsolatedAsyncioTestCase):
+    """A failed battery read leaves the rest of the day intact."""
+
+    async def test_a_failed_battery_read_empties_only_its_own_series(self):
+        good = {"sensor.batt_charge": {_slot(12): 0.8}}
+        for name, meters, archived, actual, forecast in (
+            # An amount that is no number fails the measured series.
+            (
+                "measured",
+                {"sensor.batt_charge": {_slot(12): None}},
+                ([], _wh_points({"12:00": 300.0}), [], []),
+                [],
+                [("12:00", 300.0, 0.0)],
+            ),
+            (
+                "recorded forecast",
+                good,
+                RuntimeError("recorder is down"),
+                [("12:00", 800.0, 0.0)],
+                [],
+            ),
+        ):
+            with self.subTest(name):
+                payload = await _day(
+                    _make_service(),
+                    now=NEXT_MORNING,
+                    meters={"sensor.grid_import": {_slot(6): 0.3}, **meters},
+                    archived=archived,
+                )
+
+                self.assertEqual(_actual_flows(payload), actual)
+                self.assertEqual(_forecast_flows(payload), forecast)
+                self.assertEqual(_points(payload, "gridImportActual"), [("06:00", 300.0)])
+
+
+def _wh_points(wh_by_slot: dict[str, float]) -> list[dict]:
+    """``{"HH:MM": wh}`` as the timestamped points the forecast readers return."""
+    return [
+        {"timestamp": f"2026-05-10T{slot}:00+02:00", "wh": wh}
+        for slot, wh in wh_by_slot.items()
+    ]
+
+
 class TestRecordedBatteryForecastPoints(unittest.IsolatedAsyncioTestCase):
-    """The day reads the five published entities' recorder history.
+    """The day reads the published entities' recorder history.
 
     The store is gone, so these pin the branch rather than the ``.storage``
     derivation.
     """
 
-    async def test_reads_battery_net_alongside_soc_and_grid(self):
+    async def test_raw_states_split_the_battery_net_by_sign(self):
+        states = {
+            battery_history.BATTERY_NET_FORECAST_CURRENT_ENTITY: [
+                _forecast_state(250.0, "2026-05-10T23:15:00.300000+02:00"),
+                _forecast_state(-100.0, "2026-05-10T23:30:00.300000+02:00"),
+                _forecast_state(0.0, "2026-05-10T23:45:00.300000+02:00"),
+            ],
+        }
+        with frozen_now(NEXT_MORNING), inspector_recorder(
+            meters={"sensor.__probe__": {NEXT_MORNING: 1.0}}
+        ), patch.object(
+            service_mod,
+            "load_house_forecast_points_for_day",
+            AsyncMock(return_value=[]),
+        ), patch.object(
+            battery_history, "read_states", AsyncMock(return_value=states)
+        ):
+            payload = await _make_service().async_get_inspector_day("2026-05-10")
+
+        self.assertEqual(
+            _forecast_flows(payload),
+            [("23:15", 250.0, 0.0), ("23:30", 0.0, 100.0), ("23:45", 0.0, 0.0)],
+        )
+
+    async def test_each_recorded_grid_direction_keeps_its_own_gaps(self):
         payload = await _day(
             _make_service(),
             now=NEXT_MORNING,
             archived=(
                 [{"slot": "08:00", "pct": 40.0}],
-                [{"timestamp": _slot(8).isoformat(), "wh": -100.0}],
-                [{"timestamp": _slot(8).isoformat(), "wh": 250.0}],
                 [],
-                [],
+                _wh_points({"08:00": 100.0, "08:30": 50.0}),
+                _wh_points({"08:00": 0.0, "08:15": 20.0, "08:30": 0.0}),
             ),
         )
-        series = payload["series"]
-        self.assertEqual(series["batterySocForecast"], [{"slot": "08:00", "pct": 40.0}])
-        self.assertEqual(_wh(payload, "gridForecast"), [-100.0])
         self.assertEqual(
-            [(p["slot"], p["valueWh"]) for p in series["batteryForecast"]],
-            [("08:00", 250.0)],
+            payload["series"]["batterySocForecast"], [{"slot": "08:00", "pct": 40.0}]
+        )
+        self.assertEqual(
+            _points(payload, "gridImportForecast"), [("08:00", 100.0), ("08:30", 50.0)]
+        )
+        self.assertEqual(
+            _points(payload, "gridExportForecast"),
+            [("08:00", 0.0), ("08:15", 20.0), ("08:30", 0.0)],
         )
 
-    async def test_a_purged_day_takes_the_five_from_the_statistics_day(self):
+    async def test_a_purged_day_takes_them_from_the_statistics_day(self):
         # A one-day purge horizon puts yesterday on long-term statistics.
         stats = StatisticsDay(
             battery_soc_forecast_points=[{"slot": "08:00", "pct": 33.0}],
-            grid_net_forecast_points=[{"timestamp": _slot(8).isoformat(), "wh": 12.0}],
-            battery_net_forecast_points=[{"timestamp": _slot(8).isoformat(), "wh": 9.0}],
+            grid_import_forecast_points=_wh_points({"08:00": 12.0}),
+            grid_export_forecast_points=_wh_points({"08:00": 7.0}),
+            battery_net_forecast_points=_wh_points({"08:00": 9.0}),
         )
-        loader = AsyncMock(return_value=([], [], [], [], []))
+        loader = AsyncMock(return_value=([], [], [], []))
         with patch.object(
             recorder,
             "get_instance",
@@ -228,8 +313,9 @@ class TestRecordedBatteryForecastPoints(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             payload["series"]["batterySocForecast"], [{"slot": "08:00", "pct": 33.0}]
         )
-        self.assertEqual(_wh(payload, "gridForecast"), [12.0])
-        self.assertEqual(_wh(payload, "batteryForecast"), [9.0])
+        self.assertEqual(_points(payload, "gridImportForecast"), [("08:00", 12.0)])
+        self.assertEqual(_points(payload, "gridExportForecast"), [("08:00", 7.0)])
+        self.assertEqual(_forecast_flows(payload), [("08:00", 9.0, 0.0)])
 
 
 def _forecast_state(value: float, ts_iso: str):
@@ -265,8 +351,8 @@ class TestLoadBatteryForecastPointsForDay(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_write_late_in_its_slot_is_that_slots_value(self):
         soc_entity = battery_history.BATTERY_SOC_FORECAST_CURRENT_ENTITY
-        net_entity = battery_history.GRID_NET_FORECAST_CURRENT_ENTITY
-        soc, grid_net, *_ = await self._load(
+        net_entity = battery_history.BATTERY_NET_FORECAST_CURRENT_ENTITY
+        soc, battery_net, *_ = await self._load(
             {
                 soc_entity: [
                     _forecast_state(40.0, "2026-05-10T10:00:00.300000+02:00"),
@@ -286,7 +372,7 @@ class TestLoadBatteryForecastPointsForDay(unittest.IsolatedAsyncioTestCase):
         # And held forward past the last write.
         self.assertEqual(by_slot["23:45"], 55.0)
 
-        net_by_slot = {p["timestamp"][11:16]: p["wh"] for p in grid_net}
+        net_by_slot = {p["timestamp"][11:16]: p["wh"] for p in battery_net}
         self.assertEqual(net_by_slot["10:00"], -100.0)
         self.assertEqual(net_by_slot["10:15"], 20.0)
 
@@ -305,11 +391,11 @@ class TestLoadBatteryForecastPointsForDay(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(by_slot["10:15"], 40.0)
 
     async def test_unavailable_ends_the_hold_leaving_a_gap(self):
-        # All five entities share ``_hold_forward``, so one non-numeric row
+        # All the entities share ``_hold_forward``, so one non-numeric row
         # proves the rule for the group: SoC and one Wh series both gap.
         soc_entity = battery_history.BATTERY_SOC_FORECAST_CURRENT_ENTITY
-        net_entity = battery_history.GRID_NET_FORECAST_CURRENT_ENTITY
-        soc, grid_net, *_ = await self._load(
+        net_entity = battery_history.BATTERY_NET_FORECAST_CURRENT_ENTITY
+        soc, battery_net, *_ = await self._load(
             {
                 soc_entity: [
                     _forecast_state(40.0, "2026-05-10T00:00:00+02:00"),
@@ -330,7 +416,7 @@ class TestLoadBatteryForecastPointsForDay(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(slot, by_slot)
         self.assertEqual(by_slot["12:00"], 55.0)
 
-        net_by_slot = {p["timestamp"][11:16]: p["wh"] for p in grid_net}
+        net_by_slot = {p["timestamp"][11:16]: p["wh"] for p in battery_net}
         self.assertEqual(net_by_slot["09:45"], -100.0)
         for slot in ("10:00", "10:15", "11:00", "11:45"):
             self.assertNotIn(slot, net_by_slot)
@@ -341,8 +427,8 @@ class TestLoadBatteryForecastPointsForDay(unittest.IsolatedAsyncioTestCase):
         # blank a slot with a real boundary write, nor break the hold
         # that follows it.
         soc_entity = battery_history.BATTERY_SOC_FORECAST_CURRENT_ENTITY
-        net_entity = battery_history.GRID_NET_FORECAST_CURRENT_ENTITY
-        soc, grid_net, *_ = await self._load(
+        net_entity = battery_history.BATTERY_NET_FORECAST_CURRENT_ENTITY
+        soc, battery_net, *_ = await self._load(
             {
                 soc_entity: [
                     _forecast_state(40.0, "2026-05-10T10:15:00.400000+02:00"),
@@ -362,7 +448,7 @@ class TestLoadBatteryForecastPointsForDay(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(by_slot["10:30"], 40.0)
         self.assertEqual(by_slot["23:45"], 40.0)
 
-        net_by_slot = {p["timestamp"][11:16]: p["wh"] for p in grid_net}
+        net_by_slot = {p["timestamp"][11:16]: p["wh"] for p in battery_net}
         self.assertEqual(net_by_slot["10:15"], -100.0)
         self.assertEqual(net_by_slot["10:30"], -100.0)
 

@@ -45,10 +45,11 @@ async function mount(
         unmeasuredWh: number;
         /** Independently measured house energy, for sub-meter excess fixtures. */
         houseWh?: number;
-        /** Net grid energy per 15-min slot: positive exports, negative imports. */
-        gridWh?: number;
-        /** Net battery energy per 15-min slot: positive charges, negative discharges. */
-        batteryWh?: number;
+        /** Measured grid and battery energy per 15-min slot, each direction on its own. */
+        importWh?: number;
+        exportWh?: number;
+        chargeWh?: number;
+        dischargeWh?: number;
         /** Daily solar-production total, in Wh. */
         actualTotalWh?: number;
         /**
@@ -101,8 +102,10 @@ async function mount(
                 corrected: (m) => ({ valueWh: solarBell(m) }),
                 impact: (m) => ({ rawWh: solarBell(m), correctedWh: solarBell(m), impactWh: 0, factor: 1 }),
                 houseActual: ifMeasured(true, () => ({ valueWh: slotTotal })),
-                gridActual: ifMeasured(opts.gridWh !== undefined, () => ({ valueWh: opts.gridWh! })),
-                batteryActual: ifMeasured(opts.batteryWh !== undefined, () => ({ valueWh: opts.batteryWh! })),
+                gridImportActual: ifMeasured(opts.importWh !== undefined, () => ({ valueWh: opts.importWh! })),
+                gridExportActual: ifMeasured(opts.exportWh !== undefined, () => ({ valueWh: opts.exportWh! })),
+                batteryChargeActual: ifMeasured(opts.chargeWh !== undefined, () => ({ valueWh: opts.chargeWh! })),
+                batteryDischargeActual: ifMeasured(opts.dischargeWh !== undefined, () => ({ valueWh: opts.dischargeWh! })),
                 houseActualBreakdown: ifMeasured(opts.withBreakdown, () => ({
                     unmeasuredWh: opts.unmeasuredWh,
                     appliances: opts.appliances.map((a) => ({
@@ -723,25 +726,27 @@ test.describe("solar inspector house composition", () => {
      * Each row carries the power card's bar picture: one bar per slot of the
      * selection, split by the source that fed the house then. Nothing records a
      * per-appliance source split, so the mix is derived from the day's own grid
-     * and battery meters and solar takes the remainder — which makes the sign
-     * conventions (grid positive = export, battery positive = charge) the part
-     * worth pinning.
+     * and battery meters and solar takes the remainder — which makes the choice
+     * of direction (import and discharge feed the house, export and charge do
+     * not) the part worth pinning.
      */
     for (const c of [
-        // 80 Wh a slot, all of it imported from the grid: grid is negative.
-        { title: "bars are coloured by the source that fed the house in the slot", meters: { gridWh: -80 }, colours: [GRID_RGB] },
+        // 80 Wh a slot, all of it imported from the grid.
+        { title: "bars are coloured by the source that fed the house in the slot", meters: { importWh: 80 }, colours: [GRID_RGB] },
         // 80 Wh a slot, half from the battery discharging, the rest unaccounted
         // for by either meter — so it must read as solar. Solar first, then
         // battery — the order houseSourceMixBySlot builds them in.
-        { title: "battery discharge colours the bars", meters: { batteryWh: -40 }, colours: [SOLAR_RGB, BATTERY_RGB] },
-        // Positive battery energy is charging. It takes energy off the bus rather
-        // than putting any on it, so the house's 80 Wh is left entirely to solar;
-        // a flipped sign here would paint the bars battery-green instead.
-        { title: "a charging battery is not a source — it consumes, it does not feed", meters: { batteryWh: 40 }, colours: [SOLAR_RGB] },
+        { title: "battery discharge colours the bars", meters: { dischargeWh: 40 }, colours: [SOLAR_RGB, BATTERY_RGB] },
+        // Charging takes energy off the bus rather than putting any on it, so
+        // the house's 80 Wh is left entirely to solar; reading the wrong
+        // direction would paint the bars battery-green instead.
+        { title: "a charging battery is not a source — it consumes, it does not feed", meters: { chargeWh: 40, dischargeWh: 0 }, colours: [SOLAR_RGB] },
+        // What the slot exported does not take back what it imported.
+        { title: "a slot that exported more than it imported was still fed by the grid", meters: { importWh: 40, exportWh: 60 }, colours: [SOLAR_RGB, GRID_RGB] },
         // Everything the house drew came off the meters, so nothing is left for
         // solar even though the fixture's production series is non-zero: energy
         // that went to export or into the battery never reached the house.
-        { title: "solar takes the remainder rather than the raw production series", meters: { gridWh: -40, batteryWh: -40 }, colours: [BATTERY_RGB, GRID_RGB] },
+        { title: "solar takes the remainder rather than the raw production series", meters: { importWh: 40, dischargeWh: 40 }, colours: [BATTERY_RGB, GRID_RGB] },
     ]) {
         test(c.title, async ({ page }) => {
             await loadBundle(page, "helman-solar-inspector");

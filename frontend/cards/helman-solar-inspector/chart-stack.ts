@@ -6,9 +6,9 @@ import { EDGE_LEVELS, edgeLevelIndex } from "../shared/band-look";
  * One band of a stacked area: a colour, and average power per 15-minute slot in
  * the chart's supply-positive convention.
  *
- * Battery and grid appear in both the supply and the demand stack — the same
- * layer object, clamped to one side of zero at render time, since a single slot
- * is either charging or discharging but never both.
+ * Battery and grid have a layer per direction: discharge and import in the
+ * supply stack, charge and export in the demand stack. One slot can hold both,
+ * so neither may be netted against the other.
  */
 export type StackLayer = { color: string; values: Map<number, number> };
 

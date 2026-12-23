@@ -7,7 +7,12 @@ from unittest.mock import AsyncMock, patch
 from zoneinfo import ZoneInfo
 
 from _fakes import DummyStore as _DummyStore, inspector_recorder, solar_inspector
-from _fakes import FakeInspectorLiveSources, _bias_service_config, frozen_now
+from _fakes import (
+    FakeInspectorLiveSources,
+    _bias_service_config,
+    flow_directions,
+    frozen_now,
+)
 
 from custom_components.helman import recorder_statistics_span
 from custom_components.helman.solar_bias_correction.trainer import compute_fingerprint
@@ -80,7 +85,7 @@ async def _day(
     meters=None,
     day: str = TARGET_DATE,
     house_forecast=(),
-    battery_forecast=([], [], [], [], []),
+    battery_forecast=([], [], [], []),
 ):
     """The inspector day at ``now``, over the meters' kWh and the recorded forecasts."""
     with frozen_now(now), inspector_recorder(meters=meters), patch.object(
@@ -95,12 +100,18 @@ async def _day(
         return await service.async_get_inspector_day(day)
 
 
-def _wh(payload, key: str) -> list[float]:
-    return [p["valueWh"] for p in payload["series"][key]]
+def _forecast_flows(payload) -> list[tuple[str, float, float]]:
+    """The grid forecast as ``[(slot, imported Wh, exported Wh)]``."""
+    return flow_directions(payload, "gridImportForecast", "gridExportForecast")
+
+
+def _actual_flows(payload) -> list[tuple[str, float, float]]:
+    """The measured grid as ``[(slot, imported Wh, exported Wh)]``."""
+    return flow_directions(payload, "gridImportActual", "gridExportActual")
 
 
 class TestFilterGridForecastFuture(unittest.IsolatedAsyncioTestCase):
-    """Net grid forecast: positive is exported, negative is imported."""
+    """The live grid forecast: each direction a positive series of its own."""
 
     async def _forecast(self, series, *, price_snapshot=None):
         """Today's payload at noon, with ``series`` as the live battery forecast."""
@@ -110,7 +121,7 @@ class TestFilterGridForecastFuture(unittest.IsolatedAsyncioTestCase):
         )
         return await _day(service, now=_slot(12))
 
-    async def test_nets_export_against_import(self):
+    async def test_each_direction_is_its_own_positive_series(self):
         payload = await self._forecast(
             [
                 {
@@ -125,7 +136,9 @@ class TestFilterGridForecastFuture(unittest.IsolatedAsyncioTestCase):
                 },
             ]
         )
-        self.assertEqual(_wh(payload, "gridForecast"), [-1200.0, 500.0])
+        self.assertEqual(
+            _forecast_flows(payload), [("18:00", 1200.0, 0.0), ("19:00", 0.0, 500.0)]
+        )
 
     async def test_skips_slots_already_started(self):
         payload = await self._forecast(
@@ -134,21 +147,20 @@ class TestFilterGridForecastFuture(unittest.IsolatedAsyncioTestCase):
                 {"timestamp": _slot(18).isoformat(), "importedFromGridKwh": 2.0},
             ]
         )
-        self.assertEqual(_wh(payload, "gridForecast"), [-2000.0])
+        self.assertEqual(_forecast_flows(payload), [("18:00", 2000.0, 0.0)])
 
     async def test_skips_entries_without_grid_fields(self):
         payload = await self._forecast(
             [{"timestamp": _slot(18).isoformat(), "socPct": 65.0}]
         )
-        self.assertEqual(payload["series"]["gridForecast"], [])
+        self.assertEqual(_forecast_flows(payload), [])
 
     async def test_missing_side_counts_as_zero(self):
         payload = await self._forecast(
             [{"timestamp": _slot(18).isoformat(), "exportedToGridKwh": 0.4}]
         )
-        self.assertEqual(_wh(payload, "gridForecast"), [400.0])
+        self.assertEqual(_forecast_flows(payload), [("18:00", 0.0, 400.0)])
 
-    # The split money needs: a slot's two directions, not their difference.
     # Priced at 2 per kWh in and 1 per kWh out, all day.
     FLAT_RATES = {
         "import": {"points": [{"timestamp": _slot(0).isoformat(), "value": 2.0}]},
@@ -156,8 +168,8 @@ class TestFilterGridForecastFuture(unittest.IsolatedAsyncioTestCase):
     }
 
     async def test_a_slot_that_both_imported_and_exported_keeps_both(self):
-        # The case netting destroys, and the reason this split exists: each side
-        # is billed at its own rate, so 0.4 net says nothing about what was paid.
+        # The case netting destroys: both are drawn, and each side is billed at
+        # its own rate, so 0.4 net says nothing about what was paid.
         payload = await self._forecast(
             [
                 {
@@ -169,13 +181,15 @@ class TestFilterGridForecastFuture(unittest.IsolatedAsyncioTestCase):
             price_snapshot=self.FLAT_RATES,
         )
 
-        self.assertEqual(_wh(payload, "gridForecast"), [400.0])
+        self.assertEqual(_forecast_flows(payload), [("18:00", 300.0, 700.0)])
+        self.assertEqual(payload["totals"]["gridImportForecastWh"], 300.0)
+        self.assertEqual(payload["totals"]["gridExportForecastWh"], 700.0)
         self.assertEqual(
             payload["series"]["moneyForecast"],
             [{"slot": "18:00", "cost": 0.3 * 2.0, "gain": 0.7 * 1.0}],
         )
 
-    async def test_each_side_is_a_positive_magnitude_of_its_own_direction(self):
+    async def test_a_one_way_slot_is_priced_at_that_direction_alone(self):
         payload = await self._forecast(
             [
                 {
@@ -187,7 +201,6 @@ class TestFilterGridForecastFuture(unittest.IsolatedAsyncioTestCase):
             price_snapshot=self.FLAT_RATES,
         )
 
-        # Net would be -1200; the side itself is not signed by direction.
         self.assertEqual(
             payload["series"]["moneyForecast"],
             [{"slot": "18:00", "cost": 1.2 * 2.0, "gain": 0.0}],
@@ -205,33 +218,38 @@ class TestGridActual(unittest.IsolatedAsyncioTestCase):
         )
         return payload
 
-    async def test_nets_the_two_meters_per_slot(self):
+    async def test_a_slot_with_both_directions_keeps_both(self):
         payload = await self._actual(
             {
-                "sensor.grid_import": {_slot(6): 0.3, _slot(12): 0.0},
-                "sensor.grid_export": {_slot(12): 0.8, _slot(13): 0.5},
+                "sensor.grid_import": {_slot(6): 0.3, _slot(12): 0.25},
+                "sensor.grid_export": {_slot(12): 0.75, _slot(13): 0.5},
             }
         )
 
-        # Positive is exported to the grid, negative is imported from it.
+        # A meter with no reading in a slot the other one has counts as zero.
         self.assertEqual(
-            [(p["slot"], p["valueWh"]) for p in payload["series"]["gridActual"]],
-            [("06:00", -300.0), ("12:00", 800.0), ("13:00", 500.0)],
+            _actual_flows(payload),
+            [("06:00", 300.0, 0.0), ("12:00", 250.0, 750.0), ("13:00", 0.0, 500.0)],
         )
+        totals = payload["totals"]
+        self.assertEqual(totals["gridImportActualWh"], 550.0)
+        self.assertEqual(totals["gridExportActualWh"], 1250.0)
+        self.assertIsNone(totals["gridImportForecastWh"])
+        self.assertIsNone(totals["gridExportForecastWh"])
 
     async def test_import_only_setup_still_yields_a_series(self):
         payload = await self._actual(
             {"sensor.grid_import": {_slot(6): 0.3}}, export_entity=None
         )
 
-        self.assertEqual(_wh(payload, "gridActual"), [-300.0])
+        self.assertEqual(_actual_flows(payload), [("06:00", 300.0, 0.0)])
 
     async def test_export_only_setup_still_yields_a_series(self):
         payload = await self._actual(
             {"sensor.grid_export": {_slot(12): 0.8}}, import_entity=None
         )
 
-        self.assertEqual(_wh(payload, "gridActual"), [800.0])
+        self.assertEqual(_actual_flows(payload), [("12:00", 0.0, 800.0)])
 
     async def test_returns_empty_when_neither_meter_is_configured(self):
         payload = await self._actual(
@@ -240,19 +258,7 @@ class TestGridActual(unittest.IsolatedAsyncioTestCase):
             export_entity=None,
         )
 
-        self.assertEqual(payload["series"]["gridActual"], [])
-
-    async def test_payload_exposes_grid_series_totals_and_availability(self):
-        payload = await self._actual(
-            {
-                "sensor.grid_import": {_slot(6): 0.3, _slot(12): 0.0},
-                "sensor.grid_export": {_slot(6): 0.0, _slot(12): 0.8},
-            }
-        )
-
-        self.assertEqual(_wh(payload, "gridActual"), [-300.0, 800.0])
-        self.assertEqual(payload["totals"]["gridActualWh"], 500.0)
-        self.assertIsNone(payload["totals"]["gridForecastWh"])
+        self.assertEqual(_actual_flows(payload), [])
 
 
 class TestFailureStaysContained(unittest.IsolatedAsyncioTestCase):
@@ -282,7 +288,7 @@ class TestFailureStaysContained(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(payload["series"]["importPrice"], [])
         self.assertEqual(payload["series"]["exportPrice"], [])
-        self.assertEqual(_wh(payload, "gridActual"), [-300.0])
+        self.assertEqual(_actual_flows(payload), [("06:00", 300.0, 0.0)])
 
 
 class TestDstFallBackSlotsCollapse(unittest.IsolatedAsyncioTestCase):
@@ -305,7 +311,9 @@ class TestDstFallBackSlotsCollapse(unittest.IsolatedAsyncioTestCase):
                 _make_cfg(),
                 house="sensor.house_energy",
                 grid_import="sensor.grid_import",
+                grid_export="sensor.grid_export",
                 battery_charge="sensor.battery_charge",
+                battery_discharge="sensor.battery_discharge",
             ),
         )
 
@@ -324,19 +332,31 @@ class TestDstFallBackSlotsCollapse(unittest.IsolatedAsyncioTestCase):
                 for entity_id, first_wh, second_wh in (
                     ("sensor.house_energy", 100.0, 150.0),
                     ("sensor.grid_import", 200.0, 250.0),
+                    ("sensor.grid_export", 50.0, 75.0),
                     ("sensor.battery_charge", 300.0, 350.0),
+                    ("sensor.battery_discharge", 25.0, 100.0),
                 )
             },
             house_forecast=_twice(10.0, 15.0),
-            battery_forecast=([], _twice(20.0, 25.0), _twice(30.0, 35.0), [], []),
+            battery_forecast=(
+                [], _twice(30.0, 35.0), _twice(20.0, 25.0), _twice(5.0, 10.0)
+            ),
         )
 
         def at_two(key: str) -> list[float]:
             return [p["valueWh"] for p in payload["series"][key] if p["slot"] == "02:00"]
 
-        self.assertEqual(at_two("houseActual"), [250.0])
-        self.assertEqual(at_two("gridActual"), [-450.0])
-        self.assertEqual(at_two("batteryActual"), [650.0])
-        self.assertEqual(at_two("houseForecast"), [25.0])
-        self.assertEqual(at_two("gridForecast"), [45.0])
-        self.assertEqual(at_two("batteryForecast"), [65.0])
+        for key, both_hours in (
+            ("houseActual", 250.0),
+            ("gridImportActual", 450.0),
+            ("gridExportActual", 125.0),
+            ("batteryChargeActual", 650.0),
+            ("batteryDischargeActual", 125.0),
+            ("houseForecast", 25.0),
+            ("gridImportForecast", 45.0),
+            ("gridExportForecast", 15.0),
+            ("batteryChargeForecast", 65.0),
+            ("batteryDischargeForecast", 0.0),
+        ):
+            with self.subTest(key):
+                self.assertEqual(at_two(key), [both_hours])

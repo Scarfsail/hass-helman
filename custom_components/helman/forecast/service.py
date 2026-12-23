@@ -224,10 +224,9 @@ def _battery_forecast_slot_values(entry: dict[str, Any]) -> dict[str, float] | N
 
     Net grid is positive when exporting, matching ``gridNetKwh`` elsewhere; net
     battery is positive when charging, the same "energy leaving the house's
-    demand" sign the future-half filters in ``solar_bias_correction.service``
-    use. The two grid sides are kept beside the net rather than instead of it:
-    netting is right for the chart's one signed series and wrong for money,
-    where a slot can import at one rate and export at another.
+    demand" sign. The two grid sides are kept beside the net rather than instead
+    of it: the net is a public entity of its own, while the inspector draws and
+    prices each direction, since one slot can import and export at two rates.
     """
     values: dict[str, float] = {}
     pct = entry.get("socPct")

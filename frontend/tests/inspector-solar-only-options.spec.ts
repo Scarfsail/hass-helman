@@ -97,13 +97,16 @@ const EVERY_SERIES = {
         profiled: hourlyWh(480),
         snowAware: hourlyWh(480),
         actual: hourlyWh(450),
-        // Consumption-positive, as the backend sends it; the card flips it.
         houseForecast: hourlyWh(300),
         houseActual: hourlyWh(320),
-        gridForecast: hourlyWh(-100),
-        gridActual: hourlyWh(-120),
-        batteryForecast: hourlyWh(-80),
-        batteryActual: hourlyWh(-90),
+        gridImportForecast: hourlyWh(100),
+        gridExportForecast: hourlyWh(20),
+        gridImportActual: hourlyWh(120),
+        gridExportActual: hourlyWh(30),
+        batteryChargeForecast: hourlyWh(10),
+        batteryDischargeForecast: hourlyWh(80),
+        batteryChargeActual: hourlyWh(15),
+        batteryDischargeActual: hourlyWh(90),
         batterySocForecast: hourlyPct(50),
         batterySocActual: hourlyPct(55),
     },
@@ -111,10 +114,14 @@ const EVERY_SERIES = {
         rawWh: 9600,
         houseForecastWh: 7200,
         houseActualWh: 7680,
-        gridForecastWh: -2400,
-        gridActualWh: -2880,
-        batteryForecastWh: -1920,
-        batteryActualWh: -2160,
+        gridImportForecastWh: 2400,
+        gridExportForecastWh: 480,
+        gridImportActualWh: 2880,
+        gridExportActualWh: 720,
+        batteryChargeForecastWh: 240,
+        batteryDischargeForecastWh: 1920,
+        batteryChargeActualWh: 360,
+        batteryDischargeActualWh: 2160,
         moneyActual: { cost: 12.5, gain: 1.25, net: 11.25 },
     },
 } satisfies InspectorDayOverrides;
@@ -123,6 +130,9 @@ const EVERY_SERIES = {
 function everySeries(series: InspectorDayOverrides["series"], rest: Omit<InspectorDayOverrides, "series"> = {}): InspectorDayOverrides {
     return { ...EVERY_SERIES, ...rest, series: { ...EVERY_SERIES.series, ...series } };
 }
+
+/** The rows of the grid's and the battery's two directions. */
+const FLOW_LABELS = ["Grid import", "Grid export", "Battery charge", "Battery discharge"];
 
 /** Which of the four rows below the chart are currently in the DOM. */
 function rowsPresent(page: Page): Promise<Record<string, boolean>> {
@@ -188,15 +198,17 @@ function chartColors(page: Page): Promise<string[]> {
 
 /**
  * The series the chart draws, as its hover popup quotes them at noon: a row per
- * pair and a filled column per half. The SoC pair has no popup row; the SoC
+ * pair, or per direction of it, and a filled column per half. The SoC pair has no popup row; the SoC
  * strip in {@link rowsPresent} speaks for it.
  */
 async function quotedSeries(page: Page): Promise<string[]> {
     const pairs: Record<string, [actual: string, forecast: string]> = {
         "Solar production": ["actual", "corrected"],
         House: ["houseActual", "houseForecast"],
-        Grid: ["gridActual", "gridForecast"],
-        Battery: ["batteryActual", "batteryForecast"],
+        "Grid import": ["gridActual", "gridForecast"],
+        "Grid export": ["gridActual", "gridForecast"],
+        "Battery charge": ["batteryActual", "batteryForecast"],
+        "Battery discharge": ["batteryActual", "batteryForecast"],
     };
     return (await tooltipRows(page, "12:00")).flatMap((row) => [
         ...(row.actual ? [pairs[row.label][0]] : []),
@@ -216,8 +228,7 @@ test("a default card keeps every row and every series", async ({ page }) => {
     });
     const labels = await metricLabels(page);
     expect(labels).toContain("House");
-    expect(labels).toContain("Energy");
-    expect(labels).toContain("Battery");
+    expect(labels).toEqual(expect.arrayContaining(FLOW_LABELS));
     expect(labels).toContain("Import cost");
     expect(await quotedSeries(page)).toContain("houseForecast");
 
@@ -245,8 +256,7 @@ test("the solar-only config leaves no tile for a series it dropped", async ({ pa
     const labels = await metricLabels(page);
     // Gone, not dimmed: a tile that cannot be un-dimmed reads as toggled off.
     expect(labels).not.toContain("House");
-    expect(labels).not.toContain("Energy");
-    expect(labels).not.toContain("Battery");
+    for (const flow of FLOW_LABELS) expect(labels).not.toContain(flow);
     expect(labels).not.toContain("Battery SoC");
     // The money tiles go with the money rails.
     expect(labels).not.toContain("Import cost");
@@ -313,7 +323,7 @@ test("narrowing chart_series on a mounted card repaints the chart", async ({ pag
     expect(colors).not.toContain(BATT_COLOR);
     // The SoC row empties through the same model, so it goes with them.
     expect((await rowsPresent(page)).soc).toBe(false);
-    expect(await metricLabels(page)).not.toContain("Energy");
+    expect(await metricLabels(page)).not.toContain("Grid import");
 });
 
 test("phone_day_width reaches the ribbon of a mounted card with no other update", async ({ page }) => {
@@ -336,7 +346,7 @@ test("an empty chart_series reads as unset rather than as an empty chart", async
 
     expect(await quotedSeries(page)).toContain("gridForecast");
     expect(await chartColors(page)).toContain(SOLAR_COLOR);
-    expect(await metricLabels(page)).toContain("Energy");
+    expect(await metricLabels(page)).toContain("Grid import");
 });
 
 /** Select a slot, so the detail panel above the daily totals is drawn. */
@@ -478,25 +488,21 @@ test("the hover popup quotes only the series the config allows", async ({ page }
     await mountCard(page, {}, { day: EVERY_SERIES });
     // Present by default, so their absence below is the allowlist's doing.
     expect((await tooltipRows(page, "12:00")).map((row) => row.label))
-        .toEqual(expect.arrayContaining(["Solar production", "House", "Grid", "Battery"]));
+        .toEqual(["Solar production", "House", "Battery charge", "Battery discharge", "Grid import", "Grid export"]);
 
     await reconfigure(page, SOLAR_ONLY);
 
-    const labels = (await tooltipRows(page, "12:00")).map((row) => row.label);
-    expect(labels).toContain("Solar production");
-    expect(labels).not.toContain("House");
-    expect(labels).not.toContain("Grid");
-    expect(labels).not.toContain("Battery");
+    expect((await tooltipRows(page, "12:00")).map((row) => row.label)).toEqual(["Solar production"]);
 });
 
 test("an actual-only pair quotes no forecast column in the popup", async ({ page }) => {
     await mountCard(page, { chart_series: ["actual", "gridActual"] }, { day: EVERY_SERIES });
 
-    const grid = (await tooltipRows(page, "12:00")).find((row) => row.label === "Grid");
-    expect(grid).toBeDefined();
-    expect(grid!.actual).toBe(true);
-    // The forecast half was left out, so the row keeps the column it can speak for.
-    expect(grid!.forecast).toBe(false);
+    // The forecast half was left out, so both directions keep the column they can speak for.
+    expect((await tooltipRows(page, "12:00")).filter((row) => row.label.startsWith("Grid"))).toEqual([
+        { label: "Grid import", actual: true, forecast: false },
+        { label: "Grid export", actual: true, forecast: false },
+    ]);
 });
 
 test("an aggregate view keeps the editor its own badges open", async ({ page }) => {
@@ -583,8 +589,7 @@ test("the house embed config draws the house series alone, day view only", async
     expect(labels).not.toContain("Production");
     // The embed judges the house forecast: no solar forecast corrections.
     expect(labels).not.toContain("Forecast corrections");
-    expect(labels).not.toContain("Energy");
-    expect(labels).not.toContain("Battery");
+    for (const flow of FLOW_LABELS) expect(labels).not.toContain(flow);
     expect(labels).not.toContain("Battery SoC");
 
     const colors = await chartColors(page);

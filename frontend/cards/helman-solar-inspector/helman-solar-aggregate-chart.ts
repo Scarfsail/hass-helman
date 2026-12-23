@@ -317,10 +317,8 @@ export class HelmanSolarAggregateChart extends LitElement {
      *
      * Supply above the line, demand below, in the same order and the same
      * colours the day chart uses -- moving between the two views is meant to be
-     * a change of width, not a change of language. Unlike the day chart the two
-     * battery and grid directions are *separate meters* here rather than one
-     * signed series, so each gets its own layer and neither needs clamping to a
-     * side it can never reach.
+     * a change of width, not a change of language. As there, each battery and
+     * grid direction is a layer of its own, so a bucket that did both draws both.
      */
     private _buildStack(rows: readonly SpanAggregateRow[]): StackSet {
         const layer = (
