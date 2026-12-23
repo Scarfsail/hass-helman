@@ -23,7 +23,12 @@
         "message": "chore(release): ${nextRelease.version} [skip ci]\n\n${nextRelease.notes}"
       }],
       ["@semantic-release/github", {
-        "assets": [{ "path": "helman.zip", "label": "helman.zip" }]
+        "assets": [{ "path": "helman.zip", "label": "helman.zip" }],
+        "draftRelease": true,
+        "successComment": "This change is in preview [${nextRelease.gitTag}](https://github.com/Scarfsail/hass-helman/releases/tag/${nextRelease.gitTag})."
+      }],
+      ["@semantic-release/exec", {
+        "publishCmd": "gh release edit ${nextRelease.gitTag} --draft=false --prerelease --latest=false > /dev/null"
       }]
     ]
   }

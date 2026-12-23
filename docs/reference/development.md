@@ -44,3 +44,24 @@ SCREENS=/tmp/shots npm --prefix frontend test -- tests/node-detail-battery.spec.
 CI (`.github/workflows/release.yml`) runs both suites on every push and pull request: the backend job runs `python -m pytest -n auto tests/` against `requirements-test.txt` (pip cached), and the frontend job runs `npm --prefix frontend test` with 4 Playwright workers. The release job depends on both passing, so a red test run blocks the release.
 
 A second workflow (`.github/workflows/validate.yml`) runs on every pull request and on pushes to `main`. Its HACS check covers what the Marketplace catalog asks of the repository: description, topics, license, `hacs.json` and the brand icon. `hassfest` checks the integration itself, such as `manifest.json`, the translations and the service descriptions. Both always run at their newest version, so an outside rule change can turn them red; they do not block a release.
+
+## Releases
+
+Every release starts as a preview, so users get a stable version only when the owner decides. After a merge into `main`, semantic-release picks the version from the commit types, commits it to `manifest.json`, tags it, uploads `helman.zip` to a draft release and publishes the draft as a GitHub pre-release. Merges of types such as `docs:` or `test:` make no release, and merges that land close together share one.
+
+### Promote a preview to stable
+
+Run the **Promote** workflow (**Actions → Promote → Run workflow**, `.github/workflows/promote.yml`). Enter a version such as `5.133.0`, or leave it empty for the newest preview. It marks that release as stable and latest, and replaces its notes with the features and fixes of all previews since the previous stable release, without hashes and links. Nothing is built again, so users get the exact zip that was tested.
+
+It changes nothing and says why when no preview is newer than the latest stable release, or when the chosen version does not exist, is already stable, is older than the latest stable release or has no complete `helman.zip`.
+
+The release job warns from 20 previews since the latest stable release on. The Marketplace reads only the 30 newest releases, so with 30 previews on top nobody could install Helman from a link any more. Run Promote before that.
+
+### When publishing fails
+
+The release job turns red and the release stays a hidden draft. If even creating the draft failed, there is only the tag. Running the job again does not help: the tag exists by then, so it makes no release. Finish the release by hand, and never delete the draft, or its notes would be missing from the next stable release.
+
+1. Run `gh release view <tag> --json assets`. If it shows `helman.zip` with the state `uploaded`, go to step 4.
+2. Build the zip in a fresh clone, because an existing checkout can hold old build files that would end up in it: `git clone --branch <tag> https://github.com/Scarfsail/hass-helman.git`. In the clone, run `npm --prefix frontend ci`, `npm --prefix frontend run build` and the `zip` command in `package.json`.
+3. Still in the clone, upload the zip to the draft: `gh release upload <tag> helman.zip --clobber`. If step 1 found no release, create the draft instead, with the notes from the tagged commit: `git log -1 --format=%b <tag> | gh release create <tag> helman.zip --draft --title <tag> --notes-file -`.
+4. Publish it as a preview: `gh release edit <tag> --draft=false --prerelease --latest=false`.

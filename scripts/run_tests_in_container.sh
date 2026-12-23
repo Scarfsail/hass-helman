@@ -33,8 +33,10 @@ docker exec "$CONTAINER" bash -lc "rm -rf '$DIR' && mkdir -p '$DIR/custom_compon
 docker cp "$REPO_ROOT/custom_components/helman/." "$CONTAINER:$DIR/custom_components/helman/" >/dev/null
 docker cp "$REPO_ROOT/tests"                       "$CONTAINER:$DIR/" >/dev/null
 docker cp "$REPO_ROOT/pytest.ini"                  "$CONTAINER:$DIR/pytest.ini" >/dev/null
-# Read by tests: the Solax registry snapshot and the card's translation bundles.
+# Read by tests: the Solax registry snapshot, the release script and the card's
+# translation bundles.
 docker cp "$REPO_ROOT/dev"                         "$CONTAINER:$DIR/" >/dev/null
+docker cp "$REPO_ROOT/scripts"                     "$CONTAINER:$DIR/" >/dev/null
 docker cp "$REPO_ROOT/frontend/cards/localize"     "$CONTAINER:$DIR/frontend/cards/" >/dev/null
 # Drop stale bytecode so imports resolve against the freshly-copied sources.
 docker exec "$CONTAINER" bash -lc "find '$DIR' -name __pycache__ -type d -prune -exec rm -rf {} + 2>/dev/null || true"

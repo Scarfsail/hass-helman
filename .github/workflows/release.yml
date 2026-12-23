@@ -76,3 +76,9 @@ jobs:
       - run: npx semantic-release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # For `gh`, which publishes the draft as a preview.
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Warn when many previews wait for a promotion
+        run: python3 scripts/promote_release.py --count
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
