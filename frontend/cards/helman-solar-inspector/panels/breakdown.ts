@@ -59,8 +59,8 @@ export function renderHouseBreakdown(
     forecast
       ? {
           houseActual: native.houseForecast,
-          gridActual: native.gridForecast,
-          batteryActual: native.batteryForecast,
+          gridImportActual: native.gridImportForecast,
+          batteryDischargeActual: native.batteryDischargeForecast,
         }
       : native,
     barSlots,

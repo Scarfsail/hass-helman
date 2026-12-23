@@ -292,22 +292,20 @@ class TestRunningSlotSplit(unittest.IsolatedAsyncioTestCase):
             export_rates={slot: 2.0 for slot in rates},
         )
 
-        # Drawn: the running slot is gone, exactly as it is from gridActual.
-        self.assertEqual(
-            [p["slot"] for p in payload["series"]["moneyActual"]], ["09:45"]
-        )
-        self.assertEqual(
-            [p["slot"] for p in payload["series"]["gridActual"]],
-            ["09:45"],
-        )
-        # Summed: the running slot counts, exactly as it does for gridActualWh.
+        # Drawn: the running slot is gone, from money and both grid directions.
+        for key in ("moneyActual", "gridImportActual", "gridExportActual"):
+            self.assertEqual(
+                [p["slot"] for p in payload["series"][key]], ["09:45"], key
+            )
+        # Summed: the running slot counts, exactly as it does for the energy.
         totals = payload["totals"]["moneyActual"]
         self.assertAlmostEqual(totals["cost"], 0.4 * 5.0 + 0.2 * 5.0, places=6)
         self.assertAlmostEqual(totals["gain"], 0.34 * 2.0, places=6)
         self.assertAlmostEqual(totals["net"], 3.0 - 0.68, places=6)
-        # The claim that failed live: the money totals and the energy total now
+        # The claim that failed live: the money totals and the energy totals now
         # describe the same slots.
-        self.assertAlmostEqual(payload["totals"]["gridActualWh"], -260.0, places=6)
+        self.assertAlmostEqual(payload["totals"]["gridImportActualWh"], 600.0, places=6)
+        self.assertAlmostEqual(payload["totals"]["gridExportActualWh"], 340.0, places=6)
 
     async def test_the_schedule_prices_the_running_slot_and_not_an_elapsed_gap(self):
         # The elapsed 09:45 has export energy but no recorded rate at any tier;

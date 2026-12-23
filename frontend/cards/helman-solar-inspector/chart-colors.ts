@@ -13,10 +13,9 @@
  * The pale `slots` and `snow` vanish as ink on a light theme, so their arrows
  * and bars there take `CORRECTION_LIGHT_INK` instead.
  *
- * `grid` is the *net* grid series the day chart draws as one signed band. Where
- * import and export are separate meters -- the money rows, the aggregate
- * views' six-meter panels -- they take `gridImport` and `gridExport`, because
- * two directions painted one colour say they are the same reading.
+ * `grid` is both directions' band on the charts, where the side of zero already
+ * tells import from export. The rows and the popups list the two under each
+ * other, so there they take `gridImport` and `gridExport`.
  */
 import {
   BATT_COLOR,

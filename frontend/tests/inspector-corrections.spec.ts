@@ -87,7 +87,7 @@ async function mountDay(page: Page, day: Day): Promise<void> {
             totals: {
                 ...day.totals, correctedWh: day.totals.finalWh, actualWh: null,
                 // A grid and a home group beside the solar one.
-                gridForecastWh: -1000, gridActualWh: -1200, houseForecastWh: 7000, houseActualWh: 6500,
+                gridImportForecastWh: 1000, gridImportActualWh: 1200, houseForecastWh: 7000, houseActualWh: 6500,
             },
             availability: { hasProfile: true },
             layersStored: day.layersStored ?? true,

@@ -7,7 +7,12 @@ from unittest.mock import AsyncMock, patch
 from zoneinfo import ZoneInfo
 
 from _fakes import DummyStore as _DummyStore, inspector_recorder, solar_inspector
-from _fakes import FakeInspectorLiveSources, _bias_service_config, frozen_now
+from _fakes import (
+    FakeInspectorLiveSources,
+    _bias_service_config,
+    flow_directions,
+    frozen_now,
+)
 
 from custom_components.helman.solar_bias_correction.trainer import compute_fingerprint
 from custom_components.helman.solar_bias_correction import models
@@ -22,17 +27,16 @@ PRAGUE = ZoneInfo("Europe/Prague")
 
 def _archived_points(
     day_slots: dict[str, dict], *, on_date: str
-) -> tuple[list, list, list, list, list]:
-    """A ``{"HH:MM": {...}}`` map as the 5-tuple the recorder reader returns.
+) -> tuple[list, list, list, list]:
+    """A ``{"HH:MM": {...}}`` map as the 4-tuple the recorder reader returns.
 
-    The store is gone; its five series are entities now, so a test that used to
+    The store is gone; its series are entities now, so a test that used to
     seed ``BatteryForecastHistoryStore`` seeds this shape instead and patches
     ``load_battery_forecast_points_for_day`` with it. SoC comes back as
-    ``{"slot", "pct"}`` and the four Wh series as ``{"timestamp", "wh"}`` — the
+    ``{"slot", "pct"}`` and the three Wh series as ``{"timestamp", "wh"}`` — the
     same shapes the whole-day loader emits.
     """
     soc: list[dict] = []
-    grid_net: list[dict] = []
     battery_net: list[dict] = []
     grid_import: list[dict] = []
     grid_export: list[dict] = []
@@ -42,14 +46,13 @@ def _archived_points(
         if "socPct" in values:
             soc.append({"slot": slot, "pct": values["socPct"]})
         for key, bucket in (
-            ("gridNetWh", grid_net),
             ("batteryNetWh", battery_net),
             ("gridImportWh", grid_import),
             ("gridExportWh", grid_export),
         ):
             if key in values:
                 bucket.append({"timestamp": timestamp, "wh": values[key]})
-    return soc, grid_net, battery_net, grid_import, grid_export
+    return soc, battery_net, grid_import, grid_export
 
 
 def _snapshot(*entries: dict) -> dict:
@@ -95,7 +98,7 @@ def _make_cfg():
 
 class _InspectorHarness(unittest.IsolatedAsyncioTestCase):
     """A bias service wired to a fixed battery snapshot, plus the inspector call
-    with the clock and every recorder read pinned. The five battery-forecast
+    with the clock and every recorder read pinned. The battery-forecast
     series' recorder history is fed through ``load_battery_forecast_points_for_day``."""
 
     def _service(
@@ -197,7 +200,7 @@ class _InspectorHarness(unittest.IsolatedAsyncioTestCase):
         ), patch.object(
             service_mod,
             "load_battery_forecast_points_for_day",
-            AsyncMock(return_value=archived_points or ([], [], [], [], [])),
+            AsyncMock(return_value=archived_points or ([], [], [], [])),
         ), patch.object(
             service_mod,
             "load_house_forecast_points_for_day",
@@ -208,8 +211,8 @@ class _InspectorHarness(unittest.IsolatedAsyncioTestCase):
     async def test_past_day_serves_the_whole_recorded_day(self):
         archived = _archived_points(
             {
-                "00:00": {"socPct": 40.0, "gridNetWh": -100.0},
-                "23:45": {"socPct": 80.0, "gridNetWh": 250.0},
+                "00:00": {"socPct": 40.0, "gridImportWh": 100.0, "gridExportWh": 0.0},
+                "23:45": {"socPct": 80.0, "gridImportWh": 30.0, "gridExportWh": 250.0},
             },
             on_date=PAST_DAY,
         )
@@ -218,19 +221,21 @@ class _InspectorHarness(unittest.IsolatedAsyncioTestCase):
         )
 
         soc = payload["series"]["batterySocForecast"]
-        grid = payload["series"]["gridForecast"]
         self.assertEqual([p["slot"] for p in soc], ["00:00", "23:45"])
-        self.assertEqual([p["valueWh"] for p in grid], [-100.0, 250.0])
+        self.assertEqual(
+            flow_directions(payload, "gridImportForecast", "gridExportForecast"),
+            [("00:00", 100.0, 0.0), ("23:45", 30.0, 250.0)],
+        )
 
     async def test_today_joins_the_recorder_to_the_live_snapshot_without_overlap(self):
         # Now is 10:07, so the current slot is 10:00 and the snapshot starts at 10:15.
         archived = _archived_points(
             {
-                "09:45": {"socPct": 45.0, "gridNetWh": -50.0},
-                "10:00": {"socPct": 48.0, "gridNetWh": -25.0},
+                "09:45": {"socPct": 45.0, "gridImportWh": 50.0, "gridExportWh": 10.0},
+                "10:00": {"socPct": 48.0, "gridImportWh": 25.0, "gridExportWh": 0.0},
                 # A stale future slot left by an earlier build must not win over
                 # the live snapshot; the cutoff at 10:15 drops it.
-                "10:15": {"socPct": 1.0, "gridNetWh": 1.0},
+                "10:15": {"socPct": 1.0, "gridImportWh": 1.0, "gridExportWh": 1.0},
             },
             on_date=TODAY,
         )
@@ -247,8 +252,15 @@ class _InspectorHarness(unittest.IsolatedAsyncioTestCase):
         # The live snapshot owns 10:15, not the stale recorded value.
         self.assertEqual(soc[2]["pct"], 52.0)
 
-        grid = payload["series"]["gridForecast"]
-        self.assertEqual([p["valueWh"] for p in grid], [-50.0, -25.0, 100.0, 300.0])
+        self.assertEqual(
+            flow_directions(payload, "gridImportForecast", "gridExportForecast"),
+            [
+                ("09:45", 50.0, 10.0),
+                ("10:00", 25.0, 0.0),
+                ("10:15", 0.0, 100.0),
+                ("18:00", 0.0, 300.0),
+            ],
+        )
 
     async def test_without_recorded_history_today_still_starts_at_the_live_snapshot(self):
         snapshot = _snapshot(_entry(f"{TODAY}T10:15:00+02:00", soc=52.0))
@@ -337,7 +349,7 @@ class _InspectorHarness(unittest.IsolatedAsyncioTestCase):
             actuals_by_slot={"09:45": 100.0, "10:00": 40.0},
             house_actual=_wh({"09:45": 200.0, "10:00": 80.0}),
             grid_actual=_wh({"09:45": -300.0, "10:00": -90.0}),
-            battery_actual=_wh({"09:45": 400.0, "10:00": 110.0}),
+            battery_actual=_wh({"09:45": 400.0, "10:00": -110.0}),
             battery_soc_actual=[
                 {"slot": "09:45", "pct": 55.0},
                 {"slot": "10:00", "pct": 57.0},
@@ -345,7 +357,14 @@ class _InspectorHarness(unittest.IsolatedAsyncioTestCase):
         )
 
         series = payload["series"]
-        for key in ("actual", "houseActual", "gridActual", "batteryActual"):
+        for key in (
+            "actual",
+            "houseActual",
+            "gridImportActual",
+            "gridExportActual",
+            "batteryChargeActual",
+            "batteryDischargeActual",
+        ):
             self.assertEqual(
                 [p["slot"] for p in series[key]], ["09:45"], key
             )
@@ -358,8 +377,10 @@ class _InspectorHarness(unittest.IsolatedAsyncioTestCase):
         # to the chart.
         self.assertEqual(totals["actualWh"], 100.0)
         self.assertEqual(totals["houseActualWh"], 280.0)
-        self.assertEqual(totals["gridActualWh"], -390.0)
-        self.assertEqual(totals["batteryActualWh"], 510.0)
+        self.assertEqual(totals["gridImportActualWh"], 390.0)
+        self.assertEqual(totals["gridExportActualWh"], 0.0)
+        self.assertEqual(totals["batteryChargeActualWh"], 400.0)
+        self.assertEqual(totals["batteryDischargeActualWh"], 110.0)
 
     async def test_house_forecast_ignores_the_deferrable_consumers_band(self):
         """nonDeferrable already carries the scheduled appliance demand.
@@ -810,15 +831,22 @@ class TestInspectorForecastComposition(_InspectorHarness):
         self.assertEqual([p["slot"] for p in soc], ["00:00", "12:00"])
         self.assertEqual(soc[0]["pct"], 50.0)
 
-        battery = payload["series"]["batteryForecast"]
-        self.assertGreater(len(battery), 0)
-        self.assertEqual([p["slot"] for p in battery], ["00:00", "12:00"])
-        self.assertAlmostEqual(battery[0]["valueWh"], 200.0)
-
-        grid = payload["series"]["gridForecast"]
-        self.assertGreater(len(grid), 0)
-        self.assertEqual([p["slot"] for p in grid], ["00:00", "12:00"])
-        self.assertAlmostEqual(grid[0]["valueWh"], -100.0)
+        self.assertEqual(
+            flow_directions(payload, "batteryChargeForecast", "batteryDischargeForecast"),
+            [("00:00", 300.0, 100.0), ("12:00", 800.0, 0.0)],
+        )
+        self.assertEqual(
+            flow_directions(payload, "gridImportForecast", "gridExportForecast"),
+            [("00:00", 200.0, 100.0), ("12:00", 0.0, 500.0)],
+        )
+        # A day with no past has no measured flows.
+        for key in (
+            "gridImportActual",
+            "gridExportActual",
+            "batteryChargeActual",
+            "batteryDischargeActual",
+        ):
+            self.assertEqual(payload["series"][key], [], key)
 
         house = payload["series"]["houseForecast"]
         self.assertGreater(len(house), 0)

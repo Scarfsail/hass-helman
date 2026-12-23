@@ -57,7 +57,8 @@ export function renderTotals(
           renderFamilyRow(ctx, "solar", totals.correctedWh, totals.actualWh, incomplete),
         ],
         grid: [
-          renderFamilyRow(ctx, "grid", totals.gridForecastWh, totals.gridActualWh, incomplete),
+          renderFamilyRow(ctx, "gridImport", totals.gridImportForecastWh, totals.gridImportActualWh, incomplete),
+          renderFamilyRow(ctx, "gridExport", totals.gridExportForecastWh, totals.gridExportActualWh, incomplete),
           ...(options.hideMoneyStrip ? [] : renderMoneyMetrics(ctx, payload, null)),
         ],
         home: [
@@ -70,7 +71,8 @@ export function renderTotals(
               notes(incomplete("houseForecast"), incomplete("houseActual")),
             )
             : "",
-          renderFamilyRow(ctx, "battery", totals.batteryForecastWh, totals.batteryActualWh, incomplete),
+          renderFamilyRow(ctx, "batteryCharge", totals.batteryChargeForecastWh, totals.batteryChargeActualWh, incomplete),
+          renderFamilyRow(ctx, "batteryDischarge", totals.batteryDischargeForecastWh, totals.batteryDischargeActualWh, incomplete),
         ],
       }, {
         forecast: true,

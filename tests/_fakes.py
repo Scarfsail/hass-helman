@@ -1857,6 +1857,19 @@ def inspector_recorder(
         yield reads
 
 
+def flow_directions(payload: dict, first: str, second: str) -> list[tuple[str, float, float]]:
+    """An inspector day's two directions of one flow, as ``[(slot, first Wh, second Wh)]``.
+
+    Fails where the two series do not cover the same slots.
+    """
+    series = payload["series"]
+    assert [p["slot"] for p in series[first]] == [p["slot"] for p in series[second]]
+    return [
+        (a["slot"], a["valueWh"], b["valueWh"])
+        for a, b in zip(series[first], series[second], strict=True)
+    ]
+
+
 #: The entities ``ev_hold_config`` names.
 EV_HOLD_SOLAR = "sensor.solar_power"
 

@@ -86,10 +86,12 @@ class DayForecastAndActualSeries:
     house_forecast_breakdown_points: list[SolarBiasHouseBreakdownPoint]
     battery_soc_forecast_points: list[dict]
     battery_soc_actual_points: list[dict]
-    grid_forecast_points: list[dict]
-    grid_actual_series: tuple[list[dict], list[dict], list[dict]]
-    battery_forecast_points: list[dict]
-    battery_actual_points: list[dict]
+    #: Measured (imported, exported).
+    grid_actual_series: tuple[list[dict], list[dict]]
+    #: Measured (charged, discharged).
+    battery_actual_series: tuple[list[dict], list[dict]]
+    battery_charge_forecast_points: list[dict]
+    battery_discharge_forecast_points: list[dict]
     grid_import_forecast_points: list[dict]
     grid_export_forecast_points: list[dict]
     recorded_import_price_points: list[dict]
@@ -1114,19 +1116,13 @@ def _filter_grid_forecast_future(
     target_date: date,
     local_now: datetime,
     timezone: ZoneInfo,
-) -> tuple[list[dict], list[dict], list[dict]]:
+) -> tuple[list[dict], list[dict]]:
     """Extract future grid energy slots for target_date from the snapshot.
 
-    Returns (net, imported, exported). Net is positive when exporting and
-    negative when importing, matching gridNetKwh in the scheduling and forecast
-    cards; the two sides are each positive magnitudes of their own direction.
-
-    Both are produced because they answer different questions. The chart draws
-    one signed series and wants the net; money has to price each side at its own
-    rate, and a slot that both imported and exported cannot be recovered from
-    the net after the fact.
+    Returns (imported, exported), each a positive magnitude of its own
+    direction: a slot can hold both, and neither can be recovered from their
+    difference.
     """
-    net_points: list[dict] = []
     import_points: list[dict] = []
     export_points: list[dict] = []
     for ts_local, entry in _iter_future_snapshot_entries(
@@ -1137,12 +1133,13 @@ def _filter_grid_forecast_future(
         if imported is None and exported is None:
             continue
         timestamp = ts_local.isoformat()
-        imported_wh = float(imported or 0.0) * 1000.0
-        exported_wh = float(exported or 0.0) * 1000.0
-        net_points.append({"timestamp": timestamp, "wh": exported_wh - imported_wh})
-        import_points.append({"timestamp": timestamp, "wh": imported_wh})
-        export_points.append({"timestamp": timestamp, "wh": exported_wh})
-    return net_points, import_points, export_points
+        import_points.append(
+            {"timestamp": timestamp, "wh": float(imported or 0.0) * 1000.0}
+        )
+        export_points.append(
+            {"timestamp": timestamp, "wh": float(exported or 0.0) * 1000.0}
+        )
+    return import_points, export_points
 
 
 def _filter_battery_forecast_future(
@@ -1151,13 +1148,14 @@ def _filter_battery_forecast_future(
     target_date: date,
     local_now: datetime,
     timezone: ZoneInfo,
-) -> list[dict]:
-    """Extract future net battery energy slots for target_date from the snapshot.
+) -> tuple[list[dict], list[dict]]:
+    """Extract future battery energy slots for target_date from the snapshot.
 
-    Positive is charging, negative is discharging, matching the sign of the
-    archived batteryNetWh.
+    Returns (charged, discharged), each a positive magnitude, like
+    :func:`_filter_grid_forecast_future`.
     """
-    points: list[dict] = []
+    charge_points: list[dict] = []
+    discharge_points: list[dict] = []
     for ts_local, entry in _iter_future_snapshot_entries(
         snapshot, target_date=target_date, local_now=local_now, timezone=timezone
     ):
@@ -1165,9 +1163,28 @@ def _filter_battery_forecast_future(
         discharged = entry.get("dischargedKwh")
         if charged is None and discharged is None:
             continue
-        net_kwh = float(charged or 0.0) - float(discharged or 0.0)
-        points.append({"timestamp": ts_local.isoformat(), "wh": net_kwh * 1000.0})
-    return points
+        timestamp = ts_local.isoformat()
+        charge_points.append(
+            {"timestamp": timestamp, "wh": float(charged or 0.0) * 1000.0}
+        )
+        discharge_points.append(
+            {"timestamp": timestamp, "wh": float(discharged or 0.0) * 1000.0}
+        )
+    return charge_points, discharge_points
+
+
+def _split_battery_net_points(
+    net_points: list[dict],
+) -> tuple[list[dict], list[dict]]:
+    """Split the recorded net battery forecast by sign into (charge, discharge).
+
+    Only the net is recorded, positive when charging. Both lists keep every
+    slot, so the side that did nothing reads zero rather than missing.
+    """
+    return (
+        [{**point, "wh": max(0.0, point["wh"])} for point in net_points],
+        [{**point, "wh": max(0.0, -point["wh"])} for point in net_points],
+    )
 
 
 def _merge_battery_forecast_future(
@@ -1183,8 +1200,8 @@ def _merge_battery_forecast_future(
     """Merge future battery and grid forecasts into recorded series."""
     (
         soc_points,
-        grid_points,
-        batt_points,
+        charge_points,
+        discharge_points,
         import_points,
         export_points,
     ) = (list(s) for s in battery_forecast_series)
@@ -1194,22 +1211,23 @@ def _merge_battery_forecast_future(
         local_now=local_now,
         timezone=timezone,
     )
-    future_net, future_import, future_export = _filter_grid_forecast_future(
+    future_import, future_export = _filter_grid_forecast_future(
         battery_snapshot,
         target_date=target_date,
         local_now=local_now,
         timezone=timezone,
     )
-    grid_points += future_net
     import_points += future_import
     export_points += future_export
-    batt_points += _filter_battery_forecast_future(
+    future_charge, future_discharge = _filter_battery_forecast_future(
         battery_snapshot,
         target_date=target_date,
         local_now=local_now,
         timezone=timezone,
     )
-    return soc_points, grid_points, batt_points, import_points, export_points
+    charge_points += future_charge
+    discharge_points += future_discharge
+    return soc_points, charge_points, discharge_points, import_points, export_points
 
 
 
@@ -1314,10 +1332,12 @@ def _compose_inspector_series(
     drawn_house_actual_points: list[dict],
     drawn_house_actual_breakdown_points: list[dict],
     drawn_battery_soc_actual_points: list[dict],
-    drawn_grid_actual_points: list[dict],
-    drawn_battery_actual_points: list[dict],
+    drawn_grid_actual_series: tuple[list[dict], list[dict]],
+    drawn_battery_actual_series: tuple[list[dict], list[dict]],
     drawn_money_actual_points: list[SolarBiasMoneyPoint],
 ) -> SolarBiasInspectorSeries:
+    drawn_import_points, drawn_export_points = drawn_grid_actual_series
+    drawn_charge_points, drawn_discharge_points = drawn_battery_actual_series
     return SolarBiasInspectorSeries(
         raw=_inspector_points(solar.raw_points),
         profiled=_inspector_points(solar.profiled_points),
@@ -1340,10 +1360,22 @@ def _compose_inspector_series(
         battery_soc_actual=_battery_soc_points_from_raw(
             drawn_battery_soc_actual_points
         ),
-        grid_forecast=_inspector_points_from_raw(series.grid_forecast_points),
-        grid_actual=_inspector_points_from_raw(drawn_grid_actual_points),
-        battery_forecast=_inspector_points_from_raw(series.battery_forecast_points),
-        battery_actual=_inspector_points_from_raw(drawn_battery_actual_points),
+        grid_import_forecast=_inspector_points_from_raw(
+            series.grid_import_forecast_points
+        ),
+        grid_export_forecast=_inspector_points_from_raw(
+            series.grid_export_forecast_points
+        ),
+        grid_import_actual=_inspector_points_from_raw(drawn_import_points),
+        grid_export_actual=_inspector_points_from_raw(drawn_export_points),
+        battery_charge_forecast=_inspector_points_from_raw(
+            series.battery_charge_forecast_points
+        ),
+        battery_discharge_forecast=_inspector_points_from_raw(
+            series.battery_discharge_forecast_points
+        ),
+        battery_charge_actual=_inspector_points_from_raw(drawn_charge_points),
+        battery_discharge_actual=_inspector_points_from_raw(drawn_discharge_points),
         import_price=_price_points(price_rails.import_price_by_slot),
         export_price=_price_points(price_rails.export_price_by_slot),
         money_actual=drawn_money_actual_points,
@@ -1381,14 +1413,22 @@ def _layer_totals(solar: DaySolar) -> dict[str, float | None]:
     }
 
 
+def _total_wh(points: list[dict]) -> float | None:
+    """A ``{"wh": float}`` series' day sum, or None where it has no point."""
+    return sum(point["wh"] for point in points) if points else None
+
+
 def _compose_inspector_totals(
     solar: DaySolar,
     series: DayForecastAndActualSeries,
     price_rails: DayPriceRails,
     actuals_by_slot: dict[str, float],
-    grid_actual_points: list[dict],
 ) -> SolarBiasInspectorTotals:
     layers = _layer_totals(solar)
+    # The measured lists as loaded, not the drawn ones: a total counts the slot
+    # in progress.
+    grid_import_actual, grid_export_actual = series.grid_actual_series
+    battery_charge_actual, battery_discharge_actual = series.battery_actual_series
     return SolarBiasInspectorTotals(
         raw_wh=layers["raw"],
         corrected_wh=(
@@ -1398,36 +1438,18 @@ def _compose_inspector_totals(
         snow_aware_wh=layers["snow_aware"],
         final_wh=layers["final"],
         actual_wh=sum(actuals_by_slot.values()) if actuals_by_slot else None,
-        house_forecast_wh=(
-            sum(p["wh"] for p in series.house_forecast_points)
-            if series.house_forecast_points
-            else None
+        house_forecast_wh=_total_wh(series.house_forecast_points),
+        house_actual_wh=_total_wh(series.house_actual_points),
+        grid_import_forecast_wh=_total_wh(series.grid_import_forecast_points),
+        grid_export_forecast_wh=_total_wh(series.grid_export_forecast_points),
+        grid_import_actual_wh=_total_wh(grid_import_actual),
+        grid_export_actual_wh=_total_wh(grid_export_actual),
+        battery_charge_forecast_wh=_total_wh(series.battery_charge_forecast_points),
+        battery_discharge_forecast_wh=_total_wh(
+            series.battery_discharge_forecast_points
         ),
-        house_actual_wh=(
-            sum(p["wh"] for p in series.house_actual_points)
-            if series.house_actual_points
-            else None
-        ),
-        grid_forecast_wh=(
-            sum(p["wh"] for p in series.grid_forecast_points)
-            if series.grid_forecast_points
-            else None
-        ),
-        grid_actual_wh=(
-            sum(p["wh"] for p in grid_actual_points)
-            if grid_actual_points
-            else None
-        ),
-        battery_forecast_wh=(
-            sum(p["wh"] for p in series.battery_forecast_points)
-            if series.battery_forecast_points
-            else None
-        ),
-        battery_actual_wh=(
-            sum(p["wh"] for p in series.battery_actual_points)
-            if series.battery_actual_points
-            else None
-        ),
+        battery_charge_actual_wh=_total_wh(battery_charge_actual),
+        battery_discharge_actual_wh=_total_wh(battery_discharge_actual),
         money_actual=_money_totals(price_rails.money_actual_points),
         money_forecast=_money_totals(price_rails.money_forecast_points),
     )

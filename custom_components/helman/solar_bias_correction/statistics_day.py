@@ -104,12 +104,11 @@ class StatisticsDay:
     battery_soc_points: list[dict] = field(default_factory=list)
     #: ``[{"timestamp": iso_local, "wh": float}]`` for the house forecast.
     house_forecast_points: list[dict] = field(default_factory=list)
-    #: The five retired-store battery-forecast series, in the shapes
-    #: ``_recorded_battery_forecast_points`` produced from raw states.
+    #: The recorded battery-forecast series, in the shapes
+    #: ``load_battery_forecast_points_for_day`` returns from raw states.
     #: ``[{"slot": "HH:MM", "pct": float}]`` for the forecast state of charge...
     battery_soc_forecast_points: list[dict] = field(default_factory=list)
-    #: ...and ``[{"timestamp": iso_local, "wh": float}]`` for the four energies.
-    grid_net_forecast_points: list[dict] = field(default_factory=list)
+    #: ...and ``[{"timestamp": iso_local, "wh": float}]`` for the three energies.
     grid_import_forecast_points: list[dict] = field(default_factory=list)
     grid_export_forecast_points: list[dict] = field(default_factory=list)
     battery_net_forecast_points: list[dict] = field(default_factory=list)
@@ -125,7 +124,6 @@ async def load_statistics_day(
     battery_soc_entity_id: str | None,
     house_forecast_entity_id: str,
     battery_soc_forecast_entity_id: str,
-    grid_net_forecast_entity_id: str,
     grid_import_forecast_entity_id: str,
     grid_export_forecast_entity_id: str,
     battery_net_forecast_entity_id: str,
@@ -165,7 +163,6 @@ async def load_statistics_day(
                 battery_soc_entity_id,
                 house_forecast_entity_id,
                 battery_soc_forecast_entity_id,
-                grid_net_forecast_entity_id,
                 grid_import_forecast_entity_id,
                 grid_export_forecast_entity_id,
                 battery_net_forecast_entity_id,
@@ -205,9 +202,6 @@ async def load_statistics_day(
                 span.rows_for(battery_soc_forecast_entity_id), target_date
             ).items()
         ],
-        grid_net_forecast_points=_forecast_wh_points(
-            span.rows_for(grid_net_forecast_entity_id), target_date
-        ),
         grid_import_forecast_points=_forecast_wh_points(
             span.rows_for(grid_import_forecast_entity_id), target_date
         ),
@@ -302,14 +296,14 @@ def _forecast_wh_points(
     is a quarter of the hour's forecast: the point carries
     ``mean_kwh * _KWH_TO_WH * SLOTS_PER_HOUR`` -- the hour's whole forecast
     energy, commensurable with the hour-total actuals :func:`_energy_wh_by_slot`
-    emits on this same path and with the sum that becomes ``gridForecastWh`` /
-    ``batteryForecastWh`` and prices ``moneyForecast``. ``forecast_slot_history``
+    emits on this same path and with the sums that become the day's grid and
+    battery forecast totals and price ``moneyForecast``. ``forecast_slot_history``
     reaches the same figure by spreading the mean across the hour's four slots.
 
     Unlike :func:`_house_forecast_points`, which reads a power sensor whose hour
-    mean already *is* Wh. Signed series (net grid, net battery) ride through
-    unchanged -- a mean is a level, and these carry no device class precisely so
-    a decrease is not read as a meter reset.
+    mean already *is* Wh. The signed net battery rides through unchanged -- a
+    mean is a level, and it carries no device class precisely so a decrease is
+    not read as a meter reset.
     """
     points: list[dict] = []
     for local_hour, row in _local_hours(rows_by_utc_hour, target_date):

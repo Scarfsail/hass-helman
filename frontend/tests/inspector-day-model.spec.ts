@@ -14,6 +14,7 @@ import {
     type InspectorPayload,
     type SeriesKey,
 } from "../cards/helman-solar-inspector/inspector-day-model";
+import { CHART_COLORS } from "../cards/helman-solar-inspector/chart-colors";
 import type { ApplianceComponent } from "../cards/helman-solar-inspector/solar-inspector-model";
 import { inspectorDay } from "./support/payload-builders";
 
@@ -122,6 +123,26 @@ test.describe("dayCoverage", () => {
             expect([...coverage.series]).toEqual([["houseActual", { missing: 1, expected: 3 }]]);
         }
     });
+
+    for (const [title, imported, exported] of [
+        ["a gap in one direction alone marks both", ["10:00", "10:15", "10:45"], ["10:00", "10:15", "10:30", "10:45"]],
+        ["a gap both directions share counts once", ["10:00", "10:15", "10:45"], ["10:00", "10:15", "10:45"]],
+        ["a direction that starts later does not cover the other's gap", ["10:15", "10:30", "10:45"], ["10:00", "10:30", "10:45"]],
+    ] as const) {
+        test(`the recorded grid forecast: ${title}`, () => {
+            const day = inspectorDay({
+                series: {
+                    gridImportForecast: imported.map((slot) => wh(slot, 100)),
+                    gridExportForecast: exported.map((slot) => wh(slot, 50)),
+                },
+            });
+            const coverage = dayCoverage(day, 60, NONE_HIDDEN, ALL_ENABLED);
+            expect([...coverage.buckets].map(([start, perSeries]) => [start, [...perSeries]])).toEqual([
+                [600, [["gridForecast", 1]]],
+            ]);
+            expect([...coverage.series]).toEqual([["gridForecast", { missing: 1, expected: 4 }]]);
+        });
+    }
 });
 
 test.describe("buildStacks", () => {
@@ -160,6 +181,38 @@ test.describe("buildStacks", () => {
         expect([...stacks.actual.positive[0].values]).toEqual([[600, 400]]);
         expect(stacks.fillFromMinutes).toBe(660);
     });
+
+    for (const vintage of ["Actual", "Forecast"] as const) {
+        for (const slot of [15, 30, 60]) {
+            for (const [supplied, consumed] of [[1000, 200], [1000, 1000]]) {
+                test(`${vintage.toLowerCase()}, ${slot} minutes: ${supplied} Wh in and ${consumed} Wh out draw both ways`, () => {
+                    // At the native width one slot holds both; a wider one has them in different quarters.
+                    const quarters = (at: string, valueWh: number) =>
+                        ["10:00", "10:15", "10:30", "10:45"].map((quarter) => wh(quarter, quarter === at ? valueWh : 0));
+                    const later = slot === 15 ? "10:00" : "10:15";
+                    const day = inspectorDay({
+                        series: {
+                            [`gridImport${vintage}`]: quarters("10:00", supplied),
+                            [`gridExport${vintage}`]: quarters(later, consumed),
+                            [`batteryDischarge${vintage}`]: quarters("10:00", supplied / 2),
+                            [`batteryCharge${vintage}`]: quarters(later, consumed / 2),
+                        },
+                    });
+                    const stacks = buildStacks(buildDayView(day, slot), slot, NONE_HIDDEN, ALL_ENABLED);
+                    const { positive, negative } = vintage === "Actual" ? stacks.actual : stacks.forecast;
+                    const watts = (valueWh: number) => valueWh * (60 / slot);
+                    const drawn = (layers: typeof positive) => layers.map(({ color, values }) => [color, values.get(600)]);
+                    // Discharge and import outside the solar, charge and export outside the house's two bands.
+                    expect(drawn(positive.slice(1))).toEqual([
+                        [CHART_COLORS.battery, watts(supplied / 2)], [CHART_COLORS.grid, watts(supplied)],
+                    ]);
+                    expect(drawn(negative.slice(2))).toEqual([
+                        [CHART_COLORS.battery, -watts(consumed / 2)], [CHART_COLORS.grid, -watts(consumed)],
+                    ]);
+                });
+            }
+        }
+    }
 
     test("only a house-focused card draws a day that carries nothing but house", () => {
         const house = inspectorDay({ series: { houseForecast: [wh("10:00", 100)] } });

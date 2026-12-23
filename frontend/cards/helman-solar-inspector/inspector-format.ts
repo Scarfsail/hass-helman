@@ -141,29 +141,42 @@ export function formatPartialBucketNote(
     .join("\n");
 }
 
-export type FamilyKey = "solar" | "house" | "battery" | "grid" | "batterySoc";
+export type FamilyKey =
+  | "solar"
+  | "house"
+  | "gridImport"
+  | "gridExport"
+  | "batteryCharge"
+  | "batteryDischarge"
+  | "batterySoc";
+
+/** The colour a source is drawn in and the two series that switch it. */
+type SeriesPair = { color: string; actual: SeriesKey; forecast: SeriesKey };
 
 /**
  * Each forecast/actual pair the day view reports, once: what it is called, its
- * colour, the two series it speaks for, which way it is signed on screen (the
- * payload's house, grid and battery series are signed against the chart's
- * stacking, so their tiles negate) and the unit it is read in.
+ * colour, the two series it is switched by, which way it is signed on screen
+ * (the house's rows are negated, as its bands are below zero) and the unit it
+ * is read in. The two directions of the grid, and of the battery, share one
+ * pair, so they are switched together.
  *
  * The chart's popup and the panels both read it; each lists the families it
  * shows in its own order, which is why this is a table and not a list.
+ *
+ * `grid` and `battery` are those sources as one, both directions together, for
+ * the day ribbon and for whether the popup quotes them at all.
  */
-export const FAMILIES: Record<FamilyKey, {
+export const FAMILIES: Record<FamilyKey, SeriesPair & {
   label: string;
-  color: string;
-  actual: SeriesKey;
-  forecast: SeriesKey;
   sign: 1 | -1;
   unit: "wh" | "pct";
-}> = {
+}> & Record<"grid" | "battery", SeriesPair> = {
   solar: { label: "merged.solar", color: CHART_COLORS.corrected, actual: "actual", forecast: "corrected", sign: 1, unit: "wh" },
   house: { label: "merged.house", color: CHART_COLORS.house, actual: "houseActual", forecast: "houseForecast", sign: -1, unit: "wh" },
-  battery: { label: "merged.battery", color: CHART_COLORS.battery, actual: "batteryActual", forecast: "batteryForecast", sign: -1, unit: "wh" },
-  grid: { label: "merged.grid", color: CHART_COLORS.grid, actual: "gridActual", forecast: "gridForecast", sign: -1, unit: "wh" },
+  gridImport: { label: "grid_import", color: CHART_COLORS.gridImport, actual: "gridActual", forecast: "gridForecast", sign: 1, unit: "wh" },
+  gridExport: { label: "grid_export", color: CHART_COLORS.gridExport, actual: "gridActual", forecast: "gridForecast", sign: 1, unit: "wh" },
+  batteryCharge: { label: "battery_charge", color: CHART_COLORS.battery, actual: "batteryActual", forecast: "batteryForecast", sign: 1, unit: "wh" },
+  batteryDischarge: { label: "battery_discharge", color: CHART_COLORS.battery, actual: "batteryActual", forecast: "batteryForecast", sign: 1, unit: "wh" },
   batterySoc: {
     label: "merged.battery_soc",
     color: CHART_COLORS.battery,
@@ -172,4 +185,6 @@ export const FAMILIES: Record<FamilyKey, {
     sign: 1,
     unit: "pct",
   },
+  grid: { color: CHART_COLORS.grid, actual: "gridActual", forecast: "gridForecast" },
+  battery: { color: CHART_COLORS.battery, actual: "batteryActual", forecast: "batteryForecast" },
 };

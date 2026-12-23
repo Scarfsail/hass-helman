@@ -93,17 +93,17 @@ def _run(days, *, first_owned=FAR_FUTURE, marker=None, forget=None, imports=None
     return imports, documents.get(MARKER_KEY)
 
 
-def _read_back(imports, entity_id, day: date) -> list[dict]:
-    """The forecast points the inspector's statistics day reads from what was imported.
+def _read_back(imports, day: date) -> list[dict]:
+    """The export forecast the inspector's statistics day reads from what was imported.
 
     The recorder hands an energy-class mean back in kWh, so the Wh written comes
     back divided by a thousand.
     """
     rows = {
         hour: {"mean": row["mean"] / 1000.0}
-        for hour, row in _rows_for(imports, entity_id).items()
+        for hour, row in _rows_for(imports, GRID_EXPORT).items()
     }
-    statistics = span.SpanStatistics(rows={entity_id: rows}, energy_kwh={})
+    statistics = span.SpanStatistics(rows={GRID_EXPORT: rows}, energy_kwh={})
     with patch.object(span, "query_hourly_statistics", AsyncMock(return_value=statistics)):
         loaded = asyncio.run(
             statistics_day.load_statistics_day(
@@ -115,13 +115,12 @@ def _read_back(imports, entity_id, day: date) -> list[dict]:
                 battery_soc_entity_id=None,
                 house_forecast_entity_id="sensor.house",
                 battery_soc_forecast_entity_id=SOC,
-                grid_net_forecast_entity_id=GRID_NET,
                 grid_import_forecast_entity_id="sensor.grid_import",
                 grid_export_forecast_entity_id=GRID_EXPORT,
                 battery_net_forecast_entity_id="sensor.battery_net",
             )
         )
-    return {GRID_NET: loaded.grid_net_forecast_points, GRID_EXPORT: loaded.grid_export_forecast_points}[entity_id]
+    return loaded.grid_export_forecast_points
 
 
 def _rows_for(imports, entity_id):
@@ -145,10 +144,10 @@ class TestTheFactor(unittest.TestCase):
 
     def test_an_hours_forecast_energy_is_the_sum_of_its_four_archived_slots(self):
         slots = {
-            "07:00": {"gridNetWh": 100.0},
-            "07:15": {"gridNetWh": 200.0},
-            "07:30": {"gridNetWh": 300.0},
-            "07:45": {"gridNetWh": 400.0},
+            "07:00": {"gridNetWh": 100.0, "gridExportWh": 100.0},
+            "07:15": {"gridNetWh": 200.0, "gridExportWh": 200.0},
+            "07:30": {"gridNetWh": 300.0, "gridExportWh": 300.0},
+            "07:45": {"gridNetWh": 400.0, "gridExportWh": 400.0},
         }
         imports, _marker = _run({"2026-05-20": slots})
 
@@ -158,7 +157,9 @@ class TestTheFactor(unittest.TestCase):
         self.assertEqual(set(rows), {hour_utc})
         written_mean_wh = rows[hour_utc]["mean"]
 
-        (point,) = _read_back(imports, GRID_NET, date(2026, 5, 20))
+        # The inspector reads the directions, not the net, so the round trip
+        # goes through one of them.
+        (point,) = _read_back(imports, date(2026, 5, 20))
 
         self.assertEqual(point["wh"], 100.0 + 200.0 + 300.0 + 400.0)
         # And the pin the other way: a bare mean would have quartered it.
@@ -178,7 +179,7 @@ class TestTheFactor(unittest.TestCase):
         }
         imports, _marker = _run({"2026-05-20": slots})
 
-        (point,) = _read_back(imports, GRID_EXPORT, date(2026, 5, 20))
+        (point,) = _read_back(imports, date(2026, 5, 20))
 
         # Only the two slots that carried the key contribute.
         self.assertEqual(point["wh"], 200.0)

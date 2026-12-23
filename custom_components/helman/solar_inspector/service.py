@@ -40,7 +40,6 @@ from ..solar_bias_correction.battery_forecast_history import (
     BATTERY_SOC_FORECAST_CURRENT_ENTITY,
     GRID_EXPORT_FORECAST_CURRENT_ENTITY,
     GRID_IMPORT_FORECAST_CURRENT_ENTITY,
-    GRID_NET_FORECAST_CURRENT_ENTITY,
     load_battery_forecast_points_for_day,
 )
 from ..solar_bias_correction.correction_layers import layer_points
@@ -109,6 +108,7 @@ from .day import (
     _recorded_layer_points,
     _slot_energy_points,
     _slot_points_before,
+    _split_battery_net_points,
 )
 from .span import (
     _fold_span_aggregates_days,
@@ -610,11 +610,10 @@ class SolarInspector:
             meter_entity_ids=meter_entity_ids,
             battery_soc_entity_id=self._battery_soc_entity_id(),
             house_forecast_entity_id=HOUSE_FORECAST_CURRENT_ENTITY,
-            # The five battery-forecast entities are Helman's own, pinned by id
+            # The battery-forecast entities are Helman's own, pinned by id
             # like the house forecast above rather than resolved from config.
             battery_soc_forecast_entity_id=BATTERY_SOC_FORECAST_CURRENT_ENTITY,
             battery_net_forecast_entity_id=BATTERY_NET_FORECAST_CURRENT_ENTITY,
-            grid_net_forecast_entity_id=GRID_NET_FORECAST_CURRENT_ENTITY,
             grid_import_forecast_entity_id=GRID_IMPORT_FORECAST_CURRENT_ENTITY,
             grid_export_forecast_entity_id=GRID_EXPORT_FORECAST_CURRENT_ENTITY,
         )
@@ -920,11 +919,12 @@ class SolarInspector:
             self._guarded_point_sets(
                 self._load_grid_actual_for_date(target_date, slot_energy_by_entity),
                 "grid actual",
-                count=3,
+                count=2,
             ),
-            self._guarded_points(
+            self._guarded_point_sets(
                 self._load_battery_actual_for_date(target_date, slot_energy_by_entity),
                 "battery actual",
+                count=2,
             ),
             self._guarded_point_sets(
                 self._load_recorded_price_rails(
@@ -964,21 +964,23 @@ class SolarInspector:
         list[dict],
         list[dict],
         dict[str, dict[str, float]],
-        tuple[list[dict], list[dict], list[dict]],
-        list[dict],
+        tuple[list[dict], list[dict]],
+        tuple[list[dict], list[dict]],
         list[dict],
         list[dict],
         tuple[list[dict], list[dict], list[dict], list[dict], list[dict]],
         list[dict],
     ]:
         if not need_past:
-            return ([], [], [], [], {}, ([], [], []), [], [], [], ([], [], [], [], []), [])
+            return (
+                [], [], [], [], {}, ([], []), ([], []), [], [], ([], [], [], [], []), []
+            )
         (
             house_forecast_history_points,
             house_actual_points,
             numeric_history_by_entity,
             grid_actual_series,
-            battery_actual_points,
+            battery_actual_series,
             recorded_price_series,
             battery_forecast_series,
         ) = gathered[:7]
@@ -1011,7 +1013,7 @@ class SolarInspector:
             battery_soc_actual_points,
             numeric_history_by_entity,
             grid_actual_series,
-            battery_actual_points,
+            battery_actual_series,
             recorded_import_price_points,
             recorded_export_price_points,
             battery_forecast_series,
@@ -1064,7 +1066,7 @@ class SolarInspector:
             battery_soc_actual_points,
             numeric_history_by_entity,
             grid_actual_series,
-            battery_actual_points,
+            battery_actual_series,
             recorded_import_price_points,
             recorded_export_price_points,
             battery_forecast_series,
@@ -1104,8 +1106,8 @@ class SolarInspector:
             )
         (
             battery_soc_forecast_points,
-            grid_forecast_points,
-            battery_forecast_points,
+            battery_charge_forecast_points,
+            battery_discharge_forecast_points,
             grid_import_forecast_points,
             grid_export_forecast_points,
         ) = battery_forecast_series
@@ -1117,10 +1119,10 @@ class SolarInspector:
             house_forecast_breakdown_points=house_forecast_breakdown_points,
             battery_soc_forecast_points=battery_soc_forecast_points,
             battery_soc_actual_points=battery_soc_actual_points,
-            grid_forecast_points=grid_forecast_points,
             grid_actual_series=grid_actual_series,
-            battery_forecast_points=battery_forecast_points,
-            battery_actual_points=battery_actual_points,
+            battery_actual_series=battery_actual_series,
+            battery_charge_forecast_points=battery_charge_forecast_points,
+            battery_discharge_forecast_points=battery_discharge_forecast_points,
             grid_import_forecast_points=grid_import_forecast_points,
             grid_export_forecast_points=grid_export_forecast_points,
             recorded_import_price_points=recorded_import_price_points,
@@ -1137,7 +1139,7 @@ class SolarInspector:
         running_slot: str | None,
         recorded_import_price_points: list[dict],
         recorded_export_price_points: list[dict],
-        grid_actual_series: tuple[list[dict], list[dict], list[dict]],
+        grid_actual_series: tuple[list[dict], list[dict]],
         grid_import_forecast_points: list[dict],
         grid_export_forecast_points: list[dict],
     ) -> DayPriceRails:
@@ -1174,9 +1176,7 @@ class SolarInspector:
         if price_unit is None:
             price_unit = await self._grid_export_price_unit()
 
-        grid_actual_points, grid_import_actual_points, grid_export_actual_points = (
-            grid_actual_series
-        )
+        grid_import_actual_points, grid_export_actual_points = grid_actual_series
         money_actual_points = _money_points(
             grid_import_actual_points,
             grid_export_actual_points,
@@ -1226,12 +1226,13 @@ class SolarInspector:
         drawn_battery_soc_actual_points = _drop_running_slot(
             series.battery_soc_actual_points, running_slot=running_slot
         )
-        grid_actual_points, _, _ = series.grid_actual_series
-        drawn_grid_actual_points = _drop_running_slot(
-            grid_actual_points, running_slot=running_slot
+        drawn_grid_actual_series = tuple(
+            _drop_running_slot(points, running_slot=running_slot)
+            for points in series.grid_actual_series
         )
-        drawn_battery_actual_points = _drop_running_slot(
-            series.battery_actual_points, running_slot=running_slot
+        drawn_battery_actual_series = tuple(
+            _drop_running_slot(points, running_slot=running_slot)
+            for points in series.battery_actual_series
         )
         drawn_money_actual_points = _drop_running_slot(
             price_rails.money_actual_points, running_slot=running_slot
@@ -1247,8 +1248,8 @@ class SolarInspector:
             drawn_house_actual_points=drawn_house_actual_points,
             drawn_house_actual_breakdown_points=drawn_house_actual_breakdown_points,
             drawn_battery_soc_actual_points=drawn_battery_soc_actual_points,
-            drawn_grid_actual_points=drawn_grid_actual_points,
-            drawn_battery_actual_points=drawn_battery_actual_points,
+            drawn_grid_actual_series=drawn_grid_actual_series,
+            drawn_battery_actual_series=drawn_battery_actual_series,
             drawn_money_actual_points=drawn_money_actual_points,
         )
         composed_totals = _compose_inspector_totals(
@@ -1256,7 +1257,6 @@ class SolarInspector:
             series=series,
             price_rails=price_rails,
             actuals_by_slot=meters.actuals_by_slot,
-            grid_actual_points=grid_actual_points,
         )
         day = SolarBiasInspectorDay(
             date=target_date.isoformat(),
@@ -1461,32 +1461,32 @@ class SolarInspector:
         reads_statistics: bool,
         statistics_day: StatisticsDay,
     ) -> tuple[list[dict], list[dict], list[dict], list[dict], list[dict]]:
-        """The recorded SoC, grid and battery forecast curves for a day.
+        """The recorded SoC, battery and grid forecast curves for a day.
 
-        Returns ``(soc, grid net, battery net, grid import, grid export)`` for
-        slots starting before ``cutoff``, or the whole day when ``cutoff`` is
-        None — the shapes the retired store's reader produced, unchanged.
+        Returns ``(soc, battery charge, battery discharge, grid import, grid
+        export)`` for slots starting before ``cutoff``, or the whole day when
+        ``cutoff`` is None. The battery is recorded only as a net, which is
+        split by its sign here; the grid records each direction on its own.
 
-        On a day the recorder still holds raw states for, the five come from the
+        On a day the recorder still holds raw states for, they come from the
         published entities' history, held forward across the slots they cover
         exactly as the house forecast's own reader does. On a day older than
         ``purge_keep_days`` they come from :meth:`_load_statistics_day` instead,
         like every other measured series on that path — already trimmed to the
         day, and at hour grain. A series is empty when the entity had no state
         (or no statistics row) for the day: the two grid sides and the battery
-        net began publishing after the SoC and net-grid pair, so a deep past day
-        can carry the older series without the newer.
+        net began publishing after the SoC, so a deep past day can carry the
+        older series without the newer.
         """
         if reads_statistics:
             return (
                 statistics_day.battery_soc_forecast_points,
-                statistics_day.grid_net_forecast_points,
-                statistics_day.battery_net_forecast_points,
+                *_split_battery_net_points(statistics_day.battery_net_forecast_points),
                 statistics_day.grid_import_forecast_points,
                 statistics_day.grid_export_forecast_points,
             )
         try:
-            soc, grid_net, battery_net, grid_import, grid_export = (
+            soc, battery_net, grid_import, grid_export = (
                 await load_battery_forecast_points_for_day(
                     self._hass, target_date, timezone
                 )
@@ -1496,8 +1496,7 @@ class SolarInspector:
             return ([], [], [], [], [])
         return (
             _slot_points_before(soc, cutoff=cutoff, target_date=target_date),
-            _points_before(grid_net, cutoff=cutoff),
-            _points_before(battery_net, cutoff=cutoff),
+            *_split_battery_net_points(_points_before(battery_net, cutoff=cutoff)),
             _points_before(grid_import, cutoff=cutoff),
             _points_before(grid_export, cutoff=cutoff),
         )
@@ -1697,17 +1696,11 @@ class SolarInspector:
         self,
         target_date: date,
         slot_energy_by_entity: dict[str, dict[datetime, float]],
-    ) -> tuple[list[dict], list[dict], list[dict]]:
-        """Load per-15-min grid energy for target_date, as (net, imported, exported).
+    ) -> tuple[list[dict], list[dict]]:
+        """Load per-15-min grid energy for target_date, as (imported, exported).
 
-        Net is positive when exporting and negative when importing, matching the
-        sign of the grid forecast and of gridNetKwh elsewhere in the project.
-        The two sides are each a positive magnitude of their own direction.
-
-        The meters are read separately and always have been; what changed is
-        that both sides now survive the call. Netting them here discards the
-        one thing money needs — a slot can import at one rate and export at
-        another, and no rate applied to the net reproduces what was charged.
+        Each is a positive magnitude of its own direction, never netted: a slot
+        can do both, the chart draws both, and each is priced at its own rate.
 
         Only one of the two meters needs to be configured; the missing side
         contributes zero, the same way a snapshot slot without one of the grid
@@ -1718,19 +1711,14 @@ class SolarInspector:
         import_entity = meters.grid_import
         export_entity = meters.grid_export
         if not import_entity and not export_entity:
-            return [], [], []
+            return [], []
 
         imported = slot_energy_by_entity.get(import_entity) or {} if import_entity else {}
         exported = slot_energy_by_entity.get(export_entity) or {} if export_entity else {}
         slots = imported.keys() | exported.keys()
-        net_wh_by_slot = {
-            slot: (exported.get(slot, 0.0) - imported.get(slot, 0.0)) * 1000.0
-            for slot in slots
-        }
         import_wh_by_slot = {slot: imported.get(slot, 0.0) * 1000.0 for slot in slots}
         export_wh_by_slot = {slot: exported.get(slot, 0.0) * 1000.0 for slot in slots}
         return (
-            _slot_energy_points(net_wh_by_slot, target_date),
             _slot_energy_points(import_wh_by_slot, target_date),
             _slot_energy_points(export_wh_by_slot, target_date),
         )
@@ -1836,11 +1824,11 @@ class SolarInspector:
         self,
         target_date: date,
         slot_energy_by_entity: dict[str, dict[datetime, float]],
-    ) -> list[dict]:
-        """Load per-15-min net battery energy for target_date.
+    ) -> tuple[list[dict], list[dict]]:
+        """Load per-15-min battery energy for target_date, as (charged, discharged).
 
-        Positive is charged into the battery, negative is discharged out of it,
-        matching the sign of the archived batteryNetWh.
+        Each is a positive magnitude of its own direction, over the union of
+        both meters' slots, like :meth:`_load_grid_actual_for_date`.
 
         These are the inverter's own charge/discharge meters rather than a
         difference of the stored-energy level, so round-trip losses stay on the
@@ -1854,17 +1842,21 @@ class SolarInspector:
         charge_entity = meters.battery_charge
         discharge_entity = meters.battery_discharge
         if not charge_entity and not discharge_entity:
-            return []
+            return [], []
 
         charged = slot_energy_by_entity.get(charge_entity) or {} if charge_entity else {}
         discharged = (
             slot_energy_by_entity.get(discharge_entity) or {} if discharge_entity else {}
         )
-        net_wh_by_slot = {
-            slot: (charged.get(slot, 0.0) - discharged.get(slot, 0.0)) * 1000.0
-            for slot in charged.keys() | discharged.keys()
+        slots = charged.keys() | discharged.keys()
+        charge_wh_by_slot = {slot: charged.get(slot, 0.0) * 1000.0 for slot in slots}
+        discharge_wh_by_slot = {
+            slot: discharged.get(slot, 0.0) * 1000.0 for slot in slots
         }
-        return _slot_energy_points(net_wh_by_slot, target_date)
+        return (
+            _slot_energy_points(charge_wh_by_slot, target_date),
+            _slot_energy_points(discharge_wh_by_slot, target_date),
+        )
 
     def _battery_soc_entity_id(self) -> str | None:
         battery = read_battery_entity_config(self._config)

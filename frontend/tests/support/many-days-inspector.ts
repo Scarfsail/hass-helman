@@ -128,9 +128,12 @@ export async function mountManyDays(page: Page, options: ManyDaysOptions = {}): 
             const isoDay = (offset: number) => new Date(todayMs + offset * dayMs).toISOString().slice(0, 10);
 
             // A day already lived through carries actuals instead of a schedule:
-            // production, a measured SoC range, and grid samples signed the
-            // payload's way — positive leaves the house's demand (export).
+            // production, a measured SoC range, and what the grid took and gave.
             const isPast = (date: string) => date < isoDay(0);
+            const hourlyWh = (wh: (hour: number) => number) => Array.from({ length: 24 }, (_, hour) => ({
+                slot: `${String(hour).padStart(2, "0")}:00`,
+                valueWh: wh(hour),
+            }));
             const historySeries = (date: string) => isPast(date)
                 ? {
                     batterySocActual: [
@@ -138,12 +141,10 @@ export async function mountManyDays(page: Page, options: ManyDaysOptions = {}): 
                         { slot: "12:00", pct: 84 },
                         { slot: "23:00", pct: 47 },
                     ],
-                    gridActual: Array.from({ length: 24 }, (_, hour) => ({
-                        slot: `${String(hour).padStart(2, "0")}:00`,
-                        valueWh: hour >= 8 && hour < 16 ? 500 : -300,
-                    })),
+                    gridImportActual: hourlyWh((hour) => (hour >= 8 && hour < 16 ? 0 : 300)),
+                    gridExportActual: hourlyWh((hour) => (hour >= 8 && hour < 16 ? 500 : 0)),
                 }
-                : { batterySocActual: [], gridActual: [] };
+                : { batterySocActual: [], gridImportActual: [], gridExportActual: [] };
 
             const inspectorPayload = (date: string) => (window.__inspectorDay({ date,
                 status: "ok",

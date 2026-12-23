@@ -45,34 +45,41 @@ function bucketStart(minutes: number, slotMinutesWidth: number): number {
  * this series actually claims to cover rather than the whole day, for the
  * same reason the edges are not holes — a series that only ever covered the
  * afternoon is complete for the afternoon, not a third missing.
+ *
+ * `opposite` is the other direction of the same flow, switched and marked with
+ * this one. Each direction is walked over its own span and the results are
+ * joined, so a hole in either one counts and a shared hole counts once.
  */
 export function seriesCoverage(
   points: readonly InspectorPoint[],
   granularityMinutes: number,
+  opposite: readonly InspectorPoint[] = [],
 ): { missing: number[]; expected: number } {
-  const present = new Set<number>();
-  for (const point of points) {
-    const minutes = slotMinutes(point.slot);
-    if (minutes !== null) present.add(minutes);
+  const missing = new Set<number>();
+  const expected = new Set<number>();
+  for (const direction of [points, opposite]) {
+    const present = new Set<number>();
+    for (const point of direction) {
+      const minutes = slotMinutes(point.slot);
+      if (minutes !== null) present.add(minutes);
+    }
+    if (present.size === 0) continue;
+    const last = Math.max(...present);
+    for (let minutes = Math.min(...present); minutes <= last; minutes += granularityMinutes) {
+      expected.add(minutes);
+      if (!present.has(minutes)) missing.add(minutes);
+    }
   }
-  if (present.size === 0) return { missing: [], expected: 0 };
-  const first = Math.min(...present);
-  const last = Math.max(...present);
-  const missing: number[] = [];
-  let expected = 0;
-  for (let minutes = first; minutes <= last; minutes += granularityMinutes) {
-    expected += 1;
-    if (!present.has(minutes)) missing.push(minutes);
-  }
-  return { missing, expected };
+  return { missing: [...missing].sort((a, b) => a - b), expected: expected.size };
 }
 
 /** `seriesCoverage`'s holes alone, for the callers that need nothing else. */
 export function missingSlotMinutes(
   points: readonly InspectorPoint[],
   granularityMinutes: number,
+  opposite?: readonly InspectorPoint[],
 ): number[] {
-  return seriesCoverage(points, granularityMinutes).missing;
+  return seriesCoverage(points, granularityMinutes, opposite).missing;
 }
 
 /**
@@ -99,7 +106,11 @@ export function missingSlotMinutes(
  * solar slots, say — is absent by design between its entries, and running
  * this over it would mark the whole day.
  */
-export type CoverageSeries = { key: string; points: readonly InspectorPoint[] };
+export type CoverageSeries = {
+  key: string;
+  points: readonly InspectorPoint[];
+  opposite?: readonly InspectorPoint[];
+};
 
 export function missingMinutesByBucket(
   series: readonly CoverageSeries[],
@@ -107,8 +118,8 @@ export function missingMinutesByBucket(
   granularityMinutes: number,
 ): Map<number, Map<string, number>> {
   const buckets = new Map<number, Map<string, number>>();
-  for (const { key, points } of series) {
-    for (const minutes of missingSlotMinutes(points, granularityMinutes)) {
+  for (const { key, points, opposite } of series) {
+    for (const minutes of missingSlotMinutes(points, granularityMinutes, opposite)) {
       const start = bucketStart(minutes, slotMinutes);
       const perSeries = buckets.get(start) ?? new Map<string, number>();
       perSeries.set(key, (perSeries.get(key) ?? 0) + 1);
@@ -532,8 +543,8 @@ export function expandSlotsToNative(
 export function houseSourceMixBySlot(
   series: {
     houseActual: readonly InspectorPoint[];
-    gridActual: readonly InspectorPoint[];
-    batteryActual: readonly InspectorPoint[];
+    gridImportActual: readonly InspectorPoint[];
+    batteryDischargeActual: readonly InspectorPoint[];
   },
   slots: readonly string[],
 ): Map<string, BucketSourceMix> {
@@ -547,12 +558,12 @@ export function houseSourceMixBySlot(
     return map;
   };
   const house = bySlot(series.houseActual);
-  const grid = bySlot(series.gridActual);
-  const battery = bySlot(series.batteryActual);
+  const imported = bySlot(series.gridImportActual);
+  const discharged = bySlot(series.batteryDischargeActual);
 
   const mixes = new Map<string, BucketSourceMix>();
   for (const slot of slots) {
-    const mix = sourceMixFromTotals(house.get(slot), grid.get(slot) ?? 0, battery.get(slot) ?? 0);
+    const mix = sourceMixFromTotals(house.get(slot), imported.get(slot) ?? 0, discharged.get(slot) ?? 0);
     if (mix !== null) mixes.set(slot, mix);
   }
   return mixes;
@@ -562,25 +573,24 @@ export function houseSourceMixBySlot(
  * The mix rule itself, over one bucket's totals -- a slot's or a whole day's.
  *
  * Both granularities call this so the bars are coloured by one rule rather than
- * by two implementations that agree until one is edited. `gridWh` and
- * `batteryWh` arrive in the project's consumption-positive convention: positive
- * grid is export and positive battery is charge, so the flows that reach the
- * house are the negated sides. Each is clamped at zero and capped at what the
- * house has left, so a meter that over-reports cannot push solar negative.
+ * by two implementations that agree until one is edited. `importedWh` and
+ * `dischargedWh` are what the grid and the battery delivered, each capped at
+ * what the house has left, so a meter that over-reports cannot push solar
+ * negative.
  *
  * Returns null where there is nothing to colour: no house total, a house total
  * that is not positive, or three parts that all came out zero.
  */
 export function sourceMixFromTotals(
   houseWh: number | undefined | null,
-  gridWh: number,
-  batteryWh: number,
+  importedWh: number,
+  dischargedWh: number,
 ): BucketSourceMix | null {
   if (houseWh === undefined || houseWh === null || !Number.isFinite(houseWh) || houseWh <= 0) {
     return null;
   }
-  const fromGrid = Math.min(houseWh, Math.max(0, -gridWh));
-  const fromBattery = Math.min(houseWh - fromGrid, Math.max(0, -batteryWh));
+  const fromGrid = Math.min(houseWh, importedWh);
+  const fromBattery = Math.min(houseWh - fromGrid, dischargedWh);
   const fromSolar = Math.max(0, houseWh - fromGrid - fromBattery);
   const mix: BucketSourceMix = {};
   // nodeAccentColor, not the raw palette value: these are backgrounds drawn

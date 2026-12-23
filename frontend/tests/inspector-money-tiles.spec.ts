@@ -103,7 +103,7 @@ test.describe("solar inspector money tiles", () => {
     test("the day's tiles report the payload's totals, running slot included", async ({ page }) => {
         await mount(page);
         // 15 CZK, not the 5 the drawn series adds up to: the slot in progress
-        // counts here exactly as it counts in gridActualWh beside it.
+        // counts here exactly as it counts in the grid energy beside it.
         expect(await moneyTile(page, "Import cost")).toBe("15.00 CZK");
         expect(await moneyTile(page, "Export gain")).toBe("1.00 CZK");
         expect(await moneyTile(page, "Net cost")).toBe("14.00 CZK");

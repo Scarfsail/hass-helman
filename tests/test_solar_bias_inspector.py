@@ -91,16 +91,20 @@ def test_inspector_day_serializes_frontend_contract():
         "status", "timezone", "totals", "trainedAt", "unrecordedLayerSlots",
     }
     assert set(payload["series"]) == {
-        "actual", "batteryActual", "batteryForecast", "batterySocActual",
+        "actual", "batteryChargeActual", "batteryChargeForecast",
+        "batteryDischargeActual", "batteryDischargeForecast", "batterySocActual",
         "batterySocForecast", "corrected", "exportPrice", "factors",
-        "gridActual", "gridForecast", "houseActual", "houseActualBreakdown",
+        "gridExportActual", "gridExportForecast", "gridImportActual",
+        "gridImportForecast", "houseActual", "houseActualBreakdown",
         "houseForecast", "houseForecastBreakdown", "impact", "importPrice",
         "invalidated", "moneyActual", "moneyForecast", "profiled", "raw",
         "snowAware",
     }
     assert set(payload["totals"]) == {
-        "actualWh", "batteryActualWh", "batteryForecastWh", "correctedWh",
-        "finalWh", "gridActualWh", "gridForecastWh", "houseActualWh",
+        "actualWh", "batteryChargeActualWh", "batteryChargeForecastWh",
+        "batteryDischargeActualWh", "batteryDischargeForecastWh", "correctedWh",
+        "finalWh", "gridExportActualWh", "gridExportForecastWh",
+        "gridImportActualWh", "gridImportForecastWh", "houseActualWh",
         "houseForecastWh", "moneyActual", "moneyForecast", "profiledWh",
         "rawWh", "snowAwareWh",
     }

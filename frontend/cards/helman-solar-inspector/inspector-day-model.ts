@@ -50,6 +50,10 @@ import {
 
 export const MINUTES_PER_DAY = 1440;
 
+/**
+ * What the legend and the card's `chart_series` switch. A grid or battery key
+ * stands for both directions, which the payload carries as two series.
+ */
 export type SeriesKey =
   | "corrected"
   | "actual"
@@ -133,10 +137,15 @@ export type InspectorPayload = {
     houseForecastBreakdown: HouseBreakdownPoint[];
     batterySocForecast: BatterySocPoint[];
     batterySocActual: BatterySocPoint[];
-    gridForecast: InspectorPoint[];
-    gridActual: InspectorPoint[];
-    batteryForecast: InspectorPoint[];
-    batteryActual: InspectorPoint[];
+    /** Each grid and battery direction on its own, as a positive amount: one slot can hold both. */
+    gridImportForecast: InspectorPoint[];
+    gridExportForecast: InspectorPoint[];
+    gridImportActual: InspectorPoint[];
+    gridExportActual: InspectorPoint[];
+    batteryChargeForecast: InspectorPoint[];
+    batteryDischargeForecast: InspectorPoint[];
+    batteryChargeActual: InspectorPoint[];
+    batteryDischargeActual: InspectorPoint[];
     /**
      * What the grid charged and paid per slot. Unlike the forecast/actual pairs
      * above, each rail already spans the whole day: the backend joins recorder
@@ -162,10 +171,14 @@ export type InspectorPayload = {
     actualWh: number | null;
     houseForecastWh: number | null;
     houseActualWh: number | null;
-    gridForecastWh: number | null;
-    gridActualWh: number | null;
-    batteryForecastWh: number | null;
-    batteryActualWh: number | null;
+    gridImportForecastWh: number | null;
+    gridExportForecastWh: number | null;
+    gridImportActualWh: number | null;
+    gridExportActualWh: number | null;
+    batteryChargeForecastWh: number | null;
+    batteryDischargeForecastWh: number | null;
+    batteryChargeActualWh: number | null;
+    batteryDischargeActualWh: number | null;
     /** Null where the day priced nothing for that vintage. */
     moneyActual: MoneyTotals | null;
     moneyForecast: MoneyTotals | null;
@@ -286,13 +299,12 @@ export function payloadGranularity(payload: InspectorPayload | null): number {
 }
 
 /**
- * Flip a consumption-positive payload series into the chart's sign convention.
+ * Flip a consumer's series into the chart's sign convention.
  *
- * The payload counts energy leaving the house's demand as positive: the house
- * consuming, the grid taking an export, the battery charging. The chart instead
- * draws whatever *supplies* the house upwards and whatever *draws from it*
- * downwards, so grid import, battery discharge and solar all rise above zero.
- * Solar is production-positive already and needs no flip.
+ * Every payload series is a positive amount. The chart draws whatever
+ * *supplies* the slot upwards and whatever *consumes* in it downwards, so the
+ * house, the battery's charge and the grid export go below zero. Solar, battery
+ * discharge and grid import supply and need no flip.
  */
 function asSupplyPositive(points: InspectorPoint[]): InspectorPoint[] {
   return points.map((point) => ({ ...point, valueWh: -point.valueWh }));
@@ -359,7 +371,10 @@ export function buildDayView(payload: InspectorPayload, slot: number): DayView {
   // slot we are still inside would otherwise sum a part-hour of actuals into a
   // full-hour column and read as a collapse against the forecast.
   const coverUntil = actualsCoverUntil(
-    [s.actual, s.invalidated, s.houseActual, s.gridActual, s.batteryActual],
+    [
+      s.actual, s.invalidated, s.houseActual,
+      s.gridImportActual, s.gridExportActual, s.batteryChargeActual, s.batteryDischargeActual,
+    ],
     payloadGranularity(payload),
   );
   const measured = (points: InspectorPoint[]) =>
@@ -391,10 +406,14 @@ export function buildDayView(payload: InspectorPayload, slot: number): DayView {
         aggregateBreakdownSeries(s.houseActualBreakdown, slot),
         slot, coverUntil, (p) => slotToMinutes(p.slot),
       ),
-      gridForecast: aggregateWhSeries(s.gridForecast, slot),
-      gridActual: measured(s.gridActual),
-      batteryForecast: aggregateWhSeries(s.batteryForecast, slot),
-      batteryActual: measured(s.batteryActual),
+      gridImportForecast: aggregateWhSeries(s.gridImportForecast, slot),
+      gridExportForecast: aggregateWhSeries(s.gridExportForecast, slot),
+      gridImportActual: measured(s.gridImportActual),
+      gridExportActual: measured(s.gridExportActual),
+      batteryChargeForecast: aggregateWhSeries(s.batteryChargeForecast, slot),
+      batteryDischargeForecast: aggregateWhSeries(s.batteryDischargeForecast, slot),
+      batteryChargeActual: measured(s.batteryChargeActual),
+      batteryDischargeActual: measured(s.batteryDischargeActual),
       // The forecast reports the level its slot ends at, so a wider bucket
       // takes its last reading; the actual is an instantaneous reading at the
       // slot start, so its bucket takes the first.
@@ -436,10 +455,10 @@ export function dayCoverage(
     { key: "actual", points: s.actual },
     { key: "houseForecast", points: s.houseForecast },
     { key: "houseActual", points: s.houseActual },
-    { key: "gridForecast", points: s.gridForecast },
-    { key: "gridActual", points: s.gridActual },
-    { key: "batteryForecast", points: s.batteryForecast },
-    { key: "batteryActual", points: s.batteryActual },
+    { key: "gridForecast", points: s.gridImportForecast, opposite: s.gridExportForecast },
+    { key: "gridActual", points: s.gridImportActual, opposite: s.gridExportActual },
+    { key: "batteryForecast", points: s.batteryChargeForecast, opposite: s.batteryDischargeForecast },
+    { key: "batteryActual", points: s.batteryChargeActual, opposite: s.batteryDischargeActual },
   ];
   return {
     // The scrim marks what the chart is drawing, so a series the legend has
@@ -456,7 +475,7 @@ export function dayCoverage(
     // to carry its own caveat whether or not its curve is drawn.
     series: new Map(
       whSeries
-        .map(({ key, points }) => [key as SeriesKey, seriesCoverage(points, granularity)] as const)
+        .map(({ key, points, opposite }) => [key as SeriesKey, seriesCoverage(points, granularity, opposite)] as const)
         .filter(([, coverage]) => coverage.missing.length > 0)
         .map(([key, coverage]) => [key, { missing: coverage.missing.length, expected: coverage.expected }]),
     ),
@@ -488,6 +507,9 @@ export function dayHasSeries(payload: InspectorPayload, houseFocus: boolean): bo
  * in the lighter house shade. Each pair sums to the same house total, so every
  * band above them keeps its place and the day's shape is unchanged; only its
  * subdivision appears.
+ *
+ * The battery's and the grid's two directions are bands of their own, so a
+ * slot that did both draws both.
  *
  * The fill boundary comes with them: the first slot the forecast has to speak
  * for alone, one past the last measured slot. With no actuals at all the
@@ -522,25 +544,29 @@ export function buildStacks(
   const forecastSplit = splitHouseByDeferrable(series.houseForecast, series.houseForecastBreakdown);
   const solarForecast = layer("corrected", CHART_COLORS.corrected, series.corrected, false);
   const solarActual = layer("actual", CHART_COLORS.actual, series.actual, false);
-  // Each family's two bands share one `SeriesKey` and its single legend entry,
-  // so hiding house still collapses the pair.
+  // Each family's two bands share one `SeriesKey`, so hiding house collapses
+  // the pair, and hiding the battery or the grid collapses both directions.
   const houseForecastNonDeferrable = layer("houseForecast", CHART_COLORS.house, forecastSplit.nonDeferrable, true);
   const houseForecastDeferrable = layer("houseForecast", CHART_COLORS.houseDeferrable, forecastSplit.deferrable, true);
   const houseActualNonDeferrable = layer("houseActual", CHART_COLORS.house, actualSplit.nonDeferrable, true);
   const houseActualDeferrable = layer("houseActual", CHART_COLORS.houseDeferrable, actualSplit.deferrable, true);
-  const batteryForecast = layer("batteryForecast", CHART_COLORS.battery, series.batteryForecast, true);
-  const batteryActual = layer("batteryActual", CHART_COLORS.battery, series.batteryActual, true);
-  const gridForecast = layer("gridForecast", CHART_COLORS.grid, series.gridForecast, true);
-  const gridActual = layer("gridActual", CHART_COLORS.grid, series.gridActual, true);
+  const dischargeForecast = layer("batteryForecast", CHART_COLORS.battery, series.batteryDischargeForecast, false);
+  const chargeForecast = layer("batteryForecast", CHART_COLORS.battery, series.batteryChargeForecast, true);
+  const dischargeActual = layer("batteryActual", CHART_COLORS.battery, series.batteryDischargeActual, false);
+  const chargeActual = layer("batteryActual", CHART_COLORS.battery, series.batteryChargeActual, true);
+  const importForecast = layer("gridForecast", CHART_COLORS.grid, series.gridImportForecast, false);
+  const exportForecast = layer("gridForecast", CHART_COLORS.grid, series.gridExportForecast, true);
+  const importActual = layer("gridActual", CHART_COLORS.grid, series.gridImportActual, false);
+  const exportActual = layer("gridActual", CHART_COLORS.grid, series.gridExportActual, true);
   const actual: StackSet = {
-    positive: [solarActual, batteryActual, gridActual],
-    negative: [houseActualNonDeferrable, houseActualDeferrable, batteryActual, gridActual],
+    positive: [solarActual, dischargeActual, importActual],
+    negative: [houseActualNonDeferrable, houseActualDeferrable, chargeActual, exportActual],
   };
   const lastActual = lastStackSlot(actual);
   return {
     forecast: {
-      positive: [solarForecast, batteryForecast, gridForecast],
-      negative: [houseForecastNonDeferrable, houseForecastDeferrable, batteryForecast, gridForecast],
+      positive: [solarForecast, dischargeForecast, importForecast],
+      negative: [houseForecastNonDeferrable, houseForecastDeferrable, chargeForecast, exportForecast],
     },
     actual,
     fillFromMinutes: lastActual === null ? Number.NEGATIVE_INFINITY : lastActual + slot,

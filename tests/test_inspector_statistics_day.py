@@ -35,7 +35,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 from _fakes import DummyStore as _DummyStore, solar_inspector
-from _fakes import FakeInspectorLiveSources, _bias_service_config
+from _fakes import FakeInspectorLiveSources, _bias_service_config, flow_directions
 from homeassistant.components import recorder
 from homeassistant.util import dt as dt_util
 
@@ -119,7 +119,6 @@ SOLAR_FORECAST_CORRECTED = "sensor.helman_solar_forecast_current_corrected"
 HOUSE_FORECAST = "sensor.helman_house_consumption_forecast_current"
 BATTERY_SOC_FORECAST = "sensor.helman_battery_soc_forecast_current"
 BATTERY_NET_FORECAST = "sensor.helman_battery_net_forecast_current"
-GRID_NET_FORECAST = "sensor.helman_grid_net_forecast_current"
 GRID_IMPORT_FORECAST = "sensor.helman_grid_import_forecast_current"
 GRID_EXPORT_FORECAST = "sensor.helman_grid_export_forecast_current"
 
@@ -346,7 +345,7 @@ class TestSourceChoice(unittest.IsolatedAsyncioTestCase):
 class TestMeasuredSeries(unittest.IsolatedAsyncioTestCase):
     """What a statistics-only day actually draws."""
 
-    async def test_every_meter_series_comes_back_hourly_and_signed_as_before(self):
+    async def test_every_meter_series_comes_back_hourly_and_per_direction(self):
         _set_rows(
             {
                 SOLAR_METER: _meter_series(_hour(f"{PURGED_DAY}T07:00:00+02:00"), [10.0, 12.0, 15.0]),
@@ -360,17 +359,21 @@ class TestMeasuredSeries(unittest.IsolatedAsyncioTestCase):
 
         payload = await _purged_day()
         series = payload["series"]
-        first = f"{PURGED_DAY}T08:00:00+02:00"
 
         self.assertEqual(
             [(p["slot"], p["valueWh"]) for p in series["actual"]],
             [("08:00", 2000.0), ("09:00", 3000.0)],
         )
         self.assertEqual(series["houseActual"], [{"slot": "08:00", "valueWh": 500.0}])
-        # Net grid is positive when exporting: 1.0 kWh out against 0.25 kWh in.
-        self.assertEqual(series["gridActual"], [{"slot": "08:00", "valueWh": 750.0}])
-        # Net battery is positive when charging: 0.5 kWh in against 0.125 out.
-        self.assertEqual(series["batteryActual"], [{"slot": "08:00", "valueWh": 375.0}])
+        # One hour that did both keeps both, each from its own meter.
+        self.assertEqual(
+            flow_directions(payload, "gridImportActual", "gridExportActual"),
+            [("08:00", 250.0, 1000.0)],
+        )
+        self.assertEqual(
+            flow_directions(payload, "batteryChargeActual", "batteryDischargeActual"),
+            [("08:00", 500.0, 125.0)],
+        )
         self.assertEqual(payload["totals"]["actualWh"], 5000.0)
 
     async def test_a_measurement_is_read_as_its_hourly_mean(self):
@@ -398,16 +401,16 @@ class TestMeasuredSeries(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_the_battery_forecast_series_come_back_hourly_from_statistics(self):
-        # The retired store's five series are now entities, so a purged day draws
+        # The recorded battery forecast is a set of entities, so a purged day draws
         # them from the same one statistics read as everything else, at hour
-        # grain. The SoC is its hourly mean percent. The four Wh entities publish
+        # grain. The SoC is its hourly mean percent. The Wh entities publish
         # *one slot's* energy, so an hour holds four of them and the hour's mean
         # is a quarter of the hour's forecast: the point carries mean * 1000 * 4,
         # commensurable with the hour-total actuals on this same path.
         #
-        # Grid net forecast is pinned equal to grid net actual for this hour so
-        # the two totals must come out identical -- the regression guard, since
-        # dropping the * 4 quartered the forecast against a full-size actual.
+        # Each grid direction's forecast is pinned equal to its actual for this
+        # hour so the totals must come out identical -- the regression guard,
+        # since dropping the * 4 quartered the forecast against a full-size actual.
         _set_rows(
             {
                 GRID_IMPORT_METER: _meter_series(
@@ -419,13 +422,17 @@ class TestMeasuredSeries(unittest.IsolatedAsyncioTestCase):
                 BATTERY_SOC_FORECAST: [
                     _row(_hour(f"{PURGED_DAY}T08:00:00+02:00"), mean=54.0),
                 ],
-                # 0.1875 kWh mean * 1000 * 4 = 750 Wh, the hour's net (1.0 kWh
-                # exported minus 0.25 kWh imported).
-                GRID_NET_FORECAST: [
-                    _row(_hour(f"{PURGED_DAY}T08:00:00+02:00"), mean=0.1875),
+                # Mean kWh * 1000 * 4: 250 Wh imported, 1000 Wh exported.
+                GRID_IMPORT_FORECAST: [
+                    _row(_hour(f"{PURGED_DAY}T08:00:00+02:00"), mean=0.0625),
                 ],
+                GRID_EXPORT_FORECAST: [
+                    _row(_hour(f"{PURGED_DAY}T08:00:00+02:00"), mean=0.25),
+                ],
+                # Only the battery's net is recorded; its sign says the direction.
                 BATTERY_NET_FORECAST: [
                     _row(_hour(f"{PURGED_DAY}T08:00:00+02:00"), mean=0.3),
+                    _row(_hour(f"{PURGED_DAY}T09:00:00+02:00"), mean=-0.2),
                 ],
             }
         )
@@ -437,18 +444,19 @@ class TestMeasuredSeries(unittest.IsolatedAsyncioTestCase):
             payload["series"]["batterySocForecast"], [{"slot": "08:00", "pct": 54.0}]
         )
         self.assertEqual(
-            payload["series"]["gridForecast"],
-            [{"slot": "08:00", "valueWh": 750.0}],
+            flow_directions(payload, "gridImportForecast", "gridExportForecast"),
+            [("08:00", 250.0, 1000.0)],
         )
         self.assertEqual(
-            payload["series"]["batteryForecast"],
-            [{"slot": "08:00", "valueWh": 1200.0}],
+            flow_directions(payload, "batteryChargeForecast", "batteryDischargeForecast"),
+            [("08:00", 1200.0, 0.0), ("09:00", 0.0, 800.0)],
         )
         # Forecast and actual are the same quantity at the same scale: an hour
         # where they are equal produces equal day totals.
-        self.assertEqual(payload["series"]["gridActual"][0]["valueWh"], 750.0)
+        totals = payload["totals"]
         self.assertEqual(
-            payload["totals"]["gridForecastWh"], payload["totals"]["gridActualWh"]
+            (totals["gridImportForecastWh"], totals["gridExportForecastWh"]),
+            (totals["gridImportActualWh"], totals["gridExportActualWh"]),
         )
 
     async def test_a_price_rail_holds_its_hourly_rate_across_the_hour(self):
@@ -563,7 +571,6 @@ class TestMeasuredSeries(unittest.IsolatedAsyncioTestCase):
                 BATTERY_SOC,
                 HOUSE_FORECAST,
                 BATTERY_SOC_FORECAST,
-                GRID_NET_FORECAST,
                 GRID_IMPORT_FORECAST,
                 GRID_EXPORT_FORECAST,
                 BATTERY_NET_FORECAST,
