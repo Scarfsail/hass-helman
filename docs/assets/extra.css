@@ -15,6 +15,13 @@
   --md-typeset-a-color: #43d1e8;
 }
 
+/* The icon's teal fades on the light scheme's teal header. */
+[data-md-color-scheme="default"] .md-logo img {
+  background: #fff;
+  border-radius: 50%;
+  box-shadow: 0 0 0 0.1rem #fff;
+}
+
 /* Screenshots: framed, never wider than the column. */
 .md-typeset img.shot {
   border-radius: 10px;

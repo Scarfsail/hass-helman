@@ -2,6 +2,7 @@ import logging
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import config_validation as cv
 
 from .const import (
     CONFIG_BRIDGE_RELEASE,
@@ -21,6 +22,7 @@ from .coordinator import HelmanCoordinator
 from .storage import HelmanStorage, config_revision
 from .websockets import async_register_websocket_commands
 
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 PLATFORMS = ["sensor", "select", "switch", "button"]
 _LOGGER = logging.getLogger(__name__)
 
