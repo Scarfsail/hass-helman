@@ -1,794 +1,779 @@
-import type { SolarInspector } from "./support/elements";
 import { test, expect, type Page } from "@playwright/test";
 
-import { FIXED_NOW_ISO, FIXED_TODAY } from "./support/fixed-clock";
-import { pressStop } from "./support/inspector";
-import { FORECAST_DAYS, OFFERED_DAYS, SCHEDULED_DAYS, dayAt, loadCardBundle, mountManyDays, type ManyDaysOptions } from "./support/many-days-inspector";
+import type { FramePart } from "../cards/helman-solar-inspector/day-ribbon-geometry";
+import { nextFrame } from "./support/card-page";
+import { answerHeld, cell, heldRanges, holdAggregates, previewBands, readRanges, socBars, spotAt, touchDrag } from "./support/day-line";
+import { pressStop, pressWindow } from "./support/inspector";
 import { selectedSpan } from "./support/inspector-aggregate-harness";
-import type { HelmanSolarDayPills } from "../cards/helman-solar-inspector/helman-solar-day-pills";
-import type { HelmanSolarInspector } from "../cards/helman-solar-inspector/helman-solar-inspector";
+import type { SolarInspector } from "./support/elements";
+import { OFFERED_DAYS, dayAt, loadCardBundle, mountManyDays, type ManyDaysOptions } from "./support/many-days-inspector";
+import { pressDay, readView, releaseDay, requestedDates, setClock } from "./support/pan-inspector";
 
 /**
- * The solar inspector's day pills: the calendar of days the picker opens.
+ * The inspector's calendar, open over the day view: that it draws the ribbon's
+ * days, what pressing and dragging in it does, that neither scrolls it, how a
+ * window across the end of a week behaves, and which days it reads.
  *
- * One pill per day, each drawing that whole day with the schedule card's own
- * gauges. What is worth pinning is exactly what makes it usable — that every
- * offered day gets a pill whether or not the schedule reaches it, that a click
- * actually loads the day, and that each of its two bars writes the figures it
- * draws: solar's total, and the SoC band's two ends. The closed day view's
- * days are `inspector-day-ribbon.spec.ts`.
+ * What a day draws and how a drag is held to its limits is the ribbon's too:
+ * `inspector-day-ribbon.spec.ts` and `inspector-day-ribbon-geometry.spec.ts`. The
+ * month view's calendar is `inspector-pill-chart-link.spec.ts`.
  */
 
-type PillReadout = {
-    day: string;
-    label: string;
-    title: string;
-    selected: boolean;
-    /** "measured" / "mixed" / "forecast", as the pill labels its own day. */
-    dayState: string;
-    /** Gauge kind → the figure it wrote, or "" when it wrote none. */
-    gauges: Array<{
-        kind: string;
-        text: string;
-        unavailable: boolean;
-        fillWidth: string;
-        forecast: boolean;
-        /** Every fill the bar drew, in paint order, and which is the measured one. */
-        fills: Array<{ width: string; measured: boolean }>;
-    }>;
-};
+const HOUR = 60;
+/** A Wednesday. The weeks here begin on a Monday. */
+const TODAY = dayAt(0);
+const SUNDAY = "2026-10-25";
+const MONDAY = "2026-10-26";
+const LAST_DAY = dayAt(OFFERED_DAYS - 1);
+/** At noon a following window opens an hour before now, 12 h long. */
+const OPENING = { selected: TODAY, start: 11 * HOUR, end: 23 * HOUR, following: true };
 
-async function readPills(page: Page): Promise<PillReadout[]> {
-    return page.evaluate(() => {
-        const root = document.querySelector("helman-solar-inspector")
-            ?.shadowRoot?.querySelector("helman-solar-day-pills")?.shadowRoot;
-        return Array.from(root?.querySelectorAll(".pill") ?? []).map((pill) => ({
-            day: pill.getAttribute("data-day") ?? "",
-            label: pill.querySelector(".pill-label")?.textContent?.trim() ?? "",
-            title: pill.getAttribute("title") ?? "",
-            selected: pill.getAttribute("aria-pressed") === "true",
-            dayState: pill.getAttribute("data-day-state") ?? "",
-            gauges: Array.from(pill.querySelectorAll(".day-aggregate-gauge")).map((gauge) => ({
-                kind: ["solar", "battery", "grid"].find((k) => gauge.classList.contains(k)) ?? "",
-                text: gauge.textContent?.trim() ?? "",
-                unavailable: gauge.classList.contains("unavailable"),
-                fillWidth: (gauge.querySelector(".day-aggregate-gauge-fill") as HTMLElement | null)?.style.width ?? "",
-                forecast: gauge.classList.contains("forecast"),
-                fills: Array.from(gauge.querySelectorAll(".day-aggregate-gauge-fill")).map((fill) => ({
-                    width: (fill as HTMLElement).style.width,
-                    measured: fill.classList.contains("measured"),
-                })),
-            })),
-        }));
-    });
+const calendar = (page: Page) => page.locator("helman-solar-day-pills");
+const scroller = (page: Page) => calendar(page).locator(".scroller");
+const frames = (page: Page) => calendar(page).locator(".frame");
+
+type MountOptions = ManyDaysOptions & { width?: number; settled?: boolean };
+
+/** Mount the inspector with its calendar open, and unless told otherwise with the days in it read. */
+async function mount(page: Page, { width = 1200, settled = true, ...options }: MountOptions = {}): Promise<void> {
+    await page.setViewportSize({ width, height: 1000 });
+    // Jumps are instant, so what one brings into view can be read at once.
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await loadCardBundle(page);
+    await mountManyDays(page, { minDaysBack: 120, firstWeekday: "monday", measureToday: true, ...options });
+    await toggleCalendar(page);
+    await expect(cell(page, TODAY)).toBeInViewport({ ratio: 1 });
+    if (settled) await expect(cell(page, "2026-10-19")).not.toHaveAttribute("data-waiting");
 }
 
-/** Today's pill and the ones after it. */
-async function readPillsAhead(page: Page): Promise<PillReadout[]> {
-    return (await readPills(page)).filter((pill) => pill.day >= dayAt(0));
+const toggleCalendar = (page: Page) => page.locator("helman-solar-inspector .nav-more").click();
+
+/** Go to a month with the year and month rows over the calendar. */
+async function browseMonth(page: Page, month: string): Promise<void> {
+    await page.locator(`helman-solar-span-pills .years .pill[data-span="${month.slice(0, 4)}-01-01"]`).click();
+    await page.locator(`helman-solar-span-pills .months .pill[data-span="${month}-01"]`).click();
+    await expect.poll(() => browsedMonth(page)).toBe(`${month}-01`);
 }
 
-/** Mount the inspector with its calendar open on this month. */
-async function mountCalendar(page: Page, options: ManyDaysOptions = {}): Promise<void> {
-    await mountManyDays(page, options);
-    await pressMore(page);
-    await waitForDays(page, daysOfThisMonth());
-}
+/** The month the rows over the calendar light. */
+const browsedMonth = (page: Page) =>
+    page.locator("helman-solar-span-pills .months .pill.selected").getAttribute("data-span");
 
-/** Open or close the picker with its own toggle. */
-async function pressMore(page: Page): Promise<void> {
-    await page.evaluate(() => {
-        const root = document.querySelector("helman-solar-inspector")?.shadowRoot;
-        (root?.querySelector(".nav-more") as HTMLButtonElement | undefined)?.click();
-    });
-}
-
-/** Every day of the calendar month `today` falls in, in order. */
-function daysOfThisMonth(): string[] {
-    const today = new Date(FIXED_NOW_ISO);
-    const year = today.getUTCFullYear();
-    const month = today.getUTCMonth();
-    const last = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
-    return Array.from({ length: last }, (_, i) =>
-        new Date(Date.UTC(year, month, i + 1)).toISOString().slice(0, 10));
-}
-
-/** Wait until this many pills are drawn from measurements rather than forecast. */
-async function waitForHistoryPills(page: Page, count: number): Promise<void> {
-    await page.waitForFunction((expected) => {
-        const root = document.querySelector("helman-solar-inspector")
-            ?.shadowRoot?.querySelector("helman-solar-day-pills")?.shadowRoot;
-        return [...root!.querySelectorAll('.pill[data-day-state="measured"]')].filter((pill) =>
-            !root!.querySelector(".continuous") || pill.getAttribute("data-day")!.slice(0, 7) === new Date().toISOString().slice(0, 7)).length === expected;
-    }, count);
-}
-
-async function readMonthPills(page: Page): Promise<PillReadout[]> {
-    return (await readPills(page)).filter((pill) => pill.day.slice(0, 7) === FIXED_TODAY.slice(0, 7));
-}
-
-async function expectFirstColumn(page: Page, weekday: number): Promise<void> {
-    const column = await page.locator(`helman-solar-day-pills [data-day="${FIXED_TODAY.slice(0, 7)}-01"]`).evaluate((pill) => {
-        const row = pill.parentElement!;
-        const gap = parseFloat(getComputedStyle(row).columnGap);
-        return Math.round((pill.getBoundingClientRect().left - row.getBoundingClientRect().left) / (pill.getBoundingClientRect().width + gap));
-    });
-    expect(column).toBe((new Date(`${FIXED_TODAY.slice(0, 7)}-01T00:00:00Z`).getUTCDay() - weekday + 7) % 7);
-}
-
-async function readRequestedRanges(page: Page): Promise<string[]> {
-    return page.evaluate(() => [...((window as any).__requestedRanges as string[])]);
-}
-
-/** Wait until the row shows exactly these days, so a click has settled. */
-async function waitForDays(page: Page, days: string[]): Promise<void> {
-    await page.waitForFunction((expected) => {
-        const root = document.querySelector("helman-solar-inspector")
-            ?.shadowRoot?.querySelector("helman-solar-day-pills")?.shadowRoot;
-        const shown = Array.from(root?.querySelectorAll(".pill") ?? [])
-            .map((pill) => pill.getAttribute("data-day"));
-        if (root?.querySelector(".continuous")) {
-            const box = root.querySelector(".pill-row")!.getBoundingClientRect();
-            return expected.every((day) => {
-                const pill = root.querySelector(`[data-day="${day}"]`);
-                if (!pill) return false;
-                const rect = pill.getBoundingClientRect();
+/** The first days of the weeks wholly in view, and how far the calendar is scrolled. */
+function readCalendar(page: Page): Promise<{ weeks: string[]; scroll: number; held: number }> {
+    return calendar(page).evaluate((host) => {
+        const scroller = host.shadowRoot!.querySelector(".scroller")!;
+        const box = scroller.getBoundingClientRect();
+        const lines = [...scroller.querySelectorAll("helman-solar-day-line")];
+        return {
+            weeks: lines.filter((line) => {
+                const rect = line.getBoundingClientRect();
                 return rect.top >= box.top - 1 && rect.bottom <= box.bottom + 1;
-            });
-        }
-        return shown.length === expected.length && shown.every((day, i) => day === expected[i]);
-    }, days);
+            }).map((line) => line.shadowRoot!.querySelector<HTMLElement>(".day")!.dataset.day!),
+            scroll: scroller.scrollTop,
+            held: lines.length,
+        };
+    });
 }
 
-test.describe("solar inspector day pills", () => {
-    test.beforeEach(async ({ page }) => {
-        await loadCardBundle(page);
-        await mountCalendar(page);
-    });
+/** The pieces of the frame in minutes from `day`'s midnight, off the pixels they are drawn at, with the grips each has. */
+function readPieces(page: Page, day: string): Promise<Array<{ start: number; end: number; grips: string[] }>> {
+    return frames(page).evaluateAll((pieces, day) => pieces.map((piece) => {
+        const cell = piece.parentElement!.querySelector<HTMLElement>(".day")!;
+        const [rect, first] = [piece.getBoundingClientRect(), cell.getBoundingClientRect()];
+        const origin = (Date.parse(cell.dataset.day!) - Date.parse(day)) / 60_000;
+        const minutes = (x: number) => origin + ((x - first.left) / first.width) * 1440;
+        return {
+            start: minutes(rect.left), end: minutes(rect.right),
+            grips: [...piece.querySelectorAll<HTMLElement>(".grip")].map((grip) => grip.dataset.part!),
+        };
+    }), day);
+}
 
-    test("a pill draws solar and SoC only, each with its figures", async ({ page }) => {
-        const [today] = await readPillsAhead(page);
-        const byKind = new Map(today.gauges.map((gauge) => [gauge.kind, gauge]));
+/** The frame is where the chart's window is, over however many weeks. */
+async function expectFrameOnChart(page: Page): Promise<void> {
+    await expect.poll(async () => {
+        const view = await readView(page);
+        const pieces = await readPieces(page, view.selected!);
+        // A pixel of a phone's day is half an hour.
+        const slack = 1440 / (await cell(page, view.selected!).boundingBox())!.width;
+        return pieces.length > 0 && Math.abs(pieces[0].start - view.start) <= slack && Math.abs(pieces.at(-1)!.end - view.end) <= slack;
+    }).toBe(true);
+}
 
-        // Grid is the schedule card's third bar and deliberately not here.
-        expect(today.gauges.map((gauge) => gauge.kind)).toEqual(["solar", "battery"]);
-        expect(byKind.get("solar")!.text).not.toBe("");
-        // The two ends of the SoC band the bar draws, in that order.
-        expect(byKind.get("battery")!.text).toMatch(/^\d+\s*:\s*\d+$/);
-    });
+/** Where to take hold of an edge of the frame or of its middle: always on the upper half for the middle, on the lower for an edge. */
+async function gripAt(page: Page, part: FramePart, piece = 0): Promise<{ x: number; y: number }> {
+    const target = part === "middle" ? frames(page).nth(piece) : calendar(page).locator(`.grip.${part}`);
+    const box = (await target.boundingBox())!;
+    return { x: box.x + box.width / 2, y: box.y + box.height * (part === "middle" ? 0.25 : 0.75) };
+}
 
-    test("the solar bars share one scale across the calendar", async ({ page }) => {
-        const pills = await readPillsAhead(page);
-        const width = (pill: PillReadout) =>
-            Number.parseFloat(pill.gauges.find((gauge) => gauge.kind === "solar")!.fillWidth);
+/** Take hold of the frame with the mouse and move it by `hours`; the button stays down. */
+async function hold(page: Page, part: FramePart, hours: number, piece = 0): Promise<void> {
+    const { width } = (await cell(page, TODAY).boundingBox())!;
+    const { x, y } = await gripAt(page, part, piece);
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + (hours * width) / 24, y, { steps: 8 });
+}
 
-        // The fixture halves solar each day, and the brightest day pins the scale.
-        expect(width(pills[0])).toBeCloseTo(100, 1);
-        expect(width(pills[1])).toBeCloseTo(50, 1);
-    });
+async function drag(page: Page, part: FramePart, hours: number, piece = 0): Promise<void> {
+    await hold(page, part, hours, piece);
+    await page.mouse.up();
+}
 
-    test("a day past the schedule is still filled by the forecast", async ({ page }) => {
-        // The schedule ends after SCHEDULED_DAYS, but the forecast runs on — and
-        // the schedule card fills its later day rows from exactly that. A pill
-        // that greyed out the moment the optimizer stopped placing actions would
-        // hide most of the row.
-        const pills = await readPillsAhead(page);
-        for (const pill of pills.slice(SCHEDULED_DAYS, FORECAST_DAYS)) {
-            expect(pill.gauges.some((gauge) => gauge.unavailable)).toBe(false);
-            expect(pill.gauges.find((gauge) => gauge.kind === "solar")!.text).not.toBe("");
-        }
-    });
+async function pressSpot(page: Page, day: string, minutes: number): Promise<void> {
+    const { x, y } = await spotAt(page, day, minutes);
+    await page.mouse.click(x, y);
+}
 
-    test("a day past the forecast still gets a usable pill", async ({ page }) => {
-        const unforecast = (await readPillsAhead(page))[OFFERED_DAYS - 1];
-        expect(unforecast.gauges.every((gauge) => gauge.unavailable)).toBe(true);
-
-        await page.locator(`helman-solar-day-pills .pill[data-day="${unforecast.day}"]`).click();
-        await page.waitForFunction(
-            (day) => ((window as any).__requestedDates as string[]).includes(day),
-            unforecast.day,
-        );
-    });
-});
-
-/**
- * Today, the one day with both halves.
- *
- * The meters have the part of it that has happened and the schedule has the
- * part that has not, and a pill drawn from either one alone says something
- * false about the day the reader is standing in: the morning's harvest read as
- * the whole day, or the whole day read as if none of it had happened yet.
- */
-test.describe("solar inspector today, half measured", () => {
-    test.beforeEach(async ({ page }) => {
-        await loadCardBundle(page);
-    });
-
-    test("today's pill adds the measured half to the expected rest", async ({ page }) => {
-        await mountCalendar(page, { measureToday: true });
-        await waitForMixedToday(page);
-
-        const [today] = await readPillsAhead(page);
-        expect(today.dayState).toBe("mixed");
-        const byKind = new Map(today.gauges.map((gauge) => [gauge.kind, gauge]));
-        // 1.4 kWh measured so far, and the schedule that is left runs from
-        // noon, which in this fixture is four more hours of daylight at 1 kWh
-        // each -- so the day is expected to reach 5.4.
-        expect(byKind.get("solar")!.text).toBe("1.4/5.4");
-        // The band spans both halves: the floor is where the morning took the
-        // battery, the ceiling where the afternoon's forecast takes it.
-        expect(byKind.get("battery")!.text).toBe("44 : 63");
-    });
-
-    test("the mixed solar bar draws the measured part inside the expected one", async ({ page }) => {
-        await mountCalendar(page, { measureToday: true });
-        await waitForMixedToday(page);
-
-        const solar = (await readPillsAhead(page))[0].gauges.find((gauge) => gauge.kind === "solar")!;
-        expect(solar.fills).toHaveLength(2);
-        expect(solar.fills[0].measured).toBe(false);
-        expect(solar.fills[1].measured).toBe(true);
-        // Both on one scale: 1.4 kWh of the 5.4 expected.
-        expect(Number.parseFloat(solar.fills[1].width) / Number.parseFloat(solar.fills[0].width)).toBeCloseTo(1.4 / 5.4, 2);
-    });
-
-    test("a predicted bar is hatched and a measured one is not", async ({ page }) => {
-        await mountCalendar(page, { measureToday: true });
-        await waitForMixedToday(page);
-        const month = daysOfThisMonth();
-        const pastDays = month.filter((day) => day < dayAt(0)).length;
-        await waitForHistoryPills(page, pastDays);
-
-        // A bar with nothing to draw carries no treatment either -- an
-        // unavailable gauge is a blank strip, not a claim about a day -- so the
-        // hatch is only asked about the bars that drew something.
-        const drawn = (pill: PillReadout) => pill.gauges.filter((gauge) => !gauge.unavailable);
-        const pills = await readMonthPills(page);
-        for (const pill of pills.filter((candidate) => candidate.dayState === "measured")) {
-            expect(drawn(pill).some((gauge) => gauge.forecast)).toBe(false);
-        }
-        const ahead = pills.filter((candidate) =>
-            candidate.dayState === "forecast" && candidate.day > dayAt(0) && drawn(candidate).length > 0);
-        expect(ahead.length).toBeGreaterThan(0);
-        for (const pill of ahead) {
-            expect(drawn(pill).every((gauge) => gauge.forecast)).toBe(true);
-        }
-        // Today's own gauges are predicted too: half of what they draw has not
-        // happened, which is not a measured claim.
-        const today = pills.find((pill) => pill.day === dayAt(0))!;
-        expect(drawn(today).every((gauge) => gauge.forecast)).toBe(true);
-    });
-
-    test("today's frame is dashed but solid on the edge it has crossed", async ({ page }) => {
-        await mountCalendar(page, { measureToday: true });
-        await waitForMixedToday(page);
-        // `border: 1px solid var(--divider-color)` computes to `none` while the
-        // token is unset, so the bare test page has to supply it before any
-        // border style can be read.
-        await page.evaluate(() => {
-            (document.querySelector("helman-solar-inspector") as HTMLElement)
-                .style.setProperty("--divider-color", "#d4d4d8");
+test.describe("what the calendar shows", () => {
+    test("a day is the ribbon's day, in weeks under each other", async ({ page }) => {
+        await mount(page);
+        const read = async (day: string) => ({
+            label: await cell(page, day).locator(".label").textContent(),
+            total: await cell(page, day).locator(".total").textContent(),
+            title: await cell(page, day).getAttribute("title"),
+            figures: await cell(page, day).locator(".soc text").allTextContents(),
+            bands: await previewBands(page, day),
+            soc: await socBars(page, day),
         });
-
-        expect(await pillBorder(page, dayAt(0))).toEqual({ top: "dashed", left: "solid" });
-        expect(await pillBorder(page, dayAt(1))).toEqual({ top: "dashed", left: "dashed" });
+        const days = [dayAt(-1), TODAY, dayAt(1), dayAt(5), LAST_DAY];
+        const inCalendar = await Promise.all(days.map(read));
+        expect(inCalendar[1]).toMatchObject({ label: "Today", total: "5.4 kWh", figures: ["63%", "44"] });
+        expect((await readCalendar(page)).weeks).toEqual(["2026-09-28", "2026-10-05", "2026-10-12", "2026-10-19", MONDAY]);
+        expect((await scroller(page).evaluate((host) => host.clientHeight))).toBe(430);
+        await toggleCalendar(page);
+        await expect(page.locator("helman-solar-day-ribbon")).toBeAttached();
+        await expect(cell(page, dayAt(-1))).not.toHaveAttribute("data-waiting");
+        expect(await Promise.all(days.map(read))).toEqual(inCalendar);
     });
 
-    test("with nothing measured for today, today is a forecast like any other", async ({ page }) => {
-        await mountCalendar(page);
-        await page.evaluate(() => {
-            (document.querySelector("helman-solar-inspector") as HTMLElement)
-                .style.setProperty("--divider-color", "#d4d4d8");
-        });
-
-        const [today] = await readPillsAhead(page);
-        expect(today.dayState).toBe("forecast");
-        expect(today.gauges.find((gauge) => gauge.kind === "solar")!.text).not.toContain("/");
-        expect(await pillBorder(page, dayAt(0))).toEqual({ top: "dashed", left: "dashed" });
-    });
-});
-
-/** Wait until today's pill has both halves of the day in it. */
-async function waitForMixedToday(page: Page): Promise<void> {
-    await page.waitForFunction(() => {
-        const root = document.querySelector("helman-solar-inspector")
-            ?.shadowRoot?.querySelector("helman-solar-day-pills")?.shadowRoot;
-        return !!root?.querySelector('.pill[data-day-state="mixed"]');
-    });
-}
-
-/** The resolved border styles of one day's pill. */
-async function pillBorder(page: Page, day: string): Promise<{ top: string; left: string }> {
-    return page.evaluate((target) => {
-        const root = document.querySelector("helman-solar-inspector")
-            ?.shadowRoot?.querySelector("helman-solar-day-pills")?.shadowRoot;
-        const style = getComputedStyle(root!.querySelector(`.pill[data-day="${target}"]`)!);
-        return { top: style.borderTopStyle, left: style.borderLeftStyle };
-    }, day);
-}
-
-test.describe("solar inspector past days", () => {
-    test.beforeEach(async ({ page }) => {
-        await loadCardBundle(page);
-        await mountManyDays(page);
-    });
-
-    /**
-     * What the toggle is for: the whole calendar month at once, every day of it
-     * one click away.
-     */
-    test("opening the picker shows the whole month", async ({ page }) => {
-        const month = daysOfThisMonth();
-        await pressMore(page);
-        await waitForDays(page, month);
-
-        const pills = await readMonthPills(page);
-        expect(pills.map((pill) => pill.day)).toEqual(month);
-        // Today is still the day on screen: opening the calendar is not a move.
-        expect(pills.filter((pill) => pill.selected).map((pill) => pill.day)).toEqual([dayAt(0)]);
-    });
-
-    /**
-     * The whole point of opening the month: travel to the day, then pick it out
-     * of the row. If picking a day re-derived a different window the row would
-     * slide out from under the click.
-     */
-    test("picking a day inside the month leaves the month where it is", async ({ page }) => {
-        const month = daysOfThisMonth();
-        const pastDays = month.filter((day) => day < dayAt(0)).length;
-        await pressMore(page);
-        await waitForDays(page, month);
-        await waitForHistoryPills(page, pastDays);
-
-        const target = (await readMonthPills(page)).find((pill) => pill.dayState === "measured")!.day;
-        await page.locator(`helman-solar-day-pills [data-day="${target}"]`).click();
-        await page.waitForFunction(
-            (day) => ((window as any).__requestedDates as string[]).includes(day),
-            target,
-        );
-
-        const pills = await readMonthPills(page);
-        expect(pills.map((pill) => pill.day)).toEqual(month);
-        expect(pills.filter((pill) => pill.selected).map((pill) => pill.day)).toEqual([target]);
-    });
-
-    /**
-     * A month has to be a comparison, not just a picker: every day already
-     * lived through draws what was measured, so the sunny one is visible before
-     * it is picked.
-     */
-    test("every past day of the month carries its measured bars", async ({ page }) => {
-        await pressMore(page);
-        const month = daysOfThisMonth();
-        await waitForDays(page, month);
-        const pastDays = month.filter((day) => day < dayAt(0)).length;
-        await waitForHistoryPills(page, pastDays);
-
-        const pills = await readMonthPills(page);
-        expect(pills.filter((pill) => pill.dayState === "measured")).toHaveLength(pastDays);
-        for (const pill of pills.filter((candidate) => candidate.dayState === "measured")) {
-            const gauges = new Map(pill.gauges.map((gauge) => [gauge.kind, gauge]));
-            expect(gauges.get("solar")!.text).not.toBe("");
-            expect(gauges.get("battery")!.unavailable).toBe(false);
-        }
-    });
-
-    test("the month's figures are one read, and picking a day inside it is none", async ({ page }) => {
-        const month = daysOfThisMonth();
-        const pastDays = month.filter((day) => day < dayAt(0)).length;
-        await pressMore(page);
-        await waitForDays(page, month);
-        await waitForHistoryPills(page, pastDays);
-
-        // Two reads, and only one of them is the month's: the ribbon asks for
-        // today, the only day it opens with that can have been measured, and the
-        // month asks for its own days up to today. Neither reaches past today,
-        // because nothing there has happened yet.
-        const afterOpening = await readRequestedRanges(page);
-        expect(afterOpening).toEqual([
-            `${dayAt(0)}..${dayAt(0)}`,
-            `${dayAt(-30)}..${dayAt(0)}`,
-        ]);
-
-        const target = (await readMonthPills(page)).find((pill) => pill.dayState === "measured")!.day;
-        await page.locator(`helman-solar-day-pills [data-day="${target}"]`).click();
-        await page.waitForFunction(
-            (day) => ((window as any).__requestedDates as string[]).includes(day),
-            target,
-        );
-        expect(await readRequestedRanges(page)).toEqual(afterOpening);
-    });
-
-    /**
-     * Yesterday is the one past day that still names itself, and inside a month
-     * it is just another pill — so the label has to come from today, not from
-     * where the row happens to start.
-     */
-    test("the pill for yesterday still names itself inside the month", async ({ page }) => {
-        await pressMore(page);
-        await waitForDays(page, daysOfThisMonth());
-
-        const pills = await readMonthPills(page);
-        const yesterday = pills.find((pill) => pill.day === dayAt(-1))!;
-        expect(yesterday.title).not.toMatch(/\d/);
-        // A day further back does carry its date, so the word is the exception.
-        const older = pills.find((pill) => pill.day < dayAt(-1));
-        if (older !== undefined) {
-            expect(older.title).toMatch(/\d/);
-        }
-    });
-
-    test("the header no longer repeats the day in words", async ({ page }) => {
-        const hasDayMeta = await page.evaluate(() =>
-            !!document.querySelector("helman-solar-inspector")?.shadowRoot?.querySelector(".nav .day-meta"));
-        expect(hasDayMeta).toBe(false);
-    });
-});
-
-/**
- * The opened row is a calendar, and a calendar is only readable if the 1st sits
- * under its own weekday. That is the whole job of the leading blanks, and it is
- * locale-dependent: the same month starts a column further along in a week that
- * begins on Sunday than in one that begins on Monday.
- */
-test.describe("solar inspector calendar layout", () => {
-    /** The cells before the first pill, and the column the 1st lands in. */
-    async function readGrid(page: Page): Promise<{ blanks: number; columns: string }> {
-        return page.evaluate(() => {
-            const root = document.querySelector("helman-solar-inspector")
-                ?.shadowRoot?.querySelector("helman-solar-day-pills")?.shadowRoot;
-            const row = root?.querySelector(".pill-row") as HTMLElement;
-            return {
-                blanks: root?.querySelectorAll(".pill-blank").length ?? 0,
-                columns: getComputedStyle(row).gridTemplateColumns,
-            };
+    for (const [name, props, height, pictures] of [
+        ["without a series of the battery it is lower", { chartSeries: ["actual", "corrected"] }, 300, ".lane path.solar"],
+        ["with the house in focus it has the house's bars", { houseFocus: true }, 430, ".day-aggregate-gauge.house"],
+    ] as const) {
+        test(`${name}, and still five weeks high`, async ({ page }) => {
+            await mount(page, { props });
+            expect(await scroller(page).evaluate((host) => host.clientHeight)).toBe(height);
+            expect((await readCalendar(page)).weeks).toHaveLength(5);
+            await expect(cell(page, dayAt(-1)).locator(pictures).first()).toBeAttached();
+            await expect(calendar(page).locator(".soc svg")).toHaveCount(0);
         });
     }
 
-    test("a Monday-first locale offsets the month to its Monday column", async ({ page }) => {
-        await loadCardBundle(page);
-        await mountCalendar(page, { firstWeekday: "monday" });
+    // A day's width alone decides what it writes: the 1st, yesterday, today, tomorrow and the day after.
+    const MON_TO_SUN = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    for (const { language, width, day, heading = [], labels, totals, figures } of [
+        { width: 1200, day: 143, labels: ["Thu 1 Oct", "Yesterday", "Today", "Tomorrow", "Fri 23"], totals: ["6.0 kWh", "6.0 kWh", "5.4 kWh", "4.0 kWh", "2.0 kWh"], figures: ["63%", "44"] },
+        { width: 900, day: 100, labels: ["Thu 1 Oct", "Yesterday", "Today", "Tomorrow", "Fri 23"], totals: ["6.0", "6.0", "5.4", "4.0", "2.0"], figures: ["63%", "44"] },
+        { width: 700, day: 72, labels: ["1 Oct", "Tue 20", "Today", "Thu 22", "Fri 23"], totals: ["6.0", "6.0", "5.4", "4.0", "2.0"], figures: ["63", "44"] },
+        { width: 390, day: 53, heading: MON_TO_SUN, labels: ["1", "20", "21", "22", "23"], totals: ["6.0", "6.0", "5.4", "4.0", "2.0"], figures: ["63", "44"] },
+        { width: 320, day: 43, heading: MON_TO_SUN, labels: ["1", "20", "21", "22", "23"], totals: ["6", "6", "5", "4", "2"], figures: ["63"] },
+        { language: "cs", width: 1200, day: 143, labels: ["čt 1. říj", "Včera", "Dnes", "Zítra", "pá 23."], totals: ["6.0 kWh", "6.0 kWh", "5.4 kWh", "4.0 kWh", "2.0 kWh"], figures: ["63%", "44"] },
+        { language: "cs", width: 390, day: 53, heading: ["po", "út", "st", "čt", "pá", "so", "ne"], labels: ["1.", "20.", "21.", "22.", "23."], totals: ["6.0", "6.0", "5.4", "4.0", "2.0"], figures: ["63", "44"] },
+    ]) {
+        test(`a day ${day} px wide reads ${labels.join(", ")}`, async ({ page }) => {
+            await mount(page, { language, width });
+            await page.addStyleTag({ content: "body { font-family: Roboto, Arial, sans-serif; }" });
+            expect(Math.floor((await cell(page, TODAY).boundingBox())!.width)).toBe(day);
+            const days = ["2026-10-01", dayAt(-1), TODAY, dayAt(1), dayAt(2)];
+            const texts = (selector: string) => Promise.all(days.map((day) => cell(page, day).locator(selector).textContent()));
+            expect(await texts(".label")).toEqual(labels);
+            expect(await texts(".total")).toEqual(totals);
+            await expect(cell(page, TODAY).locator(".soc text")).toHaveText(figures);
+            await expect(calendar(page).locator(".weekdays span")).toHaveText(heading);
+            // No name is cut and no total runs out of its day.
+            expect(await calendar(page).locator(".head").evaluateAll((heads) => heads
+                .filter((head) => head.scrollWidth > head.clientWidth || head.firstElementChild!.scrollWidth > head.firstElementChild!.clientWidth)
+                .map((head) => head.textContent))).toEqual([]);
+            // The seven columns fill the calendar, and none sticks out.
+            const [first, last, box] = [await cell(page, "2026-10-19").boundingBox(), await cell(page, SUNDAY).boundingBox(), await scroller(page).boundingBox()];
+            expect(first!.x).toBeCloseTo(box!.x, 0);
+            expect(last!.x + last!.width).toBeCloseTo(box!.x + box!.width, 0);
+        });
+    }
 
-        const grid = await readGrid(page);
-        expect(grid.blanks).toBe(0);
-        await expectFirstColumn(page, 1);
-        expect(grid.columns.split(" ")).toHaveLength(7);
+    for (const { firstWeekday, column } of [{ firstWeekday: "monday", column: 3 }, { firstWeekday: "sunday", column: 4 }]) {
+        test(`with weeks from ${firstWeekday}, the 1st stands under its own weekday`, async ({ page }) => {
+            await mount(page, { firstWeekday, width: 390 });
+            const [first, box] = [(await cell(page, "2026-10-01").boundingBox())!, (await scroller(page).boundingBox())!];
+            expect(Math.round((first.x - box.x) / first.width)).toBe(column);
+            await expect(calendar(page).locator(".weekdays span").nth(column)).toHaveText("Thu");
+        });
+    }
+
+    test("days out of reach are drawn without figures, and take no press and no key", async ({ page }) => {
+        await mount(page, { minDaysBack: 12 });
+        for (const day of [dayAt(OFFERED_DAYS), "2026-10-08"]) {
+            await expect(cell(page, day)).toBeDisabled();
+            await expect(cell(page, day).locator(".label")).toHaveText(/\d/);
+            await expect(cell(page, day).locator(".total, .lane, .soc")).toHaveCount(0);
+            const box = (await cell(page, day).boundingBox())!;
+            await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+        }
+        // The first that can be reached is the first to take the keyboard.
+        await cell(page, LAST_DAY).focus();
+        await page.keyboard.press("Tab");
+        expect(await page.evaluate(() => {
+            let active: Element | null = document.activeElement;
+            while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+            return active?.classList.contains("day");
+        })).toBe(false);
+        expect(await readView(page)).toMatchObject(OPENING);
+        // A read never asks for them either.
+        expect((await readRanges(page)).every((range) => range >= dayAt(-12))).toBe(true);
     });
 
-    test("a Sunday-first locale offsets it one column further", async ({ page }) => {
-        await loadCardBundle(page);
-        await mountCalendar(page, { firstWeekday: "sunday" });
+    test("the selected day stays marked under the pointer", async ({ page }) => {
+        await mount(page);
+        await page.addStyleTag({ content: "body { --primary-text-color: #111; }" });
+        const background = (day: string) => cell(page, day).evaluate((day) => getComputedStyle(day).backgroundColor);
+        const [selected, other] = [await background(TODAY), await background(dayAt(1))];
+        for (const day of [TODAY, dayAt(1)]) {
+            const { x, y } = (await cell(page, day).boundingBox())!;
+            await page.mouse.move(x + 20, y + 8);
+            await nextFrame(page);
+            if (day === TODAY) expect(await background(day)).toBe(selected);
+            else expect(await background(day)).not.toBe(other);
+        }
+    });
 
-        expect((await readGrid(page)).blanks).toBe(0);
-        await expectFirstColumn(page, 0);
+    test("the previews are scaled to the days in view", async ({ page }) => {
+        // The days more than five weeks back are five times as sunny.
+        await mount(page, { brightPast: true });
+        const height = (day: string) => cell(page, day).locator(".lane path.solar").first().evaluate((path) => (path as SVGPathElement).getBBox().height);
+        const before = await height("2026-10-01");
+        await browseMonth(page, "2026-09");
+        // The heights go by the square root.
+        await expect.poll(() => height("2026-10-01")).toBeLessThan(before / 2);
+    });
+
+    test("the house's bars are scaled to the days in view, not to a larger one out of it", async ({ page }) => {
+        // The house used five times as much on the days more than five weeks back.
+        await mount(page, { brightPast: true, props: { houseFocus: true } });
+        const share = (day: string) => cell(page, day).locator(".day-aggregate-gauge-fill").evaluate((fill: HTMLElement) => parseFloat(fill.style.width));
+        await browseMonth(page, "2026-09");
+        await expect.poll(() => share("2026-10-01")).toBeCloseTo(20);
+        expect(await share("2026-09-10")).toBe(100);
+        await browseMonth(page, "2026-10");
+        await expect.poll(() => share("2026-10-01")).toBe(100);
+        // The larger day is still in the page, and drawn.
+        await expect(cell(page, "2026-09-10")).not.toBeInViewport();
+        expect(await share("2026-09-10")).toBe(100);
     });
 });
 
-const calendarRow = (page: Page) => page.locator("helman-solar-day-pills .continuous");
-
-async function calendarState(page: Page) {
-    return page.evaluate(() => {
-        const picker = document.querySelector("helman-solar-inspector")!.shadowRoot!
-            .querySelector("helman-solar-day-pills") as HelmanSolarDayPills;
-        const row = picker.shadowRoot!.querySelector(".continuous") as HTMLElement;
-        const box = row.getBoundingClientRect();
-        const cells = [...row.querySelectorAll<HTMLElement>("[data-day]")].map((pill) => {
-            const rect = pill.getBoundingClientRect();
-            return { day: pill.dataset.day!, top: rect.top - box.top, bottom: rect.bottom - box.top };
+test.describe("pressing a time", () => {
+    for (const { name, day, minutes, view } of [
+        { name: "of a day ahead", day: dayAt(2), minutes: 15 * HOUR, view: { start: 9 * HOUR, end: 21 * HOUR } },
+        { name: "of today, inside the frame", day: TODAY, minutes: 20 * HOUR, view: { start: 14 * HOUR, end: 26 * HOUR } },
+        { name: "just after a Monday's midnight, whose window reaches into the week before", day: MONDAY, minutes: HOUR, view: { start: -5 * HOUR, end: 7 * HOUR } },
+        { name: "at the end of the last day that can be reached", day: LAST_DAY, minutes: 23 * HOUR, view: { start: 12 * HOUR, end: 24 * HOUR } },
+    ]) {
+        test(`${name} brings it to the middle and leaves the calendar where it is`, async ({ page }) => {
+            await mount(page);
+            const { scroll } = await readCalendar(page);
+            await pressSpot(page, day, minutes);
+            await expect.poll(() => readView(page)).toMatchObject({ ...view, selected: day, following: false, loading: false });
+            await expectFrameOnChart(page);
+            await expect(calendar(page)).toBeAttached();
+            expect((await readCalendar(page)).scroll).toBe(scroll);
+            // Placed by the reader: today does not go back to the clock.
+            await pressDay(page, TODAY);
+            await expect.poll(() => readView(page)).toMatchObject({ ...view, selected: TODAY, following: false });
         });
-        return {
-            cells, visible: cells.filter((cell) => (cell.top + cell.bottom) / 2 >= 0 && (cell.top + cell.bottom) / 2 < box.height),
-            selected: picker.selectedDate, month: picker.browsedMonth,
-            requests: [...(window as any).__requestedDates], summaries: [...(window as any).__requestedRanges],
-            stored: picker.historyDays.map((day) => day.dayKey),
-            top: row.scrollTop, height: box.height, width: row.clientWidth, scrollWidth: row.scrollWidth,
-        };
-    });
-}
+    }
 
-async function browseMonth(page: Page, month: string) {
-    // Use the real year/month controls, including their reachable-range logic.
-    await page.locator(`helman-solar-span-pills .pill[data-span="${month.slice(0, 4)}-01-01"]`).first().click();
-    await page.locator(`helman-solar-span-pills .months .pill[data-span="${month}-01"]`).click();
-    await expect.poll(async () => (await calendarState(page)).month).toBe(`${month}-01`);
-}
-
-/**
- * What a bar is measured against, once the calendar can be scrolled.
- *
- * The continuous calendar keeps about three months buffered so that scrolling
- * does not reload, and every measured day in that buffer used to set the shared
- * scale. One bright summer day then flattened every pill of the autumn month on
- * screen -- today's most visibly, since its bar carries an expected total the
- * reader can check against the figures written on it. The days on screen are
- * what a reader is comparing, so they are what the bars are scaled to.
- */
-test.describe("the scrolling calendar scales to what is on screen", () => {
-    test.beforeEach(async ({ page }) => {
-        await page.emulateMedia({ reducedMotion: "reduce" });
-        await loadCardBundle(page);
-        await mountCalendar(page, { minDaysBack: 1100, firstWeekday: "monday", measureToday: true, brightPast: true });
-        await waitForMixedToday(page);
+    test("in a week half out of view, of another month, moves neither the calendar nor its month", async ({ page }) => {
+        await mount(page);
+        await scroller(page).evaluate((host) => { host.scrollTop -= 86 * 2 - 40; });
+        await nextFrame(page);
+        const before = await readCalendar(page);
+        const month = await browsedMonth(page);
+        const { x, y } = await spotAt(page, "2026-09-17", 12 * HOUR, ".soc");
+        await page.mouse.click(x, y);
+        await expect.poll(() => readView(page)).toMatchObject({ selected: "2026-09-17", start: 6 * HOUR, end: 18 * HOUR, loading: false });
+        await nextFrame(page);
+        expect(await readCalendar(page)).toEqual(before);
+        expect(await browsedMonth(page)).toBe(month);
     });
 
-    test("a brighter day still in the buffer does not shrink today's bar", async ({ page }) => {
-        const state = await page.evaluate(() => {
-            const picker = document.querySelector("helman-solar-inspector")!
-                .shadowRoot!.querySelector("helman-solar-day-pills") as HelmanSolarDayPills;
-            const root = picker.shadowRoot as ShadowRoot;
-            const measuredWh = (day: string | undefined) => picker.historyDays.find((candidate) => candidate.dayKey === day)?.aggregate?.solarWh ?? 0;
-            const row = root.querySelector(".continuous") as HTMLElement;
-            const box = row.getBoundingClientRect();
-            const onScreen = (pill: Element) => {
-                const rect = pill.getBoundingClientRect();
-                const midpoint = (rect.top + rect.bottom) / 2;
-                return midpoint >= box.top && midpoint < box.bottom;
-            };
-            const today = new Date().toISOString().slice(0, 10);
-            const pill = root.querySelector(`[data-day="${today}"]`)!;
-            return {
-                todayOnScreen: onScreen(pill),
-                brightestBufferedWh: Math.max(...picker.historyDays.map((day) => day.aggregate?.solarWh ?? 0)),
-                brightestOnScreenWh: Math.max(...[...root.querySelectorAll("[data-day]")]
-                    .filter(onScreen)
-                    .map((cell) => measuredWh((cell as HTMLElement).dataset.day))),
-            };
+    for (const [name, props, choose] of [
+        ["the keyboard has none to go to", {}, async (page: Page) => {
+            await cell(page, dayAt(-2)).focus();
+            await page.keyboard.press("Enter");
+        }],
+        ["the house's days have none to go to", { houseFocus: true }, (page: Page) => pressSpot(page, dayAt(-2), 20 * HOUR)],
+    ] as const) {
+        test(`${name}, so the day keeps the hours`, async ({ page }) => {
+            await mount(page, { props });
+            const { scroll } = await readCalendar(page);
+            await choose(page);
+            await expect.poll(() => readView(page)).toMatchObject({ ...OPENING, selected: dayAt(-2), following: false, loading: false });
+            expect((await readCalendar(page)).scroll).toBe(scroll);
+            await pressDay(page, TODAY);
+            await expect.poll(() => readView(page)).toMatchObject(OPENING);
         });
-
-        // The premise: today is on screen, the summer day is in the buffer and
-        // is not. Without both, the assertion below says nothing. The month on
-        // screen peaks at the 6 kWh its measured days carry.
-        expect(state.todayOnScreen).toBe(true);
-        expect(state.brightestBufferedWh).toBe(30000);
-        expect(state.brightestOnScreenWh).toBe(6000);
-
-        // So the bars are drawn against the month being read: its 6 kWh day
-        // fills its bar, and today's expected 5.4 kWh fills 90 % of its own,
-        // not the 18 % that a summer day two months back would have left it.
-        expect(await solarFills(page)).toEqual({ today: expect.closeTo(90, 1), sixKwh: 100 });
-    });
-
-    test("scrolling the brighter month into view scales the days against it", async ({ page }) => {
-        expect((await solarFills(page)).sixKwh).toBe(100);
-        await browseMonth(page, `${FIXED_TODAY.slice(0, 4)}-${String(Number(FIXED_TODAY.slice(5, 7)) - 1).padStart(2, "0")}`);
-        // The 30 kWh day on screen now sets the scale: this month's 6 kWh day fills a fifth.
-        await expect.poll(async () => (await solarFills(page)).sixKwh).toBeCloseTo(20, 1);
-    });
+    }
 });
 
-/**
- * The drawn width, in percent, of the solar bar of today and of this month's
- * first 6 kWh day: what the scale the bars share makes of each.
- */
-async function solarFills(page: Page): Promise<{ today: number; sixKwh: number | null }> {
-    return page.evaluate(() => {
-        const picker = document.querySelector("helman-solar-inspector")!
-            .shadowRoot!.querySelector("helman-solar-day-pills") as HelmanSolarDayPills;
-        const root = picker.shadowRoot as ShadowRoot;
-        const fill = (day: string | undefined) => {
-            const bar = day ? root.querySelector(`[data-day="${day}"] .day-aggregate-gauge.solar .day-aggregate-gauge-fill`) as HTMLElement | null : null;
-            return bar ? Number.parseFloat(bar.style.width) : null;
-        };
-        const today = new Date().toISOString().slice(0, 10);
-        const sixKwh = picker.historyDays.find((day) => day.dayKey.slice(0, 7) === today.slice(0, 7) && day.aggregate?.solarWh === 6000)?.dayKey;
-        return { today: fill(today)!, sixKwh: fill(sixKwh) };
-    });
-}
+test.describe("the frame", () => {
+    for (const { name, part, hours, view } of [
+        { name: "its middle moves the window", part: "middle", hours: -4, view: { selected: TODAY, start: 7 * HOUR, end: 19 * HOUR, following: false } },
+        { name: "its left edge moves the start", part: "start", hours: -3, view: { selected: TODAY, start: 8 * HOUR, end: 23 * HOUR, following: false } },
+        { name: "its right edge moves the end and keeps following", part: "end", hours: -4, view: { selected: TODAY, start: 11 * HOUR, end: 19 * HOUR, following: true } },
+        { name: "dropped days away, it takes that day", part: "middle", hours: -48, view: { selected: dayAt(-2), start: 11 * HOUR, end: 23 * HOUR, following: false } },
+        { name: "it stops at the end of the week", part: "middle", hours: 150, view: { selected: SUNDAY, start: 12 * HOUR, end: 24 * HOUR, following: false } },
+        { name: "it stops at the start of the week", part: "middle", hours: -100, view: { selected: "2026-10-19", start: 0, end: 12 * HOUR, following: false } },
+    ] as const) {
+        test(`${name}, and the calendar stays where it is`, async ({ page }) => {
+            await mount(page);
+            const { scroll } = await readCalendar(page);
+            await hold(page, part, hours);
+            await expect.poll(async () => (await readPieces(page, view.selected)).length).toBe(1);
+            await page.mouse.up();
+            await expect.poll(() => readView(page)).toMatchObject({ ...view, loading: false });
+            await expectFrameOnChart(page);
+            await nextFrame(page);
+            expect((await readCalendar(page)).scroll).toBe(scroll);
+        });
+    }
 
-test.describe("continuous detail calendar", () => {
-    test.beforeEach(async ({ page }) => {
-        await page.emulateMedia({ reducedMotion: "reduce" });
-        await loadCardBundle(page);
-        await mountCalendar(page, { minDaysBack: 1100, firstWeekday: "monday" });
+    for (const { name, options, day, hours, view } of [
+        { name: "the first", options: { minDaysBack: 1 }, day: TODAY, hours: -100, view: { selected: dayAt(-1), start: 0, end: 12 * HOUR } },
+        { name: "the last", options: {}, day: "2026-10-27", hours: 100, view: { selected: LAST_DAY, start: 12 * HOUR, end: 24 * HOUR } },
+    ]) {
+        test(`it stops at ${name} day that can be reached`, async ({ page }) => {
+            await mount(page, options);
+            await pressSpot(page, day, 12 * HOUR);
+            await expect.poll(() => readView(page)).toMatchObject({ selected: day, start: 6 * HOUR });
+            await drag(page, "middle", hours);
+            await expect.poll(() => readView(page)).toMatchObject({ ...view, loading: false });
+        });
+    }
+
+    for (const how of ["Escape", "pointercancel"] as const) {
+        test(`a drag into another day called off by ${how} puts it back, with the calendar still`, async ({ page }) => {
+            await mount(page);
+            const { scroll } = await readCalendar(page);
+            await hold(page, "middle", -26);
+            await expect.poll(() => readView(page).then((view) => view.selected)).toBe(dayAt(-1));
+            if (how === "Escape") await page.keyboard.press("Escape");
+            else await page.evaluate(() => window.dispatchEvent(new PointerEvent("pointercancel", { pointerId: 1, pointerType: "mouse" })));
+            await page.mouse.up();
+            await expect.poll(() => readView(page)).toMatchObject({ ...OPENING, loading: false });
+            await expectFrameOnChart(page);
+            expect((await readCalendar(page)).scroll).toBe(scroll);
+        });
+    }
+
+    test("dragged in a week half out of view, over days still loading, it scrolls nothing until they are in and dropped", async ({ page }) => {
+        await mount(page, { heldDates: [dayAt(-1), dayAt(-2)] });
+        // Today's week is the last in view, its battery cut off.
+        const { scroll } = await readCalendar(page);
+        await scroller(page).evaluate((host) => { host.scrollTop -= 86 + 30; });
+        await nextFrame(page);
+        const before = await readCalendar(page);
+        expect(before).toMatchObject({ scroll: scroll - 116, weeks: ["2026-09-21", "2026-09-28", "2026-10-05", "2026-10-12"] });
+        await hold(page, "middle", -27);
+        await expect.poll(async () => (await readPieces(page, TODAY))[0].start).toBeCloseTo(-16 * HOUR, -2);
+        expect(await readView(page)).toMatchObject({ selected: TODAY });
+        await releaseDay(page, dayAt(-1));
+        await expect.poll(() => readView(page)).toMatchObject({ selected: dayAt(-1), start: 8 * HOUR });
+        expect(await readCalendar(page)).toEqual(before);
+        await page.mouse.up();
+        await expect.poll(() => readView(page)).toMatchObject({ selected: dayAt(-1), loading: false });
+        await nextFrame(page);
+        expect(await readCalendar(page)).toEqual(before);
     });
 
-    test("August 1 to July 31 scrolls without loading, then loads exactly once at the click position", async ({ page }) => {
-        await browseMonth(page, "2026-08");
-        await page.locator('helman-solar-day-pills [data-day="2026-08-01"]').click();
-        // Request recording precedes the load's Lit update and the picker frame
-        // that can replace its buffer and restore the scroll anchor.
-        const settleCalendar = async () => {
-            let previousTop = -1;
-            await expect.poll(async () => {
-                const state = await page.evaluate(async () => {
-                    // Native scroll events run before animation callbacks; sample
-                    // after delivery so their queued viewport work is visible.
-                    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-                    const inspector = document.querySelector("helman-solar-inspector") as HelmanSolarInspector;
-                    const picker = inspector.shadowRoot!.querySelector("helman-solar-day-pills") as HelmanSolarDayPills;
-                    return {
-                        top: picker.shadowRoot!.querySelector(".continuous")!.scrollTop,
-                        // Not loading and no render pending: the scroll restore runs in the render that follows a load.
-                        idle: !inspector.isUpdatePending && !picker.isUpdatePending
-                            && !inspector.shadowRoot!.querySelector('.content-shell[aria-busy="true"]'),
-                    };
+    // Where a week ends there is no room beside it: the grip takes the lower half inside, the upper half moves.
+    for (const width of [1200, 390]) {
+        for (const { edge, day, part, inwards } of [
+            { edge: "first", day: "2026-10-19", part: "start", inwards: 1 },
+            { edge: "last", day: SUNDAY, part: "end", inwards: -1 },
+        ] as const) {
+            for (const hours of [24, 3]) {
+                const [start, end] = part === "start" ? [0, hours] : [24 - hours, 24];
+                const resized = hours === 24 ? { [part]: (part === "start" ? 6 : 18) * HOUR } : { [part]: (part === "start" ? 0 : 24) * HOUR };
+                test(`${hours} h at the outer edge of the ${edge} weekday can be moved and resized at ${width} px`, async ({ page }) => {
+                    await mount(page, { width });
+                    await placeWindow(page, day, start * HOUR, end * HOUR);
+                    const inner = calendar(page).locator(`.grip.${part}`);
+                    const [grip, frame] = [(await inner.boundingBox())!, (await frames(page).boundingBox())!];
+                    expect(grip.x).toBeGreaterThanOrEqual(frame.x - 0.5);
+                    expect(grip.x + grip.width).toBeLessThanOrEqual(frame.x + frame.width + 0.5);
+                    expect(grip.y).toBeCloseTo(frame.y + frame.height / 2, 0);
+
+                    await drag(page, "middle", 6 * inwards);
+                    await expect.poll(() => readView(page).then(({ selected, start, end }) => [abs(selected!, start), abs(selected!, end)]))
+                        .toEqual([abs(day, start * HOUR) + 6 * HOUR * inwards, abs(day, end * HOUR) + 6 * HOUR * inwards]);
+                    await drag(page, "middle", -6 * inwards);
+                    await expect.poll(() => readView(page)).toMatchObject({ selected: day, start: start * HOUR, end: end * HOUR });
+
+                    // The shortest grows only outwards, so its other edge goes, beside it.
+                    if (hours === 24) await drag(page, part, 6 * inwards);
+                    else await drag(page, part === "start" ? "end" : "start", 5 * inwards);
+                    await expect.poll(() => readView(page)).toMatchObject({ selected: day, ...resized });
+                    await expectFrameOnChart(page);
+                    // And back by the grip inside, which the frame now has room beside or not.
+                    if (hours === 3) {
+                        await drag(page, part, 4 * inwards);
+                        await expect.poll(() => readView(page)).toMatchObject({ selected: day, [part]: (part === "start" ? 4 : 20) * HOUR });
+                    }
                 });
-                const settled = state.idle && state.top === previousTop;
-                previousTop = state.top;
-                return settled;
-            }).toBe(true);
-        };
-        await settleCalendar();
-        const before = await calendarState(page);
-        // Use the row's scroll API so the scroll is applied before waiting for
-        // its event and viewport work, as in the buffer anchoring test below.
-        await calendarRow(page).evaluate((row: HTMLElement) => { row.scrollTop -= 144; });
-        await settleCalendar();
-        const scrolled = await calendarState(page);
-        expect(scrolled.top).toBeLessThan(before.top);
-        expect(scrolled.selected).toBe("2026-08-01");
-        expect(scrolled.requests).toEqual(before.requests);
-        expect(scrolled.visible.some((cell) => cell.day === "2026-07-31")).toBe(true);
-        await page.locator('helman-solar-day-pills [data-day="2026-07-31"]').click();
-        await expect.poll(async () => (await calendarState(page)).requests.length).toBe(before.requests.length + 1);
-        await settleCalendar();
-        expect((await calendarState(page)).requests).toEqual([...before.requests, "2026-07-31"]);
-        expect((await calendarState(page)).top).toBe(scrolled.top);
-        expect((await calendarState(page)).selected).toBe("2026-07-31");
-    });
-
-    test("buffer replacements preserve cell offsets through December/January, and return works by keyboard", async ({ page }) => {
-        await browseMonth(page, "2026-02");
-        const before = await calendarState(page);
-        for (let step = 0; step < 16; step++) {
-            const anchor = await calendarRow(page).evaluate((row: HTMLElement) => {
-                row.scrollTop -= 144;
-                const box = row.getBoundingClientRect();
-                const pill = [...row.querySelectorAll<HTMLElement>("[data-day]")].find((pill) => pill.getBoundingClientRect().top >= box.top)!;
-                return { day: pill.dataset.day, top: pill.getBoundingClientRect().top - box.top };
-            });
-            // Let the scroll event, Lit update and offset restoration all settle.
-            await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))));
-            const state = await calendarState(page);
-            expect(state.cells.find((cell) => cell.day === anchor.day)!.top).toBeCloseTo(anchor.top!, 1);
-            expect(state.cells.length).toBeLessThanOrEqual(105);
-            expect(new Set(state.cells.map((cell) => cell.day)).size).toBe(state.cells.length);
-            for (let i = 1; i < state.cells.length; i++) {
-                expect(Date.parse(state.cells[i].day) - Date.parse(state.cells[i - 1].day)).toBe(86400000);
             }
-            expect(state.stored.every((day: string) => day >= state.cells[0].day && day <= state.cells.at(-1)!.day)).toBe(true);
         }
-        const after = await calendarState(page);
-        expect(after.month < "2026-01-01").toBe(true);
-        expect(after.cells.some((cell) => cell.day === before.selected)).toBe(false);
-        expect(after.requests).toEqual(before.requests);
-        for (let step = 0; step < 16; step++) {
-            const previous = await calendarState(page);
-            const anchor = await calendarRow(page).evaluate((row: HTMLElement) => {
-                row.scrollTop += 144;
-                const box = row.getBoundingClientRect();
-                const pill = [...row.querySelectorAll<HTMLElement>("[data-day]")].find((pill) => pill.getBoundingClientRect().top >= box.top)!;
-                return { day: pill.dataset.day, top: pill.getBoundingClientRect().top - box.top };
+    }
+});
+
+/** Minutes since a common origin, for windows whose day may change. */
+const abs = (day: string, minutes: number) => Date.parse(day) / 60_000 + minutes;
+
+/** Put the window on a day from `start` to `end`, with the control and a press. */
+async function placeWindow(page: Page, day: string, start: number, end: number): Promise<void> {
+    if (end - start === 24 * HOUR) await pressWindow(page, "whole-day");
+    else await pressWindow(page, ...Array.from({ length: 12 - (end - start) / HOUR }, () => "shorter"));
+    // The press puts its time in the middle and the reachable or the drag's limits do the rest.
+    await pressSpot(page, day, (start + end) / 2);
+    await expect.poll(() => readView(page).then((view) => view.selected)).toBe(day);
+    const view = await readView(page);
+    if (view.start !== start) await drag(page, "middle", (start - view.start) / HOUR);
+    await expect.poll(() => readView(page)).toMatchObject({ selected: day, start, end, loading: false });
+}
+
+test.describe("a window across the end of a week", () => {
+    /** Sunday 19:00 to Monday 07:00. */
+    async function placeAcross(page: Page): Promise<void> {
+        await pressSpot(page, MONDAY, HOUR);
+        await expect.poll(() => readView(page).then(({ selected, start }) => ({ selected, start }))).toEqual({ selected: MONDAY, start: -5 * HOUR });
+        await expectPieces(page, MONDAY, [-5, 0, ["start"]], [0, 7, ["end"]]);
+    }
+
+    /** The frame's pieces, in hours of `day`, with the grips each has. */
+    async function expectPieces(page: Page, day: string, ...expected: Array<[start: number, end: number, grips: string[]]>): Promise<void> {
+        await expect.poll(async () => (await readPieces(page, day)).map(({ start, end, grips }) =>
+            [Math.round(start / HOUR), Math.round(end / HOUR), grips])).toEqual(expected);
+    }
+
+    test("is framed in two pieces, which move together by either and keep their grips at its own ends", async ({ page }) => {
+        await mount(page);
+        const { scroll } = await readCalendar(page);
+        await placeAcross(page);
+        await hold(page, "middle", 2, 1);
+        await expectPieces(page, MONDAY, [-3, 0, ["start"]], [0, 9, ["end"]]);
+        await page.mouse.up();
+        await expect.poll(() => readView(page)).toMatchObject({ selected: MONDAY, start: -3 * HOUR, end: 9 * HOUR });
+        await hold(page, "middle", -5, 0);
+        await expectPieces(page, SUNDAY, [16, 24, ["start"]], [24, 28, ["end"]]);
+        await page.mouse.up();
+        await expect.poll(() => readView(page)).toMatchObject({ selected: SUNDAY, start: 16 * HOUR, end: 28 * HOUR });
+
+        // Each edge from its own week, and out of the other one altogether.
+        await drag(page, "end", 5);
+        await expect.poll(() => readView(page)).toMatchObject({ selected: MONDAY, start: -8 * HOUR, end: 9 * HOUR });
+        await hold(page, "middle", 12, 1);
+        await expectPieces(page, MONDAY, [4, 21, ["start", "end"]]);
+        await page.mouse.up();
+        await expect.poll(() => readView(page)).toMatchObject({ selected: MONDAY, start: 4 * HOUR, end: 21 * HOUR });
+        expect((await readCalendar(page)).scroll).toBe(scroll);
+    });
+
+    test("held on one week it reaches no further into the other than it did", async ({ page }) => {
+        await mount(page);
+        await placeAcross(page);
+        await hold(page, "middle", 3, 0);
+        await expectPieces(page, MONDAY, [-5, 0, ["start"]], [0, 7, ["end"]]);
+        await page.mouse.up();
+        await hold(page, "middle", -4, 1);
+        await expectPieces(page, MONDAY, [-5, 0, ["start"]], [0, 7, ["end"]]);
+        await page.mouse.up();
+        expect(await readView(page)).toMatchObject({ selected: MONDAY, start: -5 * HOUR, end: 7 * HOUR });
+    });
+
+    test("moves in both pieces also while the day it is taken to is being read", async ({ page }) => {
+        await mount(page, { heldDates: [SUNDAY] });
+        await placeAcross(page);
+        await hold(page, "middle", -5, 0);
+        await expectPieces(page, SUNDAY, [14, 24, ["start"]], [24, 26, ["end"]]);
+        expect(await readView(page)).toMatchObject({ selected: MONDAY });
+        await releaseDay(page, SUNDAY);
+        await expect.poll(() => readView(page)).toMatchObject({ selected: SUNDAY, start: 14 * HOUR, end: 26 * HOUR });
+        await expectPieces(page, SUNDAY, [14, 24, ["start"]], [24, 26, ["end"]]);
+        await page.mouse.up();
+        await expect.poll(() => readView(page)).toMatchObject({ selected: SUNDAY, start: 14 * HOUR, loading: false });
+    });
+
+    test("follows the clock through Sunday's midnight in two pieces", async ({ page }) => {
+        await mount(page);
+        await setClock(page, `${SUNDAY}T22:00:00.000Z`);
+        await expect.poll(() => readView(page)).toMatchObject({ selected: SUNDAY, start: 21 * HOUR, following: true });
+        await expectPieces(page, SUNDAY, [21, 24, ["start"]], [24, 33, ["end"]]);
+        await setClock(page, `${MONDAY}T00:00:00.000Z`);
+        await expect.poll(() => readView(page)).toMatchObject({ selected: MONDAY, start: -HOUR, following: true });
+        await expectPieces(page, MONDAY, [-1, 0, ["start"]], [0, 11, ["end"]]);
+    });
+});
+
+test.describe("with a finger", () => {
+    test.use({ hasTouch: true });
+
+    test("a swipe beside the frame scrolls the calendar, and one on the frame moves the window", async ({ page }) => {
+        await mount(page, { width: 390 });
+        const { scroll } = await readCalendar(page);
+        const middle = await gripAt(page, "middle");
+        const { width } = (await cell(page, TODAY).boundingBox())!;
+        await touchDrag(page, middle, (-6 * width) / 24, 30);
+        await expect.poll(() => readView(page)).toMatchObject({ selected: TODAY, start: 5 * HOUR, end: 17 * HOUR, following: false });
+        expect((await readCalendar(page)).scroll).toBe(scroll);
+
+        const view = await readView(page);
+        await touchDrag(page, await spotAt(page, dayAt(-2), 12 * HOUR), 0, 150);
+        await expect.poll(() => readCalendar(page).then((state) => state.weeks[0])).not.toBe("2026-09-28");
+        expect(await readView(page)).toMatchObject({ selected: view.selected, start: view.start, end: view.end });
+    });
+
+    for (const { edge, day, part, inwards } of [
+        { edge: "first", day: "2026-10-19", part: "start", inwards: 1 },
+        { edge: "last", day: SUNDAY, part: "end", inwards: -1 },
+    ] as const) {
+        for (const hours of [24, 3]) {
+            test(`${hours} h at the outer edge of the ${edge} weekday can be moved and resized`, async ({ page }) => {
+                await mount(page, { width: 390 });
+                const [start, end] = part === "start" ? [0, hours] : [24 - hours, 24];
+                await placeWindow(page, day, start * HOUR, end * HOUR);
+                const { width } = (await cell(page, TODAY).boundingBox())!;
+                const drag = async (part: FramePart, by: number) => touchDrag(page, await gripAt(page, part), (by * inwards * width) / 24);
+                const place = () => readView(page).then(({ selected, start, end }) => [abs(selected!, start), abs(selected!, end)]);
+                const placed = [abs(day, start * HOUR), abs(day, end * HOUR)];
+
+                await drag("middle", 12);
+                await expect.poll(place).toEqual(placed.map((at) => at + 12 * HOUR * inwards));
+                await drag("middle", -12);
+                await expect.poll(place).toEqual(placed);
+
+                // The shortest is first made longer by its other edge.
+                const [outer, inner] = part === "start" ? [0, 1] : [1, 0];
+                if (hours === 3) {
+                    await drag(part === "start" ? "end" : "start", 9);
+                    placed[inner] += 9 * HOUR * inwards;
+                    await expect.poll(place).toEqual(placed);
+                }
+                await drag(part, 7);
+                placed[outer] += 7 * HOUR * inwards;
+                await expect.poll(place).toEqual(placed);
             });
-            await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))));
-            const state = await calendarState(page);
-            expect(state.cells.find((cell) => cell.day === anchor.day)!.top).toBeCloseTo(anchor.top!, 1);
-            expect(state.cells.length).toBeLessThanOrEqual(105);
-            if (state.cells[0].day === previous.cells[0].day) expect(state.summaries).toEqual(previous.summaries);
-            expect(state.requests).toEqual(before.requests);
         }
-        const button = page.locator("helman-solar-day-pills .return-selected");
-        await button.focus();
+    }
+
+    test("a tap brings its time to the middle, beside the frame and on it", async ({ page }) => {
+        await mount(page, { width: 390 });
+        const { scroll } = await readCalendar(page);
+        for (const [day, minutes] of [[dayAt(1), 12 * HOUR], [dayAt(1), 16 * HOUR]] as const) {
+            const { x, y } = await spotAt(page, day, minutes);
+            await page.touchscreen.tap(x, y);
+            await expect.poll(async () => {
+                const { selected, start, loading } = await readView(page);
+                // A finger's pixel is half an hour.
+                return selected === day && !loading && Math.abs(start + 6 * HOUR - minutes) <= 30;
+            }).toBe(true);
+        }
+        expect((await readCalendar(page)).scroll).toBe(scroll);
+    });
+});
+
+test.describe("reading the past", () => {
+    test("opening reads what the ribbon has not, back from the newest day missing, and closing nothing", async ({ page }) => {
+        await mount(page);
+        // The ribbon opened on today; the calendar on the weeks from 28 September.
+        const opened = [`${TODAY}..${TODAY}`, "2026-10-07..2026-10-20", "2026-09-28..2026-10-06"];
+        expect(await readRanges(page)).toEqual(opened);
+        await toggleCalendar(page);
+        await expect(cell(page, dayAt(-1))).not.toHaveAttribute("data-waiting");
+        await toggleCalendar(page);
+        await expect(cell(page, "2026-10-01").locator(".total")).toHaveText("6.0 kWh");
+        expect(await readRanges(page)).toEqual(opened);
+    });
+
+    test("scrolling reads the weeks it stops on, from their first day, and touches neither day nor window", async ({ page }) => {
+        await mount(page);
+        const [ranges, dates] = [(await readRanges(page)).length, await requestedDates(page)];
+        await scroller(page).evaluate(async (host) => {
+            // Six weeks up, two a frame: never at rest on the way.
+            for (let step = 0; step < 3; step += 1) {
+                host.scrollTop -= 172;
+                await new Promise((resolve) => requestAnimationFrame(resolve));
+            }
+        });
+        await expect.poll(async () => (await readRanges(page)).slice(ranges)).toEqual(["2026-09-07..2026-09-20", "2026-08-24..2026-09-06", "2026-08-17..2026-08-23"]);
+        expect((await readCalendar(page)).weeks[0]).toBe("2026-08-17");
+        expect(await requestedDates(page)).toEqual(dates);
+        expect(await readView(page)).toMatchObject(OPENING);
+    });
+
+    test("days on their way are drawn without figures, and a failed read is made again when they come back into view", async ({ page }) => {
+        await mount(page);
+        await holdAggregates(page);
+        await browseMonth(page, "2026-09");
+        const failed = "2026-09-14..2026-09-27";
+        await expect.poll(() => heldRanges(page)).toEqual([failed, "2026-08-31..2026-09-13"]);
+        await expect(cell(page, "2026-09-16")).toHaveAttribute("data-waiting", "");
+        await expect(cell(page, "2026-09-16").locator(".label")).toHaveText("Wed 16");
+        await expect(cell(page, "2026-09-16").locator(".total")).toHaveText("");
+        await answerHeld(page, 0, { days: [], statisticsFailed: true });
+        await answerHeld(page, 1, {}, ["2026-09-09"]);
+        await expect(cell(page, "2026-09-10").locator(".total")).toHaveText("6.0 kWh");
+        await expect(cell(page, "2026-09-09").locator(".total")).toHaveText("—");
+        await expect(cell(page, "2026-09-16")).toHaveAttribute("data-waiting", "");
+
+        const settled = calendar(page).evaluate((host) => new Promise<void>((resolve) => host.addEventListener("ribbon-view", () => resolve(), { once: true })));
+        await browseMonth(page, "2026-10");
+        await settled;
+        await browseMonth(page, "2026-09");
+        await expect.poll(async () => (await heldRanges(page)).slice(2)).toEqual([failed]);
+        await answerHeld(page, 2);
+        await expect(cell(page, "2026-09-16").locator(".total")).toHaveText("6.0 kWh");
+    });
+
+    test("the month view's calendar, taken out of the page and put back, reads its days for a new connection", async ({ page }) => {
+        await mount(page);
+        await pressStop(page, "month");
+        await expect(calendar(page).locator(".day")).toHaveCount(31);
+        await expect(cell(page, "2026-10-01").locator(".total")).toHaveText("6.0 kWh");
+        // Its view is reported before it goes, so only a report on its return can bring the days.
+        await expect(calendar(page).locator(".day[data-waiting]")).toHaveCount(0);
+        const before = (await readRanges(page)).length;
+        await page.evaluate(() => {
+            const inspector = document.querySelector("helman-solar-inspector") as SolarInspector;
+            const parent = inspector.parentElement!;
+            inspector.remove();
+            parent.append(inspector);
+            inspector.hass = { ...inspector.hass, connection: { ...inspector.hass.connection } } as typeof inspector.hass;
+        });
+        await expect.poll(async () => (await readRanges(page)).slice(before)).toEqual(expect.arrayContaining(["2026-10-08..2026-10-21", "2026-10-01..2026-10-07"]));
+        await expect(cell(page, "2026-10-01").locator(".total")).toHaveText("6.0 kWh");
+        await expect(calendar(page).locator(".day[data-waiting]")).toHaveCount(0);
+    });
+
+    test("at midnight the day that ended and the one that began are read, and nothing after them", async ({ page }) => {
+        await mount(page);
+        const [before, { scroll }] = [(await readRanges(page)).length, await readCalendar(page)];
+        await setClock(page, `${dayAt(1)}T00:10:00.000Z`);
+        await expect.poll(async () => (await readRanges(page)).slice(before)).toEqual([`${TODAY}..${dayAt(1)}`]);
+        await expect(cell(page, TODAY).locator(".label")).toHaveText("Yesterday");
+        await expect(cell(page, dayAt(1)).locator(".label")).toHaveText("Today");
+        expect((await readCalendar(page)).scroll).toBe(scroll);
+    });
+});
+
+test.describe("browsing", () => {
+    /** The days in the page, and where each week stands under the calendar's top. */
+    const weekTops = (page: Page) => scroller(page).evaluate((host) => Object.fromEntries([...host.querySelectorAll("helman-solar-day-line")].map((line) => [
+        line.shadowRoot!.querySelector<HTMLElement>(".day")!.dataset.day!,
+        line.getBoundingClientRect().top - host.getBoundingClientRect().top,
+    ])));
+
+    test("scrolls through more months than are in the page, holding what is on screen, and the button leads back", async ({ page }) => {
+        await mount(page, { minDaysBack: 400 });
+        await browseMonth(page, "2026-02");
+        for (const step of [...Array(8).fill(-172), ...Array(8).fill(172)] as number[]) {
+            const before = await weekTops(page);
+            await scroller(page).evaluate((host, step) => { host.scrollTop += step; }, step);
+            await nextFrame(page);
+            await nextFrame(page);
+            const after = await weekTops(page);
+            const kept = Object.keys(after).filter((week) => week in before);
+            expect(kept.length).toBeGreaterThan(0);
+            for (const week of kept) expect(after[week]).toBeCloseTo(before[week] - step, 0);
+            const weeks = Object.keys(after);
+            expect(weeks.length).toBeLessThanOrEqual(15);
+            weeks.slice(1).forEach((week, index) => expect(Date.parse(week) - Date.parse(weeks[index])).toBe(7 * 86_400_000));
+            if (step < 0) expect((await browsedMonth(page))! < "2026-02-02").toBe(true);
+        }
+        expect(await browsedMonth(page)).toBe("2026-02-01");
+        expect(await readView(page)).toMatchObject(OPENING);
+        await calendar(page).locator(".return-selected").focus();
         await page.keyboard.press("Enter");
-        await waitForDays(page, daysOfThisMonth());
-        await expect(button).toHaveCount(0);
-        expect((await calendarState(page)).requests).toEqual(before.requests);
+        await expect(cell(page, TODAY)).toBeInViewport({ ratio: 1 });
+        await expect(calendar(page).locator(".return-selected")).toHaveCount(0);
+        expect(await browsedMonth(page)).toBe("2026-10-01");
     });
 
-    test("native touch scrolling browses without selecting a day", async ({ page }) => {
-        await page.setViewportSize({ width: 360, height: 900 });
-        await browseMonth(page, "2026-08");
-        const before = await calendarState(page);
-        const box = (await calendarRow(page).boundingBox())!;
-        const session = await page.context().newCDPSession(page);
-        await session.send("Emulation.setTouchEmulationEnabled", { enabled: true });
-        await session.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: box.x + box.width / 2, y: box.y + 100 }] });
-        for (let step = 1; step <= 6; step++) {
-            await session.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: box.x + box.width / 2, y: box.y + 100 + step * 20 }] });
-        }
-        await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-        await expect.poll(async () => (await calendarState(page)).top).toBeLessThan(before.top);
-        expect((await calendarState(page)).requests).toEqual(before.requests);
-        expect((await calendarState(page)).selected).toBe(before.selected);
-        await session.detach();
-    });
-
-    test("reopening and external selection reveal the loaded month, while aggregate navigation uses the loaded day", async ({ page }) => {
+    test("a month opens on its 1st, its sixth week under the edge, and again when pressed again", async ({ page }) => {
+        // March 2026 begins on a Sunday.
+        await mount(page, { minDaysBack: 400, width: 390 });
         await browseMonth(page, "2026-03");
-        await pressMore(page);
-        await pressMore(page);
-        await waitForDays(page, daysOfThisMonth());
-        // Selected from outside the calendar: drilled into from a July column of the day-by-day view.
+        const weeks = ["2026-02-23", "2026-03-02", "2026-03-09", "2026-03-16", "2026-03-23"];
+        await expect.poll(async () => (await readCalendar(page)).weeks).toEqual(weeks);
+        await scroller(page).evaluate((host) => { host.scrollTop += 86; });
+        await expect.poll(async () => (await readCalendar(page)).weeks[0]).toBe("2026-03-02");
+        await page.locator('helman-solar-span-pills .months [data-span="2026-03-01"]').click();
+        await expect.poll(async () => (await readCalendar(page)).weeks).toEqual(weeks);
+    });
+
+    for (const [day, weeks] of [
+        ["2026-03-31", ["2026-03-02", "2026-03-30"]],
+        ["2026-03-20", ["2026-02-23", "2026-03-23"]],
+    ] as const) {
+        test(`opened with ${day} selected it shows its month from the 1st on, as far as that day allows`, async ({ page }) => {
+            await mount(page, { minDaysBack: 400 });
+            await browseMonth(page, "2026-03");
+            await scroller(page).evaluate((host) => { host.scrollTop += 86; });
+            await pressDay(page, day);
+            await expect.poll(() => readView(page)).toMatchObject({ selected: day, loading: false });
+            await toggleCalendar(page);
+            await toggleCalendar(page);
+            await expect.poll(async () => { const shown = (await readCalendar(page)).weeks; return [shown[0], shown.at(-1)]; }).toEqual(weeks);
+        });
+    }
+
+    test("a day chosen outside it comes into view, and leaving takes the loaded day's month, not the browsed one", async ({ page }) => {
+        await mount(page);
         await pressStop(page, "month");
         await page.locator('helman-solar-span-pills .months .pill[data-span="2026-07-01"]').click();
         await page.locator("helman-solar-aggregate-chart .bucket-column").nth(13).dblclick();
-        await expect(calendarRow(page)).toBeAttached();
-        await expect.poll(async () => (await calendarState(page)).selected).toBe("2026-07-14");
-        await expect.poll(async () => (await calendarState(page)).month).toBe("2026-07-01");
-        await browseMonth(page, "2026-02");
+        await expect.poll(() => readView(page).then((view) => view.selected)).toBe("2026-07-14");
+        await expect(cell(page, "2026-07-14")).toBeInViewport({ ratio: 1 });
+        expect(await browsedMonth(page)).toBe("2026-07-01");
+        await browseMonth(page, "2026-09");
         await pressStop(page, "month");
-        // The day-by-day view opens on the loaded day's month, not the browsed one.
         await expect.poll(() => selectedSpan(page)).toBe("2026-07-01");
     });
 
-    test("six-row months fit on mobile and repeated month clicks restore the full month", async ({ page }) => {
-        await page.setViewportSize({ width: 360, height: 900 });
-        await browseMonth(page, "2026-03");
-        const state = await calendarState(page);
-        expect(state.visible.filter((cell) => cell.day.startsWith("2026-03"))).toHaveLength(31);
-        expect(state.scrollWidth).toBe(state.width);
-        await calendarRow(page).evaluate((row) => { row.scrollTop += 72; });
-        await page.locator('helman-solar-span-pills .months [data-span="2026-03-01"]').click();
-        await expect.poll(async () => (await calendarState(page)).visible.filter((cell) => cell.day.startsWith("2026-03")).length).toBe(31);
-    });
-
-    test("visible-day month counts retain a tied month, otherwise choose the earliest", async ({ page }) => {
-        await browseMonth(page, "2026-06");
-        const alignTie = async () => {
-            await calendarRow(page).evaluate((row: HTMLElement) => {
-                const pill = row.querySelector('[data-day="2026-05-11"]')!;
-                row.scrollTop += pill.getBoundingClientRect().top - row.getBoundingClientRect().top;
-                row.dispatchEvent(new Event("scroll"));
-            });
-            await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    test("of two months with as many days in view the lit one stays, and otherwise the earlier is lit", async ({ page }) => {
+        await mount(page, { minDaysBack: 400 });
+        const alignTo = async (week: string, below = 0) => {
+            await scroller(page).evaluate((host, { week, below }) => {
+                const line = [...host.querySelectorAll("helman-solar-day-line")].find((line) => line.shadowRoot!.querySelector(`[data-day="${week}"]`))!;
+                host.scrollTop += line.getBoundingClientRect().top - host.getBoundingClientRect().top + below;
+            }, { week, below });
+            await nextFrame(page);
         };
-        await alignTie();
-        let state = await calendarState(page);
-        expect(state.visible.filter((cell) => cell.day.startsWith("2026-05"))).toHaveLength(21);
-        expect(state.visible.filter((cell) => cell.day.startsWith("2026-06"))).toHaveLength(21);
-        expect(state.month).toBe("2026-06-01");
-        // Browsed to a month that is neither of the two tied.
-        await browseMonth(page, "2026-04");
-        await alignTie();
-        state = await calendarState(page);
-        expect(state.month).toBe("2026-05-01");
+        // June 2026 begins on a Monday. Halfway into the week of 11 May six weeks are in view: 21 days of May and 21 of June.
+        const alignToTie = async () => {
+            await alignTo("2026-05-11", 43);
+            expect((await readCalendar(page)).weeks).toEqual(["2026-05-18", "2026-05-25", "2026-06-01", "2026-06-08"]);
+        };
+        await browseMonth(page, "2026-06");
+        await alignToTie();
+        expect(await browsedMonth(page)).toBe("2026-06-01");
+
+        // From April, which has no day among them.
+        await browseMonth(page, "2026-05");
+        await alignTo("2026-04-13");
+        expect(await browsedMonth(page)).toBe("2026-04-01");
+        await alignToTie();
+        expect(await browsedMonth(page)).toBe("2026-05-01");
     });
 
-    test("pending and failed summaries retain overlap and stale replies cannot overwrite a revisited window", async ({ page }) => {
-        await page.evaluate(() => {
-            const inspector = document.querySelector("helman-solar-inspector") as SolarInspector;
-            (window as any).__pendingSummaries = [];
-            window.__setMockReply(inspector.hass, "helman/solar_bias/day_aggregates",
-                (message: any) => new Promise((resolve, reject) =>
-                    (window as any).__pendingSummaries.push({ message, resolve, reject })));
-        });
-        await browseMonth(page, "2026-09");
-        expect((await calendarState(page)).stored).toContain("2026-09-15");
-        const before = await calendarState(page);
-        await page.locator('helman-solar-day-pills [data-day="2026-09-15"]').click();
-        expect((await calendarState(page)).requests.length).toBe(before.requests.length + 1);
-        await browseMonth(page, "2026-08");
-        await browseMonth(page, "2026-09");
-        await page.evaluate(async () => {
-            const pending = (window as any).__pendingSummaries;
-            const row = (solarWh: number) => ({ date: "2026-09-15", solarWh, gridImportKwh: null,
-                gridExportKwh: null, batteryMinSocPct: null, batteryMaxSocPct: null });
-            pending.at(-1).resolve({ days: [row(7777)] });
-            await Promise.resolve();
-            pending[0].resolve({ days: [row(1111)] });
-            pending[1].reject(new Error("offline"));
-        });
-        await expect.poll(() => page.evaluate(() => (document.querySelector("helman-solar-inspector")!.shadowRoot!.querySelector("helman-solar-day-pills") as HelmanSolarDayPills)
-            .historyDays.find((day) => day.dayKey === "2026-09-15")?.aggregate?.solarWh)).toBe(7777);
-        await browseMonth(page, "2026-08");
-        await page.evaluate(() => (window as any).__pendingSummaries.at(-1).reject(new Error("offline")));
-        expect((await calendarState(page)).stored).toContain("2026-09-15");
-    });
-
-    test("leap February is continuous and resizing or summary updates preserve browsing", async ({ page }) => {
+    test("a leap February is whole, and another width keeps the weeks in view", async ({ page }) => {
+        await mount(page, { minDaysBack: 1000 });
         await browseMonth(page, "2024-02");
-        expect((await calendarState(page)).visible.filter((cell) => cell.day.startsWith("2024-02"))).toHaveLength(29);
-        await calendarRow(page).evaluate((row) => { row.scrollTop += 72; });
-        await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
-        const before = await calendarState(page);
-        await page.setViewportSize({ width: 420, height: 900 });
-        // A summary update hands the picker a fresh history array.
-        await page.locator("helman-solar-day-pills").evaluate(async (picker: HelmanSolarDayPills) => {
-            picker.historyDays = [...picker.historyDays];
-            await picker.updateComplete;
-        });
-        expect((await calendarState(page)).top).toBe(before.top);
-        expect((await calendarState(page)).requests).toEqual(before.requests);
+        await expect(cell(page, "2024-02-29")).toBeInViewport({ ratio: 1 });
+        const { weeks } = await readCalendar(page);
+        await page.setViewportSize({ width: 390, height: 1000 });
+        await expect.poll(() => cell(page, "2024-02-29").boundingBox().then((box) => Math.round(box!.width))).toBe(53);
+        expect((await readCalendar(page)).weeks).toEqual(weeks);
     });
 });
-

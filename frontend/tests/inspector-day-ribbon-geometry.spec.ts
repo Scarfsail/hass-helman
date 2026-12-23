@@ -1,9 +1,12 @@
 import { test, expect } from "@playwright/test";
 import {
+    calendarWeeks,
     centreScroll,
     daysInView,
     daysToRender,
     dragFrame,
+    framePiece,
+    frameReach,
     hourlyAreaPath,
     keepScroll,
     placeSocFigures,
@@ -12,7 +15,6 @@ import {
     ribbonDayAt,
     ribbonDayWidth,
     ribbonGeometry,
-    ribbonReach,
     ribbonSpotAt,
     ribbonX,
     stackSources,
@@ -20,9 +22,10 @@ import {
 import type { DaySource, SolarInspectorDayPill } from "../cards/helman-solar-inspector/day-pill-model";
 
 /**
- * Where things stand on the day ribbon. Pure arithmetic of the widths and dates
- * it is handed, so it runs here directly; what the ribbon does with it is
- * `inspector-day-ribbon.spec.ts`.
+ * Where things stand on a line of days, the ribbon's one or a week of the
+ * calendar. Pure arithmetic of the widths and dates it is handed, so it runs
+ * here directly; what is done with it is `inspector-day-ribbon.spec.ts` and
+ * `inspector-day-pills.spec.ts`.
  */
 
 const TODAY = "2026-10-21";
@@ -137,9 +140,9 @@ test("bringing the window into view scrolls no further than it takes", () => {
 });
 
 test("the frame is dragged in whole hours, between 3 and 24, and inside the ribbon", () => {
-    const reach = ribbonReach(year, TODAY);
-    expect(reach).toEqual({ startMinutes: -365 * 1440, endMinutes: 8 * 1440 });
     const quarter = { startMinutes: 8 * HOUR + 15, endMinutes: 14 * HOUR + 15 };
+    const reach = frameReach({ first: year.minDate, last: year.maxDate }, TODAY, quarter);
+    expect(reach).toEqual({ startMinutes: -365 * 1440, endMinutes: 8 * 1440 });
     const cases = [
         ["middle", 2, [10.25, 16.25]],
         ["middle", -30, [-21.75, -15.75]],
@@ -165,11 +168,62 @@ test("the frame is dragged in whole hours, between 3 and 24, and inside the ribb
 });
 
 test("sun hours shorter than 3 h go to at least 3 h with the first step of an edge", () => {
-    const reach = ribbonReach(year, TODAY);
     const short = { startMinutes: 11 * HOUR, endMinutes: 13 * HOUR + 30 };
+    const reach = frameReach({ first: year.minDate, last: year.maxDate }, TODAY, short);
     expect(dragFrame(short, "end", 0, reach)).toEqual(short);
     expect(dragFrame(short, "end", -1, reach)).toEqual({ startMinutes: 11 * HOUR, endMinutes: 14 * HOUR + 30 });
     expect(dragFrame(short, "start", 1, reach)).toEqual({ startMinutes: 10 * HOUR, endMinutes: 13 * HOUR + 30 });
+});
+
+/** Monday 19 to Sunday 25 October, 50 px a day. */
+const [week] = calendarWeeks("2026-10-19", "2026-10-25", 1, 50);
+
+test("a calendar's weeks run from its first weekday, the ones at its ends cut to its days", () => {
+    const weeks = (first: string, last: string, firstWeekday: number) => calendarWeeks(first, last, firstWeekday, 50)
+        .map(({ minDate, maxDate, originX, width }) => [minDate, maxDate, originX, width]);
+    // October 2026 begins on a Thursday and ends on a Saturday.
+    expect(weeks("2026-10-01", "2026-10-31", 1)).toEqual([
+        ["2026-10-01", "2026-10-04", 150, 350],
+        ["2026-10-05", "2026-10-11", 0, 350],
+        ["2026-10-12", "2026-10-18", 0, 350],
+        ["2026-10-19", "2026-10-25", 0, 350],
+        ["2026-10-26", "2026-10-31", 0, 350],
+    ]);
+    expect(weeks("2026-10-01", "2026-10-31", 0)[0]).toEqual(["2026-10-01", "2026-10-03", 200, 350]);
+    // There is no room beside its days, so a position there is on none of them.
+    expect(ribbonSpotAt(week, -1)).toBeNull();
+    expect(ribbonSpotAt(calendarWeeks("2026-10-01", "2026-10-04", 1, 50)[0], 149)).toBeNull();
+});
+
+test("a drag stays on the days given, and with a window that lay beside them where that was", () => {
+    const days = { first: "2026-10-19", last: "2026-10-25" };
+    // Wednesday to Thursday: from Monday's start to Sunday's end.
+    const inside = { startMinutes: 20 * HOUR, endMinutes: 32 * HOUR };
+    expect(frameReach(days, TODAY, inside)).toEqual({ startMinutes: -48 * HOUR, endMinutes: 120 * HOUR });
+    // Sunday 20:00 to Monday 08:00, held on the Sunday and on the Monday.
+    const across = { startMinutes: 20 * HOUR, endMinutes: 32 * HOUR };
+    expect(frameReach(days, "2026-10-25", across)).toEqual({ startMinutes: -144 * HOUR, endMinutes: 32 * HOUR });
+    expect(frameReach({ first: "2026-10-26", last: "2026-11-01" }, "2026-10-25", across)).toEqual({ startMinutes: 20 * HOUR, endMinutes: 192 * HOUR });
+});
+
+test("a frame on a line is the part of it that lies there, its grips beside it or inside where the line ends", () => {
+    const piece = (line: typeof week, date: string, start: number, end: number) =>
+        framePiece(line, date, { startMinutes: start * HOUR, endMinutes: end * HOUR }, 22);
+    // An hour is 50 / 24 px, so eleven of them are room for a grip.
+    expect(piece(week, TODAY, 0, 24)).toEqual({ left: 100, right: 150, start: "beside", end: "beside" });
+    expect(piece(week, "2026-10-19", 0, 24)).toEqual({ left: 0, right: 50, start: "inside", end: "beside" });
+    expect(piece(week, "2026-10-19", 10, 13)).toMatchObject({ start: "inside", end: "beside" });
+    expect(piece(week, "2026-10-19", 11, 14)).toMatchObject({ start: "beside", end: "beside" });
+    expect(piece(week, "2026-10-25", 12, 24)).toEqual({ left: 325, right: 350, start: "beside", end: "inside" });
+    // Sunday 12:00 to Monday 12:00, on both of its weeks and on neither of the next.
+    const next = calendarWeeks("2026-10-26", "2026-11-08", 1, 50);
+    expect(piece(week, "2026-10-25", 12, 36)).toEqual({ left: 325, right: 350, start: "beside", end: null });
+    expect(piece(next[0], "2026-10-25", 12, 36)).toEqual({ left: 0, right: 25, start: null, end: "beside" });
+    expect(piece(next[1], "2026-10-25", 12, 36)).toBeNull();
+    // Up to midnight is not into the next day, and the ribbon's gutters keep its grips beside the frame.
+    expect(piece(next[0], "2026-10-25", 12, 24)).toBeNull();
+    expect(framePiece(year, year.minDate, { startMinutes: 0, endMinutes: 180 }, 22)).toMatchObject({ start: "beside" });
+    expect(framePiece(year, year.maxDate, { startMinutes: 1260, endMinutes: 1440 }, 22)).toMatchObject({ end: "beside" });
 });
 
 test("the hours of a shape are drawn as steps, one outline per run", () => {

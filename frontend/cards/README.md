@@ -33,8 +33,8 @@ in a key must itself be identity-stable.
 Lit appends a property set during render to the same `changedProperties` map and
 then discards it, so it schedules nothing and is invisible to every instrument —
 but the assignment stands, and the new identity is handed to a child on that very
-render. `_loadDayAggregates()` writing `this._historyDays = []` from inside
-`render()` is how one memo became structurally incapable of ever hitting, at 69 %
+render. A loader called from `render()` that wrote a fresh `[]` into a child's
+property while it waited is how one memo became structurally incapable of ever hitting, at 69 %
 of all browser CPU.
 
 The same rule forbids dispatching derived facts from `render()`: the

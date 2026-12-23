@@ -5,11 +5,10 @@ import {
     SOLAR_INSPECTOR_EMBED_CONFIG,
 } from "../config-editor/solar-inspector-embed";
 import { loadBundle } from "./support/card-page";
-import { dayAt } from "./support/pan-inspector";
+import { dayAt, pressDay } from "./support/pan-inspector";
 import { daySeries, houseModesPayload, scheduleSlots, type InspectorDayOverrides } from "./support/payload-builders";
 import { FIXED_TODAY } from "./support/fixed-clock";
 import { dayChart, hoverDayChart, pickSlot, pressStop, windowControl, type PopupRow } from "./support/inspector";
-import type { HelmanSolarDayPills } from "../cards/helman-solar-inspector/helman-solar-day-pills";
 
 /**
  * The solar-only options on `helman-solar-inspector-card`:
@@ -556,12 +555,11 @@ async function offersSpans(page: Page): Promise<boolean> {
     return await control.locator('[data-action="month"], [data-action="year"]').count() === 2;
 }
 
-/** Open the day `offset` days from today through the calendar, and let its read return. */
+/** Open the day `offset` days from today through the calendar, by the keyboard, which keeps the hours, and let its read return. */
 async function redateDay(page: Page, offset: number): Promise<void> {
     const date = dayAt(offset);
-    const pill = page.locator(`helman-solar-day-pills .pill[data-day="${date}"]`);
-    if (await pill.count() === 0) await page.locator("helman-solar-inspector .nav-more").click();
-    await pill.click();
+    if (await page.locator("helman-solar-day-pills").count() === 0) await page.locator("helman-solar-inspector .nav-more").click();
+    await pressDay(page, date);
     // Every read the move started returns, and the chart then draws the day.
     await expect.poll(async () => {
         await page.evaluate(() => { while (window.__pendingInspector() > 0) window.__releaseInspector(); });
@@ -646,40 +644,17 @@ test("the house embed's slot detail carries the forecast error", async ({ page }
     expect(labels.filter((label) => label === "Forecast error")).toHaveLength(1);
 });
 
-test("the house embed's pills draw actual against predicted house energy", async ({ page }) => {
+test("the house embed's days draw actual against predicted house energy", async ({ page }) => {
     await mountCard(page, HOUSE_ONLY);
     // The expanded calendar reaches the past days the measured gauges are for.
     await page.locator("helman-solar-inspector .nav-more").click();
-    await page.waitForFunction(() => !!(window as unknown as {
-        __inspectorRoot: () => ShadowRoot | null | undefined;
-    }).__inspectorRoot()?.querySelector("helman-solar-day-pills")?.shadowRoot
-        ?.querySelector(".day-aggregate-gauge.house:not(.unavailable)"));
-
-    const result = await page.evaluate(() => {
-        const root = (window as unknown as {
-            __inspectorRoot: () => ShadowRoot | null | undefined;
-        }).__inspectorRoot()?.querySelector("helman-solar-day-pills")?.shadowRoot;
-        const today = (root?.host as HelmanSolarDayPills).currentDate;
-        const pills = [...(root?.querySelectorAll(".pill[data-day]") ?? [])];
-        const past = pills.find((pill) => (pill.getAttribute("data-day") ?? "") < today
-            && pill.querySelector(".day-aggregate-gauge.house:not(.unavailable)"));
-        const todayPill = pills.find((pill) => pill.getAttribute("data-day") === today);
-        return {
-            solarOrBattery: !!root?.querySelector(".day-aggregate-gauge.solar, .day-aggregate-gauge.battery"),
-            title: past?.querySelector(".day-aggregate-gauge.house")?.getAttribute("title") ?? "",
-            value: past?.querySelector(".day-aggregate-gauge-value")?.textContent?.trim() ?? "",
-            tick: !!past?.querySelector(".house-forecast-tick"),
-            todayUnavailable: !!todayPill?.querySelector(".day-aggregate-gauge.house.unavailable"),
-        };
-    });
-
-    expect(result.solarOrBattery).toBe(false);
-    expect(result.title).toContain("predicted 7.2 kWh");
-    expect(result.title).toContain("actual 7.7 kWh");
-    expect(result.title).toContain("error +6.3 %");
-    expect(result.value).toBe("7.7");
-    expect(result.tick).toBe(true);
-    expect(result.todayUnavailable).toBe(true);
+    const calendar = page.locator("helman-solar-day-pills");
+    const gauge = calendar.locator(`.day[data-day="${dayAt(-1)}"] .day-aggregate-gauge.house`);
+    await expect(gauge).toHaveAttribute("title", "predicted 7.2 kWh · actual 7.7 kWh · error +6.3 %");
+    await expect(gauge.locator(".day-aggregate-gauge-value")).toHaveText("7.7");
+    await expect(gauge.locator(".house-forecast-tick")).toBeAttached();
+    await expect(calendar.locator(`.day[data-day="${dayAt(0)}"] .day-aggregate-gauge.house`)).toHaveClass(/unavailable/);
+    await expect(calendar.locator(".lane svg, .soc svg")).toHaveCount(0);
 });
 
 test("the house embed does not warn about a missing solar profile", async ({ page }) => {

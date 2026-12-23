@@ -48,14 +48,17 @@ export interface ManyDaysOptions {
     /**
      * Off by default: the measured days are otherwise all equally bright, which
      * says nothing about which of them a bar is scaled against. On, the days
-     * more than five weeks back are far brighter than today -- a summer still
-     * held while an autumn month is on screen.
+     * more than five weeks back are five times as bright, and the house used
+     * five times as much on them -- a summer still held while an autumn month is
+     * on screen.
      */
     brightPast?: boolean;
     /** What the house was forecast to use on each measured day; it used 7680 Wh. */
     houseForecastWh?: number;
     /** Days whose read of the inspector fails. */
     failedDates?: string[];
+    /** Days whose read of the inspector is not answered until `releaseDay` lets it. */
+    heldDates?: string[];
     /** Fields set on the element before it mounts. */
     props?: Record<string, unknown>;
 }
@@ -70,7 +73,7 @@ export interface ManyDaysOptions {
  * that puts a reply of its own in its place.
  */
 export async function mountManyDays(page: Page, options: ManyDaysOptions = {}): Promise<void> {
-    const { minDaysBack = 30, firstWeekday = "language", language = "en", measureToday = false, brightPast = false, houseForecastWh = 7200, failedDates = [], props } = options;
+    const { minDaysBack = 30, firstWeekday = "language", language = "en", measureToday = false, brightPast = false, houseForecastWh = 7200, failedDates = [], heldDates = [], props } = options;
     const fixtureTodayMs = Date.parse(`${FIXED_TODAY}T00:00:00Z`);
     const slotIds: string[] = [];
     for (let day = 0; day < SCHEDULED_DAYS; day += 1) {
@@ -119,7 +122,7 @@ export async function mountManyDays(page: Page, options: ManyDaysOptions = {}): 
         },
     });
     await mountInspector(page, {
-        replies: ({ pillDays, minDaysBack, measureToday, brightPast, houseForecastWh, failedDates, schedule, forecast }) => {
+        replies: ({ pillDays, minDaysBack, measureToday, brightPast, houseForecastWh, failedDates, heldDates, schedule, forecast }) => {
             const dayMs = 86_400_000;
             const todayMs = Date.parse(`${new Date().toISOString().slice(0, 10)}T00:00:00Z`);
             const isoDay = (offset: number) => new Date(todayMs + offset * dayMs).toISOString().slice(0, 10);
@@ -201,7 +204,8 @@ export async function mountManyDays(page: Page, options: ManyDaysOptions = {}): 
                     if (!isPast(day)) {
                         continue;
                     }
-                    const solarWh = brightPast && day < isoDay(-35) ? 30000 : 6000;
+                    const scale = brightPast && day < isoDay(-35) ? 5 : 1;
+                    const solarWh = 6000 * scale;
                     days.push({
                         date: day,
                         solarWh,
@@ -212,7 +216,7 @@ export async function mountManyDays(page: Page, options: ManyDaysOptions = {}): 
                         }),
                         // Down to 38 % by the last hour, and to 30 % as the next day begins.
                         ...hourlySoc(msg, (hour) => (hour < 8 ? 30 : hour < 16 ? 30 + 6 * (hour - 7) : 78 - 5 * (hour - 15))),
-                        ...(msg.house_forecast ? { houseWh: 7680, houseForecastWh } : {}),
+                        ...(msg.house_forecast ? { houseWh: 7680 * scale, houseForecastWh } : {}),
                         gridImportKwh: 3.2,
                         gridExportKwh: 1.4,
                         batteryMinSocPct: 30,
@@ -221,7 +225,8 @@ export async function mountManyDays(page: Page, options: ManyDaysOptions = {}): 
                 }
                 return { days };
             };
-            Object.assign(window, { __dayAggregates: dayAggregates });
+            const releases = new Map<string, () => void>();
+            Object.assign(window, { __dayAggregates: dayAggregates, __releaseDay: (date: string) => releases.get(date)!() });
 
             return {
                 "helman/get_forecast": forecast,
@@ -229,6 +234,7 @@ export async function mountManyDays(page: Page, options: ManyDaysOptions = {}): 
                 "helman/solar_bias/inspector": async (msg: { date?: string }) => {
                     requestedDates.push(msg.date ?? "");
                     if (failedDates.includes(msg.date ?? "")) throw new Error("No such day");
+                    if (heldDates.includes(msg.date ?? "")) await new Promise<void>((resolve) => releases.set(msg.date!, resolve));
                     return inspectorPayload(msg.date ?? "");
                 },
                 "helman/solar_bias/day_aggregates": async (msg: AggregatesRequest) => {
@@ -237,7 +243,7 @@ export async function mountManyDays(page: Page, options: ManyDaysOptions = {}): 
                 },
             };
         },
-        arg: { pillDays: OFFERED_DAYS, minDaysBack, measureToday, brightPast, houseForecastWh, failedDates, schedule, forecast },
+        arg: { pillDays: OFFERED_DAYS, minDaysBack, measureToday, brightPast, houseForecastWh, failedDates, heldDates, schedule, forecast },
         props,
         hass: { language, locale: { language, first_weekday: firstWeekday } },
         ready: "helman-solar-day-chart",

@@ -1155,7 +1155,6 @@
     "forecast": {
       "battery_label": "Battery",
       "solar_label": "Solar",
-      "grid_label": "Grid",
       "price_label": "Export price",
       "net": "Net",
       "import": "Import",

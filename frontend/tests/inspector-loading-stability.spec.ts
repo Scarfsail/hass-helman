@@ -9,6 +9,7 @@ import {
     pageBack,
 } from "./support/inspector-aggregate-harness";
 import { loadBundle, nextFrame } from "./support/card-page";
+import { TOMORROW, pressDay } from "./support/pan-inspector";
 
 /**
  * #195 -- the card holds its height and its last drawn content across a load,
@@ -46,15 +47,8 @@ async function mountDayViewInspector(page: Page): Promise<void> {
  * Move to tomorrow, which the ribbon opens with, so the only thing that changes
  * on screen is the day itself.
  */
-async function pressNextDay(page: Page): Promise<void> {
-    await page.evaluate(() => {
-        const todayIso = new Date().toISOString().slice(0, 10);
-        const tomorrow = new Date(Date.parse(`${todayIso}T00:00:00Z`) + 86_400_000)
-            .toISOString().slice(0, 10);
-        const ribbon = document.querySelector("helman-solar-inspector")?.shadowRoot
-            ?.querySelector("helman-solar-day-ribbon")?.shadowRoot;
-        (ribbon?.querySelector(`.day[data-day="${tomorrow}"]`) as HTMLButtonElement | null)?.click();
-    });
+function pressNextDay(page: Page): Promise<void> {
+    return pressDay(page, TOMORROW);
 }
 
 type ShellReadout = {
@@ -168,8 +162,8 @@ test.describe("aggregate view", () => {
         await loadCardBundle(page);
         await mountAggregateInspector(page, false, "", "2020-01-01", null, true);
 
-        // `helman/solar_bias/day_aggregates` is also what feeds the day pills'
-        // own history gauges, and holding span requests holds that read too --
+        // `helman/solar_bias/day_aggregates` is also what feeds the ribbon's
+        // measured days, and holding span requests holds that read too --
         // drain it before the switch this test cares about, so the pending
         // count below is only ever the aggregate view's own load.
         await page.waitForFunction(() => (window as any).__pendingSpan() === 1);

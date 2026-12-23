@@ -16,13 +16,8 @@ const DAY_LABEL_FORMATTERS = new Map<string, Intl.DateTimeFormat>();
  */
 const DAY_LABELS = new Map<string, string>();
 const MAX_DAY_LABEL_CACHE_SIZE = 512;
-/**
- * The one-day step either side of today, memoised on the day it steps from.
- *
- * `formatScheduleDayLabel` walks it up to twice per pill, and it is a pure
- * function of the pair.
- */
-let DAY_STEP_MEMO: { dayKey: string; next: string; previous: string } | null = null;
+/** The day after today, memoised on today: `formatScheduleDayLabel` asks for it once per label. */
+let DAY_AFTER_MEMO: { dayKey: string; next: string } | null = null;
 export interface ScheduleSlotLabels {
     timeLabel: string;
     endLabel: string | null;
@@ -156,32 +151,20 @@ export function formatScheduleDayLabel({
     locale,
     todayLabel,
     tomorrowLabel,
-    yesterdayLabel,
 }: {
     dayKey: string;
     currentDayKey: string | null;
     locale: string;
     todayLabel: string;
     tomorrowLabel: string;
-    /**
-     * Names the day before today. Omitted by the schedule, which never looks
-     * back; the inspector's pills do, and one step back is worth a word for the
-     * same reason "tomorrow" is.
-     */
-    yesterdayLabel?: string;
 }): string {
     if (currentDayKey !== null) {
         if (dayKey === currentDayKey) {
             return todayLabel;
         }
 
-        const steps = _dayStepsFrom(currentDayKey);
-        if (dayKey === steps.next) {
+        if (dayKey === _dayAfter(currentDayKey)) {
             return tomorrowLabel;
-        }
-
-        if (yesterdayLabel !== undefined && dayKey === steps.previous) {
-            return yesterdayLabel;
         }
     }
 
@@ -440,15 +423,9 @@ function _getTimeFormatter(locale: string, timeZone: string): Intl.DateTimeForma
     return nextFormatter;
 }
 
-function _dayStepsFrom(dayKey: string): { dayKey: string; next: string; previous: string } {
-    if (DAY_STEP_MEMO !== null && DAY_STEP_MEMO.dayKey === dayKey) {
-        return DAY_STEP_MEMO;
+function _dayAfter(dayKey: string): string {
+    if (DAY_AFTER_MEMO?.dayKey !== dayKey) {
+        DAY_AFTER_MEMO = { dayKey, next: addDaysToDayKey(dayKey, 1) };
     }
-
-    DAY_STEP_MEMO = {
-        dayKey,
-        next: addDaysToDayKey(dayKey, 1),
-        previous: addDaysToDayKey(dayKey, -1),
-    };
-    return DAY_STEP_MEMO;
+    return DAY_AFTER_MEMO.next;
 }

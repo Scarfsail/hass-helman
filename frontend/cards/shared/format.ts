@@ -1,5 +1,4 @@
 import type { LocalizeFunction } from "../localize/localize";
-import { GRID_SURPLUS_DISPLAY_ZERO_THRESHOLD_KWH } from "./schedule/model/grid-surplus-display";
 
 /**
  * Shared power and energy formatting utilities for helman cards.
@@ -57,11 +56,6 @@ export function orNa(value: number | null | undefined, fmt: (value: number) => s
 
 export function formatValue(value: number, kind: ValueKind): FormattedPower {
     return kind === "energy" ? formatEnergyWh(value) : formatPower(value);
-}
-
-export const ZERO_KWH_DISPLAY_THRESHOLD = GRID_SURPLUS_DISPLAY_ZERO_THRESHOLD_KWH;
-export function isZeroKwhDisplayValue(kwh: number): boolean {
-    return Math.abs(kwh) < ZERO_KWH_DISPLAY_THRESHOLD;
 }
 
 /** Minutes as "1 h 5 min", rounded once, so 119.7 reads 2 h 0 min, never 1 h 60 min. */

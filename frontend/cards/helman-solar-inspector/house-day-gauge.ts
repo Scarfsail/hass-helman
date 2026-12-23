@@ -5,23 +5,53 @@ import type { SolarInspectorDayPill } from "./day-pill-model";
 import { formatHouseForecastErrorPct, houseForecastError } from "./solar-inspector-model";
 
 /**
- * The house-focused day's one bar, in the calendar's pills and in the day
- * ribbon: the measured day solid, with a tick where the forecast had put it --
- * so an under-prediction is a fill running past its tick and an over-prediction
- * one stopping short. Sized by the `.day-aggregate-gauge` rules of its host.
+ * The house-focused day's one bar: the measured day solid, with a tick where the
+ * forecast had put it -- so an under-prediction is a fill running past its tick
+ * and an over-prediction one stopping short.
  */
 export const houseDayGaugeStyles = css`
-  .day-aggregate-gauge.house {
+  .day-aggregate-gauge {
+    box-sizing: border-box;
+    position: relative;
+    display: flex;
+    align-items: center;
+    overflow: hidden;
+    min-width: 0;
+    min-height: 14px;
+    margin: auto 4px 0;
+    padding: 0 4px;
+    border-radius: 4px;
+    font-size: 0.64rem;
+    font-weight: 700;
+    line-height: 1.2;
+    white-space: nowrap;
     background: color-mix(in srgb, var(--helman-house) 8%, transparent);
     color: color-mix(in srgb, var(--helman-house) 30%, var(--primary-text-color));
     box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--helman-house) 14%, var(--divider-color));
   }
 
-  .day-aggregate-gauge.house .day-aggregate-gauge-fill {
+  .day-aggregate-gauge.unavailable {
+    opacity: 0.4;
+  }
+
+  .day-aggregate-gauge-fill {
+    position: absolute;
+    inset: 0 auto 0 0;
+    z-index: 0;
+    border-radius: inherit;
     background: color-mix(in srgb, var(--helman-house) 34%, transparent);
   }
 
-  .day-aggregate-gauge.house .house-forecast-tick {
+  .day-aggregate-gauge-value {
+    position: relative;
+    z-index: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .house-forecast-tick {
     position: absolute;
     top: 0;
     bottom: 0;
@@ -35,8 +65,7 @@ export const houseDayGaugeStyles = css`
 /**
  * A past day's house energy: the actual as the fill, the prediction as a
  * tick, both against `maxWh`. Any day without an actual -- today and later
- * among them, which the model gives no house figures -- reads unavailable, the
- * same as the other gauges on a day they have nothing for.
+ * among them, which the model gives no house figures -- reads unavailable.
  */
 export function renderHouseDayGauge(pill: SolarInspectorDayPill, maxWh: number, localize: LocalizeFunction) {
   const actualWh = pill.house?.actualWh ?? null;

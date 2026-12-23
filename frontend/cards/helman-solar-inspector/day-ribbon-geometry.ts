@@ -1,13 +1,13 @@
 import { addDays, daysBetween } from "../shared/time/day-key";
-import { DAY_SOURCES, type DaySource, type SocBounds, type SolarInspectorDayPill } from "./day-pill-model";
+import { DAY_SOURCES, weekColumn, type DaySource, type SocBounds, type SolarInspectorDayPill } from "./day-pill-model";
 import { MINUTES_PER_DAY, type DayWindow } from "./inspector-day-model";
 import { MIN_WINDOW_MINUTES } from "./pan-window";
 
 /**
- * Where things stand on the day ribbon: one time scale from the first day
- * navigation reaches to the last, every day an equally wide cell and an hour a
- * 24th of it -- also on the days the clock changes. Pure, in pixels of the
- * scrolled content and minutes of a day.
+ * Where things stand on a line of days, the ribbon's one or a week of the
+ * calendar: one time scale from its first day to its last, every day an equally
+ * wide cell and an hour a 24th of it -- also on the days the clock changes.
+ * Pure, in pixels of the line and minutes of a day.
  */
 
 /** Below this width the ribbon is a phone's: its days have the width the card sets. */
@@ -18,18 +18,22 @@ const DAYS_ACROSS = 8;
 /** Room for "Tomorrow 12.3". */
 const MIN_DAY_PX = 104;
 
-export interface RibbonGeometry {
+export interface DayLineGeometry {
   minDate: string;
   maxDate: string;
-  /** The width of the visible part. */
-  viewport: number;
   dayWidth: number;
-  /** One grip's width, free at both ends of the content. It is also how much of yesterday shows on opening. */
+  /** Free beside the first and the last day; a grip has its room there. */
   gutter: number;
   /** Where the first day's midnight stands. */
   originX: number;
-  /** The content's whole width. */
+  /** The line's whole width. */
   width: number;
+}
+
+/** The line of every day navigation reaches; its gutter is one grip wide, and also how much of yesterday shows on opening. */
+export interface RibbonGeometry extends DayLineGeometry {
+  /** The width of the visible part. */
+  viewport: number;
   /** The scroll position the ribbon opens at. */
   openingX: number;
 }
@@ -72,18 +76,32 @@ export function ribbonGeometry(
   };
 }
 
+/** The days from `first` to `last` as weeks of seven columns, with no room beside them. */
+export function calendarWeeks(first: string, last: string, firstWeekday: number, dayWidth: number): DayLineGeometry[] {
+  const weeks: DayLineGeometry[] = [];
+  for (let minDate = first; minDate <= last; minDate = addDays(weeks[weeks.length - 1].maxDate, 1)) {
+    const column = weekColumn(minDate, firstWeekday);
+    const end = addDays(minDate, 6 - column);
+    weeks.push({
+      minDate, maxDate: end < last ? end : last, dayWidth,
+      gutter: 0, originX: column * dayWidth, width: 7 * dayWidth,
+    });
+  }
+  return weeks;
+}
+
 /** Where a minute of a day stands; the minute may lie outside that day. */
-export function ribbonX(geometry: RibbonGeometry, date: string, minutes = 0): number {
+export function ribbonX(geometry: DayLineGeometry, date: string, minutes = 0): number {
   return geometry.originX + (daysBetween(geometry.minDate, date) + minutes / MINUTES_PER_DAY) * geometry.dayWidth;
 }
 
-/** The day at `x`, held inside the ribbon. */
-export function ribbonDayAt(geometry: RibbonGeometry, x: number): string {
+/** The day at `x`, held inside the line. */
+export function ribbonDayAt(geometry: DayLineGeometry, x: number): string {
   const day = addDays(geometry.minDate, Math.floor((x - geometry.originX) / geometry.dayWidth));
   return day < geometry.minDate ? geometry.minDate : day > geometry.maxDate ? geometry.maxDate : day;
 }
 
-/** A time on the ribbon: a day, and the minutes from its midnight. */
+/** A time on a line of days: a day, and the minutes from its midnight. */
 export interface RibbonSpot {
   date: string;
   minutes: number;
@@ -93,7 +111,7 @@ export interface RibbonSpot {
  * The time at `x`, or null beside the days. A grip's width past either end
  * still counts as that end, since that is where a grip stands there.
  */
-export function ribbonSpotAt(geometry: RibbonGeometry, x: number): RibbonSpot | null {
+export function ribbonSpotAt(geometry: DayLineGeometry, x: number): RibbonSpot | null {
   const { originX, gutter, minDate, maxDate, dayWidth } = geometry;
   if (x < originX - gutter || x > ribbonX(geometry, maxDate, MINUTES_PER_DAY) + gutter) return null;
   const date = ribbonDayAt(geometry, x);
@@ -158,8 +176,8 @@ export type FramePart = "start" | "end" | "middle";
 /**
  * The frame dragged by `hours` from where it was grabbed. Whole hours, so a
  * window on the quarter hour stays on it; a dragged edge leaves the other one
- * where it is. Held to the lengths a window may have and to `reach`, the
- * minutes navigation covers in the same day's frame.
+ * where it is. Held to the lengths a window may have and to `reach`, in the
+ * same day's minutes.
  */
 export function dragFrame(grabbed: DayWindow, part: FramePart, hours: number, reach: DayWindow): DayWindow {
   if (hours === 0) return grabbed;
@@ -179,12 +197,37 @@ export function dragFrame(grabbed: DayWindow, part: FramePart, hours: number, re
     : { startMinutes: startMinutes + held(Math.max(back, Math.ceil(-toLongest)), Math.floor(-toShortest)), endMinutes };
 }
 
-/** The minutes the ribbon covers, counted from `date`'s midnight. */
-export function ribbonReach(geometry: RibbonGeometry, date: string): DayWindow {
+/**
+ * The minutes a frame may be dragged over, counted from `date`'s midnight: the
+ * days of `span`, and what of the window lay beside them when it was grabbed.
+ */
+export function frameReach({ first, last }: DaySpan, date: string, grabbed: DayWindow): DayWindow {
   return {
-    startMinutes: daysBetween(date, geometry.minDate) * MINUTES_PER_DAY,
-    endMinutes: (daysBetween(date, geometry.maxDate) + 1) * MINUTES_PER_DAY,
+    startMinutes: Math.min(grabbed.startMinutes, daysBetween(date, first) * MINUTES_PER_DAY),
+    endMinutes: Math.max(grabbed.endMinutes, (daysBetween(date, last) + 1) * MINUTES_PER_DAY),
   };
+}
+
+/** Where the grip of one of the frame's edges stands: beside the frame, inside it where the line ends, or nowhere on an edge that lies on another line. */
+export type GripPlace = "beside" | "inside" | null;
+
+/** What of the window's frame is on a line. */
+export interface FramePiece {
+  left: number;
+  right: number;
+  start: GripPlace;
+  end: GripPlace;
+}
+
+/** The part of a window that lies on this line, or null where none does. */
+export function framePiece(geometry: DayLineGeometry, date: string, window: DayWindow, gripPx: number): FramePiece | null {
+  const left = ribbonX(geometry, date, window.startMinutes);
+  const right = ribbonX(geometry, date, window.endMinutes);
+  const least = geometry.originX - geometry.gutter;
+  const most = ribbonX(geometry, geometry.maxDate, MINUTES_PER_DAY) + geometry.gutter;
+  if (right <= least || left >= most) return null;
+  const place = (room: number): GripPlace => (room < 0 ? null : room < gripPx ? "inside" : "beside");
+  return { left: Math.max(left, least), right: Math.min(right, most), start: place(left - least), end: place(most - right) };
 }
 
 /** One band of a day's preview: a source's measured or forecast energy, in Wh from `bottoms` up to `tops` by hour. */
@@ -218,7 +261,7 @@ export function stackSources(
   return bands;
 }
 
-/** The battery's day as the ribbon draws it: the level of each of its bars, and its lowest and highest. */
+/** The battery's day as its cell draws it: the level of each of its bars, and its lowest and highest. */
 export interface ShownSoc extends SocBounds {
   hours: SolarInspectorDayPill["soc"]["hours"];
 }

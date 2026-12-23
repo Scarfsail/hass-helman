@@ -6,14 +6,14 @@ import type { DaySpan } from "./day-ribbon-geometry";
 /** The most days one request covers. */
 const BLOCK_DAYS = 14;
 
-/** What the ribbon draws of it: the days measured, and every day that has an answer, data or not. */
+/** What the ribbon and the calendar draw of it: the days measured, and every day that has an answer, data or not. */
 export interface DayHistory {
   days: readonly SolarInspectorHistoryDay[];
   answered: ReadonlySet<string>;
 }
 
 /**
- * The measured days behind the day ribbon, read in blocks as the reader comes
+ * The measured days behind the ribbon and the calendar, read in blocks as the reader comes
  * to them and kept by date from then on.
  *
  * A date is loaded, pending, failed or not asked for. Requests run on their

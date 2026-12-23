@@ -4,7 +4,7 @@ import { DayHistoryBlocks } from "../cards/helman-solar-inspector/day-history-bl
 import type { DayAggregatesPayload } from "../cards/shared/data/helman-commands";
 
 /**
- * The measured days behind the day ribbon: what is asked for, and what an
+ * The measured days behind the ribbon and the calendar: what is asked for, and what an
  * answer is allowed to change. The loader knows no card, so it runs here with a
  * fetch the test answers.
  */
@@ -23,7 +23,7 @@ function loader() {
         fail: () => { reject(new Error("offline")); return settled(); },
     })), () => undefined);
     return { blocks, requests, ranges: () => requests.map((request) => request.range), solarOf: (date: string) =>
-        blocks.history.days.find((day) => day.dayKey === date)?.aggregate?.solarWh };
+        blocks.history.days.find((day) => day.dayKey === date)?.solarWh };
 }
 
 test("days are asked for in blocks of up to 14, back from the newest one missing", async () => {
