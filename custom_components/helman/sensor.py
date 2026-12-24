@@ -48,8 +48,15 @@ from .const import (
     house_consumption_phase_entity_id,
 )
 
-_HYSTERESIS_W: float = 5.0
+#: A change too small for a sensor's own step is published on the first tick
+#: this long after its last publication.
 _HYSTERESIS_MAX_GAP_S: float = 30.0
+#: A finish time that moves this much is published at once: the larger of the
+#: two, the fraction being of the remaining time.
+_BATTERY_TIME_STEP_S: float = 60.0
+_BATTERY_TIME_STEP_FRACTION: float = 0.05
+#: A source ratio that moves this many percentage points is published at once.
+_SOURCE_RATIO_STEP_PCT: float = 1.0
 
 
 class _HelmanDeviceEntity(SensorEntity):
@@ -256,6 +263,8 @@ class HelmanBatteryTimeSensor(_HelmanLiveSensor):
         self._minutes: float | None = None
         self._target_time_iso: str = ""
         self._target_soc: int | None = None
+        self._last_emit_available = False
+        self._last_emit_ts: float | None = None
 
     @property
     def available(self) -> bool:
@@ -281,9 +290,40 @@ class HelmanBatteryTimeSensor(_HelmanLiveSensor):
             "target_soc": self._target_soc,
         }
 
+    def _should_emit(
+        self, minutes: float | None, target_soc: int | None, available: bool, now: float
+    ) -> bool:
+        if self._last_emit_ts is None:
+            return True
+        if available != self._last_emit_available or target_soc != self._target_soc:
+            return True
+        if now - self._last_emit_ts >= _HYSTERESIS_MAX_GAP_S:
+            return True
+        if minutes is None or self._minutes is None:
+            return (minutes is None) != (self._minutes is None)
+        # The finish times are compared, not the minutes: a steady countdown
+        # moves the minutes on every tick and the finish time not at all.
+        moved_s = abs(
+            (now + minutes * 60) - (self._last_emit_ts + self._minutes * 60)
+        )
+        # The smaller remaining time, so the step is as fine when an estimate
+        # grows as when it shrinks.
+        remaining_s = min(minutes, self._minutes) * 60
+        return moved_s >= max(
+            _BATTERY_TIME_STEP_S, _BATTERY_TIME_STEP_FRACTION * remaining_s
+        )
+
     def update_value(self, eta: tuple[float | None, str, int | None]) -> None:
         """``eta`` is ``(minutes, target time, target SoC)``."""
         minutes, target_time, target_soc = eta
+        # Read live from the battery's entities, so it can change under an
+        # estimate that stays ``None``.
+        available = self.available
+        now = time.monotonic()
+        if not self._should_emit(minutes, target_soc, available, now):
+            return
+        self._last_emit_available = available
+        self._last_emit_ts = now
         self._minutes = minutes
         self._target_time_iso = target_time
         self._target_soc = target_soc
@@ -298,6 +338,11 @@ class _HelmanDerivedPowerSensor(_HelmanLiveSensor):
     one of its inputs is, and a figure computed with that input as 0 W would be
     wrong, not merely stale.
     """
+
+    #: A change is published at once from the larger of the two: watts, and a
+    #: fraction of the last published value.
+    _step_w: float = 5.0
+    _step_fraction: float = 0.0
 
     _attr_should_poll = False
     _attr_device_class = SensorDeviceClass.POWER
@@ -328,7 +373,7 @@ class _HelmanDerivedPowerSensor(_HelmanLiveSensor):
         last = self._last_emit_value
         if watts is None or last is None:
             return (watts is None) != (last is None)
-        if abs(watts - last) >= _HYSTERESIS_W:
+        if abs(watts - last) >= max(self._step_w, self._step_fraction * last):
             return True
         if time.monotonic() - self._last_emit_ts >= _HYSTERESIS_MAX_GAP_S:
             return True
@@ -528,6 +573,9 @@ class HelmanHousePhasePowerSensor(_HelmanDerivedPowerSensor):
     ``unavailable``.
     """
 
+    _step_w = 20.0
+    _step_fraction = 0.02
+
     def __init__(self, entry: ConfigEntry, phase: int | None) -> None:
         super().__init__(entry)
         suffix = "" if phase is None else f"_l{phase}"
@@ -541,6 +589,9 @@ class HelmanHousePhasePowerSensor(_HelmanDerivedPowerSensor):
 
 
 class HelmanConsumptionTotalSensor(_HelmanDerivedPowerSensor):
+    _step_w = 10.0
+    _step_fraction = 0.02
+
     def __init__(self, entry: ConfigEntry) -> None:
         super().__init__(entry)
         self.entity_id = self._live_key = CONSUMPTION_TOTAL_ENTITY_ID
@@ -555,6 +606,9 @@ class HelmanProductionTotalSensor(_HelmanDerivedPowerSensor):
     The entity id and name say "supply"; only the class name still says
     "production", since renaming it is not part of this change.
     """
+
+    _step_w = 10.0
+    _step_fraction = 0.02
 
     def __init__(self, entry: ConfigEntry) -> None:
         super().__init__(entry)
@@ -575,13 +629,30 @@ class HelmanSourceRatioSensor(_HelmanLiveSensor):
         self._attr_translation_key = f"{source_type}_source_ratio"
         self.entity_id = self._live_key = f"sensor.helman_{source_type}_source_ratio"
         self._value: float | None = None
+        self._last_emit_ts = 0.0
 
     @property
     def native_value(self) -> float | None:
         return self._value
 
+    def _should_emit(self, pct: float) -> bool:
+        last = self._value
+        if last is None:
+            return True
+        # Reaching or leaving 0 changes which sources the cards colour.
+        if (pct == 0) != (last == 0):
+            return True
+        # Rounded again, so an exact step is not lost to floating point.
+        if round(abs(pct - last), 1) >= _SOURCE_RATIO_STEP_PCT:
+            return True
+        return time.monotonic() - self._last_emit_ts >= _HYSTERESIS_MAX_GAP_S
+
     def update_value(self, pct: float) -> None:
-        self._value = round(pct, 1)
+        pct = round(pct, 1)
+        if not self._should_emit(pct):
+            return
+        self._value = pct
+        self._last_emit_ts = time.monotonic()
         if self.hass is not None:
             self.async_write_ha_state()
 

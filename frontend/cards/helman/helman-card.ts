@@ -12,12 +12,20 @@ import "../node-detail/node-detail-dialog";
 import "../helman-simple/inverter-cell";
 import type { RowBeat } from "./tree-item-row";
 import { helmanColorVars } from "../color-vars";
-import "./tree-item-info";
+import { BATTERY_TIME_TO_EMPTY_ENTITY_ID, BATTERY_TIME_TO_FULL_ENTITY_ID } from "./tree-item-info";
 import "./house-devices-section";
 import "../shared/schedule/dialogs/scheduling-day-editor-host";
 import "./helman-card-editor";
 
 const EMPTY_ARRAY: readonly TreeItem[] = Object.freeze([]);
+
+/**
+ * What a row's tiles split between them, W: their own sum, since the published total may lag them by its step.
+ * A negative reading counts as 0 W, as it does in the published supply total.
+ */
+function rowPower(tiles: readonly TreeItem[]): number {
+    return tiles.reduce((sum, tile) => sum + Math.max(0, tile.powerValue ?? 0), 0);
+}
 
 @customElement("helman-card")
 export class HelmanCard extends LitElement implements LovelaceCard {
@@ -46,6 +54,7 @@ export class HelmanCard extends LitElement implements LovelaceCard {
     @state() private config!: HelmanCardConfig;
     private readonly _host = new EnergyCardHost(this, {
         whichNodesToWalk: (tree) => tree,
+        extraEntityIds: [BATTERY_TIME_TO_EMPTY_ENTITY_ID, BATTERY_TIME_TO_FULL_ENTITY_ID],
     });
     private _cachedTree?: TreeItem[];
     /** The rows' beats, rebuilt only when what they say changes, so a render hands the rows the same objects. */
@@ -121,7 +130,7 @@ export class HelmanCard extends LitElement implements LovelaceCard {
                         .devices=${sourcesChildren}
                         .historyBuckets=${historyBuckets}
                         .historyRevision=${this._historyRevision}
-                        .currentParentPower=${sourcesNode!.powerValue}
+                        .currentParentPower=${rowPower(sourcesChildren)}
                         .parentPowerHistory=${sourcesNode!.powerHistory}
                         .openNodeDetailOnIcon=${true}
                         .beat=${beats.sources}
@@ -150,7 +159,7 @@ export class HelmanCard extends LitElement implements LovelaceCard {
                         .devices=${consumersChildren}
                         .historyBuckets=${historyBuckets}
                         .historyRevision=${this._historyRevision}
-                        .currentParentPower=${consumerNode!.powerValue}
+                        .currentParentPower=${rowPower(consumersChildren)}
                         .parentPowerHistory=${consumerNode!.powerHistory}
                         .openNodeDetailOnIcon=${true}
                         .beat=${beats.consumers}

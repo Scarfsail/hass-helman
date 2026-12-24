@@ -30,7 +30,7 @@ If a forecast has not been rebuilt for over an hour, the cards show a warning ba
 
 ## The knobs that scale the cost
 
-- `data_and_learning.recent_power_history.sampling_interval_seconds` (default 5 s) — how often job #1 samples. Lower means finer history and more work; it is the only job on a seconds-level cadence.
+- `data_and_learning.recent_power_history.sampling_interval_seconds` (default 5 s) — how often job #1 samples. Lower means finer history on the cards, changes that show sooner, and more work; it is the only job on a seconds-level cadence. It is not how often the live sensors are written: they [update when the change is worth showing](entities.md#when-they-update).
 - `data_and_learning.training_time` (default `03:00`) — when the nightly batch runs. Pick a quiet hour: these jobs read a lot of Recorder history and you do not want them competing with anything.
 - `data_and_learning.house_consumption.training_window_days` (default 56) — how much history the house consumption fit reads. This is the single biggest driver of job #6's cost. It has no effect on the per-quarter-hour work.
 - The number of consumer devices, and an appliance's `consumption.projection.lookback_days` (default 30). The device energy records read up to three Recorder queries per device: its energy meter, its power sensor (if it has one) and its switch/climate entity (if it has one). Each entity is read once, over the longest window any device needs it for. A `history_average` appliance reads over its `lookback_days`; every other device, and every shared meter without such an appliance, over the default 30 days. A power sensor that reports every few seconds is the heaviest of these reads. Like `data_and_learning.house_consumption.training_window_days`, this is a **job #6** cost paid once a night, so it scales the nightly run rather than anything you wait for.
@@ -43,7 +43,7 @@ Things worth checking, roughly in order:
 
 - **Is it 03:00 (or your `data_and_learning.training_time`)?** That is job #6, and it is meant to be heavy. If it is landing at an awkward time, move it.
 - **A very large `data_and_learning.house_consumption.training_window_days`** makes job #6 proportionally more expensive.
-- **A very low `data_and_learning.recent_power_history.sampling_interval_seconds`** makes job #1 run more often. It does no I/O, so this costs CPU rather than Recorder time.
+- **A very low `data_and_learning.recent_power_history.sampling_interval_seconds`** makes job #1 run more often. It does no I/O, so this costs mostly CPU. The live sensors [skip small changes](entities.md#when-they-update), so they do not write to Recorder on every sample.
 - **Lots of deferrable consumers** — job #6 reads the training window once per consumer, so the nightly cost scales with how many you configure.
 - **Appliances estimating their energy use from history** — each one adds two multi-day reads to job #6, sized by its `consumption.projection.lookback_days`. Nightly only; nothing on the quarter-hour cadence and nothing a card waits for.
 - **A stale-forecast banner on the cards** means rebuilds have been failing for over an hour; the Home Assistant log will say why.

@@ -13,6 +13,9 @@ import "../schedule-badge";
 /** Helman's own bias-corrected "still to come today" sensor. Not configurable:
  *  it is the integration's own output, published under a fixed entity id. */
 const SOLAR_REMAINING_TODAY_ENERGY_ENTITY_ID = "sensor.helman_solar_forecast_today_remaining";
+/** Helman's own battery estimates, published under fixed entity ids too. */
+export const BATTERY_TIME_TO_EMPTY_ENTITY_ID = "sensor.helman_battery_time_to_empty";
+export const BATTERY_TIME_TO_FULL_ENTITY_ID = "sensor.helman_battery_time_to_full";
 
 @customElement("helman-tree-item-info")
 export class HelmanTreeItemInfo extends LitElement {
@@ -298,8 +301,8 @@ export class HelmanTreeItemInfo extends LitElement {
         const targetSoc = targetSocState ? parseFloat(targetSocState.state) : NaN;
 
         const etaEntityId = device.isSource
-            ? "sensor.helman_battery_time_to_empty"
-            : "sensor.helman_battery_time_to_full";
+            ? BATTERY_TIME_TO_EMPTY_ENTITY_ID
+            : BATTERY_TIME_TO_FULL_ENTITY_ID;
         const etaSensor = this.hass?.states[etaEntityId];
         const etaValid = etaSensor && etaSensor.state !== "unavailable" && etaSensor.state !== "unknown";
         const totalMinutes = etaValid ? parseFloat(etaSensor!.state) : NaN;
