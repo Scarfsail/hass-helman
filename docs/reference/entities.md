@@ -15,6 +15,8 @@ Helman publishes its live figures and forecasts as entities, so you can use them
 | `sensor.helman_unmeasured_power_<device>` | A device's untracked consumption (its meter minus its children) |
 | `sensor.helman_share_power_<device>`, `sensor.helman_share_energy_<device>` | The estimated share of a device without its own meter |
 
+The two battery times are `unknown` when there is no estimate: the battery has not moved in that direction lately, it is already at its target, or the time would be above 48 h. They are `unavailable` when the battery's SoC, remaining energy, min SoC or max SoC entity is. In an automation, check that the state is a number before you compare it: a template with `float(0)` reads `unknown` as 0 minutes.
+
 ### When they update
 
 Helman samples your power sensors every [`sampling_interval_seconds`](background-jobs.md#the-knobs-that-scale-the-cost), but writes a sensor only when its change is worth showing, so that Recorder does not fill with rows nobody can tell apart. Each sample is compared with the value last written, so small changes add up. "After 30 s" is the first sample at least 30 s after the last update.

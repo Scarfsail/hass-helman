@@ -5,6 +5,18 @@ import { cardTree, treeNode } from "./support/payload-builders";
 import { installMockHass } from "./support/mock-hass";
 import { CARD_BUNDLE } from "./support/card-page";
 
+/** The card's tree with the battery on one side only, showing its additional info. */
+function batteryTree(isSource: boolean) {
+    const battery = treeNode({
+        id: "battery", displayName: "Battery", powerSensorId: "sensor.battery", sourceType: "battery",
+        isSource, showAdditionalInfo: true, socEntityId: "sensor.soc",
+    });
+    const tree = cardTree();
+    tree.sources = tree.sources.filter((node) => node.id !== "battery");
+    (isSource ? tree.sources : tree.consumers).push(battery);
+    return tree;
+}
+
 test.describe("EnergyCardHost", () => {
     for (const tag of ["helman-card", "helman-simple-card"] as const) {
         test(`inverter Overview receives live readings and renders when opened from ${tag}`, async ({ page }) => {
@@ -180,16 +192,9 @@ test.describe("EnergyCardHost", () => {
         { direction: "discharging", isSource: true, entityId: "sensor.helman_battery_time_to_empty" },
     ]) {
         test(`a push that changes only the battery's finish time updates the power card while ${direction}`, async ({ page }) => {
-            const battery = treeNode({
-                id: "battery", displayName: "Battery", powerSensorId: "sensor.battery", sourceType: "battery",
-                isSource, showAdditionalInfo: true, socEntityId: "sensor.soc",
-            });
-            const tree = cardTree();
-            tree.sources = tree.sources.filter((node) => node.id !== "battery");
-            (isSource ? tree.sources : tree.consumers).push(battery);
             const eta = (targetTime: string) => state("120", "min", { target_time: targetTime });
             await mountSimpleCard(page, {
-                tree,
+                tree: batteryTree(isSource),
                 states: { "sensor.battery": state("1000", "W"), "sensor.soc": state("50", "%"), [entityId]: eta("2026-10-21T14:00:00+00:00") },
             }, "helman-card");
             const finishTime = page.locator("helman-card helman-tree-item-info .clickable", { hasText: "🕓" });
@@ -200,6 +205,22 @@ test.describe("EnergyCardHost", () => {
                 (document.querySelector("helman-card") as EnergyCard).hass = { ...hass, states: { ...hass.states, [entityId]: eta } };
             }, { entityId, eta: eta("2026-10-21T14:25:00+00:00") });
             await expect(finishTime).toHaveText(/:25$/);
+        });
+    }
+
+    for (const { minutes, shown } of [
+        { minutes: "1439.4", shown: [/^🕓\d\d:\d\d$/, "⏳23:59"] },
+        { minutes: "1439.9", shown: ["⏳24:00"] },
+    ]) {
+        test(`the battery tile with ${minutes} min left shows ${shown.length === 1 ? "only the time left" : "the finish and the time left"}`, async ({ page }) => {
+            await mountSimpleCard(page, {
+                tree: batteryTree(true),
+                states: {
+                    "sensor.battery": state("-1000", "W"), "sensor.soc": state("50", "%"),
+                    "sensor.helman_battery_time_to_empty": state(minutes, "min", { target_time: "2026-10-22T12:00:00+00:00" }),
+                },
+            }, "helman-card");
+            await expect(page.locator("helman-card helman-tree-item-info .clickable", { hasText: /🕓|⏳/ })).toHaveText(shown);
         });
     }
 

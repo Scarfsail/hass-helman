@@ -17,7 +17,7 @@ Tap any icon on the flow card, or any device in the inspector or a report, and i
 | Node | Headline | Worth knowing |
 | --- | --- | --- |
 | **Solar** | Production now | Forecast section: the production chart, today's [forecast corrections](#forecast-corrections), the day's total, peak and end of production, and the next days. While snow lies on the panels, the [snow cover](#snow-on-the-panels) |
-| **Battery** | State of charge | Time to full or empty *at the recent rate*. The plan-based estimate is in Forecast. The battery is controlled through the inverter: it shows the inverter's mode tiles and a link to the inverter |
+| **Battery** | State of charge | Time to full or empty *at the recent rate*, with the weekday of the finish from 24 h left and no time above 48 h. The plan-based estimate is in Forecast. The battery is controlled through the inverter: it shows the inverter's mode tiles and a link to the inverter |
 | **Grid** | Import or export now | Per-phase bars when phase sensors exist; prices and planned import/export in Forecast |
 | **House** | Consumption now | The largest subdevices as bars; the forecast with planned appliance runs drawn on it; the [house mode](#house-mode) |
 | **Inverter** | Power through the inverter, with its load against the rated power | Two gauges: what flows into it (solar, battery, grid charging the battery) and out of it (house, battery, grid). Its mode tiles sit under the headline, and *Inverter reports* (✓ when the registers match the last command, ✗ when not) closes the Overview. The full *Did the inverter do what the plan asked?* chain (Plan → Helman sent → Inverter reports) is in Technical details, above the register table; Technical details is shown to admins only |

@@ -6,6 +6,7 @@ import { nothing, TemplateResult } from "lit-html";
 import type { HomeAssistant } from "../../types/ha";
 import { sharedStyles } from "./shared-styles";
 import { convertToKWh, getDisplayEnergyUnit } from "./energy-unit-converter";
+import { CLOCK_TIME_LIMIT_MINUTES } from "../shared/format";
 import { getLocalizeFunction } from "../localize/localize";
 import { deviceModeBadges, houseModeWarning } from "../shared/house-modes";
 import "../schedule-badge";
@@ -309,23 +310,23 @@ export class HelmanTreeItemInfo extends LitElement {
         const isActive = !isNaN(totalMinutes) && totalMinutes > 0;
 
         let targetTimeStr: string | null = null;
-        let hours = 0;
-        let mins = 0;
+        let timeLeftStr: string | null = null;
 
         if (isActive) {
+            // Rounded once, so 1439.9 reads 24:00, never 23:60.
+            const minutesLeft = Math.round(totalMinutes);
+            timeLeftStr = `${Math.floor(minutesLeft / 60)}:${pad2(minutesLeft % 60)}`;
             const targetTime = new Date(etaSensor!.attributes.target_time);
-            if (!isNaN(targetTime.getTime())) {
+            if (minutesLeft < CLOCK_TIME_LIMIT_MINUTES && !isNaN(targetTime.getTime())) {
                 targetTimeStr = targetTime.toLocaleTimeString(this.hass.locale?.language || navigator.language, {
                     hourCycle: 'h23',
                     hour: '2-digit',
                     minute: '2-digit',
                 });
-                hours = Math.floor(totalMinutes / 60);
-                mins = Math.round(totalMinutes % 60);
             }
         }
 
-        if (isNaN(targetSoc) && !targetTimeStr) return nothing;
+        if (isNaN(targetSoc) && !timeLeftStr) return nothing;
 
         return html`
             ${!isNaN(targetSoc) && targetSocEntityId ? html`
@@ -333,7 +334,9 @@ export class HelmanTreeItemInfo extends LitElement {
             ` : nothing}
             ${targetTimeStr ? html`
                 <span class="clickable" @click=${() => this._showMoreInfo(etaEntityId)}>🕓${targetTimeStr}</span>
-                <span class="clickable" @click=${() => this._showMoreInfo(etaEntityId)}>⏳${hours}:${pad2(mins)}</span>
+            ` : nothing}
+            ${timeLeftStr ? html`
+                <span class="clickable" @click=${() => this._showMoreInfo(etaEntityId)}>⏳${timeLeftStr}</span>
             ` : nothing}
         `;
     }

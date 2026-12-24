@@ -53,6 +53,9 @@ _UNMEASURED_SMOOTHING_WINDOW_S = 15.0
 # The most ticks one share-energy step may span, so a stalled loop adds no
 # catch-up energy.
 _ENERGY_MAX_STEP_TICKS = 3
+# The longest time to full or empty worth reporting. Above it the battery is
+# nearly idle, and the average is mostly noise.
+_BATTERY_ETA_MAX_HOURS = 48
 
 
 def _supply_watts(raw: float, value_type: str) -> float:
@@ -64,6 +67,20 @@ def _supply_watts(raw: float, value_type: str) -> float:
     this keeps the other sign, which is the battery charging or the export.
     """
     return -raw if value_type == "negative" else raw
+
+
+def _battery_eta(
+    energy_kwh: float, avg_w: float, target_soc: float
+) -> tuple[float | None, str, int | None]:
+    """``(minutes, finish time, target SoC)`` to move ``energy_kwh`` at ``avg_w``.
+
+    ``(None, "", None)``, no estimate, above ``_BATTERY_ETA_MAX_HOURS``.
+    """
+    hours = (energy_kwh * 1000) / avg_w
+    if hours > _BATTERY_ETA_MAX_HOURS:
+        return None, "", None
+    target = datetime.now(tz=timezone.utc) + timedelta(hours=hours)
+    return hours * 60, target.isoformat(), round(target_soc)
 
 
 class LivePowerTracker:
@@ -407,10 +424,7 @@ class LivePowerTracker:
         to_full_kwh = state.max_energy_kwh - state.current_remaining_energy_kwh
         if to_full_kwh <= 0:
             return None, "", None
-        hours = (to_full_kwh * 1000) / charging_avg_w
-        minutes = hours * 60
-        target = datetime.now(tz=timezone.utc) + timedelta(hours=hours)
-        return minutes, target.isoformat(), round(state.max_soc)
+        return _battery_eta(to_full_kwh, charging_avg_w, state.max_soc)
 
     def _compute_discharging_eta(
         self, discharging_avg_w: float
@@ -422,10 +436,7 @@ class LivePowerTracker:
         usable_kwh = state.current_remaining_energy_kwh - state.min_energy_kwh
         if usable_kwh <= 0:
             return None, "", None
-        hours = (usable_kwh * 1000) / discharging_avg_w
-        minutes = hours * 60
-        target = datetime.now(tz=timezone.utc) + timedelta(hours=hours)
-        return minutes, target.isoformat(), round(state.min_soc)
+        return _battery_eta(usable_kwh, discharging_avg_w, state.min_soc)
 
     def _compute_consumption_total(self) -> float:
         """Sum consumer-side top-level node powers (house + battery charging + grid export)."""

@@ -78,7 +78,7 @@
       "discharging": "vybíjí se",
       "idle": "nečinná",
       "battery_range": "využití mezi {floor} a {ceiling} %",
-      "battery_rate_help": "Odhad při nedávném výkonu prodlužuje posledních 15 minut nabíjení. Odhad podle plánu je v Předpovědi. Čárkované značky na ikoně ukazují rozsah, ve kterém Helman baterii využívá.",
+      "battery_rate_help": "Odhad při nedávném výkonu prodlužuje průměr posledních vzorků výkonu ve směru, kterým baterie právě pracuje. Odhad podle plánu je v Předpovědi. Čárkované značky na ikoně ukazují rozsah, ve kterém Helman baterii využívá.",
       "battery_capped_charge": "Nabíjení je nyní omezeno na {power}",
       "battery_capped_discharge": "Vybíjení je nyní omezeno na {power}",
       "battery_inverter": "Řízeno přes střídač",

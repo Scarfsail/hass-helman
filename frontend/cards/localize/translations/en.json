@@ -221,7 +221,7 @@
       "discharging": "discharging",
       "idle": "idle",
       "battery_range": "used between {floor} and {ceiling} %",
-      "battery_rate_help": "‘At the recent rate’ extends the last 15 minutes of charging. The plan-based estimate is in Forecast. The dashed marks on the icon are the range Helman uses the battery in.",
+      "battery_rate_help": "‘At the recent rate’ extends the average of the recent power samples in the direction the battery is moving. The plan-based estimate is in Forecast. The dashed marks on the icon are the range Helman uses the battery in.",
       "battery_capped_charge": "Charging is capped at {power} right now",
       "battery_capped_discharge": "Discharging is capped at {power} right now",
       "battery_inverter": "Controlled through the inverter",
