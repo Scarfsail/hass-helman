@@ -101,6 +101,7 @@ async function mount(page: Page, variant: Variant = {}): Promise<void> {
                         powerSensorId: variant.evNode === "meterless" ? "sensor.helman_share_power_garage_ev" : "sensor.ev_power",
                         energyEntityId: variant.evNode === "meterless" ? "sensor.helman_share_energy_garage_ev" : "sensor.ev_energy",
                         isEstimated: variant.evNode === "meterless",
+                        areaIds: ["garage"],
                         controllableIds: variant.evNode === "multiple" ? ["garage-ev", "other"] : ["garage-ev"],
                         ...(variant.evNode === "missing_kind" ? {} : { applianceKind: "ev_charger" }),
                         switchEntityId: variant.noControls ? null : "switch.ev_charge",
@@ -354,10 +355,10 @@ test("ev-charger Overview shows the P1 detail layout", async ({ page }) => {
     await expect(c.locator("helman-switch-tile")).toHaveCount(1);
     await expect(c.locator("helman-flow-gauge")).toHaveCount(1);
     await expect(c.locator("[data-car]")).toHaveCount(1);
-    // Headline, its use mode tiles and until when a pick holds, the gauge, then the car.
+    // Headline, its use mode tiles and until when a pick holds, the gauge, the car, then the areas under their title.
     expect(await c.locator("[data-overview]").evaluate((el) => Array.from(el.children).map((child) =>
-        child.hasAttribute("data-car") ? "car" : child.hasAttribute("data-hold") ? "hold" : child.tagName.toLowerCase())))
-        .toEqual(["helman-detail-headline", "helman-mode-tiles", "hold", "helman-flow-gauge", "car"]);
+        child.hasAttribute("data-car") ? "car" : child.hasAttribute("data-hold") ? "hold" : child.hasAttribute("data-areas") ? "areas" : child.tagName.toLowerCase())))
+        .toEqual(["helman-detail-headline", "helman-mode-tiles", "hold", "helman-flow-gauge", "car", "div", "areas"]);
     for (const text of ["Who decides", "Planned now", "Override"]) await expect(c.locator("[data-overview]")).not.toContainText(text);
 });
 

@@ -92,6 +92,7 @@ The **schedule editor** lets you override any slot by hand. Its *Explain automat
 | Know which device costs you the most, and whether it ran on sun or grid | [Device reports](using/device-reports.md) |
 | See the power of lights and appliances that have only a switch, no meter | [The Helman device](concepts/devices.md#power-for-devices-without-a-meter) |
 | Turn off the hob and the sockets at night or while away, and back on when you return | [Switching devices by house mode](devices/house-mode-devices.md) |
+| See what each room draws now, and which rooms a breaker feeds before you switch it off | [Areas](devices/areas.md) |
 | Turn off a group of sockets from one automation | [Groupings and actions](devices/groupings.md) |
 
 ## What you need

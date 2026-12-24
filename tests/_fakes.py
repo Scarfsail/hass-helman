@@ -448,6 +448,7 @@ class FakeEntityRegistry:
         *,
         has_entity_name: bool = False,
         device_id: str | None = None,
+        area_id: str | None = None,
         name: str | None = None,
         original_name: str | None = None,
     ) -> None:
@@ -456,6 +457,7 @@ class FakeEntityRegistry:
             entity_id=entity_id,
             has_entity_name=has_entity_name,
             device_id=device_id,
+            area_id=area_id,
             name=name,
             original_name=original_name,
         )
@@ -467,15 +469,68 @@ class FakeEntityRegistry:
         """Nothing is registered by unique id: every reader gets its default."""
 
 
+class FakeDeviceRegistry:
+    """The device registry ``dr.async_get`` returns for a ``FakeHass``; empty until a test seeds it."""
+
+    def __init__(self) -> None:
+        self._devices: dict[str, Any] = {}
+
+    def add(
+        self,
+        device_id: str,
+        *,
+        area_id: str | None = None,
+        parent_device_id: str | None = None,
+    ) -> None:
+        """Register a device, or with ``parent_device_id`` a child one, which Home Assistant tells by its class."""
+        from homeassistant.helpers import device_registry as dr
+
+        self._devices[device_id] = (
+            SimpleNamespace(id=device_id, area_id=area_id)
+            if parent_device_id is None
+            else dr.ChildDeviceEntry(
+                config_entry_id="entry",
+                id=device_id,
+                area_id=area_id,
+                parent_device_id=parent_device_id,
+            )
+        )
+
+    def async_get(self, device_id: str, *, include_child_devices: bool = True) -> Any:
+        return self._devices.get(device_id)
+
+
+class FakeAreaRegistry:
+    """The area registry ``ar.async_get`` returns for a ``FakeHass``; empty until a test seeds it."""
+
+    def __init__(self) -> None:
+        self._areas: dict[str, SimpleNamespace] = {}
+
+    def add(self, area_id: str) -> None:
+        self._areas[area_id] = SimpleNamespace(id=area_id)
+
+    def remove(self, area_id: str) -> None:
+        del self._areas[area_id]
+
+    def async_list_areas(self) -> list[SimpleNamespace]:
+        return list(self._areas.values())
+
+
 class FakeHass:
     """Home Assistant's core object; ``config_dir`` is where a real ``Store`` reads and writes."""
 
     def __init__(
         self, states: dict[str, FakeState] | None = None, *, config_dir: str = "/tmp"
     ) -> None:
+        from homeassistant.helpers import area_registry as ar
+        from homeassistant.helpers import device_registry as dr
         from homeassistant.helpers import entity_registry as er
 
-        self.data: dict = {er.DATA_REGISTRY: FakeEntityRegistry()}
+        self.data: dict = {
+            er.DATA_REGISTRY: FakeEntityRegistry(),
+            dr.DATA_REGISTRY: FakeDeviceRegistry(),
+            ar.DATA_REGISTRY: FakeAreaRegistry(),
+        }
         self.config = SimpleNamespace(
             config_dir=config_dir,
             time_zone="Europe/Prague",

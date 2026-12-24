@@ -191,6 +191,28 @@ class ConfigValidationTests(unittest.TestCase):
                 None,
             ),
             (
+                {
+                    "energy_nodes.inverter.extra_areas": ["garage"],
+                    "energy_nodes.inverter.rest_area": "garage",
+                },
+                [
+                    ("energy_nodes.inverter.extra_areas", "extra_areas_not_allowed"),
+                    ("energy_nodes.inverter.rest_area", "rest_area_not_allowed"),
+                ],
+                None,
+            ),
+            (
+                {
+                    "devices.consumers.0.extra_areas": ["garage", 1],
+                    "devices.consumers.0.rest_area": ["garage"],
+                },
+                [
+                    ("devices.consumers[0].extra_areas", "invalid_type"),
+                    ("devices.consumers[0].rest_area", "invalid_type"),
+                ],
+                None,
+            ),
+            (
                 {"devices.consumers.0.id": "inverter"},
                 [("devices.consumers[0].id", "reserved_controllable_id")],
                 None,
@@ -363,6 +385,11 @@ class ConfigValidationTests(unittest.TestCase):
                 "data_and_learning.house_consumption.min_history_days": 8,
             },
             {"data_and_learning.training_time": "03:00"},
+            # An id that is no area any more is ignored at runtime.
+            {
+                "devices.consumers.0.extra_areas": ["no_longer_an_area"],
+                "devices.consumers.0.rest_area": "no_longer_an_area",
+            },
             {"energy_nodes.house.modes": []},
             {
                 "energy_nodes.house.modes": [

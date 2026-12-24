@@ -2,7 +2,7 @@
 
 ## Groupings
 
-A **grouping** is one way of sorting devices, for example by breaker box, by room, or by *what to turn off at night*. Each grouping has groups, and a device belongs to at most one group per grouping.
+A **grouping** is one way of sorting devices, for example by breaker box, or by *what to turn off at night*. Each grouping has groups, and a device belongs to at most one group per grouping. To see your devices by room you need no grouping: Helman reads their [areas](areas.md) from Home Assistant.
 
 ![Groupings](../assets/images/cfg-groupings.png){ .shot }
 

@@ -1,4 +1,5 @@
 import { html, nothing, type TemplateResult } from "lit";
+import { repeat } from "lit/directives/repeat.js";
 
 import type { RenameObjectKeyResult } from "./config-document";
 import type { JsonValue, PathSegment } from "./types";
@@ -528,6 +529,8 @@ export function renderOptionalSelect(
     blankLabel = "",
 ): TemplateResult {
     const value = stringValue(host.getValue(path));
+    // Keyed, as the options may change while the select is open to edits: one
+    // reused for another value would keep the choice the user made on it.
     return html`
         <select
             aria-label=${host.t(labelKey)}
@@ -536,7 +539,9 @@ export function renderOptionalSelect(
                 setOptionalString(host, path, (event.currentTarget as HTMLSelectElement).value)}
         >
             <option value="">${blankLabel}</option>
-            ${options.map(
+            ${repeat(
+                options,
+                (option) => option.value,
                 (option) => html`
                     <option value=${option.value} ?selected=${option.value === value}>${option.label}</option>
                 `,

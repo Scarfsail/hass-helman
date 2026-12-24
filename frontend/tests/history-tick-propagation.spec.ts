@@ -74,6 +74,7 @@ function fakeNode(id: string, name: string, groups: Record<string, string> = {})
         id,
         name,
         groups,
+        areaIds: [],
         children: [],
         valueType: "default",
         isSource: false,

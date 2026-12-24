@@ -115,6 +115,7 @@ def registry_entry(
         config_entry_id=entry_id,
         disabled_by=disabled_by,
         device_id=device_id,
+        area_id=None,
         has_entity_name=False,
         name=None,
         original_name=None,
@@ -162,6 +163,7 @@ def registry(entries, devices=None):
     ha_devices = {
         device_id: NS(
             id=device_id,
+            area_id=None,
             config_entries=set(entry_ids),
             name=f"{device_id} name",
             name_by_user=None,

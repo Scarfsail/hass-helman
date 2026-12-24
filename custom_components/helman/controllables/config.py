@@ -109,6 +109,20 @@ def device_phase(device: Device) -> str | None:
     return phase if phase in DEVICE_PHASES else None
 
 
+def device_extra_areas(device: Device) -> list[str]:
+    """The Home Assistant areas the user added to the ones a device serves by itself."""
+    areas = device.get("extra_areas")
+    if not isinstance(areas, list):
+        return []
+    return [area_id for area_id in areas if isinstance(area_id, str)]
+
+
+def device_rest_area(device: Device) -> str | None:
+    """The area the user counts a device's own consumption in; ``None`` leaves it to the rule."""
+    area_id = device.get("rest_area")
+    return area_id if isinstance(area_id, str) else None
+
+
 def group_exists(
     config: Mapping[str, Any] | None, grouping_id: str, group_id: str
 ) -> bool:

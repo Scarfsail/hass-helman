@@ -20,6 +20,7 @@ import {
     removeListItem,
     renameObjectKey,
     setValueAtPath,
+    stringItems,
     unsetValueAtPath,
 } from "../config/config-document";
 import {
@@ -60,6 +61,7 @@ import {
     renderLabelRow,
     renderMoreRow,
     renderMoreSettings,
+    renderOptionalSelect,
     renderOptionalTextField,
     renderRequiredNumberField,
     renderRequiredTextField,
@@ -84,6 +86,8 @@ import { resolvedDraft } from "../config/resolved-draft";
 import { defineOnce } from "../define-once";
 import { draftHouseModes, expandOffModes, houseModeName } from "../house-modes";
 import type { HaEntityPickerEntityFilterFunc } from "../../../types/ha";
+import { areaName } from "../areas";
+import type { TreeItem } from "../data/tree-item";
 import { deviceAnchors, haDeviceEntityFilter, sharedHaDevice } from "./device-scope";
 
 import {
@@ -133,7 +137,7 @@ const APPLIANCE_ICON_SELECTOR = {
  * A device's folded "More settings" rows, in the order they are listed. The
  * fields every device is set up with are open above them.
  */
-type RowKey = "profile" | "parent" | "house_modes" | "groups" | "ha_device" | "share" | "use_modes" | "eco_gears";
+type RowKey = "profile" | "parent" | "house_modes" | "groups" | "areas" | "ha_device" | "share" | "use_modes" | "eco_gears";
 
 /**
  * What the editor emits when the reader changes something: the value now at
@@ -190,6 +194,7 @@ function rowOfIssue(devicePath: readonly PathSegment[], issuePath: string): RowK
     if (under("parent")) return "parent";
     if (under("off_in_modes")) return "house_modes";
     if (under("groups") || under("phase")) return "groups";
+    if (under("extra_areas") || under("rest_area")) return "areas";
     if (under("consumption.children_tolerance_percent")) return "share";
     if (under("controls.use_mode.values")) return "use_modes";
     if (under("controls.eco_gear.values")) return "eco_gears";
@@ -366,7 +371,8 @@ export const deviceEditorStyles = css`
         gap: 6px;
     }
 
-    .mode-chip {
+    .mode-chip,
+    .area-chip {
         display: inline-flex;
         align-items: center;
         gap: 6px;
@@ -377,6 +383,28 @@ export const deviceEditorStyles = css`
         background: var(--secondary-background-color);
         color: var(--primary-text-color);
         font: inherit;
+        font-size: 0.93rem;
+        cursor: pointer;
+    }
+
+    .area-chip {
+        max-width: 100%;
+        cursor: default;
+        overflow-wrap: anywhere;
+    }
+
+    /* Room for the remove button, which ends the chip. */
+    .area-chip:has(.chip-remove) {
+        padding-right: 6px;
+    }
+
+    .mode-chips select.add-area {
+        width: auto;
+        min-height: 34px;
+        padding: 4px 13px;
+        border-style: dashed;
+        border-radius: 999px;
+        background: transparent;
         font-size: 0.93rem;
         cursor: pointer;
     }
@@ -416,7 +444,8 @@ export const deviceEditorStyles = css`
         color: var(--mode-color);
     }
 
-    .mode-chip-through {
+    .mode-chip-through,
+    .area-chip-from {
         color: var(--secondary-text-color);
     }
 
@@ -594,6 +623,9 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
 
     /** The saved config document, whose meter of this device a hardware profile may change. */
     @property({ attribute: false }) savedConfig: JsonObject | null = null;
+
+    /** This device as the backend resolved it from the saved config, if the tree lists it. */
+    @property({ attribute: false }) savedNode?: TreeItem;
 
     /** Where this device sits in the document: `["devices", "consumers", 1, ...]`. */
     @property({ attribute: false }) path: PathSegment[] = [];
@@ -845,6 +877,7 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
                             this._renderParentRow(),
                             this._renderHouseModesRow(resolved),
                             this._renderGroupsRow(device),
+                            this._renderAreasRow(device),
                             haDevice || showAll ? this._renderHaDeviceRow(haDevice, id) : nothing,
                             this._renderShareRow(resolved),
                             kind === "ev_charger" ? this._renderEvChargerRows(resolved) : nothing,
@@ -1085,6 +1118,101 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
                 )}
             </div>`,
         );
+    }
+
+    /**
+     * The areas the device serves: those read from Home Assistant, locked, each
+     * with the devices under it that serve it, and those the user added. A
+     * device others hang under also says where the rest of its reading counts.
+     * What is read comes from the saved config, so a child of the draft adds its
+     * area after a save. Only for consumers, like the groups.
+     */
+    private _renderAreasRow(device: JsonObject): TemplateResult | typeof nothing {
+        const path = this.path;
+        if (path[1] !== "consumers") return nothing;
+        const nameOf = (areaId: string) => areaName(this.hass, areaId);
+        const areas = this.hass?.areas ?? {};
+        const derived = this.savedNode?.derivedAreaIds ?? [];
+        const extra = stringItems(device.extra_areas);
+        const setExtra = (areaIds: string[]) => this.setValue([...path, "extra_areas"], areaIds.length ? areaIds : undefined);
+        const listed = [...new Set([...derived, ...extra])];
+        const addable = Object.keys(areas)
+            .filter((areaId) => !listed.includes(areaId))
+            .sort((a, b) => nameOf(a).localeCompare(nameOf(b)));
+        return this._renderRow(
+            "areas",
+            "editor.areas.title",
+            listed.map(nameOf).join(", ") || this.t("editor.areas.none"),
+            html`
+                <div class="field">
+                    <label>${this.t("editor.areas.derived")}</label>
+                    ${derived.length
+                        ? html`<div class="mode-chips">
+                              ${derived.map((areaId) => {
+                                  const from = this.savedNode!.children.filter((child) => child.areaIds.includes(areaId));
+                                  return html`<span class="area-chip" data-area=${areaId}>
+                                      <span>${nameOf(areaId)}${from.length
+                                          ? html` <span class="area-chip-from">· ${from.map((child) => child.name).join(", ")}</span>`
+                                          : nothing}</span>
+                                  </span>`;
+                              })}
+                          </div>`
+                        : nothing}
+                    <div class="toggle-row-description">${this.t("editor.areas.derived_note")}</div>
+                </div>
+                <div class="field">
+                    <label>${this.t("editor.areas.added")}</label>
+                    <div class="mode-chips">
+                        ${extra.map((areaId) => html`
+                            <span class="area-chip" data-area=${areaId}>
+                                <span>${nameOf(areaId)}</span>
+                                <button
+                                    type="button"
+                                    class="chip-remove"
+                                    aria-label=${this.t("editor.areas.remove", { area: nameOf(areaId) })}
+                                    @click=${() => setExtra(extra.filter((id) => id !== areaId))}
+                                ><ha-icon icon="mdi:close"></ha-icon></button>
+                            </span>
+                        `)}
+                        <select
+                            class="add-area"
+                            aria-label=${this.t("editor.areas.add")}
+                            .value=${live("")}
+                            @change=${(event: Event) => setExtra([...extra, (event.currentTarget as HTMLSelectElement).value])}
+                        >
+                            <option value="">+ ${this.t("editor.areas.add")}</option>
+                            ${addable.map((areaId) => html`<option value=${areaId}>${nameOf(areaId)}</option>`)}
+                        </select>
+                    </div>
+                </div>
+                ${this._renderRestAreaField(device, listed.filter((areaId) => derived.includes(areaId) || areaId in areas))}
+            `,
+        );
+    }
+
+    /**
+     * Where what a parent's meter counts beyond its children counts: the rule,
+     * or one of the areas it serves. A stored area it no longer serves is not
+     * used, and stays picked, marked so, until the user changes it. Without a
+     * saved node the derived areas are unknown, so only a deleted area is.
+     */
+    private _renderRestAreaField(device: JsonObject, served: string[]): TemplateResult | typeof nothing {
+        const stored = stringValue(device.rest_area);
+        if (!stored && deviceChildren(device).length === 0) return nothing;
+        const options = served.map((areaId) => ({ value: areaId, label: areaName(this.hass, areaId) }));
+        if (stored && !served.includes(stored)) {
+            const name = areaName(this.hass, stored);
+            const areas = this.hass?.areas;
+            const unused = this.savedNode || (areas && !(stored in areas));
+            options.push({ value: stored, label: unused ? this.t("editor.areas.not_used", { area: name }) : name });
+        }
+        return html`
+            <div class="field rest-area">
+                ${renderLabelRow(this, "editor.areas.rest", "editor.areas.rest_help")}
+                <div class="toggle-row-description">${this.t("editor.areas.rest_note")}</div>
+                ${renderOptionalSelect(this, [...this.path, "rest_area"], "editor.areas.rest", options, this.t("editor.areas.rest_automatic"))}
+            </div>
+        `;
     }
 
     /**

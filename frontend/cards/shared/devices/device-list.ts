@@ -53,6 +53,7 @@ import {
 } from "./helman-device-editor";
 import { SENSOR_KIND_FILTERS } from "../config/sensor-kind";
 import type { DeviceEnergyInput } from "./device-energy";
+import { SavedDeviceNodes } from "./saved-device-nodes";
 
 type EditorMode = "visual" | "yaml";
 
@@ -150,8 +151,12 @@ export class DeviceListController implements ReactiveController {
     this.host.requestUpdate();
   }
 
+  /** The saved devices, for what only the backend resolves: the areas a device serves. */
+  readonly savedNodes: SavedDeviceNodes;
+
   constructor(public readonly host: ReactiveControllerHost, public readonly source: DeviceListSource) {
     host.addController(this);
+    this.savedNodes = new SavedDeviceNodes(host, source.hass);
   }
 
   hostConnected(): void {}
@@ -458,6 +463,7 @@ export function renderDeviceCard(
     <helman-device-editor
       .config=${controller.source.config()}
       .savedConfig=${controller.source.savedConfig()}
+      .savedNode=${controller.savedNodes.get(stringValue(device.id))}
       .path=${path}
       .parent=${parent}
       .hass=${controller.hass}

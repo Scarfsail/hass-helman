@@ -593,6 +593,10 @@ class HelmanCoordinator:
                 "entity_registry_updated", self._on_registry_updated
             )
         )
+        for event_type in ("device_registry_updated", "area_registry_updated"):
+            self._unsub_listeners.append(
+                self._hass.bus.async_listen(event_type, self._on_areas_updated)
+            )
 
         # Build tree upfront to learn which power sensors to track
         self.live.track(await self.get_device_tree(), self.tree_index)
@@ -699,6 +703,12 @@ class HelmanCoordinator:
             return
         self._cached_tree = None
         self._create_tracked_refresh_task(self._async_rebuild_subscriptions())
+
+    @callback
+    def _on_areas_updated(self, event) -> None:
+        # The tree carries each device's areas. Nothing live reads them, so the
+        # next reader of the tree builds it anew and nothing else is rebuilt.
+        self._cached_tree = None
 
     @callback
     def _on_solar_bias_changed(self) -> None:

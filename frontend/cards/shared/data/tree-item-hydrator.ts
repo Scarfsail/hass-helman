@@ -35,6 +35,9 @@ export function hydrateItem(dto: TreeItemDTO, historyBuckets: number, localize: 
     item.phase = dto.phase ?? null;
     item.deviceId = dto.deviceId;
     item.offInModes = dto.offInModes;
+    item.areaIds = dto.areaIds;
+    item.derivedAreaIds = dto.derivedAreaIds;
+    item.countedAreaId = dto.countedAreaId;
     if (dto.groupBadgeTexts?.length) item.groupBadgeTexts = dto.groupBadgeTexts;
     if (dto.icon) item.icon = dto.icon;
     item.compact = dto.compact;

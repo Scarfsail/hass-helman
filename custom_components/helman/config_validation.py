@@ -300,7 +300,8 @@ def _validate_inverter_config(
     Its id and kind are implied by where it lives, so the mapping holds only
     ``controls`` and ``profile`` (the latter judged by the vendor resolver). It
     is not a consumer: it moves energy rather than drawing it, never nests, is
-    always schedulable, belongs to no group and is wired to no house phase.
+    always schedulable, belongs to no group, serves no area and is wired to no
+    house phase.
     """
     section = "energy_nodes"
     path = "energy_nodes.inverter"
@@ -321,7 +322,7 @@ def _validate_inverter_config(
                     "implies its id, kind and name"
                 ),
             )
-    for key in ("consumption", "children", "schedulable", "groups", "phase", "off_in_modes"):
+    for key in ("consumption", "children", "schedulable", "groups", "phase", "off_in_modes", "extra_areas", "rest_area"):
         if inverter.get(key) is not None:
             report.add_error(
                 section=section,
@@ -1391,6 +1392,7 @@ def _validate_controllables_config(
         # checked too.
         _validate_device_groups(raw_device.get("groups"), path, known_groups, report)
         _validate_device_phase(raw_device.get("phase"), path, report)
+        _validate_device_areas(raw_device, path, report)
         _validate_device_off_in_modes(raw_device, path, known_modes, mode_controls, report)
 
         if kind not in KNOWN_CONTROLLABLE_KINDS:
@@ -1673,6 +1675,35 @@ def _validate_device_phase(raw_phase: Any, path: str, report: ValidationReport) 
         code="invalid_phase",
         message=f"{path}.phase must be one of {', '.join(DEVICE_PHASES)}",
     )
+
+
+def _validate_device_areas(
+    raw_device: Mapping[str, Any], path: str, report: ValidationReport
+) -> None:
+    """A device's optional ``extra_areas`` and ``rest_area``: their types only.
+
+    An id that is no longer an area is ignored at runtime, not refused here:
+    deleting an area in Home Assistant must not make the config fail to save.
+    """
+    extra_areas = raw_device.get("extra_areas")
+    if extra_areas is not None and not (
+        isinstance(extra_areas, list)
+        and all(isinstance(area_id, str) for area_id in extra_areas)
+    ):
+        report.add_error(
+            section="devices",
+            path=f"{path}.extra_areas",
+            code="invalid_type",
+            message=f"{path}.extra_areas must be a list of area ids",
+        )
+    rest_area = raw_device.get("rest_area")
+    if rest_area is not None and not isinstance(rest_area, str):
+        report.add_error(
+            section="devices",
+            path=f"{path}.rest_area",
+            code="invalid_type",
+            message=f"{path}.rest_area must be an area id",
+        )
 
 
 def _validate_device_off_in_modes(

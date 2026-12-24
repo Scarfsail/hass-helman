@@ -249,9 +249,7 @@ export class EnergyCardHost implements ReactiveController {
             this._energyNodes = { ...resolveEnergyNodes(deviceTree), inverter: this._energyNodes.inverter };
 
             if (this._dialogRequest instanceof TreeItem) {
-                const old = this._dialogRequest;
-                this._dialogRequest = HistoryEngine.walkTree(this._deviceTree)
-                    .find((item) => item.id === old.id && item.isSource === old.isSource) ?? null;
+                this._dialogRequest = this._treeItem(this._dialogRequest) ?? null;
                 this._watchSources.delete("node-detail");
             }
 
@@ -285,6 +283,12 @@ export class EnergyCardHost implements ReactiveController {
             }
             return false;
         }
+    }
+
+    /** The loaded tree's own item for `item`, which may be an earlier tree's or a row's copy. */
+    private _treeItem(item: TreeItem): TreeItem | undefined {
+        return HistoryEngine.walkTree(this._deviceTree)
+            .find((candidate) => candidate.id === item.id && candidate.isSource === item.isSource);
     }
 
     private async _loadInverter(obsolete: () => boolean, fresh: boolean): Promise<void> {
@@ -408,7 +412,8 @@ export class EnergyCardHost implements ReactiveController {
     private _handleShowDeviceDetail = (event: Event): void => {
         event.stopPropagation();
         const item = (event as CustomEvent<{ item: TreeItem }>).detail.item;
-        this.openNode(item);
+        // A row re-filed under a group is a copy without the children lifted out of it.
+        this.openNode(this._treeItem(item) ?? item);
     };
 
     private _handleShowControllableDetail = async (event: Event): Promise<void> => {

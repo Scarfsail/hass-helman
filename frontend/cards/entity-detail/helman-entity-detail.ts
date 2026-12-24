@@ -4,11 +4,18 @@ import { nothing } from "lit-html";
 import type { HomeAssistant } from "../../types/ha";
 import { EnergyCardHost } from "../shared/energy-card-host";
 import { getSharedHelmanStore } from "../shared/data/store";
+import type { TreeItem } from "../shared/data/tree-item";
 import { hydrateDeviceTree } from "../shared/data/tree-item-hydrator";
 import { HistoryEngine } from "../shared/data/history-engine";
 import { deviceEntityIds, findDeviceForEntity } from "../shared/data/device-entities";
 import "../node-detail/node-detail-dialog";
 import "../shared/schedule/dialogs/scheduling-day-editor-host";
+
+/** Every item of the current config's device tree, parents before their children. */
+async function readItems(hass: HomeAssistant): Promise<TreeItem[]> {
+    const payload = await getSharedHelmanStore(hass).getDeviceTree();
+    return HistoryEngine.walkTree(hydrateDeviceTree(payload, (key) => key));
+}
 
 /**
  * The public way for another dashboard card to open a Helman device's detail
@@ -22,9 +29,22 @@ export class HelmanEntityDetail extends LitElement {
     // 1. Static lookup
     /** Every entity id that opens a device detail; a one-shot read of the current config. */
     public static async entityIds(hass: HomeAssistant): Promise<ReadonlySet<string>> {
-        const payload = await getSharedHelmanStore(hass).getDeviceTree();
-        const tree = hydrateDeviceTree(payload, (key) => key);
-        return new Set(HistoryEngine.walkTree(tree).flatMap(deviceEntityIds));
+        return new Set((await readItems(hass)).flatMap(deviceEntityIds));
+    }
+
+    /**
+     * For each area, one entity per device that serves it, in tree order: its
+     * switch, else the first other entity that opens its detail. A one-shot
+     * read like `entityIds`.
+     */
+    public static async entityIdsByArea(hass: HomeAssistant): Promise<ReadonlyMap<string, readonly string[]>> {
+        const byArea = new Map<string, string[]>();
+        for (const item of await readItems(hass)) {
+            for (const areaId of item.areaIds) {
+                byArea.set(areaId, [...byArea.get(areaId) ?? [], deviceEntityIds(item)[0]]);
+            }
+        }
+        return byArea;
     }
 
     // 3. Public & private properties & Host controller

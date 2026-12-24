@@ -166,6 +166,16 @@ export class HelmanTreeItem extends LitElement {
                 z-index: 2;
                 text-shadow: 0px 0px 4px rgba(0,0,0,1);
             }
+            .deviceNote {
+                font-size: 0.75em;
+                color: var(--secondary-text-color);
+            }
+            /* Listed here, counted elsewhere. */
+            .border.reference {
+                border-style: dashed;
+                border-color: var(--secondary-text-color);
+                box-shadow: none;
+            }
             .deviceName.has-children, .deviceName.is-device {
                 cursor: pointer;
             }
@@ -328,7 +338,7 @@ export class HelmanTreeItem extends LitElement {
         const tintColor = nodeColor ?? (device.deferrable ? withAlpha(DEFERRABLE_HOUSE_COLOR, '90') : undefined);
         const historyBarColor = tintColor ?? 'rgba(var(--rgb-accent-color), 0.13)';
         const deviceContent = html`
-                <div class="border deviceContent ${isOff ? 'is-off' : ''} ${this.centreContent ? 'has-centre' : ''}" style=${styleMap({
+                <div class="border deviceContent ${isOff ? 'is-off' : ''} ${this.centreContent ? 'has-centre' : ''} ${device.isReference ? 'reference' : ''}" style=${styleMap({
                     ...(tintColor ? {'--device-tint': tintColor} : {}),
                 })}>
                     <helman-power-history-area
@@ -348,7 +358,7 @@ export class HelmanTreeItem extends LitElement {
                                 @show-more-info=${(e: CustomEvent) => this._showMoreInfo(e.detail.entityId)}
                             ></helman-tree-item-icon>
                             ${indicator ? html`<span class="childrenToggle" @click=${this._onChevronClick}>${indicator}</span>` : nothing}
-                            <div class="deviceName ${hasChildren ? 'has-children' : ''} ${opensDetail(device) ? 'is-device' : ''}" @click=${this._onNameClick}>${device.displayName || device.name}</div>
+                            <div class="deviceName ${hasChildren ? 'has-children' : ''} ${opensDetail(device) ? 'is-device' : ''}" @click=${this._onNameClick}>${device.displayName || device.name}${device.note ? html`<div class="deviceNote">${device.note}</div>` : nothing}</div>
                             ${this.centreContent ? html`<div class="centre">${this.centreContent}</div>` : nothing}
                             <helman-tree-item-power-display
                                 .powerValue=${this.device.powerValue ?? 0}
@@ -356,6 +366,7 @@ export class HelmanTreeItem extends LitElement {
                                 .compact=${this.device.compact ?? false}
                                 .valueKind=${this.device.valueKind ?? "power"}
                                 .estimated=${this.device.isEstimated ?? false}
+                                .reference=${this.device.isReference ?? false}
                                 .unavailable=${(this.device.valueKind ?? "power") === "power"
                                     && !!this.device.powerSensorId
                                     && !Number.isFinite(parseFloat(this.hass?.states[this.device.powerSensorId ?? ""]?.state ?? ""))}

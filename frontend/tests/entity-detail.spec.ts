@@ -30,6 +30,7 @@ const TREE = treePayload({
                     powerSensorId: "sensor.boiler_power",
                     switchEntityId: "switch.boiler",
                     energyEntityId: "sensor.boiler_energy",
+                    areaIds: ["cellar", "bedroom"],
                     children: [
                         treeNode({
                             id: "sensor.helman_share_energy_heat_pump",
@@ -39,6 +40,7 @@ const TREE = treePayload({
                             switchEntityId: "climate.heat_pump",
                             climateEntityId: "climate.heat_pump",
                             controllableIds: ["heat_pump"],
+                            areaIds: ["bedroom"],
                             isEstimated: true,
                         }),
                     ],
@@ -121,6 +123,15 @@ test("entityIds lists the config devices' switch, power, energy and climate enti
         "sensor.helman_share_power_heat_pump",
         "switch.boiler",
     ]);
+});
+
+test("entityIdsByArea lists one entity per device under each area it serves", async ({ page }) => {
+    await setup(page);
+    const byArea = await page.evaluate(async () => {
+        const element = customElements.get("helman-entity-detail") as any;
+        return [...await element.entityIdsByArea((window as any).__hass)];
+    });
+    expect(byArea).toEqual([["cellar", ["switch.boiler"]], ["bedroom", ["switch.boiler", "climate.heat_pump"]]]);
 });
 
 test("mounted with a device's switch it opens that device's detail, and closing it fires closed", async ({ page }) => {

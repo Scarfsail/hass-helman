@@ -35,6 +35,7 @@ import { nodeDetailPictureStyles, nodeDetailQuestionStyles, nodeDetailSharedStyl
 import type { DeviceDetailParams } from "./node-detail-types";
 import { deviceDirectControls, evCharging, evModeLabel } from "./node-detail-utils";
 import { estimatedConsumerMix } from "./live-flows";
+import { areaChipStyles, renderAreaChips } from "./area-chips";
 import "./detail-headline";
 import "./help-tip";
 import { consumerHistoryFallback, consumerHistorySummary, deviceStatsSection, nodeHistorySection, nodeHistoryStyles, renderNodeHistory } from "./node-history";
@@ -118,7 +119,7 @@ type Completion =
  */
 @customElement("node-detail-ev-charger-content")
 export class NodeDetailEvChargerContent extends NodeDetailContentBase<EvChargerDetailPayload> {
-    static styles = [helmanColorVars, nodeDetailSharedStyles, nodeDetailQuestionStyles, nodeDetailPictureStyles, nodeHistoryStyles, css`
+    static styles = [helmanColorVars, nodeDetailSharedStyles, nodeDetailQuestionStyles, nodeDetailPictureStyles, nodeHistoryStyles, areaChipStyles, css`
         .ok { color: var(--success-color, #43a047); }
         [data-car] .meter { position: relative; height: 10px; margin: 4px 0; border-radius: 5px; overflow: visible; }
         [data-car] .meter-fill { border-radius: 5px; background: var(--success-color, #43a047); }
@@ -299,6 +300,7 @@ export class NodeDetailEvChargerContent extends NodeDetailContentBase<EvChargerD
                 ${direct?.switchEntityId || overview.entities.use_mode ? renderHoldCaption(this._plan.schedule, [this.deviceId], this.localize, this._locale, this._timeZone, locked) : nothing}
                 <helman-flow-gauge of="house" direction="from" .items=${estimatedConsumerMix(this.params.flows, power)} .estimated=${true} .localize=${this.localize}></helman-flow-gauge>
                 ${this._renderCarTile(overview, selection)}
+                ${renderAreaChips(this.hass, this.localize, this.params.item)}
             </div>
         `;
     }

@@ -23,6 +23,7 @@ export interface HomeAssistant {
   states: HassEntities;
   entities: Record<string, { device_id?: string; platform?: string }>;
   devices: Record<string, { name: string | null; name_by_user: string | null }>;
+  areas: Record<string, { area_id: string; name: string; icon: string | null }>;
   connection: Connection;
   config: HassConfig;
   user?: { is_admin: boolean };

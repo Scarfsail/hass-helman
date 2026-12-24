@@ -213,7 +213,7 @@ test("a Show more after node jumps unwinds every dialog history entry in one ste
     await page.evaluate(() => {
         const detail = document.querySelector("node-detail-dialog") as any;
         detail.hass = { ...detail.hass, states: { "sensor.kettle_power": { entity_id: "sensor.kettle_power", state: "1500", attributes: { unit_of_measurement: "W" } } } };
-        detail.params = { nodeType: "device", item: { id: "kettle", name: "Kettle", powerSensorId: "sensor.kettle_power", children: [] } };
+        detail.params = { nodeType: "device", item: { id: "kettle", name: "Kettle", powerSensorId: "sensor.kettle_power", areaIds: [], children: [] } };
     });
     await expect.poll(() => page.evaluate(() => window.history.state?.__helmanNodeDetailDialogId)).toBeGreaterThan(firstId);
 
@@ -262,7 +262,7 @@ test("when an async return is superseded, the new node advances history and subs
     // Jump to another node (kettle) inside the dialog
     await page.evaluate(() => {
         const detail = document.querySelector("node-detail-dialog") as any;
-        detail.params = { nodeType: "device", item: { id: "kettle", displayName: "Kettle", children: [] } };
+        detail.params = { nodeType: "device", item: { id: "kettle", displayName: "Kettle", areaIds: [], children: [] } };
     });
     await expect.poll(() => page.evaluate(() => window.history.state?.__helmanNodeDetailDialogId)).toBeGreaterThan(firstId);
     const secondId = await page.evaluate(() => window.history.state?.__helmanNodeDetailDialogId);

@@ -33,11 +33,12 @@ export function watchedEntityChanged(
  * Did anything a card reads *through* `hass` — rather than out of `hass.states`
  * — change?
  *
- * Four fields, each with a traced reader: `connection` (every `callWS`, and the
+ * Five fields, each with a traced reader: `connection` (every `callWS`, and the
  * `WeakMap` key of the shared schedule owner, data-changed feed, Helman store
  * and forecast loader — a new one means everything loaded through the old one is
  * stale), `config.time_zone` (the inspector's `_haTimeZone()` and
- * `ScheduleOwnerImpl.updateHass`), `language` (`getLocalizeFunction`) and
+ * `ScheduleOwnerImpl.updateHass`), `areas` (the names of the areas a device
+ * serves, which arrive after the first `hass`), `language` (`getLocalizeFunction`) and
  * `locale.language` (the `_locale` getters driving all `Intl` date formatting in
  * the band, the pills and the day editor).
  *
@@ -55,6 +56,7 @@ export function hassContextChanged(
     return !previous
         || previous.connection !== next.connection
         || previous.config?.time_zone !== next.config?.time_zone
+        || previous.areas !== next.areas
         || previous.language !== next.language
         || previous.locale?.language !== next.locale?.language;
 }

@@ -36,6 +36,7 @@ function node(
         id,
         name: id,
         groups,
+        areaIds: [],
         children,
         valueType: "default",
         isSource: false,
