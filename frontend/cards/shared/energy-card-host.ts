@@ -46,6 +46,8 @@ export type WhichNodesToWalk = (tree: TreeItem[], energyNodes: EnergyNodes) => I
 
 export interface EnergyCardHostOptions {
     whichNodesToWalk: WhichNodesToWalk;
+    /** Entities the card shows that no node names. */
+    extraEntityIds?: readonly string[];
 }
 
 /**
@@ -328,6 +330,7 @@ export class EnergyCardHost implements ReactiveController {
         }
 
         for (const id of inverterCellEntityIds(this.inverter)) ids.add(id);
+        for (const id of this._options.extraEntityIds ?? []) ids.add(id);
 
         for (const sourceSet of this._watchSources.values()) {
             for (const id of sourceSet) ids.add(id);

@@ -64,7 +64,8 @@ export class HelmanTreeItemPowerDisplay extends LitElement {
             parentPower = currentPower; // If no parent power, use current power as reference
         }
 
-        const currentPercentage = (parentPower > 0) ? (currentPower / parentPower) * 100 : 0;
+        // A negative reading takes no share; the shown watts keep their sign.
+        const currentPercentage = (parentPower > 0) ? (Math.max(0, currentPower) / parentPower) * 100 : 0;
         const percentageDisplay = html`<span class=powerPercentages>${Math.round(currentPercentage).toFixed(0)}%</span>`;
 
         const onPowerClick = this.powerSensorId

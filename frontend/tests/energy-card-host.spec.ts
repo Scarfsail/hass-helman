@@ -1,7 +1,7 @@
 import { energyCard, type EnergyCard } from "./support/elements";
 import { test, expect } from "@playwright/test";
 import { mountSimpleCard, state, inverterOverview } from "./support/node-detail-harness";
-import { cardTree } from "./support/payload-builders";
+import { cardTree, treeNode } from "./support/payload-builders";
 import { installMockHass } from "./support/mock-hass";
 import { CARD_BUNDLE } from "./support/card-page";
 
@@ -172,6 +172,34 @@ test.describe("EnergyCardHost", () => {
             // A config event still reloads.
             await page.evaluate(() => window.__fireDataChanged("config"));
             await expect.poll(treeRequests).toBeGreaterThan(1);
+        });
+    }
+
+    for (const { direction, isSource, entityId } of [
+        { direction: "charging", isSource: false, entityId: "sensor.helman_battery_time_to_full" },
+        { direction: "discharging", isSource: true, entityId: "sensor.helman_battery_time_to_empty" },
+    ]) {
+        test(`a push that changes only the battery's finish time updates the power card while ${direction}`, async ({ page }) => {
+            const battery = treeNode({
+                id: "battery", displayName: "Battery", powerSensorId: "sensor.battery", sourceType: "battery",
+                isSource, showAdditionalInfo: true, socEntityId: "sensor.soc",
+            });
+            const tree = cardTree();
+            tree.sources = tree.sources.filter((node) => node.id !== "battery");
+            (isSource ? tree.sources : tree.consumers).push(battery);
+            const eta = (targetTime: string) => state("120", "min", { target_time: targetTime });
+            await mountSimpleCard(page, {
+                tree,
+                states: { "sensor.battery": state("1000", "W"), "sensor.soc": state("50", "%"), [entityId]: eta("2026-10-21T14:00:00+00:00") },
+            }, "helman-card");
+            const finishTime = page.locator("helman-card helman-tree-item-info .clickable", { hasText: "🕓" });
+            await expect(finishTime).toHaveText(/:00$/);
+
+            await page.evaluate(({ entityId, eta }) => {
+                const hass = window.__NodeDetailHass;
+                (document.querySelector("helman-card") as EnergyCard).hass = { ...hass, states: { ...hass.states, [entityId]: eta } };
+            }, { entityId, eta: eta("2026-10-21T14:25:00+00:00") });
+            await expect(finishTime).toHaveText(/:25$/);
         });
     }
 

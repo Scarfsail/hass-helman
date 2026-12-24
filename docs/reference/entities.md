@@ -15,6 +15,24 @@ Helman publishes its live figures and forecasts as entities, so you can use them
 | `sensor.helman_unmeasured_power_<device>` | A device's untracked consumption (its meter minus its children) |
 | `sensor.helman_share_power_<device>`, `sensor.helman_share_energy_<device>` | The estimated share of a device without its own meter |
 
+### When they update
+
+Helman samples your power sensors every [`sampling_interval_seconds`](background-jobs.md#the-knobs-that-scale-the-cost), but writes a sensor only when its change is worth showing, so that Recorder does not fill with rows nobody can tell apart. Each sample is compared with the value last written, so small changes add up. "After 30 s" is the first sample at least 30 s after the last update.
+
+| Entity | Updates at once when | Otherwise |
+| --- | --- | --- |
+| `sensor.helman_battery_time_to_full`, `…_to_empty` | the finish time moves by 1 min or 5 % of the remaining time, whichever is more; an estimate appears or disappears; the target SoC changes | after 30 s |
+| `sensor.helman_house_supply_power`, `sensor.helman_consumer_total_power` | it changes by 10 W or 2 %, whichever is more | after 30 s |
+| `sensor.helman_house_consumption_power`, `…_l1` … `_l3` | it changes by 20 W or 2 %, whichever is more | after 30 s |
+| `sensor.helman_solar_source_ratio`, `_battery_`, `_grid_` | it changes by 1 percentage point, or reaches or leaves 0 % | after 30 s |
+| `sensor.helman_unmeasured_power_<device>` | it changes by 5 W | after 30 s |
+| `sensor.helman_share_power_<device>` | it changes by 5 W | after 30 s |
+| `sensor.helman_share_energy_<device>` | its total, in hundredths of a kWh, changes | not until then |
+
+A power sensor or a battery estimate that becomes unavailable, or available again, updates at once too. The exception is untracked consumption whose own meter becomes unavailable, which can take the 30 s.
+
+A short change below the step that is over before the next update never reaches history, statistics (including their minimum and maximum) or automations. If an automation needs finer steps, trigger it from your own power sensors.
+
 ## Forecasts
 
 | Entity | Meaning |
