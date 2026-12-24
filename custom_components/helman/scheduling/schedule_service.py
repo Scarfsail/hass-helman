@@ -6,6 +6,7 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING
 
@@ -16,7 +17,7 @@ from ..automation.ownership import (
     merge_automation_result,
     strip_automation_owned_actions,
 )
-from ..const import SCHEDULE_SLOT_MINUTES
+from ..const import EV_SOLAR_CHARGING_KIND, SCHEDULE_SLOT_MINUTES
 from .runtime_status import schedule_execution_status_to_dict
 from .schedule import (
     ScheduleActionSetBy,
@@ -42,12 +43,38 @@ from .schedule_executor import ScheduleExecutor, ScheduleExecutorDependencies
 
 if TYPE_CHECKING:
     from ..appliances.registry_holder import AppliancesRegistryHolder
+    from ..automation.ev_solar_watcher import EvSolarWatcher
     from ..battery_state import BatteryLiveState, BatterySocBounds
     from ..storage import HelmanStorage
 
 # Logged under the coordinator's name, where these lines have always appeared:
 # log filters, and the schedule execution tests, key on it.
 _LOGGER = logging.getLogger(f"{__package__.rpartition('.')[0]}.coordinator")
+
+
+@dataclass(frozen=True)
+class StoredSolarCharge:
+    """The solar charge a stored current slot asks for."""
+
+    charger_id: str
+    vehicle_id: str
+
+
+def _read_stored_solar_charge(document: ScheduleDocument) -> StoredSolarCharge | None:
+    """The executable solar action of the current slot, while execution is on."""
+    if not document.execution_enabled:
+        return None
+    slot_id = format_slot_id(build_horizon_start(dt_util.now()))
+    return next(
+        (
+            StoredSolarCharge(
+                charger_id=controllable_id, vehicle_id=action.payload["vehicleId"]
+            )
+            for controllable_id, action in document.slots.get(slot_id, {}).items()
+            if action.optimizer == EV_SOLAR_CHARGING_KIND and action.condition_met
+        ),
+        None,
+    )
 
 
 class ScheduleService:
@@ -63,7 +90,8 @@ class ScheduleService:
     - *Requires the lock*: :meth:`save` and :meth:`persist_automation_result`.
       Call them only inside ``async with schedule.locked(...)``; they never take
       it themselves.
-    - *Lock-free*: :meth:`load`, :meth:`request_reconcile`, :meth:`async_start`,
+    - *Lock-free*: :meth:`load`, :meth:`read_unlocked`,
+      :meth:`request_reconcile`, :meth:`async_start`,
       :meth:`async_unload`, :meth:`async_normalize` (setup only, before anything
       else can hold the lock).
 
@@ -83,6 +111,7 @@ class ScheduleService:
         read_control_config: Callable[[], ScheduleControlConfig | None],
         read_battery_state: Callable[[], BatteryLiveState | None],
         check_reality_and_maybe_replan: Callable[[datetime], Awaitable[bool]],
+        solar_charging: EvSolarWatcher | None = None,
     ) -> None:
         self._storage = storage
         self._registry = registry
@@ -96,16 +125,21 @@ class ScheduleService:
         # enable's rollback -- so a failed enable only rolls the flag back when
         # no newer transition has been made since.
         self._execution_generation = 0
+        self._solar_charging = solar_charging
+        #: The solar charge the stored current slot held at setup, before
+        #: anything could rewrite it.
+        self.stored_solar_charge: StoredSolarCharge | None = None
         self.executor = ScheduleExecutor(
             hass,
             ScheduleExecutorDependencies(
-                read_schedule_document=self.read,
+                read_schedule_document=self.read_unlocked,
                 load_schedule_document=self.load,
                 read_schedule_control_config=read_control_config,
                 read_battery_state=read_battery_state,
                 read_appliances_registry=lambda: registry.current,
                 check_reality_and_maybe_replan=check_reality_and_maybe_replan,
                 announce_schedule_changed=announce_changed,
+                solar_charging=solar_charging,
             ),
         )
 
@@ -125,6 +159,16 @@ class ScheduleService:
     def load(self) -> ScheduleDocument:
         """The stored document as it is: not pruned, not normalized, lock-free."""
         return schedule_document_from_dict(self._storage.schedule_document)
+
+    def read_unlocked(self, reference_time: datetime) -> ScheduleDocument:
+        """The pruned document, without the lock and without saving the prune.
+
+        What the executor applies: a planning run holds the lock from start to
+        finish, and a stop must not wait for it. A save replaces the stored
+        document in one step, so this is the previous plan or the new one, never
+        a mix.
+        """
+        return self._prune(reference_time)[1]
 
     def _prune(self, reference_time: datetime) -> tuple[ScheduleDocument, ScheduleDocument]:
         """The one prune: (stored document, document every reader works from).
@@ -324,7 +368,7 @@ class ScheduleService:
                 # pre-execution reality check; it just stops applying anything.
                 # Runtime status is dropped right away so the card does not keep
                 # showing what was executing a moment ago.
-                self.executor.reset_runtime()
+                self._execution_changed(enabled=False)
 
                 if not was_enabled:
                     return (
@@ -365,6 +409,10 @@ class ScheduleService:
                     err.code,
                 )
             raise
+        if generation == self._execution_generation:
+            # Only now: a solar charge started by an enable that then failed
+            # would run on with execution rolled back and nothing to stop it.
+            self._execution_changed(enabled=True)
         # Report the flag as persisted, not as requested: a disable or another
         # enable's rollback may have landed while this one waited on hardware.
         # A fresh clock, not `request_now`: the reconcile above may have run
@@ -410,7 +458,14 @@ class ScheduleService:
             # waiter sees the transition however it interleaves with it.
             self._execution_generation += 1
             await self._persist_execution_disabled(reference_time=reference_time)
+            self._execution_changed(enabled=False)
+
+    def _execution_changed(self, *, enabled: bool) -> None:
+        """Tell the solar charge, and forget what was executing on the way out."""
+        if not enabled:
             self.executor.reset_runtime()
+        if self._solar_charging is not None:
+            self._solar_charging.set_execution(enabled)
 
     async def cleanup_automation_owned_actions(self, *, reference_time: datetime) -> bool:
         """Strip every automation-owned action; returns whether anything was written."""
@@ -498,6 +553,8 @@ class ScheduleService:
             )
             await self.save(ScheduleDocument(execution_enabled=execution_enabled is True))
             return
+
+        self.stored_solar_charge = _read_stored_solar_charge(schedule_document)
 
         if schedule_document_to_dict(schedule_document) != raw_document:
             await self.save(schedule_document)

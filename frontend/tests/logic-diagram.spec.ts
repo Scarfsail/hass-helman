@@ -1400,6 +1400,48 @@ test.describe("a block shows the numbers it was decided by", () => {
         )).toBe("12.47/20 %");
     });
 
+    /** One solar charge slot with no conditions, decided by `gate`. */
+    const solarChargeSlot = (verdict: "execute" | "skip", gate: NonNullable<ExplanationSlotInput["gates"]>[number]) =>
+        explanationRows({
+            controllableId: "garage-ev",
+            date: DATE,
+            slotIds: SLOT_IDS.slice(0, 1),
+            runAt: RUN_AT,
+            optimizers: [{
+                optimizerId: "ev_solar_charging",
+                slots: [{
+                    slotId: SLOT_IDS[0],
+                    verdict,
+                    matchedGroupIndex: 0,
+                    groups: [{ label: "#1", conditions: [] }],
+                    gates: [gate],
+                }],
+            }],
+        });
+
+    test("the live sun reads as the surplus against the charger's minimum, with the reason on screen", async ({ page }) => {
+        await mountPanel(page, solarChargeSlot("skip", {
+            key: "live_sun", role: "veto", state: "false",
+            params: { reason: "surplus_low", solarW: 1500, surplusW: 1200, minimumW: 1400 },
+        }));
+        await selectSlot(page, 0, "ev_solar_charging");
+
+        const block = diagram(page).locator('g.block[data-key="live_sun"]');
+        expect(await svgText(block.locator("text.detail"))).toBe("1200/1400 W");
+        await expect(block.locator("title")).toContainText("surplus_low");
+        await expect(diagram(page).locator('.legend-item[data-legend="live_sun_reason"]')).toContainText("surplus_low");
+    });
+
+    test("an expected solar slot says the sun decides, not that the result is final", async ({ page }) => {
+        await mountPanel(page, solarChargeSlot("execute", { key: "expected_surplus", role: "veto", state: "true" }));
+        await selectSlot(page, 0, "ev_solar_charging");
+
+        const legend = (key: string) => diagram(page).locator(`.legend-item[data-legend="${key}"]`);
+        await expect(legend("live_sun")).toHaveCount(1);
+        await expect(legend("live_sun_reason")).toHaveCount(0);
+        await expect(legend("no_custom")).toHaveCount(0);
+    });
+
     test("the daily minimum counts up to the slot, not to the morning", async ({ page }) => {
         // Every slot of the run carries the same recorded "0 of 2 done" -- true
         // of the whole day and useless on a slot in the middle of the run. The

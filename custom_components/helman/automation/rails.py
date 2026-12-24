@@ -79,7 +79,7 @@ def slot_bucket_starts(slot_id: str) -> tuple[datetime, ...]:
     return (parse_slot_id(slot_id),)
 
 
-def _next_local_midnight(timestamp: datetime) -> datetime:
+def next_local_midnight(timestamp: datetime) -> datetime:
     """Local midnight of the day *after* ``timestamp``'s.
 
     Stepping through the day in UTC and re-flooring keeps the answer right
@@ -139,7 +139,7 @@ def read_export_price_by_bucket(
 
     price_by_bucket: dict[datetime, float] = {}
     if points:
-        coverage_end = _next_local_midnight(points[-1][0])
+        coverage_end = next_local_midnight(points[-1][0])
         index = 0
         current: float | None = None
         for slot_id in iter_horizon_slot_ids(snapshot.context.now):

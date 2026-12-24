@@ -36,12 +36,11 @@ from ..appliances.state import (
     is_appliance_running,
     resolve_running_entity_and_states,
 )
-from ..automation.compute_inputs import (
-    ComputeInputs,
-    CustomConditionGroupResult,
-)
+from ..automation.compute_inputs import ComputeInputs, condition_met_map
 from ..automation.condition_evaluator import ConditionEvaluator
 from ..automation.ev_hold_watcher import EvHoldWatcher
+from ..automation.ev_solar_watcher import EvSolarWatcher
+from ..automation.optimizers.ev_solar_charging import reserve_floor_soc
 from ..automation.config import (
     AutomationConfig,
     read_automation_config,
@@ -464,6 +463,7 @@ class ForecastService:
         publish: Callable[[str], None],
         request_replan: Callable[..., Coroutine[Any, Any, None]],
         ev_hold: EvHoldWatcher,
+        ev_solar: EvSolarWatcher,
         snow_cover_provider: Callable[[], SnowCoverService | None] = lambda: None,
         house_modes_provider: Callable[[], HouseModeTimeline] = HouseModeTimeline,
     ) -> None:
@@ -484,6 +484,7 @@ class ForecastService:
         self._publish = publish
         self._request_replan = request_replan
         self._ev_hold = ev_hold
+        self._ev_solar = ev_solar
         self._unloaded = False
         self._cached_forecast: dict | None = None
         self._grid_import_price_current: float | None = None
@@ -1894,8 +1895,13 @@ class ForecastService:
                     entity_config=entity_config,
                     started_at=started_at,
                 )
+        automation_config = (
+            read_automation_config(self._active_config)
+            if include_condition_flags
+            else None
+        )
         custom_condition_results = (
-            await self._async_evaluate_optimizer_conditions()
+            await self.conditions.evaluate(automation_config)
             if include_condition_flags
             else {}
         )
@@ -1911,6 +1917,14 @@ class ForecastService:
             custom_condition_results_by_optimizer_id=custom_condition_results,
             appliance_active_by_id=self._read_appliance_active_by_id(started_at),
             ev_hold_live=self._ev_hold.snapshot(started_at),
+            ev_solar_live=self._ev_solar.snapshot(started_at),
+            battery_reserve_floor_soc=(
+                None
+                if automation_config is None
+                else reserve_floor_soc(
+                    automation_config, condition_met_map(custom_condition_results)
+                )
+            ),
         )
 
     def _read_appliance_active_by_id(self, now: datetime) -> dict[str, bool]:
@@ -1948,13 +1962,6 @@ class ForecastService:
                 and is_appliance_running(self._hass.states.get, appliance)
             )
         return active_by_id
-
-    async def _async_evaluate_optimizer_conditions(
-        self,
-    ) -> dict[str, tuple[CustomConditionGroupResult, ...]]:
-        return await self.conditions.evaluate(
-            read_automation_config(self._active_config)
-        )
 
     async def _async_build_battery_actual_history(
         self, *, entity_config: Any, started_at: datetime

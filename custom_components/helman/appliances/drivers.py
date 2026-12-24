@@ -225,6 +225,61 @@ class ApplianceActionDriver(Protocol):
         """Drive the appliance; ``action is None`` means "go to rest"."""
 
 
+class ChargerReports(Protocol):
+    """Told of every start and stop Helman issues for a charger, before and after."""
+
+    def start_issued(self, charger_id: str, *, solar: bool) -> None: ...
+
+    def start_finished(self, charger_id: str, *, solar: bool, ok: bool) -> None: ...
+
+    def stop_issued(self, charger_id: str) -> None: ...
+
+    def stop_finished(self, charger_id: str, *, ok: bool) -> None: ...
+
+
+class SolarChargeDeniedError(ScheduleError):
+    """The solar charge is no longer permitted, or its slot holds something else."""
+
+    def __init__(self) -> None:
+        super().__init__("solar_not_permitted", "Solar charge is not permitted")
+
+
+class SolarStart:
+    """One application of a solar action: asks again before it touches the charger.
+
+    ``permitted`` is asked on entry, before each write and while waiting for the
+    charge to come on. ``on_issued`` records the ownership of the run the moment
+    the start is issued, before its result is known.
+    """
+
+    def __init__(
+        self,
+        *,
+        permitted: Callable[[], bool],
+        on_issued: Callable[[], None],
+        owned: bool,
+    ) -> None:
+        self._permitted = permitted
+        self._on_issued = on_issued
+        self._owned = owned
+        #: A start was issued, or the charger was taken over already on.
+        self.issued = False
+        #: How the stop after a start that did not hold went; ``None`` without one.
+        self.stopped: bool | None = None
+
+    def check(self) -> None:
+        if not self._permitted():
+            raise SolarChargeDeniedError
+
+    @property
+    def takes_over(self) -> bool:
+        return not self._owned and not self.issued
+
+    def mark_issued(self) -> None:
+        self.issued = True
+        self._on_issued()
+
+
 class EvChargerDriver:
     def __init__(
         self,
@@ -232,10 +287,12 @@ class EvChargerDriver:
         charge_on_wait_seconds: float = 30.0,
         poll_interval_seconds: float = CHARGE_POLL_INTERVAL_SECONDS,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        reports: ChargerReports | None = None,
     ) -> None:
         self._charge_on_wait_seconds = charge_on_wait_seconds
         self._poll_interval_seconds = poll_interval_seconds
         self._sleep = sleep
+        self._reports = reports
 
     def signature(self, action: EvChargerScheduleActionDict) -> tuple[object, ...]:
         return (
@@ -280,22 +337,47 @@ class EvChargerDriver:
         action: EvChargerScheduleActionDict | None,
         action_kind: RuntimeActionKind,
         reference_time: datetime,
+        solar: SolarStart | None = None,
     ) -> ControllableRuntimeStatus:
+        """``solar`` marks an action of the solar optimizer."""
         if action is None or not is_ev_charger_action_running(action):
-            return await self._async_stop_charge_only(
+            return await self.async_stop_charge(
                 actuator,
                 appliance=appliance,
                 action_kind=action_kind,
                 reference_time=reference_time,
             )
 
+        check = _always_permitted if solar is None else solar.check
+        selects = [
+            (entity_id, option)
+            for entity_id, option in (
+                (appliance.use_mode_entity_id, action.get("useMode")),
+                (appliance.eco_gear_entity_id, action.get("ecoGear")),
+            )
+            if option is not None
+        ]
+        switched_on = selecting = False
         try:
             switch_controller = SwitchEntityController(
                 appliance.charge_entity_id,
                 description="EV charge entity",
             )
+            check()
             charge_state = switch_controller.read_state(actuator)
-            if not switch_controller.is_on(charge_state):
+            is_on = switch_controller.is_on(charge_state)
+            if not is_on:
+                # A mode or gear that cannot be selected fails here, before the
+                # charger is switched on only to be switched off again.
+                for entity_id, option in selects:
+                    _read_ev_select(actuator, entity_id, option)
+            if not is_on or solar is None or solar.takes_over:
+                if solar is not None:
+                    solar.mark_issued()
+                if self._reports is not None:
+                    self._reports.start_issued(appliance.id, solar=solar is not None)
+            if not is_on:
+                switched_on = True
                 try:
                     await switch_controller.async_turn_on(actuator)
                 except ScheduleExecutionUnavailableError as err:
@@ -303,36 +385,37 @@ class EvChargerDriver:
                 await self._async_wait_until_charge_on(
                     actuator,
                     switch_controller=switch_controller,
+                    check=check,
                 )
 
-            use_mode = action.get("useMode")
-            if use_mode is not None:
-                mode_controller = SelectEntityController(
-                    appliance.use_mode_entity_id,
-                    description="EV select",
-                )
-                mode_state = mode_controller.read_state(actuator)
-                mode_controller.validate_option(mode_state, use_mode)
-                if getattr(mode_state, "state", None) != use_mode:
-                    await mode_controller.async_select_option(
-                        actuator,
-                        option=use_mode,
-                    )
-
-            eco_gear = action.get("ecoGear")
-            if eco_gear is not None:
-                eco_controller = SelectEntityController(
-                    appliance.eco_gear_entity_id,
-                    description="EV select",
-                )
-                eco_state = eco_controller.read_state(actuator)
-                eco_controller.validate_option(eco_state, eco_gear)
-                if getattr(eco_state, "state", None) != eco_gear:
-                    await eco_controller.async_select_option(
-                        actuator,
-                        option=eco_gear,
-                    )
+            selecting = True
+            for entity_id, option in selects:
+                controller, state = _read_ev_select(actuator, entity_id, option)
+                if getattr(state, "state", None) != option:
+                    check()
+                    await controller.async_select_option(actuator, option=option)
         except ScheduleError as err:
+            if switched_on or (solar is not None and solar.issued):
+                denied = isinstance(err, SolarChargeDeniedError)
+                if self._reports is not None and not denied:
+                    self._reports.start_finished(
+                        appliance.id, solar=solar is not None, ok=False
+                    )
+                # Switch off what this attempt switched on, or a solar start took
+                # over already on: a charge must not stay on in a mode nobody
+                # chose, and a solar start that was refused must not come on
+                # late. Another scheduled charge that did not come on is left
+                # alone, to be retried.
+                if solar is not None or selecting:
+                    stop = await self.async_stop_charge(
+                        actuator,
+                        appliance=appliance,
+                        action_kind="slot_stop",
+                        reference_time=reference_time,
+                        force=True,
+                    )
+                    if solar is not None:
+                        solar.stopped = stop.outcome == "success"
             return build_runtime_status(
                 action_kind=action_kind,
                 outcome="failed",
@@ -340,28 +423,39 @@ class EvChargerDriver:
                 reference_time=reference_time,
             )
 
+        if self._reports is not None:
+            self._reports.start_finished(appliance.id, solar=solar is not None, ok=True)
         return build_runtime_status(
             action_kind=action_kind,
             outcome="success",
             reference_time=reference_time,
         )
 
-    async def _async_stop_charge_only(
+    async def async_stop_charge(
         self,
         actuator: ScheduleActuator,
         *,
         appliance: EvChargerApplianceRuntime,
         action_kind: RuntimeActionKind,
         reference_time: datetime,
+        force: bool = False,
     ) -> ControllableRuntimeStatus:
+        """Stop charging; ``force`` sends the stop whatever the switch reads.
+
+        A suspended charge reads off and resumes by itself, and a charger whose
+        state is gone may still be charging. A forced stop succeeds only once
+        the switch reads off: a call to an unavailable entity returns as if it
+        had been delivered, and a charger reports off seconds after the command.
+        """
         try:
             switch_controller = SwitchEntityController(
                 appliance.charge_entity_id,
                 description="EV charge entity",
             )
-            charge_state = switch_controller.read_state(actuator)
-            if switch_controller.is_on(charge_state):
-                await switch_controller.async_turn_off(actuator)
+            if force or switch_controller.is_on(switch_controller.read_state(actuator)):
+                await self._async_turn_off(
+                    actuator, switch_controller, appliance, confirm=force
+                )
         except ScheduleError as err:
             return build_runtime_status(
                 action_kind=action_kind,
@@ -376,27 +470,79 @@ class EvChargerDriver:
             reference_time=reference_time,
         )
 
+    async def _async_turn_off(
+        self,
+        actuator: ScheduleActuator,
+        switch_controller: SwitchEntityController,
+        appliance: EvChargerApplianceRuntime,
+        *,
+        confirm: bool,
+    ) -> None:
+        ok = False
+        if self._reports is not None:
+            self._reports.stop_issued(appliance.id)
+        try:
+            await switch_controller.async_turn_off(actuator)
+            if confirm:
+                await self._async_wait_until_charge_off(
+                    actuator, switch_controller=switch_controller
+                )
+            ok = True
+        finally:
+            if self._reports is not None:
+                self._reports.stop_finished(appliance.id, ok=ok)
+
     async def _async_wait_until_charge_on(
         self,
         actuator: ScheduleActuator,
         *,
         switch_controller: SwitchEntityController,
+        check: Callable[[], None],
     ) -> None:
-        state = switch_controller.read_state(actuator)
-        if switch_controller.is_on(state):
-            return
+        if not await self._async_wait_for_switch(
+            actuator, switch_controller=switch_controller, on=True, check=check
+        ):
+            raise ScheduleChargeNotAcceptedError(
+                f"Timed out waiting for EV charge entity '{switch_controller.entity_id}' "
+                f"to turn on within {int(self._charge_on_wait_seconds)} seconds"
+            )
+
+    async def _async_wait_until_charge_off(
+        self,
+        actuator: ScheduleActuator,
+        *,
+        switch_controller: SwitchEntityController,
+    ) -> None:
+        if not await self._async_wait_for_switch(
+            actuator,
+            switch_controller=switch_controller,
+            on=False,
+            check=_always_permitted,
+        ):
+            raise ScheduleExecutionUnavailableError(
+                f"Timed out waiting for EV charge entity '{switch_controller.entity_id}' "
+                f"to turn off within {int(self._charge_on_wait_seconds)} seconds"
+            )
+
+    async def _async_wait_for_switch(
+        self,
+        actuator: ScheduleActuator,
+        *,
+        switch_controller: SwitchEntityController,
+        on: bool,
+        check: Callable[[], None],
+    ) -> bool:
+        """Whether the switch reads ``on`` within the wait; raises once it is unavailable."""
+        if switch_controller.is_on(switch_controller.read_state(actuator)) is on:
+            return True
 
         deadline = asyncio.get_running_loop().time() + self._charge_on_wait_seconds
         while asyncio.get_running_loop().time() < deadline:
             await self._sleep(self._poll_interval_seconds)
-            state = switch_controller.read_state(actuator)
-            if switch_controller.is_on(state):
-                return
-
-        raise ScheduleChargeNotAcceptedError(
-            f"Timed out waiting for EV charge entity '{switch_controller.entity_id}' "
-            f"to turn on within {int(self._charge_on_wait_seconds)} seconds"
-        )
+            check()
+            if switch_controller.is_on(switch_controller.read_state(actuator)) is on:
+                return True
+        return False
 
 
 class GenericApplianceDriver:
@@ -526,6 +672,20 @@ def _read_raw_state(actuator: ScheduleActuator, entity_id: str) -> object:
     return getattr(actuator.read_state(entity_id), "state", None)
 
 
+def _read_ev_select(
+    actuator: ScheduleActuator, entity_id: str, option: str
+) -> tuple[SelectEntityController, Any]:
+    """The mode or gear select and its state; raises when it cannot take ``option``."""
+    controller = SelectEntityController(entity_id, description="EV select")
+    state = controller.read_state(actuator)
+    controller.validate_option(state, option)
+    return controller, state
+
+
+def _always_permitted() -> None:
+    """The check of an action that is not the solar optimizer's."""
+
+
 def build_runtime_status(
     *,
     action_kind: RuntimeActionKind,
@@ -539,6 +699,8 @@ def build_runtime_status(
         # state to report, not an execution failure.
         _LOGGER.debug("EV start not accepted: %s", error)
         outcome, reason, error = "skipped", "vehicle_not_accepting", None
+    elif isinstance(error, SolarChargeDeniedError):
+        outcome, reason, error = "skipped", "solar_not_permitted", None
     return ControllableRuntimeStatus(
         action_kind=action_kind,
         outcome=outcome,
@@ -553,11 +715,12 @@ def build_runtime_status(
 class ApplianceDriverOptions:
     """The knobs a driver may need, passed to every kind's driver factory.
 
-    Only the EV charger reads them today — its wait-for-charge-on loop — but the
-    factories take a uniform argument so each spec entry names its driver the
+    Only the EV charger reads them today — its wait-for-charge-on loop and whom
+    it reports starts and stops to — but the factories take a uniform argument so each spec entry names its driver the
     same way rather than through a per-kind construction branch.
     """
 
     charge_on_wait_seconds: float
     poll_interval_seconds: float
     sleep: Callable[[float], Awaitable[None]]
+    charger_reports: ChargerReports | None = None

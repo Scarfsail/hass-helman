@@ -11,6 +11,7 @@ from .automation.config import (
     reject_unknown_automation_keys,
 )
 from .automation.ev_hold_watcher import solar_power_entity_id
+from .automation.ev_solar_watcher import house_power_entity_id
 from .automation.optimizer import build_optimizer
 from .automation.spec import OPTIMIZER_SPECS
 from .appliances.config import (
@@ -53,6 +54,7 @@ from .scheduling.schedule import (
     describe_schedule_control_config_issue,
 )
 from .const import (
+    EV_SOLAR_CHARGING_KIND,
     HOUSE_MODE_NORMAL,
     RETIRED_ENERGY_NODE_TEXT_KEYS,
     RETIRED_UI_TEXT_KEYS,
@@ -2092,6 +2094,7 @@ def _validate_automation_config(
         ("system_optimizers", automation_config.enabled_system_optimizers),
     ):
         seen_export_price = False
+        seen_ev_solar_charging = False
         # Enabled optimizers only, deliberately: a disabled optimizer with a
         # broken group is a config the user parked, not an error to surface.
         for index, optimizer in enumerate(enabled_optimizers):
@@ -2128,6 +2131,26 @@ def _validate_automation_config(
                 )
                 _validate_solar_threshold_sensor(
                     optimizer, config=config, path=path, report=report
+                )
+            elif optimizer.kind == EV_SOLAR_CHARGING_KIND:
+                if seen_ev_solar_charging:
+                    report.add_error(
+                        section="automation",
+                        path=path,
+                        code="duplicate_ev_solar_charging",
+                        message=(
+                            f"optimizer {optimizer.id!r} is a second enabled "
+                            f"{EV_SOLAR_CHARGING_KIND}; two chargers would both "
+                            "claim the same solar surplus"
+                        ),
+                    )
+                seen_ev_solar_charging = True
+                _validate_ev_solar_sensors(
+                    optimizer,
+                    config=config,
+                    ev_charger_power_ids=ev_charger_power_ids,
+                    path=path,
+                    report=report,
                 )
 
             _validate_requires_appliance(
@@ -2395,6 +2418,49 @@ def _validate_solar_threshold_sensor(
         )
 
 
+def _validate_ev_solar_sensors(
+    optimizer: Any,
+    *,
+    config: Mapping[str, Any],
+    ev_charger_power_ids: Mapping[str, str],
+    path: str,
+    report: ValidationReport,
+) -> None:
+    """Can the live solar surplus be measured: solar - (house - charger)?"""
+    charger_id = optimizer.target["controllable_id"]
+    for present, error_path, code, sensor in (
+        (
+            charger_id in ev_charger_power_ids,
+            f"{path}.target.controllable_id",
+            "ev_charger_power_sensor_required",
+            f"a measured power sensor of its own on EV charger {charger_id!r}",
+        ),
+        (
+            solar_power_entity_id(config) is not None,
+            path,
+            "solar_power_entity_required",
+            "a live solar power sensor at energy_nodes.solar.entities.power",
+        ),
+        (
+            house_power_entity_id(config) is not None,
+            path,
+            "house_power_entity_required",
+            "a live house power sensor at energy_nodes.house.entities.power",
+        ),
+    ):
+        if present:
+            continue
+        report.add_error(
+            section="automation",
+            path=error_path,
+            code=code,
+            message=(
+                f"optimizer {optimizer.id!r} measures the solar surplus, which "
+                f"needs {sensor}"
+            ),
+        )
+
+
 def _validate_optimizer_target(
     optimizer: Any,
     controllable_kinds_by_id: Mapping[str, str],
@@ -2415,7 +2481,7 @@ def _validate_optimizer_target(
     The compatible kinds come from ``CONTROLLABLE_SPECS``' ``optimizer_kinds``
     via :attr:`OptimizerSpec.controllable_kinds`, so this is the enforcement of
     a declaration rather than a second list to keep in step. ``ev_charger``
-    declares no optimizer kind, so an ``appliance_runtime`` aimed at a charger
+    accepts only ``ev_solar_charging``, so an ``appliance_runtime`` aimed at a charger
     lands here as ``incompatible_target`` — the same rejection
     ``resolve_appliance_target`` already made at build time, moved to where the
     user can see it against the field they typed.
@@ -2523,10 +2589,12 @@ def _member_target_path(optimizer: Any, member_index: int, *, path: str) -> str:
 
 #: Kinds that need a *battery entity* configured. Deliberately not folded into
 #: the capability gate above: that one asks which controllable a kind may drive,
-#: and all three inverter kinds may drive the inverter. This asks something else
-#: — whether the battery these two reason about is wired up at all — and
+#: and every inverter kind may drive the inverter. This asks something else
+#: — whether the battery these kinds reason about is wired up at all — and
 #: ``export_price``, which drives the same inverter, does not need it.
-_BATTERY_DEPENDENT_KINDS = frozenset({"charge_hold", "battery_reserve"})
+_BATTERY_DEPENDENT_KINDS = frozenset(
+    {"charge_hold", "battery_reserve", EV_SOLAR_CHARGING_KIND}
+)
 
 
 def _validate_training_time(value: object, report: ValidationReport) -> None:

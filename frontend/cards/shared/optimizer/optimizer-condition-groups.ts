@@ -86,7 +86,7 @@ export function optimizerPathOf({ bucket, optimizerIndex }: ConditionGroupsOptio
 
 /** The card's body below the open params. */
 export function renderConditionGroups(options: ConditionGroupsOptions): TemplateResult {
-    const { host } = options;
+    const { host, schema } = options;
     const optimizerPath = optimizerPathOf(options);
     const groupsPath = [...optimizerPath, "conditions"];
     const groups = asJsonArray(host.getValue(groupsPath)) ?? [];
@@ -95,12 +95,14 @@ export function renderConditionGroups(options: ConditionGroupsOptions): Template
     if (groups.length === 1) {
         const name = asJsonObject(groups[0])?.name;
         return html`
-            ${renderHeading(
-                host,
-                "editor.optimizer.runs_when",
-                "editor.helpers.condition_groups",
-                name ? renderGroupName(options, [...groupsPath, 0], 0) : nothing,
-            )}
+            ${schema.conditionTypes.length || name // Nothing to list under it otherwise.
+                ? renderHeading(
+                      host,
+                      "editor.optimizer.runs_when",
+                      "editor.helpers.condition_groups",
+                      name ? renderGroupName(options, [...groupsPath, 0], 0) : nothing,
+                  )
+                : nothing}
             ${renderOpenConditions(options, 0)}
             ${renderMoreSettings(host, [
                 ...renderPlacedRows(options, "conditions", 0),

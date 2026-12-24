@@ -18,8 +18,8 @@ Automation is the part of Helman that writes the [schedule](../concepts/schedule
 
 | | System optimizers | Appliance optimizers |
 | --- | --- | --- |
-| **Control** | The inverter, and so the battery | One or more schedulable appliances |
-| **Kinds** | [Charge hold](charge-hold.md), [Battery reserve](battery-reserve.md), [Export price](export-price.md), [Battery hold while EV charges](ev-battery-hold.md) | [Appliance runtime](appliance-runtime.md) |
+| **Control** | The inverter, and so the battery | One or more schedulable appliances, or the EV charger |
+| **Kinds** | [Charge hold](charge-hold.md), [Battery reserve](battery-reserve.md), [Export price](export-price.md), [Battery hold while EV charges](ev-battery-hold.md) | [Appliance runtime](appliance-runtime.md), [EV solar charging](ev-solar-charging.md) |
 | **Order means** | Lower in the list wins a slot both want | Higher in the list gets first pick of the surplus |
 
 ## How a run fits together
@@ -29,6 +29,8 @@ The battery's decisions depend on how much the appliances will consume, and the 
 1. **Appliances estimate** their demand, in list order, against a house with no battery actions.
 2. **System optimizers plan** the inverter, in list order, against the house *including* that appliance demand.
 3. **Appliances are placed for real**, in list order, now seeing the battery plan.
+
+[EV solar charging](ev-solar-charging.md) skips the first phase: the car takes only what the battery leaves, so the battery is planned as if the car were not there.
 
 So the battery reserve knows the evening heater will run, and the heater knows the battery is held for an outage. The full mechanism, with worked examples, is in [how a run plans](../automation.md).
 
@@ -42,6 +44,7 @@ Start small. Each optimizer below solves one problem:
 | An outage would find the battery empty; evenings import at peak price | [Battery reserve](battery-reserve.md) | Import price windows |
 | Exporting at a negative price costs money | [Export price](export-price.md) | Export prices, a *No export* mode |
 | A night EV charge drains the house battery into the car | [Battery hold while EV charges](ev-battery-hold.md) | An EV charger device |
+| The car should charge from spare sun, without draining the house battery | [EV solar charging](ev-solar-charging.md) | An EV charger device with a surplus mode and a power sensor |
 | Appliances run on fixed timers regardless of sun and price | [Appliance runtime](appliance-runtime.md) | Schedulable devices |
 
 Then look at [Recipes](recipes.md) for complete, tested combinations.

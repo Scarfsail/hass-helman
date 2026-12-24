@@ -1146,7 +1146,11 @@ export class SchedulingLogicDiagram extends LitElement {
     private _paramsText(params: Record<string, unknown>): string {
         return Object.entries(params)
             .map(([key, value]) =>
-                `${this._labelled("param", key)}: ${fullLogicValue(value) ?? "—"}`)
+                `${this._labelled("param", key)}: ${
+                    key === "reason" && typeof value === "string"
+                        ? this._labelled("solar_charge_reason", value)
+                        : fullLogicValue(value) ?? "—"
+                }`)
             .join(", ");
     }
 
@@ -1155,12 +1159,27 @@ export class SchedulingLogicDiagram extends LitElement {
             (block) => block.state === "not_applicable",
         );
         const hasDetail = model.blocks.some((block) => block.detail !== null);
+        // A solar charge is decided once more from the measured sun, so its plan
+        // is never the last word; the block's numbers alone do not say why.
+        const liveSun = model.blocks.find((block) => block.key === "live_sun");
+        const followsSun = liveSun !== undefined
+            || model.blocks.some((block) => block.key === "expected_surplus");
         return html`
             <div class="legend">
                 <span class="legend-item" data-legend="stages">
                     ${this._text("diagram.legend_stages")}
                 </span>
-                ${model.customState === "n/a" ? html`
+                ${liveSun !== undefined && typeof liveSun.params.reason === "string" ? html`
+                    <span class="legend-item" data-legend="live_sun_reason">
+                        ${this._blockLabel(liveSun)}: ${this._labelled("solar_charge_reason", liveSun.params.reason)}
+                    </span>
+                ` : nothing}
+                ${followsSun ? html`
+                    <span class="legend-item" data-legend="live_sun">
+                        ${this._text("diagram.legend_live_sun")}
+                    </span>
+                ` : nothing}
+                ${model.customState === "n/a" && !followsSun ? html`
                     <span class="legend-item" data-legend="no_custom">
                         ${this._text("diagram.legend_no_custom")}
                     </span>

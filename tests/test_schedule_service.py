@@ -77,19 +77,21 @@ class OnePruneTests(unittest.IsolatedAsyncioTestCase):
         executor_side, executor_storage, _ = _build()
 
         read = await service_side.read(REFERENCE_TIME)
-        # The executor reads (and prunes) before it finds no inverter to drive.
+        # The executor reads before it finds no inverter to drive.
         with self.assertRaises(ScheduleNotConfiguredError):
             await executor_side.executor.async_reconcile(
                 reason="test", reference_time=REFERENCE_TIME
             )
 
-        # Both sides pruned the same document and persisted the same result.
+        # Both sides see the same pruned document; only the ordinary read, which
+        # holds the lock, saves it.
         self.assertEqual(
             {**schedule_document_to_dict(read), "slotMinutes": SCHEDULE_SLOT_MINUTES},
             _EXPECTED_DOCUMENT,
         )
+        self.assertEqual(executor_side.read_unlocked(REFERENCE_TIME), read)
         self.assertEqual(service_storage.schedule_document, _EXPECTED_DOCUMENT)
-        self.assertEqual(executor_storage.schedule_document, _EXPECTED_DOCUMENT)
+        self.assertEqual(executor_storage.saved_schedule_documents, [])
 
     async def test_the_prune_is_persisted_quietly(self) -> None:
         schedule, storage, hass = _build()

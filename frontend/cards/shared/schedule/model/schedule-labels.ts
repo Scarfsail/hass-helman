@@ -43,5 +43,7 @@ export function getScheduleReasonLabel(
             return localize("scheduling.reason.manual_run");
         case "manual_mode":
             return localize("scheduling.reason.manual_mode");
+        case "solar_not_permitted":
+            return localize("scheduling.reason.solar_not_permitted");
     }
 }

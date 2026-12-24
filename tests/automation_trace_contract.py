@@ -28,6 +28,7 @@ CONTRACT_TESTED_KINDS: frozenset[str] = frozenset(
         "battery_reserve",
         "appliance_runtime",
         "battery_hold_while_ev_charging",
+        "ev_solar_charging",
     }
 )
 

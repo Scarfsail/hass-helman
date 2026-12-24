@@ -100,10 +100,15 @@ function say(values: OptimizerValues, key: string, value: unknown): string {
     return isSet(value) ? values.host.t(`editor.summaries.${key}`, { value: stringValue(value) }) : "";
 }
 
-/** The unit of the grid sell price, which every price limit here is compared with; blank while unknown. */
+/** The unit of the grid sell price, which every price limit is compared with; blank while unknown. */
 function priceUnit(host: OptimizerEditorHost): string {
     const entityId = stringValue(host.getValue(["energy_nodes", "grid", "forecast", "sell_price_entity_id"]));
     return stringValue(host.hass?.states?.[entityId]?.attributes?.unit_of_measurement);
+}
+
+/** The unit of the import prices, which a price margin is added to. */
+function importPriceUnit(host: OptimizerEditorHost): string {
+    return stringValue(host.getValue(["energy_nodes", "grid", "forecast", "import_price_unit"]));
 }
 
 function runDays(values: OptimizerValues): string[] {
@@ -236,6 +241,35 @@ const LAYOUTS: Record<string, OptimizerLayout> = {
             ),
         ],
         conditionChips: ["when_solar_below_w"],
+    },
+    ev_solar_charging: {
+        params: {
+            open: ["cloud_tolerance_pct", "battery_target_soc"],
+            rows: [
+                {
+                    key: "sun_and_price",
+                    labelKey: "editor.optimizer_rows.sun_and_price",
+                    fields: ["min_solar_w", "export_price_margin"],
+                    summary: (values) =>
+                        joinSummary([
+                            say(values, "min_solar", values.param("min_solar_w")),
+                            say(
+                                values,
+                                "price_margin",
+                                [stringValue(values.param("export_price_margin")), importPriceUnit(values.host)]
+                                    .filter(Boolean)
+                                    .join(" "),
+                            ),
+                        ]),
+                },
+            ],
+        },
+        conditions: { open: [], rows: [] },
+        paramChips: (values) => [
+            say(values, "tolerance", values.param("cloud_tolerance_pct")),
+            say(values, "battery_target", values.param("battery_target_soc")),
+        ],
+        conditionChips: [],
     },
     appliance_runtime: {
         params: { open: ["window", "daily_minimum"], rows: [] },
@@ -414,6 +448,7 @@ function describeCondition(host: OptimizerEditorHost, value: unknown): string {
 /** What a field's box is marked with after its number, or nothing. */
 export function fieldUnit(host: OptimizerEditorHost, key: string): string | undefined {
     if (key === "max_run_price" || key === "when_price_below") return priceUnit(host) || undefined;
+    if (key === "export_price_margin") return importPriceUnit(host) || undefined;
     const unitKey = FIELD_UNITS[key];
     return unitKey?.startsWith("editor.") ? host.t(unitKey) : unitKey;
 }
@@ -432,6 +467,9 @@ const FIELD_UNITS: Record<string, string> = {
     ensure_self_sustainability: "%",
     self_sustainability_margin_pct: "%",
     when_solar_below_w: "W",
+    cloud_tolerance_pct: "%",
+    battery_target_soc: "%",
+    min_solar_w: "W",
     sensor_grace_seconds: "s",
     min_hours_per_day: "h",
     charge_start_margin_slots: "editor.units.slots",

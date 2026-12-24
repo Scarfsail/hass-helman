@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -67,6 +68,65 @@ class EvHoldLiveState:
     in_grace_charger_ids: frozenset[str] = frozenset()
 
 
+#: What the solar charge the watcher follows is doing. See
+#: :mod:`.ev_solar_watcher` for the transitions.
+SESSION_IDLE = "idle"
+#: A start was issued and the charger is not on yet.
+SESSION_REQUESTED = "requested"
+SESSION_TRIAL = "trial"
+SESSION_CHARGING = "charging"
+#: Off without a stop from Helman: no start until the slot ends.
+SESSION_SUSPENDED = "suspended"
+#: No longer permitted, or stopped: over once the executor's stop succeeded.
+SESSION_STOPPING = "stopping"
+#: A charge somebody else started.
+SESSION_MANUAL = "manual"
+
+
+@dataclass(frozen=True)
+class EvSolarLiveState:
+    """What ``ev_solar_charging`` decides the current slot from besides the plan.
+
+    Built by :meth:`..ev_solar_watcher.EvSolarWatcher.snapshot`, with the sensor
+    grace period already applied: a value is ``None`` once its sensor has been
+    gone for longer than that.
+    """
+
+    now: datetime | None = None
+    #: ``False`` while execution is off, while it is being switched on, and after
+    #: a restart until the executor has looked at the charger.
+    active: bool = False
+    session: str = SESSION_IDLE
+    #: Whether the running or requested charge is a trial.
+    trial: bool = False
+    trial_until: datetime | None = None
+    #: Why a ``stopping`` charge stops.
+    stop_reason: str | None = None
+    solar_w: float | None = None
+    #: Rolling mean of solar - (house - charger).
+    surplus_w: float | None = None
+    #: Since when ``surplus_w`` is on its present side of the charger's minimum.
+    surplus_since: datetime | None = None
+    battery_soc: float | None = None
+    battery_min_soc: float | None = None
+    battery_max_soc: float | None = None
+    #: What the charger's run mode says (``no_car``, ``fault``, ...); ``None`` when
+    #: it reports none.
+    run_mode: str | None = None
+    #: What the car still takes up to its charge limit; ``None`` when unknown.
+    vehicle_remaining_kwh: float | None = None
+    #: The battery level the running charge may bridge down from.
+    reference_soc: float | None = None
+    #: The reference of a charge that ended below it, until the battery is back.
+    loan_soc: float | None = None
+    #: No start in this slot any more.
+    banned_slot_id: str | None = None
+    next_start_at: datetime | None = None
+    next_trial_at: datetime | None = None
+    #: A charge taken over after a restart waits this long for its sensors.
+    sensors_due_at: datetime | None = None
+
+
 @dataclass(frozen=True)
 class ComputeInputs:
     """Immutable snapshot of the I/O-derived inputs a forecast rebuild needs.
@@ -108,6 +168,12 @@ class ComputeInputs:
     # The EV battery hold's live charger and solar readings at the moment the
     # run started. See ``OptimizationContext.ev_hold_live``.
     ev_hold_live: EvHoldLiveState = field(default_factory=EvHoldLiveState)
+    # The solar charge's live state at the moment the run started. See
+    # ``OptimizationContext.ev_solar_live``.
+    ev_solar_live: EvSolarLiveState = field(default_factory=EvSolarLiveState)
+    # The highest battery level an enabled ``battery_reserve`` group whose
+    # ``custom`` conditions are met keeps back; ``None`` without one.
+    battery_reserve_floor_soc: float | None = None
 
     @property
     def condition_met_by_optimizer_id(self) -> dict[str, tuple[bool, ...]]:

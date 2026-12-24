@@ -26,4 +26,5 @@ The optimizer writes **No discharging** to the inverter:
 ## Good to know
 
 - **Daytime charging on sun.** With *Only when solar is below* set, for example to 2000 W, a sunny midday charge does not hold the battery. Every crossing of the threshold switches the inverter, so passing clouds toggle the hold.
+- **With [EV solar charging](ev-solar-charging.md)**, set its *Minimum solar power* above *Only when solar is below* here, so the solar charge stops before this hold would act. The slots it expects to charge in later do not hold the battery; the current slot follows the charger's real draw and the measured sun, as for any other charge.
 - **Order against the reserve.** In the system list, the lower optimizer wins a slot both want. Put this hold *above* [Battery reserve](battery-reserve.md) and a reserve charge replaces the hold. Put it *below* and the hold replaces the charge.

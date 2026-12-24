@@ -991,6 +991,7 @@
         },
         "legend_stages": "Left of the dashed line is the decision whether to plan the slot at all – it is final and does not change. On the right are the custom conditions: they held at planning time and are checked again right before running, so the result can still change.",
         "legend_no_custom": "Custom conditions belong to a group. The group this slot fell under has none, so nothing is re-evaluated before running – the result is final.",
+        "legend_live_sun": "The measured sun has the last word: a solar charge is checked again right before it starts and all the time it runs, so an expected slot starts only when the sun is really there.",
         "legend_decisive": "Solid line at full brightness = the branch that decided the result.",
         "legend_dimmed": "A dimmed dashed branch was evaluated but did not change the result.",
         "legend_comparison": "A condition shows the measured value, the comparison and the configured limit; for a met condition the measured value is not recorded, only the limit remains.",
@@ -1076,7 +1077,13 @@
         "spentKwh": "spent beyond the sun (kWh)",
         "source": "based on",
         "chargers": "charging chargers",
-        "inGrace": "charging only within grace"
+        "inGrace": "charging only within grace",
+        "reason": "decision",
+        "solarW": "solar power (W)",
+        "surplusW": "surplus (W)",
+        "minimumW": "charger minimum (W)",
+        "soc": "battery SoC (%)",
+        "target": "battery target (%)"
       },
       "status": {
         "skipped": "Skipped",
@@ -1093,14 +1100,16 @@
         "battery_reserve": "Battery reserve",
         "battery_hold_while_ev_charging": "Battery hold while EV charges",
         "export_price": "Stop export",
-        "appliance_runtime": "Appliance runtime"
+        "appliance_runtime": "Appliance runtime",
+        "ev_solar_charging": "EV solar charging"
       },
       "action": {
         "charge_hold": "hold",
         "battery_reserve": "charge",
         "battery_hold_while_ev_charging": "hold battery",
         "export_price": "stop export",
-        "appliance_runtime": "turn on"
+        "appliance_runtime": "turn on",
+        "ev_solar_charging": "charge from solar"
       },
       "condition": {
         "run_when": "Run when",
@@ -1130,7 +1139,12 @@
         "window_soc_known": "SoC known in window",
         "stop_export_supported": "Stop export supported",
         "blocked_user_owned": "Slot without a manual plan",
-        "ev_charging": "EV charging"
+        "ev_charging": "EV charging",
+        "export_price": "Selling does not pay more",
+        "car_connected": "Car connected",
+        "battery_first": "House battery first",
+        "live_sun": "Sun right now",
+        "expected_surplus": "Expected surplus"
       },
       "condition_detail": {
         "blocked_user_owned": "Automation writes only into slots the user has not set. Met = the slot is not taken by a user plan and is free for automation; not met = the user owns the slot and automation will not write into it.",
@@ -1141,12 +1155,45 @@
         "ensure_self_sustainability": "What running the appliance does to the battery: the horizon is recomputed with this slot added and compared against the course without the appliance. The configured number is the daily tolerance for energy the sun did not provide — a drained battery and grid import add up. 0 means the day must pay for itself, 100 switches the tolerance off and only the SoC floor is guarded. It is evaluated in price order, so the result also depends on which slots were accepted before this one.",
         "reserve_hold": "Stops discharging when the cheap-window plan still leaves the battery below its required minimum; imports instead to preserve the outage reserve.",
         "above_min_soc": "Whether the forecast battery SoC entering this slot is at or above the configured min SoC. True = the slot may be held; false = the battery enters it below the min SoC, so it charges regardless of price.",
-        "ev_charging": "Whether a selected charger charges in this slot: the plan for future slots, the charger's real draw (above 1 kW, with the sensor grace period) for the current one."
+        "ev_charging": "Whether a selected charger charges in this slot: the plan for future slots, the charger's real draw (above 1 kW, with the sensor grace period) for the current one.",
+        "export_price": "Met = the export price of this slot is not above the cheapest import price of the next 24 hours plus the margin. A missing price counts as met.",
+        "car_connected": "Whether the charger reports a car. A charger that reports nothing about it counts as met.",
+        "battery_first": "Whether the house battery is at its target, or the sun forecast for the rest of the day still covers what it needs. A start asks for 20 % to spare.",
+        "live_sun": "The current slot is decided by the measured sun, not by the forecast: solar power, the surplus left after the house, and the rules for starting, bridging a cloud and stopping.",
+        "expected_surplus": "The forecast expects enough surplus after the battery to charge the car here, or a running charge is carried on into the next slot. An expected slot starts only when the sun is really there."
       },
       "self_sustainability": {
         "would_break_soc_floor": "With this slot the battery would drop below the configured floor",
         "soc_floor_already_breached": "The battery drops below the floor even without the appliance, so nothing more is added — this appliance is not the cause",
         "over_battery_budget": "With this slot the day would spend more energy beyond the sun than the daily tolerance allows — both a battery ending the day lower and extra grid import count"
+      },
+      "solar_charge_reason": {
+        "execution_off": "schedule execution is off",
+        "manual_run": "a charge started by hand is running",
+        "stopping": "the charge is being stopped",
+        "no_plan": "no current plan",
+        "custom_not_met": "the custom conditions are not met",
+        "slot_taken": "you set this slot",
+        "export_price": "selling pays more",
+        "no_car": "no car connected",
+        "fault": "the charger reports a fault",
+        "car_full": "the car is at its charge limit",
+        "sensors_unknown": "a solar, house or battery sensor is unavailable",
+        "battery_floor": "the house battery is at its floor",
+        "stopped_in_slot": "stopped in this slot, waiting for the next one",
+        "start_pause": "waiting after a start the charger refused",
+        "solar_low": "solar power is below the minimum",
+        "battery_first": "the house battery needs the sun first",
+        "surplus": "the sun covers the charge",
+        "surplus_low": "too little surplus for two minutes in a row",
+        "trial_pause": "waiting for the next trial",
+        "trial": "trying whether throttled panels cover it",
+        "trial_failed": "the trial found too little sun",
+        "loan": "the battery has not got the last bridge back",
+        "bridging": "the house battery bridges a cloud",
+        "bridge_limit": "the cloud tolerance is used up",
+        "start_failed": "the charger refused the start",
+        "stopped": "stopped"
       }
     },
     "forecast": {
@@ -1213,7 +1260,8 @@
       "target_soc_reached": "Target SoC reached",
       "vehicle_not_accepting": "Vehicle not accepting charge",
       "manual_run": "Started manually — left running until the next planned slot",
-      "manual_mode": "Set by hand — kept until Helman's next planned window"
+      "manual_mode": "Set by hand — kept until Helman's next planned window",
+      "solar_not_permitted": "Solar charging is not permitted right now"
     },
     "runtime": {
       "applied": "Applied",

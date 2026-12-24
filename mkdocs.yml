@@ -96,6 +96,7 @@ nav:
       - Export price: automation/export-price.md
       - Battery hold while EV charges: automation/ev-battery-hold.md
       - Appliance runtime: automation/appliance-runtime.md
+      - EV solar charging: automation/ev-solar-charging.md
       - Recipes: automation/recipes.md
   - Devices:
       - devices/index.md

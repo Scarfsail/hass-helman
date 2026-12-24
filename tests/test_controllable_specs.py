@@ -234,12 +234,13 @@ class ControllableSpecRegistryTests(unittest.TestCase):
         }
         self.assertEqual(targeted, set(KNOWN_OPTIMIZER_KINDS))
 
-    def test_ev_chargers_accept_no_optimizer(self) -> None:
+    def test_ev_chargers_accept_only_solar_charging(self) -> None:
         """``resolve_appliance_target`` authors actions for generic and climate
-        appliances only, and rejects everything else — so today nothing can
-        target a charger. Pinned so the day that changes, the spec is updated
-        with it rather than silently lying."""
-        self.assertEqual(CONTROLLABLE_SPECS["ev_charger"].optimizer_kinds, ())
+        appliances only; the one kind that authors a charger's action is
+        ``ev_solar_charging``."""
+        self.assertEqual(
+            CONTROLLABLE_SPECS["ev_charger"].optimizer_kinds, ("ev_solar_charging",)
+        )
         self.assertEqual(controllable_kinds_for_optimizer_kind("appliance_runtime"),
                          ("climate", "generic"))
 

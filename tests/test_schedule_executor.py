@@ -94,25 +94,23 @@ class FakeHass(SharedFakeHass):
 
 
 class FakeScheduleStore:
-    """The schedule service's side of the executor: a document and its lock."""
+    """The schedule service's side of the executor: a stored document."""
 
     def __init__(self, document: ScheduleDocument) -> None:
         self.document = document
         self.saved_documents: list[ScheduleDocument] = []
-        self.lock = asyncio.Lock()
 
     def load(self) -> ScheduleDocument:
         return self.document
 
-    async def read(self, reference_time: datetime) -> ScheduleDocument:
-        async with self.lock:
-            return ScheduleDocument(
-                execution_enabled=self.document.execution_enabled,
-                slots=prune_expired_slots(
-                    stored_slots=self.document.slots,
-                    reference_time=reference_time,
-                ),
-            )
+    def read(self, reference_time: datetime) -> ScheduleDocument:
+        return ScheduleDocument(
+            execution_enabled=self.document.execution_enabled,
+            slots=prune_expired_slots(
+                stored_slots=self.document.slots,
+                reference_time=reference_time,
+            ),
+        )
 
     async def save(self, document: ScheduleDocument) -> None:
         self.document = document
@@ -1419,46 +1417,8 @@ class ScheduleExecutorConcurrencyTests(unittest.IsolatedAsyncioTestCase):
     async def _wait(awaitable) -> None:
         await asyncio.wait_for(awaitable, timeout=1)
 
-    async def _assert_schedule_lock_is_free(
-        self, executor: ScheduleExecutor, store: FakeScheduleStore
-    ) -> None:
-        lock = store.lock
-        self.assertFalse(lock.locked())
-        # A read and a save both get through while the hardware call is parked.
-        async with asyncio.timeout(1):
-            async with lock:
-                document = store.load()
-                await store.save(document)
-
-    async def test_reads_and_saves_proceed_while_reconcile_hardware_is_blocked(
-        self,
-    ) -> None:
-        executor, hass, store = self._build(
-            document=ScheduleDocument(
-                execution_enabled=True,
-                slots={
-                    CURRENT_SLOT_ID: build_controllable_actions(
-                        inverter=ScheduleAction(kind=SCHEDULE_ACTION_STOP_CHARGING)
-                    )
-                },
-            ),
-        )
-        hass.services.release = asyncio.Event()
-
-        attempt = asyncio.create_task(
-            executor.async_reconcile(reason="test", reference_time=REFERENCE_TIME)
-        )
-        await self._wait(hass.services.entered.wait())
-
-        await self._assert_schedule_lock_is_free(executor, store)
-
-        hass.services.release.set()
-        await self._wait(attempt)
-
-    async def test_restore_releases_the_schedule_lock_and_serializes_with_reconcile(
-        self,
-    ) -> None:
-        executor, hass, store = self._build(
+    async def test_restore_serializes_with_reconcile(self) -> None:
+        executor, hass, _store = self._build(
             state=_select_state("Stop Charging", options=_build_mode_options()),
             document=ScheduleDocument(
                 execution_enabled=True,
@@ -1476,7 +1436,6 @@ class ScheduleExecutorConcurrencyTests(unittest.IsolatedAsyncioTestCase):
 
         restore = asyncio.create_task(executor.async_restore_normal(reason="test"))
         await self._wait(hass.services.entered.wait())
-        await self._assert_schedule_lock_is_free(executor, store)
 
         reconcile = asyncio.create_task(
             executor.async_reconcile(reason="test", reference_time=REFERENCE_TIME)
@@ -1664,24 +1623,23 @@ class ScheduleExecutorConcurrencyTests(unittest.IsolatedAsyncioTestCase):
         await self._wait(hass.services.entered.wait())
         # A schedule edit lands while the attempt is blocked, and a follow-up is
         # queued before the slot boundary.
-        async with store.lock:
-            await store.save(
-                ScheduleDocument(
-                    execution_enabled=True,
-                    slots={
-                        CURRENT_SLOT_ID: build_controllable_actions(
-                            inverter=ScheduleAction(
-                                kind=SCHEDULE_ACTION_STOP_CHARGING
-                            )
-                        ),
-                        NEXT_SLOT_ID: build_controllable_actions(
-                            inverter=ScheduleAction(
-                                kind=SCHEDULE_ACTION_STOP_DISCHARGING
-                            )
-                        ),
-                    },
-                )
+        await store.save(
+            ScheduleDocument(
+                execution_enabled=True,
+                slots={
+                    CURRENT_SLOT_ID: build_controllable_actions(
+                        inverter=ScheduleAction(
+                            kind=SCHEDULE_ACTION_STOP_CHARGING
+                        )
+                    ),
+                    NEXT_SLOT_ID: build_controllable_actions(
+                        inverter=ScheduleAction(
+                            kind=SCHEDULE_ACTION_STOP_DISCHARGING
+                        )
+                    ),
+                },
             )
+        )
         executor.request_reconcile(reason="schedule_updated")
         clock[0] = AFTER_NEXT_SLOT_BOUNDARY
 

@@ -23,6 +23,10 @@ A charging action in the schedule names the **vehicle**, the **use mode** and, f
 
 Charging is usually conditional on the car being there. Put that in a [custom condition](../automation/condition-groups.md#custom-conditions), for example the charger's connection sensor being *connected*. Windows are then planned as candidates and run as soon as the car is plugged in.
 
+## Charging the car from the sun
+
+Add [EV solar charging](../automation/ev-solar-charging.md). It charges the car from the surplus the house battery does not need, in the charger's first *surplus aware* mode, and stops when the sun is gone. It needs the charger's own power sensor.
+
 ## Charging the car from the grid without draining the house
 
 Add [Battery hold while EV charges](../automation/ev-battery-hold.md). While the charger draws power, the house battery does not discharge into the car.

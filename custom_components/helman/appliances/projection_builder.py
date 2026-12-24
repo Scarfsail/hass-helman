@@ -303,7 +303,7 @@ def _build_ev_charger_projection_series(
                 )
             else:
                 vehicle_remaining_kwh[vehicle.id] = (
-                    _read_vehicle_remaining_capacity_kwh(hass=hass, vehicle=vehicle)
+                    read_vehicle_remaining_capacity_kwh(hass=hass, vehicle=vehicle)
                 )
 
         remaining = vehicle_remaining_kwh[vehicle.id]
@@ -699,7 +699,7 @@ def _cap_slice_energies(
     return tuple(capped)
 
 
-def _read_vehicle_remaining_capacity_kwh(
+def read_vehicle_remaining_capacity_kwh(
     *,
     hass,
     vehicle: EvVehicleRuntime,
@@ -733,7 +733,7 @@ def read_vehicle_remaining_capacity_kwh_by_vehicle_id(
         if appliance.kind != CONTROLLABLE_KIND_EV_CHARGER:
             continue
         for vehicle in appliance.vehicles:
-            remaining_by_vehicle_id[vehicle.id] = _read_vehicle_remaining_capacity_kwh(
+            remaining_by_vehicle_id[vehicle.id] = read_vehicle_remaining_capacity_kwh(
                 hass=hass, vehicle=vehicle
             )
     return remaining_by_vehicle_id

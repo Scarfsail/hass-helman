@@ -140,6 +140,35 @@ system_optimizers:
 
 Below 2 kW of sun the battery stops discharging while the car draws power. A sunny midday charge is left alone.
 
+## Charge the car from the sun by day and from the grid at night
+
+*Spare sun goes to the car once the house battery is full, or earlier when the rest of the day's forecast covers what the battery still needs. A night charge you schedule by hand comes from the grid, not from the house battery.*
+
+```yaml
+appliance_optimizers:
+  - id: ev-solar
+    kind: ev_solar_charging
+    target: { controllable_id: garage-ev, vehicle_id: kona }
+    params:
+      cloud_tolerance_pct: 5
+      battery_target_soc: 100
+      min_solar_w: 600
+      export_price_margin: 0
+    conditions:
+      - {}
+system_optimizers:
+  - id: ev-hold
+    kind: battery_hold_while_ev_charging
+    target: { controllable_id: inverter }
+    params:
+      ev_chargers: [{ controllable_id: garage-ev }]
+      sensor_grace_seconds: 60
+    conditions:
+      - when_solar_below_w: 500
+```
+
+`min_solar_w` is above `when_solar_below_w`, so a solar charge stops before the hold would act on it. With the values the other way round, the hold would block the battery from bridging a cloud.
+
 ## Hot water only when power is free
 
 *An electric heater that should use energy only when exporting it would cost money.*

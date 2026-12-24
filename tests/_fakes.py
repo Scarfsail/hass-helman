@@ -125,7 +125,9 @@ class FakeStateTracker:
             yield
 
     def change(self, entity_id: str, state: str) -> None:
-        self._hass.states.set(entity_id, FakeState(state))
+        current = self._hass.states.get(entity_id)
+        attributes = None if current is None else current.attributes
+        self._hass.states.set(entity_id, FakeState(state, attributes=attributes))
         event = SimpleNamespace(
             data={"entity_id": entity_id, "new_state": self._hass.states.get(entity_id)}
         )
@@ -283,7 +285,8 @@ class FakeDevices(FakeServices):
 
     Each call is recorded with its context; the device then reports its new
     state soon after, as a Zigbee2MQTT device does. A call on a ``failing``
-    entity raises after it is recorded. The first ``drops[entity]`` calls of an
+    entity raises after it is recorded, one on an unavailable entity goes nowhere
+    without an error, as in Home Assistant. The first ``drops[entity]`` calls of an
     entity are lost, and its first ``hangs[entity]`` calls return only once
     ``release`` is set. ``reports[entity]`` is the state its device reports
     instead of the one asked for, ``delays[entity]`` the seconds its next reports
@@ -312,6 +315,9 @@ class FakeDevices(FakeServices):
         self.calls.append((domain, service, data, blocking))
         self.contexts.append(context)
         self.sent.append((loop.time(), entity_id, service))
+        current = self._hass.states.get(entity_id)
+        if current is not None and current.state == "unavailable":
+            return
         if entity_id in self.on_call:
             result = self.on_call[entity_id]()
             if asyncio.iscoroutine(result):
@@ -328,7 +334,7 @@ class FakeDevices(FakeServices):
         if service == "toggle":
             off = current is not None and current.state == "off"
             service = "turn_on" if off else "turn_off"
-        reported = self.reports.get(entity_id) or (
+        reported = self.reports.get(entity_id) or data.get("option") or (
             "off" if service == "turn_off" else "heat" if domain == "climate" else "on"
         )
         delays = self.delays.get(entity_id)
@@ -484,7 +490,7 @@ class FakeHass:
         #: Started, unless a test is starting it.
         self.state = CoreState.running
 
-    def async_run_hass_job(self, job: Any, *args: Any) -> Any:
+    def async_run_hass_job(self, job: Any, *args: Any, background: bool = False) -> Any:
         result = job.target(*args)
         if asyncio.iscoroutine(result):
             return asyncio.create_task(result)
@@ -762,6 +768,10 @@ def make_optimization_context(
     custom_condition_results_by_optimizer_id: dict | None = None,
     appliance_active_by_id: dict[str, bool] | None = None,
     ev_hold_live: Any = None,
+    ev_solar_live: Any = None,
+    battery_reserve_floor_soc: float | None = None,
+    original_house_forecast: dict | None = None,
+    vehicle_remaining_capacity_kwh_by_vehicle_id: dict | None = None,
 ):
     """An ``OptimizationContext`` from the flat fields an optimizer reads.
 
@@ -777,6 +787,7 @@ def make_optimization_context(
         ComputeInputs,
         CustomConditionGroupResult,
         EvHoldLiveState,
+        EvSolarLiveState,
     )
     from custom_components.helman.automation.input_bundle import AutomationInputBundle
     from custom_components.helman.automation.snapshot import OptimizationContext
@@ -799,7 +810,7 @@ def make_optimization_context(
     return OptimizationContext(
         now=now,
         inputs=AutomationInputBundle(
-            original_house_forecast={},
+            original_house_forecast=original_house_forecast or {},
             solar_forecast={} if solar_forecast is None else solar_forecast,
             grid_price_forecast=grid_price_forecast,
             when_active_hourly_energy_kwh_by_appliance_id=(
@@ -815,6 +826,11 @@ def make_optimization_context(
             custom_condition_results_by_optimizer_id=custom_results,
             appliance_active_by_id=appliance_active_by_id or {},
             ev_hold_live=ev_hold_live or EvHoldLiveState(),
+            ev_solar_live=ev_solar_live or EvSolarLiveState(),
+            battery_reserve_floor_soc=battery_reserve_floor_soc,
+            vehicle_remaining_capacity_kwh_by_vehicle_id=(
+                vehicle_remaining_capacity_kwh_by_vehicle_id or {}
+            ),
         ),
         battery=BatteryForecastSettings(
             charge_efficiency=battery_charge_efficiency,
@@ -1340,6 +1356,7 @@ def make_forecast_service(
         publish=publish or (lambda _reason: None),
         request_replan=request_replan or no_replan,
         ev_hold=coordinator.ev_hold,
+        ev_solar=coordinator.ev_solar,
     )
     service.load_stored_snapshots()
     return service
@@ -1911,6 +1928,35 @@ def ev_hold_config(
             ]
         },
     }
+
+
+EV_SOLAR_CHARGER_POWER = ev_charger_power_entity("garage-ev")
+
+
+def ev_solar_config(
+    *, conditions: list[dict] | None = None, system_optimizers: list[dict] | None = None, **params: Any
+) -> dict:
+    """The valid config with ``garage-ev`` charging ``kona`` from the solar surplus.
+
+    ``params`` are the optimizer's own; the charger's lowest gear needs 1.4 kW.
+    """
+    config = _valid_config()
+    charger = config["devices"]["consumers"][0]
+    charger["consumption"]["power_entity_id"] = EV_SOLAR_CHARGER_POWER
+    config["automation"] = {
+        "enabled": True,
+        "appliance_optimizers": [
+            {
+                "id": "ev-solar",
+                "kind": "ev_solar_charging",
+                "target": {"controllable_id": "garage-ev", "vehicle_id": "kona"},
+                "params": params,
+                "conditions": conditions or [{}],
+            }
+        ],
+        "system_optimizers": system_optimizers or [],
+    }
+    return config
 
 
 def power_state(value: Any, when: datetime, unit: str = "W") -> SimpleNamespace:

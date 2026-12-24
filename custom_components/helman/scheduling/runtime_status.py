@@ -12,6 +12,7 @@ ScheduleExecutionReason = Literal[
     "scheduled",
     "target_soc_reached",
     "vehicle_not_accepting",
+    "solar_not_permitted",
     "manual_run",
     "manual_mode",
 ]
