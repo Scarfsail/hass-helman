@@ -302,6 +302,7 @@ export class HelmanDeviceEditDialog extends LitElement {
                         <helman-device-editor
                             .config=${view.config}
                             .savedConfig=${this._saved}
+                            .savedNode=${this._list.savedNodes.get(view.deviceId)}
                             .path=${entry.path}
                             .parent=${entry.parent}
                             .narrow=${this._list.source.narrow()}

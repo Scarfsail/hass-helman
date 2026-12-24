@@ -9,6 +9,7 @@ import type { TreeItemDTO } from "../cards/helman-api";
  * headline. Collapsed, the three largest and everything else; expanded, every
  * one, what no meter explains and Show less. A row opens its child's detail;
  * a device without children says it has none.
+ * The areas a device serves are above the list, a subdevice's under its name.
  */
 
 declare global {
@@ -40,7 +41,7 @@ const TREE = treePayload({
                     device("Bench circuit", { powerSensorId: null, children: [device("Drill"), device("Saw")] }),
                     // A power sensor that is the kWh meter is no power sensor.
                     device("Old meter", { powerSensorId: "sensor.old_meter_energy" }),
-                    device("Shed", { children: [device("Heater"), device("Bulb")] }),
+                    device("Shed", { areaIds: ["hall", "stairs"], children: [device("Heater", { areaIds: ["hall", "stairs"] }), device("Bulb")] }),
                 ],
             }),
         ],
@@ -74,7 +75,7 @@ async function mount(page: Page): Promise<void> {
         for (const [id, state] of Object.entries(states)) state.entity_id = id;
         window.__configureNodeDetail({
             tree, states,
-            hass: { user: { is_admin: false } },
+            hass: { user: { is_admin: false }, areas: { hall: { area_id: "hall", name: "Hallway", icon: null } } },
             replies: { "helman/get_device_stats": null, "recorder/statistic_during_period": { change: 1 } },
         });
     }, TREE);
@@ -196,4 +197,18 @@ test("a list without its node, as before the tree loads, shows nothing", async (
         return element.shadowRoot.innerHTML.replace(/<!--[^>]*-->/g, "").trim();
     });
     expect(html).toBe("");
+});
+
+test("a device and its subdevices name the areas they serve", async ({ page }) => {
+    await mount(page);
+    await openDevice(page, "Workshop");
+    await list(page).getByRole("button", { name: /Shed/ }).click();
+    await expect(page.locator("node-detail-dialog [slot=headerTitle]")).toHaveText("Shed");
+    const content = page.locator("node-detail-device-content");
+    await expect(content.locator("[data-areas] .area")).toHaveText(["Hallway", "stairs"]);
+    await expect(list(page).locator(".user-areas")).toHaveText(["Hallway, stairs"]);
+
+    await list(page).getByRole("button", { name: /Bulb/ }).click();
+    await expect(page.locator("node-detail-dialog [slot=headerTitle]")).toHaveText("Bulb");
+    await expect(content.locator("[data-areas]")).toHaveCount(0);
 });

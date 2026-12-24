@@ -1097,6 +1097,31 @@ export const configFormStyles = css`
         font-size: 0.9rem;
     }
 
+    /* The × that ends a removable chip. */
+    .chip-remove {
+        padding: 4px;
+        border: 0;
+        border-radius: 999px;
+        background: none;
+        color: var(--secondary-text-color);
+        font: inherit;
+        cursor: pointer;
+    }
+
+    .chip-remove ha-icon {
+        --mdc-icon-size: 14px;
+        display: flex;
+        color: inherit;
+    }
+
+    .chip-remove:hover {
+        color: var(--primary-text-color);
+    }
+
+    .chip-remove:focus-visible {
+        outline: 2px solid var(--primary-color);
+    }
+
     .section-footer {
         display: flex;
         justify-content: flex-start;

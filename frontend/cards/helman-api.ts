@@ -107,6 +107,12 @@ export interface TreeItemDTO extends TreeItemDTOBase, EnergyNodeFields {
     deviceId: string | null;
     /** The house modes a house device is off in; on in the others. Empty: no mode switches it. */
     offInModes: string[];
+    /** The Home Assistant areas a house device serves: its own, the user's additions and its children's. */
+    areaIds: string[];
+    /** Those it serves without the user's additions. */
+    derivedAreaIds: string[];
+    /** The one area its own consumption counts in; `null` when it is shared between several or counts in none. */
+    countedAreaId: string | null;
 }
 
 /** The house phase a device is wired to: one of the three, or all three. */

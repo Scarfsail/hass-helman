@@ -856,6 +856,20 @@
       "slots": "slots",
       "days": "days"
     },
+    "areas": {
+      "title": "Areas",
+      "none": "no areas",
+      "derived": "From Home Assistant",
+      "derived_note": "The areas of this device and of the devices under it. Change them in Home Assistant, or on the device under this one if you added them there. A device you add under this one shows its area here after saving.",
+      "added": "Added by you",
+      "add": "Add area",
+      "remove": "Remove {area}",
+      "rest": "Count the rest in",
+      "rest_note": "What the meter counts beyond the devices under it.",
+      "rest_automatic": "Automatic",
+      "rest_help": "Automatic counts the rest in the device's area when it serves only one, its own in Home Assistant or added by you.\n\nWith two or more areas the rest is shared between them. When the only area comes from the devices under it, the rest counts in no area, as it may be used anywhere.\n\nPick an area when you know where the rest is used.",
+      "not_used": "{area} (not used)"
+    },
     "house_modes": {
       "title": "House modes",
       "count": "{count} modes",

@@ -21,12 +21,13 @@ Tap any icon on the flow card, or any device in the inspector or a report, and i
 | **Grid** | Import or export now | Per-phase bars when phase sensors exist; prices and planned import/export in Forecast |
 | **House** | Consumption now | The largest subdevices as bars; the forecast with planned appliance runs drawn on it; the [house mode](#house-mode) |
 | **Inverter** | Power through the inverter, with its load against the rated power | Two gauges: what flows into it (solar, battery, grid charging the battery) and out of it (house, battery, grid). Its mode tiles sit under the headline, and *Inverter reports* (✓ when the registers match the last command, ✗ when not) closes the Overview. The full *Did the inverter do what the plan asked?* chain (Plan → Helman sent → Inverter reports) is in Technical details, above the register table; Technical details is shown to admins only |
-| **Device** | Power now | A breadcrumb back to its parent, subdevices, the switch tile (and a climate device's modes), its schedule and its learned usage |
-| **EV charger** | Charging state | Connection, car SoC and limit, the use mode (and eco gear in ECO) as tiles under the headline, and the charging ledger in History |
+| **Device** | Power now | A breadcrumb back to its parent, the [areas](../devices/areas.md) it serves, subdevices with their areas, the switch tile (and a climate device's modes), its schedule and its learned usage |
+| **EV charger** | Charging state | Connection, car SoC and limit, the use mode (and eco gear in ECO) as tiles under the headline, the [areas](../devices/areas.md) it serves, and the charging ledger in History |
 
 <div class="shots" markdown>
 ![Device with schedule](../assets/images/detail-device-schedule.png){ .shot }
 ![Inverter](../assets/images/detail-inverter.png){ .shot }
+![Device with its areas](../assets/images/detail-device-areas.png){ .shot }
 </div>
 
 ## Forecast corrections

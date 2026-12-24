@@ -15,6 +15,7 @@ from types import SimpleNamespace
 
 from homeassistant.helpers import entity_registry as er
 
+from _fakes import FakeHass
 from custom_components.helman.config_defaults import CONFIG_FIELD_DEFAULTS
 from custom_components.helman.const import (
     BATTERY_DEFAULT_MAX_POWER_W,
@@ -30,17 +31,8 @@ TYPED_KEYS = {
 }
 
 
-class _Hass:
-    config_entries = SimpleNamespace(async_entries=lambda domain: [])
-
-    class states:
-        @staticmethod
-        def get(entity_id):
-            return None
-
-
 def _build(energy_nodes: dict) -> dict:
-    return asyncio.run(HelmanTreeBuilder(_Hass(), {"energy_nodes": energy_nodes}).build()).tree
+    return asyncio.run(HelmanTreeBuilder(FakeHass(), {"energy_nodes": energy_nodes}).build()).tree
 
 
 def _nodes(tree: dict) -> dict[str, dict]:
@@ -90,7 +82,7 @@ class TestTypedFields(unittest.TestCase):
                  "consumption": {"energy_entity_id": "sensor.light_energy"}},
             ]},
         }
-        tree = asyncio.run(HelmanTreeBuilder(_Hass(), config).build()).tree
+        tree = asyncio.run(HelmanTreeBuilder(FakeHass(), config).build()).tree
         children = {node["id"]: node for node in tree["consumers"][0]["children"]}
         self.assertEqual(children["sensor.ev_energy"]["controllableIds"], ["ev"])
         self.assertEqual(children["sensor.ev_energy"]["applianceKind"], "ev_charger")
@@ -111,7 +103,7 @@ class TestTypedFields(unittest.TestCase):
                  "controls": {"switch": {"entity_id": "switch.light"}, "climate": {"entity_id": ""}}},
             ]},
         }
-        tree = asyncio.run(HelmanTreeBuilder(_Hass(), config).build()).tree
+        tree = asyncio.run(HelmanTreeBuilder(FakeHass(), config).build()).tree
         house = tree["consumers"][0]
         children = {node["id"]: node for node in house["children"]}
         # Both controls are typed fields of their own, the climate one trimmed.
@@ -139,7 +131,7 @@ class TestTypedFields(unittest.TestCase):
                 {"id": "light", "consumption": {"energy_entity_id": "sensor.light_energy"}},
             ]},
         }
-        tree = asyncio.run(HelmanTreeBuilder(_Hass(), config).build()).tree
+        tree = asyncio.run(HelmanTreeBuilder(FakeHass(), config).build()).tree
         self.assertEqual(
             {node["deviceId"]: node["offInModes"] for node in tree["consumers"][0]["children"]
              if node["deviceId"]},
@@ -153,21 +145,19 @@ class TestTypedFields(unittest.TestCase):
                 self.assertLessEqual(TYPED_KEYS, node.keys())
 
     def test_a_renamed_snow_cover_sensor_resolves_to_its_registry_id(self):
-        hass = _Hass()
+        hass = FakeHass()
         hass.config_entries = SimpleNamespace(
             async_entries=lambda domain: [SimpleNamespace(entry_id="entry1")]
         )
-        hass.data = {
-            er.DATA_REGISTRY: SimpleNamespace(
-                async_get_entity_id=lambda domain, platform, unique_id: (
-                    {
-                        "entry1_solar_snow_cover": "sensor.snow",
-                        "entry1_house_mode": "select.trip",
-                        "entry1_house_mode_devices": "switch.trip",
-                    }.get(unique_id)
-                )
+        hass.data[er.DATA_REGISTRY] = SimpleNamespace(
+            async_get_entity_id=lambda domain, platform, unique_id: (
+                {
+                    "entry1_solar_snow_cover": "sensor.snow",
+                    "entry1_house_mode": "select.trip",
+                    "entry1_house_mode_devices": "switch.trip",
+                }.get(unique_id)
             )
-        }
+        )
         tree = asyncio.run(
             HelmanTreeBuilder(hass, {"energy_nodes": FULL}).build()
         ).tree

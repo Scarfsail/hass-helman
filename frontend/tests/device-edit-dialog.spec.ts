@@ -1,4 +1,4 @@
-import { configDoc } from "./support/payload-builders";
+import { configDoc, treeNode, treePayload } from "./support/payload-builders";
 import { test, expect, type Page } from "@playwright/test";
 
 import { HA_DIALOG_STUB } from "./support/ha-dialog-stub";
@@ -63,6 +63,8 @@ interface MountOptions {
     hangSave?: boolean;
     /** The `helman/get_vendors` answer. */
     vendors?: unknown;
+    /** The `helman/get_device_tree` answer. */
+    tree?: unknown;
 }
 
 async function mountDetail(page: Page, options: MountOptions = {}): Promise<void> {
@@ -73,6 +75,7 @@ async function mountDetail(page: Page, options: MountOptions = {}): Promise<void
         saveResponse = { success: true, validation: VALID, reloadStarted: true },
         hangSave = false,
         vendors = {},
+        tree = treePayload({}),
     } = options;
     // The page's timers run on the test's clock, so the update feed's collect window is a `runFor`.
     await installFixedClock(page, { timers: true });
@@ -94,7 +97,7 @@ async function mountDetail(page: Page, options: MountOptions = {}): Promise<void
     ` });
 
     await page.evaluate(
-        ({ config, key, save, hang, strings, vendors, admin }) => {
+        ({ config, key, save, hang, strings, vendors, admin, tree }) => {
             const calls: { type: string; config?: unknown; expected_revision?: string; targets?: { key: string }[] }[] = [];
             (window as any).__calls = calls;
             const content = document.createElement("node-detail-dialog") as any;
@@ -115,6 +118,7 @@ async function mountDetail(page: Page, options: MountOptions = {}): Promise<void
                     "helman/get_vendors": async (request: any) => {
                         return vendors;
                     },
+                    "helman/get_device_tree": tree,
                     "helman/inspect_entities": async (request: any) => {
                         return {
                             results: (request.targets ?? []).map((target: any) => ({
@@ -137,13 +141,13 @@ async function mountDetail(page: Page, options: MountOptions = {}): Promise<void
             };
             content.params = {
                 nodeType: "device",
-                item: { id: key, name: "Boiler", displayName: "Boiler", deviceKey: key, children: [] },
+                item: { id: key, name: "Boiler", displayName: "Boiler", deviceKey: key, areaIds: [], children: [] },
                 ancestors: [],
             };
             content.open = true;
             document.body.appendChild(content);
         },
-        { config, key: deviceKey, save: saveResponse, hang: hangSave, strings: STRINGS, vendors, admin },
+        { config, key: deviceKey, save: saveResponse, hang: hangSave, strings: STRINGS, vendors, admin, tree },
     );
 }
 
@@ -455,6 +459,23 @@ test.describe("editing a device on a hardware profile", () => {
         for (const button of await dialog(page).locator(".device-kind button").all()) await expect(button).toBeDisabled();
         await expect(dialog(page).locator('details.device-card > summary .device-badge[data-badge="energy"]')).toHaveCount(1);
     });
+});
+
+test("the dialog lists the areas a device has from Home Assistant, locked", async ({ page }) => {
+    await mountDetail(page, {
+        tree: treePayload({
+            consumers: [treeNode({
+                id: "house",
+                children: [treeNode({ id: "sensor.boiler_energy", deviceId: "boiler", areaIds: ["cellar"], derivedAreaIds: ["cellar"], countedAreaId: "cellar" })],
+            })],
+        }),
+    });
+    await openEdit(page);
+    await openRow(page, "areas");
+    const row = dialog(page).locator('details.device-card[data-device-id="boiler"] details.more-row[data-row="areas"]');
+    // The page has no areas, so the id stands in for the name.
+    await expect(row.locator(".area-chip")).toHaveText(["cellar"]);
+    await expect(row.locator(".chip-remove")).toHaveCount(0);
 });
 
 for (const external of [false, true]) {

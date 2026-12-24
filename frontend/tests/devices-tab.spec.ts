@@ -1278,7 +1278,7 @@ test("the EV charger gets a meter and its lists but no projection", async ({ pag
         projection: window.__own("ev", ".projection-strategy").length,
     }));
     expect(layout).toEqual({
-        rows: ["profile", "parent", "groups", "use_modes", "eco_gears"],
+        rows: ["profile", "parent", "groups", "areas", "use_modes", "eco_gears"],
         vehicles: ["Vehicles"],
         projection: 0,
     });

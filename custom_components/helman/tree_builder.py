@@ -7,6 +7,7 @@ from typing import Any, Literal
 from types import MappingProxyType
 
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import area_registry as ar
 
 from .config_read import read_entity_id, read_mapping
 from .consumption_forecast_builder import read_house_modes
@@ -22,6 +23,7 @@ from .const import (
 )
 from .node_details.solar import _positive
 from .recent_power_history import read_recent_power_history
+from .controllables.areas import entity_area_id, resolve_device_areas
 from .controllables.config import (
     Device,
     device_groups,
@@ -232,6 +234,12 @@ class TreeItemDTO:
     phase: str | None = None
     # The house modes a house device is off in; empty when no mode switches it.
     off_in_modes: list[str] = field(default_factory=list)
+    # The Home Assistant areas a house device serves, those it serves without
+    # the user's additions, and the one its own consumption counts in
+    # (``controllables.areas``); empty, empty and ``None`` for every other item.
+    area_ids: list[str] = field(default_factory=list)
+    derived_area_ids: list[str] = field(default_factory=list)
+    counted_area_id: str | None = None
     # What the cards read off an energy node, resolved from the active config
     # by ``energy_node_fields``; ``None`` on every node a field does not apply
     # to. ``power`` is a battery's or grid's sensor with the sign that reads it
@@ -285,6 +293,9 @@ class TreeItemDTO:
             "deviceId": self.device_id,
             "phase": self.phase,
             "offInModes": self.off_in_modes,
+            "areaIds": self.area_ids,
+            "derivedAreaIds": self.derived_area_ids,
+            "countedAreaId": self.counted_area_id,
             "power": self.power,
             "maxPowerW": self.max_power_w,
             "socEntityId": self.soc_entity_id,
@@ -502,6 +513,14 @@ class HelmanTreeBuilder:
             for grouping in groupings
         }
 
+        areas = resolve_device_areas(
+            self._config,
+            known_area_ids={
+                area.id for area in ar.async_get(self._hass).async_list_areas()
+            },
+            entity_area=partial(entity_area_id, self._hass),
+        )
+
         def apply_groups_and_phase(item: TreeItemDTO, device: Device) -> None:
             item.phase = device_phase(device)
             item.groups = device_groups(device)
@@ -561,6 +580,9 @@ class HelmanTreeBuilder:
                 is_estimated=estimated,
                 device_id=device_id,
                 off_in_modes=expand_off_modes(device_off_in_modes(device), house_modes),
+                area_ids=areas[id(device)].area_ids,
+                derived_area_ids=areas[id(device)].derived_area_ids,
+                counted_area_id=areas[id(device)].counted_area_id,
             )
             apply_groups_and_phase(item, device)
             devices[id(device)] = item

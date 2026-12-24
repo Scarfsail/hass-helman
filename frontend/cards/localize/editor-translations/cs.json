@@ -856,6 +856,20 @@
       "slots": "slotů",
       "days": "dní"
     },
+    "areas": {
+      "title": "Oblasti",
+      "none": "žádné oblasti",
+      "derived": "Z Home Assistanta",
+      "derived_note": "Oblasti tohoto zařízení a zařízení pod ním. Změníte je v Home Assistantu, nebo u podřízeného zařízení, pokud jste je přidali tam. Zařízení, které sem přidáte jako podřízené, tu svou oblast ukáže po uložení.",
+      "added": "Přidáno vámi",
+      "add": "Přidat oblast",
+      "remove": "Odebrat {area}",
+      "rest": "Zbytek počítat do oblasti",
+      "rest_note": "Co elektroměr naměří navíc oproti zařízením pod ním.",
+      "rest_automatic": "Automaticky",
+      "rest_help": "Automaticky se zbytek počítá do oblasti zařízení, když je jen jedna: jeho vlastní z Home Assistanta nebo přidaná vámi.\n\nPři dvou a více oblastech je mezi ně zbytek sdílený. Když je jediná oblast známá jen ze zařízení pod ním, zbytek se nepočítá do žádné, protože se může spotřebovávat kdekoli.\n\nOblast vyberte, když víte, kde se zbytek spotřebovává.",
+      "not_used": "{area} (nepoužívá se)"
+    },
     "house_modes": {
       "title": "Režimy domu",
       "count": "Režimů: {count}",

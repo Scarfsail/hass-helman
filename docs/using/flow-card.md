@@ -32,6 +32,18 @@
 
 ![Flow card grouped by Modes](../assets/images/flow-card-group-by-modes.png){ .shot }
 
+### Areas
+
+**Group by → Areas** shows what each Home Assistant area draws now. The chip is there once a device has an [area](../devices/areas.md).
+
+![Flow card grouped by Areas](../assets/images/flow-card-group-by-areas.png){ .shot }
+
+- **Every watt counts once**, so the totals add up to the house without *Untracked consumption*, as long as the meters agree: a parent whose children read more than it does shows 0 W. A child in a different area than its parent moves to its own, and the parent's power drops accordingly.
+- **Shared between areas** holds devices that serve several areas, such as a breaker for two rooms, with the areas under the name.
+- **A dashed row** is a device that serves the area but counts elsewhere. It is not in the area's total, has no percentage, and says where it counts. **+ 121 W shared** under an area's name is the power of its shared devices.
+- **No area** holds devices without an area, and parents whose remaining power has no known area. Give a device an area in Home Assistant or with **Add area** in the [device editor](../devices/areas.md#setting-it-up), and a parent's remaining power one with **Count the rest in** there.
+- Tap a device in any of the groups to open its detail, with all its subdevices.
+
 ## Why the numbers add up
 
 A device with children shows its **own meter**, which already includes the children. Helman does not sum children into the parent; it subtracts them to compute *untracked consumption*. A device without a meter of its own, for example one of four air conditioners behind a shared breaker meter, gets an **estimated** share of that meter, based on its learned power. It is marked as estimated wherever it appears. See [The Helman device](../concepts/devices.md#power-for-devices-without-a-meter).

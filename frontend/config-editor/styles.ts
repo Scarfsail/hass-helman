@@ -533,30 +533,6 @@ export const houseModesStyles = css`
     overflow-wrap: anywhere;
   }
 
-  .remove-mode-device {
-    padding: 4px;
-    border: 0;
-    border-radius: 999px;
-    background: none;
-    color: var(--secondary-text-color);
-    font: inherit;
-    cursor: pointer;
-  }
-
-  .remove-mode-device ha-icon {
-    --mdc-icon-size: 14px;
-    display: flex;
-    color: inherit;
-  }
-
-  .remove-mode-device:hover {
-    color: var(--primary-text-color);
-  }
-
-  .remove-mode-device:focus-visible {
-    outline: 2px solid var(--primary-color);
-  }
-
   .house-mode-delay {
     display: flex;
     flex-wrap: wrap;

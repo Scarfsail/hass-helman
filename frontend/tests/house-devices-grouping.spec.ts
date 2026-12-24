@@ -33,6 +33,7 @@ function node(id: string, powerValue: number, groups: Record<string, string> = {
         name: id,
         groups,
         offInModes,
+        areaIds: [],
         children,
         valueType: "default",
         isSource: false,

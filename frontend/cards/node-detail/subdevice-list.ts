@@ -2,6 +2,7 @@ import { LitElement, css, html, nothing, type PropertyValues } from "lit";
 import { customElement, property, state } from "lit/decorators.js";
 import type { HomeAssistant } from "../../types/ha";
 import { fillTemplate, type LocalizeFunction } from "../localize/localize";
+import { areaName } from "../shared/areas";
 import type { TreeItem } from "../shared/data/tree-item";
 import { formatPower } from "../shared/format";
 import { readPowerW } from "../shared/power-reading";
@@ -76,7 +77,9 @@ export class HelmanSubdeviceList extends LitElement {
         button.user-row { cursor: pointer; }
         button.user-row:hover { filter: brightness(1.08); }
         button.user-row:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
-        .user-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .user-label { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+        .user-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .user-areas { padding-bottom: 4px; overflow-wrap: anywhere; color: var(--secondary-text-color); font-size: 12px; }
         .user-row.muted .user-name { color: var(--secondary-text-color); }
         .user-amount { flex: none; font-variant-numeric: tabular-nums; white-space: nowrap; }
         .user-amount .percent { color: var(--secondary-text-color); }
@@ -89,6 +92,8 @@ export class HelmanSubdeviceList extends LitElement {
     @property({ attribute: false }) public parent: TreeItem | null = null;
     /** The node's headline power, W; `null` without a reading. */
     @property({ attribute: false }) public powerW: number | null = null;
+    /** Names the areas each subdevice serves under its name. */
+    @property({ attribute: false }) public showAreas = false;
     @state() private _all = false;
 
     /** Another node's list opens collapsed. */
@@ -139,7 +144,9 @@ export class HelmanSubdeviceList extends LitElement {
     private _row(row: SubdeviceRow, total: number, onExpand?: () => void) {
         const pct = total && row.watts ? Math.round(row.watts / total * 100) : 0;
         const amount = row.watts === null ? "—" : html`${formatPower(row.watts).display} <span class="percent">${pct} %</span>`;
-        const inner = html`<span class="user-name">${row.label}</span><span class="user-amount">${amount}</span>${row.item || onExpand
+        const areas = this.showAreas ? row.item?.areaIds.map((id) => areaName(this.hass, id)).join(", ") : "";
+        const inner = html`<span class="user-label"><span class="user-name">${row.label}</span>${areas
+            ? html`<span class="user-areas">${areas}</span>` : nothing}</span><span class="user-amount">${amount}</span>${row.item || onExpand
             ? html`<ha-icon class="user-chevron" icon=${onExpand ? "mdi:chevron-down" : "mdi:chevron-right"}></ha-icon>` : html`<span class="user-chevron"></span>`}`;
         const style = `--share: ${Math.max(0, Math.min(100, pct))}%`;
         // Everything else and Not measured are no device: their names read muted.

@@ -31,11 +31,11 @@ async function mountInspector(page: Page, houseChildren?: unknown[]): Promise<vo
             id: "house", displayName: "House", powerSensorId: "sensor.house",
             children: (houseChildren ?? [{
                 id: "panel", displayName: "Panel", powerSensorId: "sensor.panel",
-                switchEntityId: "switch.panel", energyEntityId: "sensor.panel_energy",
+                switchEntityId: "switch.panel", energyEntityId: "sensor.panel_energy", areaIds: [],
                 children: [{
                     id: "boiler", displayName: "Boiler", powerSensorId: "sensor.boiler",
                     switchEntityId: "switch.boiler", controllableIds: ["boiler"],
-                    deviceKey: "sensor.boiler_energy", energyEntityId: "sensor.boiler_energy",
+                    deviceKey: "sensor.boiler_energy", energyEntityId: "sensor.boiler_energy", areaIds: [],
                     children: [],
                 }],
             }]) as TreeItemDTO[],
@@ -93,7 +93,7 @@ test("+ Schedule… opens the inspector's day editor over the device detail on i
     await page.evaluate(() => {
         const body = (window as any).__inspector().shadowRoot.querySelector(".body");
         const item = {
-            id: "sensor.boiler_energy", name: "Boiler", displayName: "Boiler", children: [], valueType: "default",
+            id: "sensor.boiler_energy", name: "Boiler", displayName: "Boiler", areaIds: [], children: [], valueType: "default",
             isSource: false, isUnmeasured: false, powerValue: 0, powerHistory: [0], historyBuckets: 1,
             switchEntityId: "switch.boiler", controllableIds: ["boiler"], applianceKind: "generic",
         };
@@ -116,7 +116,7 @@ test("a breakdown device's detail shows its breadcrumb and a segment swaps the d
     await page.evaluate(() => {
         const body = (window as any).__inspector().shadowRoot.querySelector(".body");
         const item = {
-            id: "sensor.boiler_energy", name: "Boiler", displayName: "Boiler", children: [], valueType: "default",
+            id: "sensor.boiler_energy", name: "Boiler", displayName: "Boiler", areaIds: [], children: [], valueType: "default",
             isSource: false, isUnmeasured: false, powerValue: 0, powerHistory: [0], historyBuckets: 1,
             switchEntityId: "switch.boiler", controllableIds: ["boiler"], energyEntityId: "sensor.boiler_energy",
         };
@@ -139,17 +139,17 @@ test("a breakdown device under a shared meter opens its own detail, not the mete
     // The meter stands for both devices' lanes; neither device has a meter of its own.
     const child = (id: string, name: string) => ({
         id, displayName: name, powerSensorId: `sensor.${id}`, switchEntityId: `switch.${id}`,
-        controllableIds: [id], children: [],
+        controllableIds: [id], areaIds: [], children: [],
     });
     await mountInspector(page, [{
         id: "meter", displayName: "Shared meter", powerSensorId: "sensor.meter", deviceKey: "sensor.meter_energy",
-        energyEntityId: "sensor.meter_energy", controllableIds: ["heater", "fan"],
+        energyEntityId: "sensor.meter_energy", controllableIds: ["heater", "fan"], areaIds: [],
         children: [child("heater", "Heater"), child("fan", "Fan")],
     }]);
     await page.evaluate(() => {
         const body = (window as any).__inspector().shadowRoot.querySelector(".body");
         const item = {
-            id: "breakdown:heater", name: "Heater", displayName: "Heater", children: [], valueType: "default",
+            id: "breakdown:heater", name: "Heater", displayName: "Heater", areaIds: [], children: [], valueType: "default",
             isSource: false, isUnmeasured: false, powerValue: 0, powerHistory: [0], historyBuckets: 1,
             controllableIds: ["heater"], energyEntityId: "sensor.meter_energy",
         };
@@ -194,7 +194,7 @@ test("remounting device detail from day editor over existing detail preserves hi
     await page.evaluate(() => {
         const body = (window as any).__inspector().shadowRoot.querySelector(".body");
         const item = {
-            id: "sensor.boiler_energy", name: "Boiler", displayName: "Boiler", children: [], valueType: "default",
+            id: "sensor.boiler_energy", name: "Boiler", displayName: "Boiler", areaIds: [], children: [], valueType: "default",
             isSource: false, isUnmeasured: false, powerValue: 0, powerHistory: [0], historyBuckets: 1,
             switchEntityId: "switch.boiler", controllableIds: ["boiler"], applianceKind: "generic",
         };

@@ -15,8 +15,8 @@ show_others_group: true
 | --- | --- | --- |
 | `collapsed_consumers_count` | 3 | House devices shown before **More** |
 | `card_size` | — | Grid rows the card reports to the dashboard layout |
-| `show_empty_groups` | `false` | While *Group by* is active, also list groups, or house modes under **Modes**, with no devices |
-| `show_others_group` | `true` | Show *Others* for devices outside all groups. Under **Modes**, *Others* excludes every device shown under a mode, including children |
+| `show_empty_groups` | `false` | While *Group by* is active, also list groups with no devices: house modes under **Modes**, Home Assistant areas under **Areas** |
+| `show_others_group` | `true` | Show *Others* for devices outside all groups. Under **Modes**, *Others* excludes every device shown under a mode, including children. Under **Areas** it is *No area* |
 
 ## Inspector
 

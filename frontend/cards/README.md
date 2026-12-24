@@ -73,7 +73,8 @@ Another dashboard's card can open a Helman device's detail for an entity instead
 
 - Tag: **`helman-entity-detail`**. Detection = `customElements.whenDefined("helman-entity-detail")`.
 - Static: `HelmanEntityDetail.entityIds(hass): Promise<ReadonlySet<string>>` — every entity id that opens a device detail (a config device's switch, power sensor, energy meter or climate entity). It is a one-shot read: call it once at load; a Helman config edit is picked up on the next page load. The promise rejects if Helman's backend is not ready (e.g. right after an HA restart), so a consumer may retry.
+- Static: `HelmanEntityDetail.entityIdsByArea(hass): Promise<ReadonlyMap<string, readonly string[]>>` — for each Home Assistant area id, one entity per device that serves the area, in tree order: the device's switch when it has one, else the first of its other entities. A device that serves several areas is under each of them, and so is a parent of a device there. Read the states from `hass`. A one-shot read with the same rejection as `entityIds`; a changed area is picked up on the next page load too.
 - Instance: properties `hass` and `entityId`. Rendered into the consumer's tree, it opens that entity's device detail; when the dialog closes it fires a non-bubbling **`closed`** event and the consumer removes it.
 - If the entity no longer maps to a device (config changed since the lookup), it fires `hass-more-info` for the entity (bubbling, composed) and then `closed`. The same happens when Helman's data fails to load. If a config refresh removes the device while its detail is open, the dialog goes away and `closed` fires.
 
-Both the lookup and the open path match entities through [`shared/data/device-entities.ts`](shared/data/device-entities.ts); nothing else derives that mapping.
+Both lookups and the open path match entities through [`shared/data/device-entities.ts`](shared/data/device-entities.ts); nothing else derives that mapping.

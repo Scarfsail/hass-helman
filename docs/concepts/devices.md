@@ -14,11 +14,12 @@ Helman does. It ties the pieces that describe one appliance into a **Helman devi
 | **Kind** | generic, climate, EV charger | Which actions the schedule can give it |
 | **Place in the tree** | under the *Kitchen sockets* breaker | Whose meter it draws from |
 | **Groups and phase** | breaker box *Utility room*, phase L2 | Filing on the card, group actions, per-phase load |
+| **Areas** | *Living room*, *Bedroom* | [What each area draws](../devices/areas.md), and what a breaker feeds |
 | **Schedulable** | on / off | Whether Helman may plan and switch it |
 
 You pick only the pieces you have. Once the device's entities belong to a **Home Assistant device**, the meter, power and control pickers offer only that device's entities (or all, with *Show entities from all devices* under **More settings → Home Assistant device**).
 
-In the editor a device is one card. Its name, icon, kind, meters, *Schedulable*, controls and consumption estimate are on the card itself. The settings you rarely touch are folded under **More settings**: Hardware profile, Parent device, Groups and phase, Home Assistant device, Share of the meter and, for an EV charger, Use modes and Eco gears. Each row shows a one-line summary and opens in place, and a row with a validation problem opens by itself. The id and kind are in the card's header. The help for a field is behind its **?**.
+In the editor a device is one card. Its name, icon, kind, meters, *Schedulable*, controls and consumption estimate are on the card itself. The settings you rarely touch are folded under **More settings**: Hardware profile, Parent device, Groups and phase, Areas, Home Assistant device, Share of the meter and, for an EV charger, Use modes and Eco gears. Each row shows a one-line summary and opens in place, and a row with a validation problem opens by itself. The id and kind are in the card's header. The help for a field is behind its **?**.
 
 ![A device in the editor](../assets/images/cfg-device-meterless.png){ .shot }
 

@@ -16,6 +16,7 @@ from types import SimpleNamespace
 
 from homeassistant.helpers import entity_registry as er
 
+from _fakes import FakeHass  # noqa: E402
 from custom_components.helman.config_validation import validate_config_document  # noqa: E402
 from custom_components.helman.power_polarity import (  # noqa: E402
     IDLE_DIRECTION,
@@ -45,18 +46,9 @@ def _config(**polarities: str | None) -> dict:
     }
 
 
-class _Hass:
-    config_entries = SimpleNamespace(async_entries=lambda domain: [])
-
-    class states:
-        @staticmethod
-        def get(entity_id):
-            return None
-
-
 def _build(config: dict) -> dict:
     """Run the real async build."""
-    return asyncio.run(HelmanTreeBuilder(_Hass(), config).build()).tree
+    return asyncio.run(HelmanTreeBuilder(FakeHass(), config).build()).tree
 
 
 def _value_types(tree: dict) -> dict[str, str]:

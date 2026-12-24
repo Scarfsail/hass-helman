@@ -66,6 +66,8 @@ Helman replaces fixed rules with a plan built from tomorrow's forecast, your tar
 
 **Know what each device costs.** Reports rank every device by energy and money over any period, split by where its energy came from: sun, battery or grid.
 
+**What each room draws.** Group the flow card by Home Assistant areas. A breaker that feeds several rooms is listed in each of them and counted once, and its detail shows every room it serves.
+
 **House modes that switch devices.** Night, Away, Vacation: pick the devices each mode turns off, and Helman switches them when the mode changes, confirms each one and retries those that did not follow.
 
 **Preview the schedule.** Helman starts planning at setup and applies scheduled actions only when you turn on **Execute actions**. The separate **House modes control devices** switch is on by default and lets house modes switch the devices you assign.

@@ -103,6 +103,7 @@ nav:
       - Appliances: devices/appliances.md
       - EV charger: devices/ev-charger.md
       - Groupings and phases: devices/groupings.md
+      - Areas: devices/areas.md
       - Switching devices by house mode: devices/house-mode-devices.md
       - Hardware profiles: devices/hardware-profiles.md
   - Data and learning:

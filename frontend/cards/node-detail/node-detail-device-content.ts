@@ -37,13 +37,14 @@ import "./mode-tiles";
 import { climateModes } from "./mode-tiles";
 import { formatScheduleClimateModeLabel } from "../shared/schedule/model/schedule-appliance-kind-ui";
 import { resolveLocale } from "../shared/resolve-locale";
+import { areaChipStyles, renderAreaChips } from "./area-chips";
 import { subdeviceEntities } from "./subdevice-list";
 import { renderEntityList } from "./node-detail-readings";
 import { nodeDetailQuestionStyles, nodeDetailSharedStyles } from "./node-detail-shared-styles";
 
 @customElement("node-detail-device-content")
 export class NodeDetailDeviceContent extends LitElement {
-    static styles = [helmanColorVars, nodeDetailSharedStyles, nodeDetailQuestionStyles, nodeHistoryStyles, css`
+    static styles = [helmanColorVars, nodeDetailSharedStyles, nodeDetailQuestionStyles, nodeHistoryStyles, areaChipStyles, css`
         .icon { width: 64px; height: 64px; display: grid; place-items: center; }
         .icon ha-icon { --mdc-icon-size: 42px; }
     `];
@@ -153,7 +154,8 @@ export class NodeDetailDeviceContent extends LitElement {
                 .name=${this.localize("scheduling.dialog.appliance.mode")} .switchEntityId=${switchId} .disabled=${locked !== null}></helman-mode-tiles>` : nothing}
             ${controlId ? renderHoldCaption(this._plan.schedule, ids, this.localize, resolveLocale(this.hass), timeZone(this.hass), locked) : nothing}
             <helman-flow-gauge of="house" direction="from" .items=${estimatedConsumerMix(this.params.flows, power)} .estimated=${true} .localize=${this.localize}></helman-flow-gauge>
-            <helman-subdevice-list .hass=${this.hass} .localize=${this.localize} .parent=${item} .powerW=${power}></helman-subdevice-list>
+            ${renderAreaChips(this.hass, this.localize, item)}
+            <helman-subdevice-list .hass=${this.hass} .localize=${this.localize} .parent=${item} .powerW=${power} .showAreas=${true}></helman-subdevice-list>
         </div></div>
         <slot name="schedule"></slot>
         ${this._renderForecast(ids)}

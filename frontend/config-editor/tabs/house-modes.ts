@@ -266,7 +266,7 @@ function renderModeDevices(host: HelmanConfigEditorPanel, controller: HouseModes
             ${mode && !assigned.get(mode.id) ? html`
               <button
                 type="button"
-                class="remove-mode-device"
+                class="chip-remove remove-mode-device"
                 aria-label=${host._t("editor.house_modes.remove_device", { device: name, mode: mode.name })}
                 @click=${() => host._applyMutation((draft) => assignOffInMode(draft, entry.path, mode.id, false))}
               ><ha-icon icon="mdi:close"></ha-icon></button>

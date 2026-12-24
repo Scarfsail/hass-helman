@@ -1,5 +1,5 @@
 import { formatValue, type ValueKind } from "../shared/format";
-import { LitElement, TemplateResult, css, html } from "lit-element";
+import { LitElement, TemplateResult, css, html, nothing } from "lit-element";
 import { customElement, property } from "lit/decorators.js";
 import { sharedStyles } from "./shared-styles";
 
@@ -17,6 +17,9 @@ export class HelmanTreeItemPowerDisplay extends LitElement {
     /** The power sensor reads no number -- for an estimate, an input to its
      *  parent's own power is unavailable: show that, not a misleading `0 W`. */
     @property({ type: Boolean }) public unavailable = false;
+
+    /** The figure counts elsewhere, not in this parent: muted, without a share. */
+    @property({ type: Boolean }) public reference = false;
 
     private _showMoreInfo(entityId: string) {
         const event = new CustomEvent("show-more-info", {
@@ -49,6 +52,9 @@ export class HelmanTreeItemPowerDisplay extends LitElement {
             .powerValue {
                 white-space: nowrap;
             }
+            .powerDisplay.reference {
+                color: var(--secondary-text-color);
+            }
             .powerPercentages{
                 font-size: 0.7em;
                 color: var(--secondary-text-color);                
@@ -68,21 +74,23 @@ export class HelmanTreeItemPowerDisplay extends LitElement {
         const currentPercentage = (parentPower > 0) ? (Math.max(0, currentPower) / parentPower) * 100 : 0;
         const percentageDisplay = html`<span class=powerPercentages>${Math.round(currentPercentage).toFixed(0)}%</span>`;
 
+        const classes = `powerDisplay ${this.powerSensorId ? 'has-sensor' : ''} ${this.reference ? 'reference' : ''}`;
+
         const onPowerClick = this.powerSensorId
             ? () => this._showMoreInfo(this.powerSensorId!)
             : () => { }; // No-op if no sensor
 
         if (this.unavailable) {
-            return html`<div class="powerDisplay ${this.powerSensorId ? 'has-sensor' : ''}" @click=${onPowerClick}>
+            return html`<div class=${classes} @click=${onPowerClick}>
                             <div class="powerValue unavailable">${this.estimated ? "≈ " : ""}—</div>
                         </div>`;
         }
 
         const { value: powerValue, unit: powerUnit } = formatValue(currentPower, this.valueKind);
 
-        return html`<div class="powerDisplay ${this.powerSensorId ? 'has-sensor' : ''}" @click=${onPowerClick}>
+        return html`<div class=${classes} @click=${onPowerClick}>
                         <div class="powerValue">${this.estimated ? "≈" : ""}${powerValue} <span class="units">${powerUnit}</span></div>
-                        <div>${percentageDisplay}</div>
+                        ${this.reference ? nothing : html`<div>${percentageDisplay}</div>`}
                     </div>`;
     }
 }

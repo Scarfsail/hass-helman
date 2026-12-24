@@ -82,6 +82,9 @@ export class TreeItem {
     public groups?: Record<string, string>; // The device's own group per grouping: grouping id -> group id
     public deviceId: string | null = null; // The device's config id
     public offInModes: string[] = []; // The house modes the device is off in; empty when no mode switches it
+    public areaIds: string[] = []; // The areas the device serves: its own, the user's additions and its children's
+    public derivedAreaIds: string[] = []; // Those it serves without the user's additions
+    public countedAreaId: string | null = null; // The one area its own consumption counts in
     public houseNode?: TreeItem; // The house a device hangs under, for the modes and their state
     public phase?: DevicePhase | null; // The house phase the device is wired to, its own; null when unassigned
     // Virtual grouping metadata
@@ -90,6 +93,8 @@ export class TreeItem {
     public groupingId?: string; // The grouping this group item belongs to
     public groupId?: string; // The group within that grouping
     public houseModeId?: string; // The house mode whose devices this group item lists
+    public note?: string; // A second line under the name, set by the grouping that lists the item
+    public isReference?: boolean; // Listed here, counted elsewhere: a muted copy its group's totals leave out
 
     // Derived-color caches; invalidated by reference comparison against the latest bucket
     public _cachedDominantBucketRef?: object;
