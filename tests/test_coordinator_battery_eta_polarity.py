@@ -109,6 +109,20 @@ class BatteryEtaPolarityTests(unittest.TestCase):
         for entity_id in (BATTERY_TIME_TO_FULL_ENTITY_ID, BATTERY_TIME_TO_EMPTY_ENTITY_ID):
             self.assertEqual(_minutes(explicit, entity_id), _minutes(absent, entity_id))
 
+    def test_no_estimate_above_48_hours(self):
+        # 4 kWh in either direction: 48 h is 83.3 W.
+        for sign, entity_id in (
+            ("", BATTERY_TIME_TO_FULL_ENTITY_ID),
+            ("-", BATTERY_TIME_TO_EMPTY_ENTITY_ID),
+        ):
+            with self.subTest(entity_id=entity_id):
+                self.assertAlmostEqual(
+                    _minutes(_run(f"{sign}84", None), entity_id), 4000 / 84 * 60
+                )
+                self.assertEqual(
+                    _run(f"{sign}83", None).sent[-1][entity_id], (None, "", None)
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

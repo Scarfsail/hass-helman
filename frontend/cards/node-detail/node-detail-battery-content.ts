@@ -1,4 +1,5 @@
-import { formatKwh, formatPower } from "../shared/format";
+import { CLOCK_TIME_LIMIT_MINUTES, formatKwh, formatPower } from "../shared/format";
+import { formatScheduleWeekdayTime } from "../shared/schedule/model/schedule-time";
 import { css, html, nothing } from "lit";
 import { customElement, property } from "lit/decorators.js";
 import { fillTemplate } from "../localize/localize";
@@ -418,7 +419,8 @@ export class NodeDetailBatteryContent extends NodeDetailContentBase<BatteryDetai
 
     /**
      * Helman's time-to-full or time-to-empty sensor for the direction the
-     * battery is moving in: a finish time while active, none while idle.
+     * battery is moving in: a finish time while active, with its weekday from
+     * 24 h left, none while idle.
      */
     private _estimate(overview: BatteryDetailPayload): { kind: "time" | "idle" | "none"; text: string } | null {
         const power = this.params.power;
@@ -431,10 +433,13 @@ export class NodeDetailBatteryContent extends NodeDetailContentBase<BatteryDetai
         const target = Number(attributes.target_soc);
         const at = Date.parse(String(attributes.target_time ?? ""));
         const duration = this._duration(minutes);
+        const finish = (ms: number) => Math.round(minutes) >= CLOCK_TIME_LIMIT_MINUTES
+            ? formatScheduleWeekdayTime(ms, this._locale, this._timeZone)
+            : this._time(ms);
         const text = fillTemplate(this._t(power > 0 ? "reserve.to_full" : "reserve.to_empty"), {
             duration,
             soc: Number.isFinite(target) ? this._percent(target) : "?",
-            time: Number.isFinite(at) ? this._time(at) : "?",
+            time: Number.isFinite(at) ? finish(at) : "?",
         });
         return { kind: "time", text };
     }

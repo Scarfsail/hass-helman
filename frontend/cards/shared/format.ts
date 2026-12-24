@@ -58,6 +58,9 @@ export function formatValue(value: number, kind: ValueKind): FormattedPower {
     return kind === "energy" ? formatEnergyWh(value) : formatPower(value);
 }
 
+/** From this many whole minutes left, a clock time alone no longer says which day it means. */
+export const CLOCK_TIME_LIMIT_MINUTES = 24 * 60;
+
 /** Minutes as "1 h 5 min", rounded once, so 119.7 reads 2 h 0 min, never 1 h 60 min. */
 export function formatMinutes(minutes: number): string {
     const total = Math.round(minutes);

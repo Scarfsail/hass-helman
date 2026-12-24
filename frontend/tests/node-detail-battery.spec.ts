@@ -1,6 +1,7 @@
 import type { EnergyCard } from "./support/elements";
 import { prepareNodeDetailPage, mountSimpleCard, liveFigures, onDashboard, expectShowMore } from "./support/node-detail-harness";
 import { cardTree, forecastPayload, scheduleSlots } from "./support/payload-builders";
+import { FIXED_NOW_ISO } from "./support/fixed-clock";
 import type { ForecastPayload, ScheduleActionDTO, SchedulePayload, ScheduleSlotDTO } from "../cards/helman-api";
 import { test, expect, type Page } from "@playwright/test";
 
@@ -66,7 +67,8 @@ declare global {
 
 async function mount(page: Page, variant: Variant = {}): Promise<void> {
     await prepareNodeDetailPage(page);
-    await page.evaluate(({ v, tree, forecastDefaults, scheduleDefaults }) => {
+    await page.evaluate(({ v, nowIso, tree, forecastDefaults, scheduleDefaults }) => {
+        const minutesToEmpty = v.timeToEmpty ?? "280";
         const profile = v.profile !== false;
         const s = window.__nodeDetailState;
         const telemetry: Record<string, [string, string, string?]> = {
@@ -103,7 +105,9 @@ async function mount(page: Page, variant: Variant = {}): Promise<void> {
             "sensor.soc": s(v.soc ?? "67", "%"), "sensor.remaining": s(v.remaining ?? "11577", v.remainingUnit ?? "Wh"),
             "number.min_soc": s(v.minSoc ?? "10", "%"), "number.max_soc": s(v.maxSoc ?? "100", "%"),
             "sensor.battery_in_today": s("6.2", v.todayUnit ?? "kWh"), "sensor.battery_out_today": s("4.1", "kWh"),
-            "sensor.helman_battery_time_to_empty": s(v.timeToEmpty ?? "280", "min", { target_time: "2026-10-21T16:40:00+00:00", target_soc: 10 }),
+            "sensor.helman_battery_time_to_empty": s(minutesToEmpty, "min", {
+                target_time: new Date(Date.parse(nowIso) + Number(minutesToEmpty) * 60_000).toISOString(), target_soc: 10,
+            }),
             "sensor.helman_battery_time_to_full": s("unknown", "min", { target_time: "", target_soc: null }),
         };
         const entities: Record<string, string | null> = {
@@ -204,7 +208,7 @@ async function mount(page: Page, variant: Variant = {}): Promise<void> {
             hass: v.admin ? { user: { is_admin: true } } : {},
         });
         window.__BatteryRequests = window.__NodeDetailRequests;
-    }, { v: variant, tree: cardTree(), forecastDefaults: forecastPayload(), scheduleDefaults: scheduleSlots({ slotMinutes: 15 }) });
+    }, { v: variant, nowIso: FIXED_NOW_ISO, tree: cardTree(), forecastDefaults: forecastPayload(), scheduleDefaults: scheduleSlots({ slotMinutes: 15 }) });
     await mountSimpleCard(page);
 }
 
@@ -226,6 +230,17 @@ test("battery Overview has SoC, recent-rate estimate, destination gauge and inve
     await content(page).getByRole("button", { name: /Controlled through the inverter/ }).click();
     await expect(page.locator("node-detail-inverter-content")).toBeVisible();
 });
+
+for (const { timeToEmpty, finish } of [
+    { timeToEmpty: "1439", finish: "≈ 23 h 59 min to 10 %, around 11:59" },
+    { timeToEmpty: "1440", finish: "≈ 24 h 0 min to 10 %, around Thu 12:00" },
+]) {
+    test(`battery estimate with ${timeToEmpty} min left reads ${finish}`, async ({ page }) => {
+        await mount(page, { timeToEmpty });
+        await openDetail(page);
+        await expect(content(page).locator("[data-estimate]")).toContainText(finish);
+    });
+}
 
 test("battery shows the inverter's modes as tiles under its headline, then the link to the inverter it is controlled through", async ({ page }) => {
     await mount(page, { modeControl: true });
