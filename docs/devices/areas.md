@@ -44,5 +44,5 @@ In YAML these are `extra_areas`, a list of area ids, and `rest_area`, an area id
 
 ## Where you see it
 
-- **[Flow card](../using/flow-card.md#areas)**: **Group by → Areas** shows what each area draws now.
+- **[Flow card](../using/flow-card.md#areas)**: **Group by → Areas** shows what each area draws now, with its devices under the breakers that feed them.
 - **[Node detail](../using/node-details.md)**: a device lists the areas it serves, and the area of each of its subdevices.

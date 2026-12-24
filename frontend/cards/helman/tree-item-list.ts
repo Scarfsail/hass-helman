@@ -132,8 +132,8 @@ export class HelmanTreeItemList extends LitElement {
                     <helman-tree-item
                         .hass=${this.hass}
                         .device=${device}
-                        .currentParentPower=${this.currentParentPower}
-                        .parentMaxPower=${this._parentMaxPower}
+                        .currentParentPower=${device.shareOf?.power ?? this.currentParentPower}
+                        .parentMaxPower=${device.shareOf?.maxPower ?? this._parentMaxPower}
                         .historyBuckets=${this.historyBuckets}
                         .historyRevision=${this.historyRevision}
                         .openNodeDetailOnIcon=${this.openNodeDetailOnIcon}

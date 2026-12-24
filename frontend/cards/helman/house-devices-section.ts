@@ -3,6 +3,7 @@ import { nodeAccentColor } from "../color-utils";
 import { customElement, property, state } from "lit/decorators.js";
 import type { HomeAssistant } from "../../types/ha";
 import { TreeItem } from "../shared/data/tree-item";
+import { HistoryEngine } from "../shared/data/history-engine";
 import "./tree-item-list";
 import type { DeviceGrouping, HelmanUiConfig } from "../helman-api";
 import { fillTemplate, getLocalizeFunction, LocalizeFunction } from "../localize/localize";
@@ -243,7 +244,9 @@ export class HelmanHouseDevicesSection extends LitElement {
      * Files a device under the area its own consumption counts in, else under
      * Shared between areas or No area, so every watt counts once. In each other
      * area it serves it is listed as a reference: a muted copy the area's total
-     * leaves out, saying where it counts instead.
+     * leaves out, saying where it counts instead. So is a parent that stayed in its
+     * own parent elsewhere, when a device under it is listed in the area. Each
+     * group then shows its rows as the tree they form.
      */
     private _groupByArea(devices: TreeItem[]): TreeItem[] {
         const t = this._localize!;
@@ -261,39 +264,80 @@ export class HelmanHouseDevicesSection extends LitElement {
         Object.keys(this.hass.areas ?? {}).forEach(areaGroup);
         const shared = this._groupItem('areas-shared', t('house_section.areas_shared'), 'group');
         const others = this._othersItem('areas-others', t('house_section.areas_none'));
+        const names = (ids: string[]) => ids.map((id) => areaName(this.hass, id)).join(', ');
+        const isShared = ({ areaIds, countedAreaId }: TreeItem) => countedAreaId === null && areaIds.length > 1;
+        const addReference = (item: TreeItem, areaId: string): void => {
+            const reference = copyOf(item);
+            reference.isReference = true;
+            reference.children = [];
+            // Its history would be drawn on the scale of a total it is no part of.
+            reference.powerHistory = [];
+            reference.sourcePowerHistory = undefined;
+            reference.note = isShared(item)
+                ? fillTemplate(t('house_section.areas_shared_with'), { areas: names(item.areaIds.filter((id) => id !== areaId)) })
+                : item.countedAreaId !== null
+                    ? fillTemplate(t('house_section.areas_counted_in'), { area: names([item.countedAreaId]) })
+                    : t('house_section.areas_not_counted');
+            areaGroup(areaId).children.push(reference);
+        };
+        const filed = this._filed(devices, areaPlace).map(({ item }) => item);
+        const filedIds = new Set(filed.map(({ id }) => id));
+        // Every device less what was lifted out of it, whether filed or kept in its parent.
+        const rests = new Map(HistoryEngine.walkTree(filed).map((item) => [item.id, item]));
+        const parents = new Map<string, TreeItem>();
+        for (const parent of HistoryEngine.walkTree(devices)) {
+            for (const child of parent.children) parents.set(child.id, parent);
+        }
+        const keptReferences = new Set<string>();
         const sharedPower = new Map<string, number>();
-        for (const { item } of this._filed(devices, areaPlace)) {
+        for (const item of filed) {
             const { areaIds, countedAreaId } = item;
-            const isShared = countedAreaId === null && areaIds.length > 1;
-            const names = (ids: string[]) => ids.map((id) => areaName(this.hass, id)).join(', ');
-            if (isShared) {
-                const member = copyOf(item);
-                member.note = names(areaIds);
-                shared.children.push(member);
-            } else {
-                (countedAreaId !== null ? areaGroup(countedAreaId) : others).children.push(item);
-            }
-            for (const areaId of areaIds.filter((id) => id !== countedAreaId)) {
-                const reference = copyOf(item);
-                reference.isReference = true;
-                reference.children = [];
-                // Its history would be drawn on the scale of a total it is no part of.
-                reference.powerHistory = [];
-                reference.sourcePowerHistory = undefined;
-                reference.note = isShared
-                    ? fillTemplate(t('house_section.areas_shared_with'), { areas: names(areaIds.filter((id) => id !== areaId)) })
-                    : countedAreaId !== null
-                        ? fillTemplate(t('house_section.areas_counted_in'), { area: names([countedAreaId]) })
-                        : t('house_section.areas_not_counted');
-                areaGroup(areaId).children.push(reference);
-                if (isShared) sharedPower.set(areaId, (sharedPower.get(areaId) ?? 0) + (item.powerValue ?? 0));
+            const member = copyOf(item);
+            if (isShared(item)) member.note = names(areaIds);
+            (isShared(item) ? shared : countedAreaId !== null ? areaGroup(countedAreaId) : others).children.push(member);
+            for (const areaId of areaIds) {
+                if (areaId !== countedAreaId) addReference(item, areaId);
+                if (isShared(item)) sharedPower.set(areaId, (sharedPower.get(areaId) ?? 0) + (item.powerValue ?? 0));
+                // The parents kept in their own, up to one with a row here. Their power is part
+                // of the row they are kept in, so the shared sum leaves them out.
+                for (let parent = parents.get(item.id); parent && !filedIds.has(parent.id) && parent.countedAreaId !== areaId; parent = parents.get(parent.id)) {
+                    const key = `${areaId}|${parent.id}`;
+                    if (keptReferences.has(key)) break;
+                    keptReferences.add(key);
+                    addReference(rests.get(parent.id)!, areaId);
+                }
             }
         }
         for (const [areaId, watts] of sharedPower) {
             areaGroup(areaId).note = fillTemplate(t('house_section.areas_plus_shared'), { power: formatPower(watts).display });
         }
         // Not an area of the house, so listed only while it has a device.
-        return this._listedGroups([...groups.values(), ...(shared.children.length > 0 ? [shared] : [])], others);
+        const listed = this._listedGroups([...groups.values(), ...(shared.children.length > 0 ? [shared] : [])], others);
+        this._nestRows(listed, parents);
+        return listed;
+    }
+
+    /**
+     * Moves every row of a group under its nearest ancestor that has a row in the
+     * group too; `parents` has each device's own parent by the device's id. The
+     * group's totals are summed before, over the flat rows. Only copies are
+     * changed: a filed row is one, and so is every ancestor a row was lifted out of.
+     */
+    private _nestRows(groups: TreeItem[], parents: Map<string, TreeItem>): void {
+        for (const group of groups) {
+            const rows = new Map(HistoryEngine.walkTree(group.children).map((row) => [row.id, row]));
+            const shareOf = { power: group.powerValue ?? 0, maxPower: Math.max(0, ...group.powerHistory) };
+            group.children = group.children.filter((row) => {
+                let parent = parents.get(row.id);
+                while (parent && !rows.has(parent.id)) parent = parents.get(parent.id);
+                if (!parent) return true;
+                const host = rows.get(parent.id)!;
+                host.children.push(row);
+                host.sortChildrenByPower = true;
+                row.shareOf = shareOf;
+                return false;
+            });
+        }
     }
 
     /**

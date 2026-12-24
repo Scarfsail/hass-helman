@@ -38,9 +38,10 @@
 
 ![Flow card grouped by Areas](../assets/images/flow-card-group-by-areas.png){ .shot }
 
-- **Every watt counts once**, so the totals add up to the house without *Untracked consumption*, as long as the meters agree: a parent whose children read more than it does shows 0 W. A child in a different area than its parent moves to its own, and the parent's power drops accordingly.
+- **Devices keep their tree.** In an area, a device is listed under the parent that feeds it, so opening *Living room* and its sockets breaker shows the TV socket. The other groups keep the tree the same way, as far as the parent is listed there.
+- **Every watt counts once**, so the totals add up to the house without *Untracked consumption*, as long as the meters agree: a parent whose children read more than it does shows 0 W. A child that counts elsewhere than its parent is taken out of the parent's power, also where it is listed under it. Its percentage is then its share of the whole group.
 - **Shared between areas** holds devices that serve several areas, such as a breaker for two rooms, with the areas under the name.
-- **A dashed row** is a device that serves the area but counts elsewhere. It is not in the area's total, has no percentage, and says where it counts. **+ 121 W shared** under an area's name is the power of its shared devices.
+- **A dashed row** is a device that serves the area but counts elsewhere. Its own power, without the devices under it, is not in the area's total. It has no percentage and says where it counts. **+ 121 W shared** under an area's name is the power of its shared devices.
 - **No area** holds devices without an area, and parents whose remaining power has no known area. Give a device an area in Home Assistant or with **Add area** in the [device editor](../devices/areas.md#setting-it-up), and a parent's remaining power one with **Count the rest in** there.
 - Tap a device in any of the groups to open its detail, with all its subdevices.
 
