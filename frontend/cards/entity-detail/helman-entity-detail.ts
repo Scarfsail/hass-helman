@@ -34,7 +34,7 @@ export class HelmanEntityDetail extends LitElement {
 
     /**
      * For each area, one entity per device that serves it, in tree order: its
-     * switch, else the first other entity that opens its detail. A one-shot
+     * switch, else its cover, else the first of its other entities. A one-shot
      * read like `entityIds`.
      */
     public static async entityIdsByArea(hass: HomeAssistant): Promise<ReadonlyMap<string, readonly string[]>> {
