@@ -38,13 +38,14 @@
 
 ![Flow card grouped by Areas](../assets/images/flow-card-group-by-areas.png){ .shot }
 
-- **Devices keep their tree.** In an area, a device is listed under the parent that feeds it, so opening *Living room* and its sockets breaker shows the TV socket. The other groups keep the tree the same way, as far as the parent is listed there.
-- **Every watt counts once**, so the totals add up to the house without *Untracked consumption*, as long as the meters agree: a parent whose children read more than it does shows 0 W. A child that counts elsewhere than its parent is taken out of the parent's power, also where it is listed under it. Its percentage is then its share of the whole group.
-- **Shared between areas** holds devices that serve several areas, such as a breaker for two rooms, with the areas under the name.
-- **A dashed row** is a device that serves the area but counts elsewhere. Its own power, without the devices under it, is not in the area's total. It has no percentage and says where it counts. **+ 121 W shared** under an area's name is the power of its shared devices.
-- **No area** holds devices without an area, and parents whose remaining power has no known area. Give a device an area in Home Assistant or with **Add area** in the [device editor](../devices/areas.md#setting-it-up), and a parent's remaining power one with **Count the rest in** there.
+- **Devices keep their tree.** Each group lists its devices under the parents that feed them, so opening *Living room* and its sockets breaker shows the TV.
+- **A row shows what it adds to the group it is in**, in its power, its history and its percentage. A breaker for two rooms shows in each room only what its devices there draw. When a device draws more than the row shows, its whole power is under it: *of 210 W*.
+- **Every watt counts once.** The rows under a parent add up to the parent, the rows of a group to the group, and all the groups to the house without its *Untracked consumption*. When the devices under a parent read more than the parent does, their sum is used.
+- **Shared between areas** holds what cannot be placed in one room: a device that serves several areas, such as an air conditioner for two rooms, and what a breaker for several rooms reads beyond the devices under it. In each of those areas a device like that adds 0 W of its own.
+- **A dashed row** is a device that serves two or more areas. The other ones are under its name: *Also in Bedroom*, or *Also in 6 other areas* when there are more than two.
+- **No area** holds devices without an area, under their parents. A parent's remaining power is here too when the only area it serves is known from the devices under it and one of them has no area and nothing under it. Give a device an area in Home Assistant or with **Add area** in the [device editor](../devices/areas.md#setting-it-up), and a parent's remaining power one with **Count the rest in** there.
 - Tap a device in any of the groups to open its detail, with all its subdevices.
 
 ## Why the numbers add up
 
-A device with children shows its **own meter**, which already includes the children. Helman does not sum children into the parent; it subtracts them to compute *untracked consumption*. A device without a meter of its own, for example one of four air conditioners behind a shared breaker meter, gets an **estimated** share of that meter, based on its learned power. It is marked as estimated wherever it appears. See [The Helman device](../concepts/devices.md#power-for-devices-without-a-meter).
+A device with children shows its **own meter**, which already includes the children. Only when [grouped by areas](#areas) does it show the part that belongs to the group, with its own meter beside it. Helman does not sum children into the parent; it subtracts them to compute *untracked consumption*. A device without a meter of its own, for example one of four air conditioners behind a shared breaker meter, gets an **estimated** share of that meter, based on its learned power. It is marked as estimated wherever it appears. See [The Helman device](../concepts/devices.md#power-for-devices-without-a-meter).

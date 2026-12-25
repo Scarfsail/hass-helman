@@ -49,10 +49,12 @@ def resolve_device_areas(
 
     An added area that is no longer in ``known_area_ids`` is ignored, and so is
     a ``rest_area`` the device does not serve. One area known only from the
-    children counts nothing: what the parent's meter reads beyond them may be
-    anywhere, so that is the user's to say.
+    children counts too, unless a childless device at any level under this one
+    serves no area: then the rest may be there as well, so it counts in none.
     """
     resolved: dict[int, DeviceAreas] = {}
+    # The devices that are, or have under them, a childless one without an area.
+    without_area: set[int] = set()
     # A parent comes before its children in document order, so in reverse
     # every child is resolved when its parent needs it.
     for device, _parent in reversed(list(iter_devices(config))):
@@ -64,17 +66,18 @@ def resolve_device_areas(
         extra = [
             area_id for area_id in device_extra_areas(device) if area_id in known_area_ids
         ]
+        children = device_children(device)
         below = [
-            area_id
-            for child in device_children(device)
-            for area_id in resolved[id(child)].area_ids
+            area_id for child in children for area_id in resolved[id(child)].area_ids
         ]
         served = list(dict.fromkeys([*own, *extra, *below]))
+        if any(id(child) in without_area for child in children) or not (children or served):
+            without_area.add(id(device))
         rest_area = device_rest_area(device)
         counted = None
         if rest_area in served:
             counted = rest_area
-        elif len(served) == 1 and (own or extra):
+        elif len(served) == 1 and (own or extra or id(device) not in without_area):
             counted = served[0]
         resolved[id(device)] = DeviceAreas(
             area_ids=served,

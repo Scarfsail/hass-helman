@@ -4,13 +4,13 @@ import { mountSimpleCard, prepareNodeDetailPage, treeNode } from "./support/node
 import { treePayload, uiConfig } from "./support/payload-builders";
 
 /**
- * The house section grouped by Home Assistant areas (#922).
+ * The house section grouped by Home Assistant areas (#922, #924).
  *
- * Every device counts once: in the area its own consumption counts in, under
- * Shared between areas, or under No area. In each other area it serves it is
- * listed as a reference, a muted row the area's total leaves out. The totals of
- * all the groups therefore add up to the top-level devices, without the house's
- * own untracked row. Within a group the rows keep the tree's structure.
+ * Each group is the device tree cut down to an area, to the devices shared
+ * between areas or to those in none, and every row shows what it adds there. So
+ * the rows under a parent add up to it, the rows of a group to the group, and
+ * the groups to the top-level devices without the house's own untracked row.
+ * A row that shows less than its device draws names the device's total.
  */
 
 const AREAS = {
@@ -24,48 +24,42 @@ interface NodeOptions {
     counted?: string;
     children?: unknown[];
     unmeasured?: boolean;
+    /** Its watts per bucket, the last one now. */
+    history?: number[];
+    estimated?: boolean;
+    sensor?: string;
 }
 
-function node(id: string, powerValue: number, areaIds: string[], { counted, children = [], unmeasured = false }: NodeOptions = {}) {
+function node(id: string, powerValue: number | undefined, areaIds: string[], {
+    counted, children = [], unmeasured = false, history = powerValue === undefined ? [] : [powerValue, powerValue], estimated = false, sensor,
+}: NodeOptions = {}) {
     return {
         id, name: id, groups: {}, offInModes: [], areaIds, countedAreaId: counted ?? null, children,
-        valueType: "default", isSource: false, isUnmeasured: unmeasured, powerValue, childrenCollapsed: true,
-        historyBuckets: 3, powerHistory: [powerValue, powerValue], sourcePowerHistory: [],
+        valueType: "default", isSource: false, isUnmeasured: unmeasured, isEstimated: estimated, powerSensorId: sensor ?? null, powerValue,
+        childrenCollapsed: true, historyBuckets: 3, powerHistory: history,
+        // Half from solar now and half of that in each older bucket, so the mix changes and the halves stay exact.
+        sourcePowerHistory: history.map((power, i) => {
+            const solar = power / 2 ** (history.length - i);
+            return { solar: { power: solar, color: "#ffaa00" }, grid: { power: power - solar, color: "#4488ff" } };
+        }),
     };
 }
 
-/** What a parent's meter reads beyond its children, a row of its own that never leaves the parent. */
-const remainder = (powerValue: number) => node("Not measured", powerValue, [], { unmeasured: true });
+/** A parent's untracked row as published: smoothed, so not what the parent's reading leaves now. */
+const remainder = () => node("Not measured", 7, [], { unmeasured: true, sensor: "sensor.remainder" });
 
-const DEVICES = [
-    // Shared. Two of its children serve the very same areas and one serves fewer.
-    node("Sockets", 1000, ["living", "bedroom"], { children: [
-        node("Purifier", 100, ["bedroom", "living"]),
-        node("Lamp", 200, ["living"], { counted: "living" }),
-        remainder(700),
-    ] }),
-    // Shared by three, over a child shared by two of them.
-    node("Lights", 600, ["living", "bedroom", "attic"], { children: [node("Strip", 150, ["living", "bedroom"]), remainder(450)] }),
-    // Its rest counts in one of its two areas.
-    node("Heating", 300, ["living", "bedroom"], { counted: "living", children: [node("Valve", 50, ["bedroom"], { counted: "bedroom" })] }),
-    // Its only area is its child's, and nobody said where the rest is.
-    node("Breaker", 80, ["bedroom"], { children: [node("Charger", 30, ["bedroom"], { counted: "bedroom" })] }),
-    node("Pump", 40, []),
-    node("Untracked", 25, [], { unmeasured: true }),
-];
-
-async function mountSection(page: Page, { areas = AREAS as object | null, devices = DEVICES as unknown[], ...flags } = {}): Promise<void> {
+async function mountSection(page: Page, { areas = AREAS as object | null, devices, states = {}, ...flags }: { areas?: object | null; devices: unknown[]; states?: object; [flag: string]: unknown }): Promise<void> {
     await loadBundle(page, "helman-house-devices-section");
-    await page.evaluate(async ({ areas, devices, flags }) => {
+    await page.evaluate(async ({ areas, devices, states, flags }) => {
         const el = document.createElement("helman-house-devices-section") as any;
-        el.hass = { states: {}, language: "en", locale: { language: "en" }, areas };
+        el.hass = { states, language: "en", locale: { language: "en" }, areas };
         el.devices = devices;
         el.historyBuckets = 3;
         el.uiConfig = { device_groupings: [{ id: "floors", name: "Floors", groups: [] }] };
         Object.assign(el, flags);
         document.body.appendChild(el);
         await el.updateComplete;
-    }, { areas, devices, flags });
+    }, { areas, devices, states, flags });
 }
 
 /** A listed group's own row. */
@@ -73,25 +67,50 @@ const groupRow = (page: Page, name: string) => page.locator(".house-section > he
     .filter({ has: page.locator(":scope > .device > .row .deviceName", { hasText: name }) });
 const chip = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
 
-/** Each listed group: its name, total and second line, the members it counts and the references, wherever they are nested. */
-const groups = (page: Page) => page.evaluate(() => {
+/** The names of the listed groups. */
+const groupNames = (page: Page) => page.evaluate(() =>
+    (document.querySelector("helman-house-devices-section") as any).shadowRoot.querySelector("helman-tree-item-list").devices.map(({ name }: any) => name));
+
+/** A listed group's member row, at any depth. */
+const member = (page: Page, group: string, name: string) => groupRow(page, group).locator("helman-tree-item")
+    .filter({ has: page.locator(":scope > .device > .row .deviceName", { hasText: name }) });
+
+/** Every place where the rows do not add up: under a parent, in a group, and the groups to the top-level devices. */
+const sumsOff = (page: Page) => page.evaluate(() => {
     const el = document.querySelector("helman-house-devices-section") as any;
-    return el.shadowRoot.querySelector("helman-tree-item-list").devices.map((group: any) => {
-        // Level by level. A child that only stayed in its parent is part of the parent's row.
-        const all = [...group.children];
-        for (const row of all) all.push(...row.children);
-        const rows = all.filter((row) => group.children.includes(row) || row.shareOf);
-        return {
-            name: group.name,
-            power: group.powerValue,
-            note: group.note,
-            counts: rows.filter((row) => !row.isReference).map((row) => [row.name, row.powerValue]),
-            references: rows.filter((row) => row.isReference).map((row) => [row.name, row.note]),
-        };
-    });
+    const off: string[] = [];
+    const sum = (rows: any[], read: (row: any) => number) => rows.reduce((total, row) => total + read(row), 0);
+    // Newest first, as every series ends now.
+    const at = (series: any[] | undefined, age: number) => series?.[series.length - 1 - age];
+    const readings: [string, (item: any) => number][] = [["power", (item) => item.powerValue ?? 0]];
+    for (let age = 0; age < 5; age++) {
+        readings.push([`history ${age} back`, (item) => at(item.powerHistory, age) ?? 0]);
+        for (const source of ["solar", "grid"]) readings.push([`${source} ${age} back`, (item) => at(item.sourcePowerHistory, age)?.[source]?.power ?? 0]);
+    }
+    const check = (name: string, whole: any, parts: any[]) => {
+        for (const [reading, read] of readings) {
+            if (read(whole) !== sum(parts, read)) off.push(`${name}: ${reading}`);
+        }
+    };
+    const visit = (path: string, row: any) => {
+        if (row.children.length > 0) check(path, row, row.children);
+        for (const child of row.children) visit(`${path} > ${child.name}`, child);
+    };
+    const groups = el.shadowRoot.querySelector("helman-tree-item-list").devices;
+    for (const group of groups) visit(group.name, group);
+    // What a device accounts for: its reading, or its devices' when they read more.
+    const accountedFor = (device: any, read: (item: any) => number): number =>
+        Math.max(read(device), sum(device.children.filter((child: any) => !child.isUnmeasured), (child) => accountedFor(child, read)));
+    const house = el.devices.filter((device: any) => !device.isUnmeasured);
+    for (const [reading, read] of readings) {
+        const listed = sum(groups, read);
+        const drawn = sum(house, (device) => accountedFor(device, read));
+        if (listed !== drawn) off.push(`house: ${listed} W of ${drawn} W, ${reading}`);
+    }
+    return off;
 });
 
-/** A group's drawn rows once it is opened, indented by their depth: name, power and share, a dashed row in brackets. */
+/** A group's drawn rows once it is opened, indented by their depth: name, power and share, then the total and the note. A dashed row is in brackets. */
 async function drawnTree(page: Page, name: string): Promise<string[]> {
     const group = groupRow(page, name);
     // The outermost first: opening a row draws the arrows of the ones in it.
@@ -104,199 +123,214 @@ async function drawnTree(page: Page, name: string): Promise<string[]> {
             return [...list?.shadowRoot!.querySelectorAll("helman-tree-item") ?? []].flatMap((child) => {
                 const root = child.shadowRoot!;
                 const reading = root.querySelector("helman-tree-item-power-display")!.shadowRoot!;
-                const label = text(root, ".deviceName").replace(text(root, ".deviceNote"), "");
+                const note = text(root, ".deviceNote");
+                const label = text(root, ".deviceName").replace(note, "");
                 const line = `${label} ${text(reading, ".powerValue")} ${text(reading, ".powerPercentages")}`.trim();
-                return [indent + (root.querySelector(".deviceContent.reference") ? `[${line}]` : line), ...lines(child, indent + "  ")];
+                const drawn = [root.querySelector(".deviceContent.shared") ? `[${line}]` : line, text(reading, ".total"), note];
+                return [indent + drawn.filter(Boolean).join(" | "), ...lines(child, indent + "  ")];
             });
         };
         return lines(el, "");
     });
 }
 
-test("the areas and the shared and unassigned devices add up to the top-level devices", async ({ page }) => {
-    await mountSection(page);
-    // After the user's own groupings.
-    await expect(page.locator("button.chip:not(.show-toggle)")).toHaveText(["Floors", "Areas"]);
-    await chip(page, "Areas").click();
-
-    const listed = await groups(page);
-    const byName = Object.fromEntries(listed.map(({ name, ...group }: any) => [name, group]));
-    expect(byName).toEqual({
-        "Attic": {
-            power: 0, note: "+ 450 W shared", counts: [],
-            references: [["Lights", "Shared with Living room, Bedroom, not in this total"]],
-        },
-        "Bedroom": {
-            // The sockets less their lamp (with the purifier inside), the lights less their strip, and the strip.
-            power: 80, note: "+ 1.4 kW shared", counts: [["Valve", 50], ["Charger", 30]],
-            references: [
-                ["Sockets", "Shared with Living room, not in this total"],
-                ["Lights", "Shared with Living room, Attic, not in this total"],
-                ["Heating", "Counted in Living room"],
-                ["Breaker", "Not counted in any area"],
-                ["Strip", "Shared with Living room, not in this total"],
-            ],
-        },
-        "Living room": {
-            power: 450, note: "+ 1.4 kW shared", counts: [["Heating", 250], ["Lamp", 200]],
-            references: [
-                ["Sockets", "Shared with Bedroom, not in this total"],
-                ["Lights", "Shared with Bedroom, Attic, not in this total"],
-                ["Strip", "Shared with Bedroom, not in this total"],
-            ],
-        },
-        "Shared between areas": {
-            power: 1400, note: undefined, counts: [["Sockets", 800], ["Lights", 450], ["Strip", 150]], references: [],
-        },
-        "No area": { power: 90, note: undefined, counts: [["Breaker", 50], ["Pump", 40]], references: [] },
-    });
-    // The top-level devices without the untracked row.
-    expect(listed.reduce((sum: number, { power }: any) => sum + power, 0)).toBe(1000 + 600 + 300 + 80 + 40);
-});
-
-test("a reference row comes last, without a share, and a shared row names its areas", async ({ page }) => {
-    await mountSection(page);
-    await chip(page, "Areas").click();
-    const members = (name: string) => groupRow(page, name).locator("helman-tree-item-list helman-tree-item");
-
-    await expect(groupRow(page, "Bedroom").locator(".deviceNote")).toHaveText("+ 1.4 kW shared");
-    await groupRow(page, "Living room").locator(".childrenToggle").click();
-    // The references draw more power than what counts here, and still follow it.
-    await expect(members("Living room").locator(".deviceName")).toContainText(["Heating", "Lights", "Sockets"]);
-    await expect(members("Living room").filter({ hasText: "Heating" }).locator(".powerPercentages")).toHaveText("56%");
-    const reference = members("Living room").filter({ hasText: "Sockets" });
-    await expect(reference.locator(".deviceContent.reference")).toHaveCount(1);
-    await expect(reference.locator(".powerPercentages")).toHaveCount(0);
-
-    await groupRow(page, "Shared between areas").locator(".childrenToggle").first().click();
-    await expect(members("Shared between areas").filter({ hasText: "Sockets" }).locator(".deviceNote").first())
-        .toHaveText("Living room, Bedroom");
-});
-
-const NESTED = [
+const CASES: { title: string; devices: unknown[]; trees: Record<string, string[]> }[] = [
     {
-        title: "a socket is listed under its breaker, which serves the area only through it",
+        title: "a shared breaker shows its part in every group, over a device without an area too",
         devices: [
-            node("Breaker", 100, ["living"], { children: [node("Socket", 90, ["living"], { counted: "living" }), remainder(10)] }),
-            node("Heater", 30, ["living"], { counted: "living" }),
+            node("Sockets", 210, ["living", "bedroom"], { children: [
+                node("TV", 120, ["living"], { counted: "living" }),
+                node("Bedside", 22, ["bedroom"], { counted: "bedroom" }),
+                node("Router", 18, []),
+                remainder(),
+            ] }),
+            node("Air conditioning", 300, ["living", "bedroom"]),
+            node("Pump", 40, []),
+            node("Untracked", 25, [], { unmeasured: true }),
         ],
-        // The socket's share is the area's, not that of the 10 W beside it.
         trees: {
-            "Living room": ["Heater 30 W 25%", "[Breaker 10 W]", "  Socket 90 W 75%"],
-            "No area": ["Breaker 10 W 100%", "  Not measured 10 W 100%"],
+            "Living room": ["[Sockets 120 W 100%] | of 210 W | Also in Bedroom", "  TV 120 W 100%", "[Air conditioning 0 W] | of 300 W | Also in Bedroom"],
+            "Bedroom": ["[Sockets 22 W 100%] | of 210 W | Also in Living room", "  Bedside 22 W 100%", "[Air conditioning 0 W] | of 300 W | Also in Living room"],
+            "Shared between areas": ["[Air conditioning 300 W 86%] | Living room, Bedroom", "[Sockets 50 W 14%] | of 210 W | Living room, Bedroom", "  Not measured 50 W 100%"],
+            "No area": ["Pump 40 W 69%", "[Sockets 18 W 31%] | of 210 W | Also in Living room, Bedroom", "  Router 18 W 100%"],
         },
-        totals: { "Living room": [120, undefined], "No area": [10, undefined] },
     },
     {
-        title: "three levels stay nested, through a parent with nothing left of its own",
-        devices: [node("Main", 200, ["living", "bedroom"], { children: [
-            node("Strip", 50, ["living", "bedroom"], { counted: "bedroom", children: [node("Lamp", 50, ["living"], { counted: "living" })] }),
-            remainder(150),
+        title: "a breaker, a strip and a lamp of one area count there whole",
+        devices: [node("Breaker", 100, ["living"], { counted: "living", children: [
+            node("Strip", 70, ["living"], { counted: "living", children: [node("Lamp", 40, ["living"], { counted: "living" }), node("Radio", 20, ["living"], { counted: "living" }), remainder()] }),
+            remainder(),
         ] })],
         trees: {
-            "Living room": ["[Main 150 W]", "  [Strip 0 W]", "    Lamp 50 W 100%"],
-            "Bedroom": ["[Main 150 W]", "  Strip 0 W 0%"],
-            "Shared between areas": ["Main 150 W 100%", "  Not measured 150 W 100%"],
+            "Living room": ["Breaker 100 W 100%", "  Strip 70 W 70%", "    Lamp 40 W 57%", "    Radio 20 W 29%", "    Not measured 10 W 14%", "  Not measured 30 W 30%"],
         },
-        totals: { "Living room": [50, "+ 150 W shared"], "Bedroom": [0, "+ 150 W shared"], "Shared between areas": [150, undefined] },
     },
     {
-        title: "Shared between areas skips a parent it does not list",
-        devices: [node("Main", 100, ["living", "bedroom", "attic"], { children: [
-            node("Heating", 60, ["living", "bedroom"], { counted: "living", children: [node("Strip", 40, ["living", "bedroom"])] }),
-        ] })],
-        trees: {
-            "Living room": ["[Main 40 W]", "  Heating 20 W 100%", "    [Strip 40 W]"],
-            "Bedroom": ["[Main 40 W]", "  [Heating 20 W]", "    [Strip 40 W]"],
-            "Attic": ["[Main 40 W]"],
-            "Shared between areas": ["Main 40 W 50%", "  Strip 40 W 50%"],
-        },
-        totals: { "Living room": [20, "+ 80 W shared"], "Bedroom": [0, "+ 80 W shared"], "Attic": [0, "+ 40 W shared"], "Shared between areas": [80, undefined] },
-    },
-    {
-        title: "a strip without an area stays between its breaker and its lamp",
+        title: "a breaker over a device without an area counts its rest in no area",
         devices: [node("Breaker", 100, ["living"], { children: [
-            node("Strip", 70, ["living"], { children: [node("Lamp", 40, ["living"], { counted: "living" }), node("Radio", 20, ["living"], { counted: "living" }), remainder(10)] }),
+            node("Strip", 70, ["living"], { counted: "living", children: [node("Lamp", 40, ["living"], { counted: "living" }), remainder()] }),
             node("Clock", 5, []),
+            remainder(),
         ] })],
         trees: {
-            "Living room": ["[Breaker 40 W]", "  [Strip 10 W]", "    Lamp 40 W 67%", "    Radio 20 W 33%"],
-            "No area": ["Breaker 40 W 100%", "  Strip 10 W 25%", "    Not measured 10 W 100%", "  Clock 5 W 13%"],
+            "Living room": ["Breaker 70 W 100% | of 100 W", "  Strip 70 W 100%", "    Lamp 40 W 57%", "    Not measured 30 W 43%"],
+            "No area": ["Breaker 30 W 100% | of 100 W | Also in Living room", "  Not measured 25 W 83%", "  Clock 5 W 17%"],
         },
-        totals: { "Living room": [60, undefined], "No area": [40, undefined] },
-    },
-    {
-        title: "a strip shared like its breaker is listed only in the area of the lamp under it",
-        devices: [node("Breaker", 100, ["living", "bedroom"], { children: [
-            node("Strip", 70, ["living", "bedroom"], { children: [node("Lamp", 40, ["living"], { counted: "living" }), remainder(30)] }),
-            remainder(30),
-        ] })],
-        trees: {
-            "Living room": ["[Breaker 60 W]", "  [Strip 30 W]", "    Lamp 40 W 100%"],
-            "Bedroom": ["[Breaker 60 W]"],
-            "Shared between areas": ["Breaker 60 W 100%", "  Strip 30 W 50%", "    Not measured 30 W 100%", "  Not measured 30 W 50%"],
-        },
-        // The strip's 30 W are part of the breaker's 60 W, so they are not added again.
-        totals: { "Living room": [40, "+ 60 W shared"], "Bedroom": [0, "+ 60 W shared"], "Shared between areas": [60, undefined] },
-    },
-    {
-        title: "a parent kept in one that counts in the same area is not listed twice",
-        devices: [node("Heating", 100, ["living", "bedroom"], { counted: "living", children: [
-            node("Strip", 70, ["living", "bedroom"], { counted: "living", children: [node("Lamp", 40, ["living", "bedroom"])] }),
-        ] })],
-        trees: {
-            "Living room": ["Heating 60 W 100%", "  Strip 30 W 50%", "    [Lamp 40 W]"],
-            "Bedroom": ["[Heating 60 W]", "  [Strip 30 W]", "    [Lamp 40 W]"],
-            "Shared between areas": ["Lamp 40 W 100%"],
-        },
-        totals: { "Living room": [60, "+ 40 W shared"], "Bedroom": [0, "+ 40 W shared"], "Shared between areas": [40, undefined] },
     },
     {
         title: "a shared child is listed under its shared parent in every group",
-        devices: [node("Lights", 600, ["living", "bedroom", "attic"], { children: [node("Strip", 150, ["living", "bedroom"]), remainder(450)] })],
+        devices: [node("Lights", 600, ["living", "bedroom", "attic", "yard"], { children: [node("Strip", 150, ["living", "bedroom"]), remainder()] })],
         trees: {
-            "Living room": ["[Lights 450 W]", "  [Strip 150 W]"],
-            "Bedroom": ["[Lights 450 W]", "  [Strip 150 W]"],
-            "Attic": ["[Lights 450 W]"],
-            "Shared between areas": ["Lights 450 W 75%", "  Not measured 450 W 100%", "  Strip 150 W 25%"],
+            "Living room": ["[Lights 0 W 0%] | of 600 W | Also in 3 other areas", "  [Strip 0 W] | of 150 W | Also in Bedroom"],
+            "Bedroom": ["[Lights 0 W 0%] | of 600 W | Also in 3 other areas", "  [Strip 0 W] | of 150 W | Also in Living room"],
+            "Attic": ["[Lights 0 W] | of 600 W | Also in 3 other areas"],
+            "yard": ["[Lights 0 W] | of 600 W | Also in 3 other areas"],
+            "Shared between areas": ["[Lights 600 W 100%] | Serves 4 areas", "  Not measured 450 W 75%", "  [Strip 150 W 25%] | Living room, Bedroom"],
         },
-        totals: { "Living room": [0, "+ 600 W shared"], "Bedroom": [0, "+ 600 W shared"], "Attic": [0, "+ 450 W shared"], "Shared between areas": [600, undefined] },
+    },
+    {
+        title: "a parent whose rest counts in one of its areas is not listed as shared",
+        devices: [node("Heating", 300, ["living", "bedroom"], { counted: "living", children: [node("Valve", 50, ["bedroom"], { counted: "bedroom" }), remainder()] })],
+        trees: {
+            "Living room": ["[Heating 250 W 100%] | of 300 W | Also in Bedroom", "  Not measured 250 W 100%"],
+            "Bedroom": ["[Heating 50 W 100%] | of 300 W | Also in Living room", "  Valve 50 W 100%"],
+        },
+    },
+    {
+        title: "a level without a power sensor has no rest of its own",
+        devices: [node("Breaker", 100, ["living", "bedroom"], { children: [
+            node("Hub", undefined, ["living", "bedroom"], { children: [node("Lamp", 40, ["living"], { counted: "living" }), node("Radio", 20, ["bedroom"], { counted: "bedroom" })] }),
+            remainder(),
+        ] })],
+        trees: {
+            "Living room": ["[Breaker 40 W 100%] | of 100 W | Also in Bedroom", "  [Hub 40 W 100%] | Also in Bedroom", "    Lamp 40 W 100%"],
+            "Bedroom": ["[Breaker 20 W 100%] | of 100 W | Also in Living room", "  [Hub 20 W 100%] | Also in Living room", "    Radio 20 W 100%"],
+            "Shared between areas": ["[Breaker 40 W 100%] | of 100 W | Living room, Bedroom", "  Not measured 40 W 100%"],
+        },
+    },
+    {
+        title: "the sum of the devices wins over a parent that reads less",
+        devices: [node("Breaker", 50, ["living", "bedroom"], { children: [node("Lamp", 40, ["living"], { counted: "living" }), node("Radio", 20, ["bedroom"], { counted: "bedroom" }), remainder()] })],
+        trees: {
+            "Living room": ["[Breaker 40 W 100%] | of 50 W | Also in Bedroom", "  Lamp 40 W 100%"],
+            "Bedroom": ["[Breaker 20 W 100%] | of 50 W | Also in Living room", "  Radio 20 W 100%"],
+            "Shared between areas": ["[Breaker 0 W] | of 50 W | Living room, Bedroom"],
+        },
     },
 ];
-for (const { title, devices, trees, totals } of NESTED) {
+for (const { title, devices, trees } of CASES) {
     test(title, async ({ page }) => {
         await mountSection(page, { devices });
+        // After the user's own groupings.
+        await expect(page.locator("button.chip:not(.show-toggle)")).toHaveText(["Floors", "Areas"]);
         const shared = () => page.evaluate(() => JSON.stringify((document.querySelector("helman-house-devices-section") as any).devices));
         const before = await shared();
         await chip(page, "Areas").click();
         expect(await shared()).toBe(before);
 
-        expect(Object.fromEntries((await groups(page)).map(({ name, power, note }: any) => [name, [power, note]]))).toEqual(totals);
+        expect(await sumsOff(page)).toEqual([]);
+        expect((await groupNames(page)).sort()).toEqual(Object.keys(trees).sort());
         for (const [name, tree] of Object.entries(trees)) expect(await drawnTree(page, name), name).toEqual(tree);
     });
 }
 
-test("the history of a nested row is drawn on the scale of its area", async ({ page }) => {
-    // Earlier, the area drew more than it does now.
-    const withHistory = (device: object, powerHistory: number[]) => ({ ...device, powerHistory });
+test("histories of different lengths add up bucket by bucket", async ({ page }) => {
     await mountSection(page, { devices: [
-        node("Breaker", 100, ["living"], { children: [withHistory(node("Socket", 90, ["living"], { counted: "living" }), [150, 90]), remainder(10)] }),
-        withHistory(node("Heater", 30, ["living"], { counted: "living" }), [30, 30]),
+        node("Breaker", 100, ["living", "bedroom"], { history: [90, 180, 100], children: [
+            node("Lamp", 40, ["living"], { counted: "living", history: [30, 40] }),
+            // Longer than its parent's, and once above it.
+            node("Radio", 20, ["bedroom"], { counted: "bedroom", history: [15, 95, 25, 20] }),
+            remainder(),
+        ] }),
+        node("Heater", 5, ["living"], { counted: "living", history: [5] }),
     ] });
     await chip(page, "Areas").click();
-    await drawnTree(page, "Living room");
-    const socket = groupRow(page, "Living room").locator("helman-tree-item helman-tree-item").filter({ hasText: "Socket" });
-    expect(await socket.locator("helman-power-history-area").evaluate((area: any) => area.maxHistoryPower)).toBe(180);
+    expect(await sumsOff(page)).toEqual([]);
+    for (const name of ["Living room", "Bedroom", "Shared between areas"]) await drawnTree(page, name);
+    const history = (group: string, name: string) => member(page, group, name).first()
+        .locator("> .device > .row helman-power-history-area").evaluate((area: any) => [area.historyToRender, area.maxHistoryPower]);
+    // Each on the scale of the row it is under.
+    expect(await history("Living room", "Breaker")).toEqual([[30, 40], 45]);
+    expect(await history("Living room", "Lamp")).toEqual([[30, 40], 40]);
+    expect(await history("Bedroom", "Breaker")).toEqual([[15, 95, 25, 20], 95]);
+    expect(await history("Shared between areas", "Not measured")).toEqual([[0, 125, 40], 125]);
+});
+
+test("a shared device without children adds nothing in an area and everything between them", async ({ page }) => {
+    await mountSection(page, { devices: [
+        node("Fan", 300, ["living", "bedroom"], { estimated: true }),
+        node("Heater", 0, ["living"], { counted: "living" }),
+    ] });
+    await chip(page, "Areas").click();
+    expect(await drawnTree(page, "Living room")).toEqual(["[Fan 0 W] | of ≈300 W | Also in Bedroom", "Heater 0 W 0%"]);
+    expect(await drawnTree(page, "Shared between areas")).toEqual(["[Fan ≈300 W 100%] | Living room, Bedroom"]);
+
+    const drawn = (group: string, name: string) => member(page, group, name).evaluate((row) => {
+        const { classList } = row.shadowRoot!.querySelector(".deviceContent")!;
+        return { muted: classList.contains("muted"), dimmed: classList.contains("is-off"), history: (row.shadowRoot!.querySelector("helman-power-history-area") as any).historyToRender };
+    });
+    expect(await drawn("Living room", "Fan")).toEqual({ muted: true, dimmed: false, history: [] });
+    // Off, and it counts here: its history stays.
+    expect(await drawn("Living room", "Heater")).toEqual({ muted: false, dimmed: true, history: [0, 0] });
+    expect(await drawn("Shared between areas", "Fan")).toEqual({ muted: false, dimmed: false, history: [300, 300] });
+});
+
+test("the arrow goes when the untracked rest drops below 1 W, and the row opens again with it", async ({ page }) => {
+    await mountSection(page, { devices: [
+        node("Breaker", 90, ["living", "bedroom"], { children: [node("Lamp", 40, ["living"], { counted: "living" }), node("Radio", 20, ["bedroom"], { counted: "bedroom" }), remainder()] }),
+    ] });
+    await chip(page, "Areas").click();
+    await drawnTree(page, "Shared between areas");
+    const breaker = member(page, "Shared between areas", "Breaker");
+    const read = (watts: number) => page.evaluate((watts) => {
+        const el = document.querySelector("helman-house-devices-section") as any;
+        el.devices[0].powerValue = watts;
+        el.historyRevision = (el.historyRevision ?? 0) + 1;
+    }, watts);
+    await expect(breaker.locator(".childrenToggle")).toHaveText("▼");
+    await expect(breaker.locator(".childrenContainer")).toHaveCount(1);
+
+    await read(60.4);
+    await expect(breaker.locator(".childrenToggle")).toHaveCount(0);
+    await expect(breaker.locator(".childrenContainer")).toHaveCount(0);
+    // Still counted.
+    expect(await sumsOff(page)).toEqual([]);
+
+    await read(90);
+    await expect(breaker.locator(".childrenToggle")).toHaveText("▼");
+    await expect(breaker.locator(".childrenContainer")).toHaveCount(1);
+});
+
+test("an unreadable device adds nothing, and the parent keeps the rest or its devices' power", async ({ page }) => {
+    const watts = (state: string) => ({ state, attributes: { unit_of_measurement: "W" } });
+    const lamp = (id: string) => node(id, 20, ["bedroom"], { counted: "bedroom", sensor: "sensor.lamp" });
+    await mountSection(page, {
+        states: { "sensor.breaker": watts("61"), "sensor.lamp": watts("20"), "sensor.off": watts("unavailable"), "sensor.remainder": watts("unavailable") },
+        devices: [
+            node("Breaker", 61, ["living", "bedroom"], { sensor: "sensor.breaker", children: [
+                node("Socket", 0, ["living"], { counted: "living", sensor: "sensor.off" }), lamp("Lamp"), remainder(),
+            ] }),
+            node("Lights", 0, ["living", "bedroom"], { sensor: "sensor.off", children: [lamp("Bulb"), remainder()] }),
+        ],
+    });
+    await chip(page, "Areas").click();
+    expect(await sumsOff(page)).toEqual([]);
+    expect(await drawnTree(page, "Bedroom")).toEqual([
+        "[Breaker 20 W 50%] | of 61 W | Also in Living room", "  Lamp 20 W 100%",
+        "[Lights 20 W 50%] | Also in Living room", "  Bulb 20 W 100%",
+    ]);
+    expect(await drawnTree(page, "Living room")).toEqual(["[Breaker 0 W 0%] | of 61 W | Also in Bedroom", "  Socket —", "[Lights —] | Also in Bedroom"]);
+    expect(await drawnTree(page, "Shared between areas")).toEqual(["[Breaker 41 W 100%] | of 61 W | Living room, Bedroom", "  Not measured 41 W 100%", "[Lights —] | Living room, Bedroom"]);
 });
 
 test("empty areas and No area follow their settings", async ({ page }) => {
     const devices = [node("Heater", 300, ["living"], { counted: "living" }), node("Pump", 40, [])];
     await mountSection(page, { devices });
     await chip(page, "Areas").click();
-    expect((await groups(page)).map(({ name }: any) => name)).toEqual(["Living room", "No area"]);
+    expect(await groupNames(page)).toEqual(["Living room", "No area"]);
 
     await page.evaluate(() => Object.assign(document.querySelector("helman-house-devices-section") as any, { showEmptyGroups: true, showOthersGroup: false }));
-    await expect.poll(async () => (await groups(page)).map(({ name }: any) => name)).toEqual(["Attic", "Bedroom", "Living room"]);
+    await expect.poll(() => groupNames(page)).toEqual(["Attic", "Bedroom", "Living room"]);
 });
 
 test("there is no Areas chip while no device serves an area", async ({ page }) => {
@@ -307,16 +341,16 @@ test("there is no Areas chip while no device serves an area", async ({ page }) =
 test("the areas' names arrive after the first draw", async ({ page }) => {
     await mountSection(page, { areas: null, devices: [node("Heater", 300, ["living"], { counted: "living" })] });
     await chip(page, "Areas").click();
-    expect((await groups(page)).map(({ name }: any) => name)).toEqual(["living"]);
+    expect(await groupNames(page)).toEqual(["living"]);
 
     await page.evaluate((areas) => {
         const el = document.querySelector("helman-house-devices-section") as any;
         el.hass = { ...el.hass, areas };
     }, AREAS);
-    await expect.poll(async () => (await groups(page)).map(({ name }: any) => name)).toEqual(["Living room"]);
+    await expect.poll(() => groupNames(page)).toEqual(["Living room"]);
 });
 
-test("a detail opened from a reference or a shared row lists every subdevice", async ({ page }) => {
+test("a detail opened from any group lists every subdevice", async ({ page }) => {
     const device = (id: string, name: string, overrides = {}) =>
         treeNode({ id, displayName: name, powerSensorId: `sensor.${id}`, energyEntityId: `sensor.${id}_energy`, ...overrides });
     const tree = treePayload({
@@ -328,6 +362,7 @@ test("a detail opened from a reference or a shared row lists every subdevice", a
                 children: [
                     device("lamp", "Lamp", { areaIds: ["living"], countedAreaId: "living" }),
                     device("radio", "Radio", { areaIds: ["bedroom"], countedAreaId: "bedroom" }),
+                    treeNode({ id: "sockets_unmeasured", displayName: "", powerSensorId: "sensor.sockets_rest", isUnmeasured: true }),
                 ],
             })],
         })],
@@ -346,10 +381,10 @@ test("a detail opened from a reference or a shared row lists every subdevice", a
     await mountSimpleCard(page, undefined, "helman-card");
     await chip(page, "Areas").click();
 
-    for (const [group, kind] of [["Bedroom", ".reference"], ["Shared between areas", ":not(.reference)"]]) {
+    for (const group of ["Bedroom", "Shared between areas"]) {
         const row = groupRow(page, group);
         await row.locator(".childrenToggle").first().click();
-        await row.locator(`helman-tree-item .deviceContent${kind} .deviceName`, { hasText: "Sockets" }).click();
+        await row.locator("helman-tree-item .deviceName", { hasText: "Sockets" }).click();
         await expect(page.locator("node-detail-dialog [slot=headerTitle]")).toHaveText("Sockets");
         await expect(page.locator("helman-subdevice-list .user-row .user-name")).toHaveText(["Lamp", "Radio", "Not measured"]);
         await page.locator("node-detail-dialog ha-dialog").evaluate((dialog: any) => dialog.close());

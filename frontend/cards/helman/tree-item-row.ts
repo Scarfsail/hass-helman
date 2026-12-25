@@ -6,7 +6,9 @@ import { DEFERRABLE_HOUSE_COLOR, NEUTRAL_LIGHT_COLOR, canonicalSourceColor, comp
 import { flowGlowSize, flowRatio, flowRowGlow, flowRowGlowLevel } from "../shared/flow-style";
 import { ARROW_IDLE_W } from "./power-flow-arrows";
 import { TreeItem, isItemVisible } from "../shared/data/tree-item";
+import { formatPower } from "../shared/format";
 import { houseModeWarning } from "../shared/house-modes";
+import { getLocalizeFunction } from "../localize/localize";
 import "./tree-item-row";
 import "./tree-item-list";
 import "../shared/power-history-area";
@@ -79,7 +81,7 @@ export class HelmanTreeItem extends LitElement {
     }
 
     private _toggleChildren() {
-        if (this.device.children.length > 0) {
+        if (this.device.children.some(isItemVisible)) {
             this._childrenCollapsed = !this._childrenCollapsed;
             this.device.childrenCollapsed = this._childrenCollapsed; // Update the device state to reflect the visibility
         }
@@ -170,11 +172,17 @@ export class HelmanTreeItem extends LitElement {
                 font-size: 0.75em;
                 color: var(--secondary-text-color);
             }
-            /* Listed here, counted elsewhere. */
-            .border.reference {
+            /* Serves two or more areas. */
+            .border.shared {
                 border-style: dashed;
                 border-color: var(--secondary-text-color);
                 box-shadow: none;
+            }
+            .muted .deviceName {
+                color: var(--secondary-text-color);
+            }
+            .muted helman-tree-item-icon {
+                opacity: 0.6;
             }
             .deviceName.has-children, .deviceName.is-device {
                 cursor: pointer;
@@ -287,7 +295,8 @@ export class HelmanTreeItem extends LitElement {
             return nothing; // Containers filter these out too; this is the last guard.
         }
 
-        const isExpanded = !this._childrenCollapsed && device.children.length > 0;
+        const hasVisibleChildren = device.children.some(isItemVisible);
+        const isExpanded = !this._childrenCollapsed && hasVisibleChildren;
         if (!this.device.hideChildren) {
             if (isExpanded) {
                 this.setAttribute('is-expanded', '');
@@ -296,12 +305,20 @@ export class HelmanTreeItem extends LitElement {
             }
         }
 
-        const hasChildren = device.children.length > 0 && !device.hideChildrenIndicator;
+        const hasChildren = hasVisibleChildren && !device.hideChildrenIndicator;
         const indicator = hasChildren ? (this._childrenCollapsed ? '►' : '▼') : '';
 
         const currentPower = this.device.powerValue ?? 0;
         // A device that did not follow the house mode is not dimmed: its warning has to be read.
-        const isOff = currentPower === 0 && !(this.hass && houseModeWarning(device, this.hass));
+        const isOff = currentPower === 0 && !device.totalPower && !(this.hass && houseModeWarning(device, this.hass));
+
+        // In the Areas view the row's power is what the device adds there, so the whole of it is told beside it.
+        const shownPower = formatPower(currentPower);
+        const total = formatPower(device.totalPower ?? 0).display;
+        const hasTotal = (device.totalPower ?? 0) > currentPower && total !== shownPower.display;
+        const isMuted = hasTotal && shownPower.value === "0" && !hasVisibleChildren;
+        // There, a parent that cannot be read still has the power of its devices.
+        const hasChildrenPower = device.totalPower !== undefined && device.children.length > 0 && currentPower !== 0;
 
         // Both buffers go to the history area by reference: `HistoryEngine._advanceTree`
         // mutates them in place (push / shift / index assignment), so a copy would
@@ -338,7 +355,7 @@ export class HelmanTreeItem extends LitElement {
         const tintColor = nodeColor ?? (device.deferrable ? withAlpha(DEFERRABLE_HOUSE_COLOR, '90') : undefined);
         const historyBarColor = tintColor ?? 'rgba(var(--rgb-accent-color), 0.13)';
         const deviceContent = html`
-                <div class="border deviceContent ${isOff ? 'is-off' : ''} ${this.centreContent ? 'has-centre' : ''} ${device.isReference ? 'reference' : ''}" style=${styleMap({
+                <div class="border deviceContent ${isOff ? 'is-off' : ''} ${this.centreContent ? 'has-centre' : ''} ${device.isShared ? 'shared' : ''} ${isMuted ? 'muted' : ''}" style=${styleMap({
                     ...(tintColor ? {'--device-tint': tintColor} : {}),
                 })}>
                     <helman-power-history-area
@@ -366,9 +383,11 @@ export class HelmanTreeItem extends LitElement {
                                 .compact=${this.device.compact ?? false}
                                 .valueKind=${this.device.valueKind ?? "power"}
                                 .estimated=${this.device.isEstimated ?? false}
-                                .reference=${this.device.isReference ?? false}
+                                .total=${hasTotal ? getLocalizeFunction(this.hass)("house_section.areas_total", { power: (device.isEstimated ? "≈" : "") + total }) : undefined}
+                                .muted=${isMuted}
                                 .unavailable=${(this.device.valueKind ?? "power") === "power"
                                     && !!this.device.powerSensorId
+                                    && !hasChildrenPower
                                     && !Number.isFinite(parseFloat(this.hass?.states[this.device.powerSensorId ?? ""]?.state ?? ""))}
                                 .currentParentPower=${this.currentParentPower}
                                 @show-more-info=${(e: CustomEvent) => this._showMoreInfo(e.detail.entityId)}
