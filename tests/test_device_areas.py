@@ -98,8 +98,32 @@ def _resolve(entity_areas: dict[str, str], *consumers: dict) -> dict[str, tuple]
         pytest.param(
             {"sensor.lamp": "living"},
             _device("a", _device("lamp")),
+            (["living"], ["living"], "living"),
+            id="one area only from a child",
+        ),
+        pytest.param(
+            {"sensor.lamp": "living"},
+            _device("a", _device("lamp"), _device("clock")),
             (["living"], ["living"], None),
-            id="one area only from a child counts nowhere",
+            id="one area only from a child, beside a device without one",
+        ),
+        pytest.param(
+            {"sensor.lamp": "living"},
+            _device("a", _device("strip", _device("lamp"), _device("clock"))),
+            (["living"], ["living"], None),
+            id="one area only from a child, over a device without one two levels down",
+        ),
+        pytest.param(
+            {"sensor.lamp": "living"},
+            _device("a", _device("lamp"), _device("clock"), extra_areas=["living"]),
+            (["living"], ["living"], "living"),
+            id="one area added by hand, over a device without one",
+        ),
+        pytest.param(
+            {"sensor.a": "living"},
+            _device("a", _device("clock")),
+            (["living"], ["living"], "living"),
+            id="its own area, over a device without one",
         ),
         pytest.param({}, _device("a"), ([], [], None), id="no area"),
         pytest.param(

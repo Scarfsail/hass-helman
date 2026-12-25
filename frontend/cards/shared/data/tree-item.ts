@@ -94,10 +94,9 @@ export class TreeItem {
     public groupId?: string; // The group within that grouping
     public houseModeId?: string; // The house mode whose devices this group item lists
     public note?: string; // A second line under the name, set by the grouping that lists the item
-    public isReference?: boolean; // Listed here, counted elsewhere: a muted copy its group's totals leave out
-    // The group's figures, on a row whose power is not part of the row it is nested under:
-    // its percentage and history are a share of these, not of that row.
-    public shareOf?: { power: number; maxPower: number };
+    // Set only on a row of the Areas view, whose power is what the device adds to that group
+    public totalPower?: number; // The device's own reading
+    public isShared?: boolean; // The device serves two or more areas
 
     // Derived-color caches; invalidated by reference comparison against the latest bucket
     public _cachedDominantBucketRef?: object;

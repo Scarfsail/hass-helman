@@ -8,7 +8,8 @@ import { deviceCard, mountConfigEditor, openDeviceRow, openEditorTab, openSectio
  *
  * What the saved device tree says comes from Home Assistant is locked, each
  * area with the children that serve it. The user adds areas (`extra_areas`),
- * and on a parent picks the one its meter's rest counts in (`rest_area`).
+ * also those already there, which then stay without the child (#924), and on a
+ * parent picks the one its meter's rest counts in (`rest_area`).
  */
 
 const GATE = {
@@ -24,8 +25,8 @@ const NEW_DEVICES = [["heater", "gone"], ["pump", "yard"]].map(([id, rest_area])
 const AREAS = Object.fromEntries([["driveway", "Driveway"], ["yard", "Yard"], ["garage", "Garage"]]
     .map(([area_id, name]) => [area_id, { area_id, name, icon: null }]));
 
-/** The saved tree, with the gate's camera in `areaId`. */
-const savedTree = (areaId: string) => treePayload({
+/** The saved tree, with the gate's camera in `areaId` and the lamp in `lampArea`, if any. */
+const savedTree = (areaId: string, lampArea?: string) => treePayload({
     consumers: [treeNode({
         id: "house",
         children: [
@@ -33,16 +34,16 @@ const savedTree = (areaId: string) => treePayload({
                 id: "sensor.gate_energy", displayName: "Gate", deviceId: "gate", areaIds: [areaId], derivedAreaIds: [areaId],
                 children: [treeNode({ id: "camera", displayName: "Camera", deviceId: "camera", areaIds: [areaId], derivedAreaIds: [areaId], countedAreaId: areaId })],
             }),
-            treeNode({ id: "sensor.lamp_energy", displayName: "Lamp", deviceId: "lamp" }),
+            treeNode({ id: "sensor.lamp_energy", displayName: "Lamp", deviceId: "lamp", ...(lampArea ? { areaIds: [lampArea], derivedAreaIds: [lampArea] } : {}) }),
         ],
     })],
 });
 
-async function mountEditor(page: Page, { treeFails = false } = {}): Promise<void> {
+async function mountEditor(page: Page, { treeFails = false, lampArea }: { treeFails?: boolean; lampArea?: string } = {}): Promise<void> {
     await mountConfigEditor(page, {
         config: configDoc({ devices: { consumers: [GATE, LAMP, ...NEW_DEVICES] } }),
         hass: { areas: AREAS },
-        arg: treeFails ? null : savedTree("driveway"),
+        arg: treeFails ? null : savedTree("driveway", lampArea),
         replies: (tree) => ({ "helman/get_device_tree": tree ?? new Error("not ready") }),
     });
     await openEditorTab(page, "Devices");
@@ -68,8 +69,8 @@ test("areas from Home Assistant are locked, and the user adds and removes others
     await expect(summary).toHaveText("Driveway");
 
     const add = row.getByRole("combobox", { name: "Add area" });
-    // Those not listed yet, by name.
-    await expect(add.locator("option")).toHaveText(["+ Add area", "Garage", "Yard"]);
+    // Those not added yet, by name.
+    await expect(add.locator("option")).toHaveText(["+ Add area", "Driveway · already from Camera", "Garage", "Yard"]);
     await add.selectOption({ label: "Yard" });
     await add.selectOption({ label: "Garage" });
     await expect(summary).toHaveText("Driveway, Yard, Garage");
@@ -81,6 +82,36 @@ test("areas from Home Assistant are locked, and the user adds and removes others
     await row.getByRole("button", { name: "Remove Garage" }).click();
     await expect(chips).toHaveText(["Driveway · Camera"]);
     expect(await draft(page, 0)).not.toHaveProperty("extra_areas");
+});
+
+test("an area a sub-device has can be added too, and stays when the sub-device leaves it", async ({ page }) => {
+    await mountEditor(page);
+    const row = await areasRow(page, "gate");
+    const chips = row.locator(".area-chip");
+    const add = row.getByRole("combobox", { name: "Add area" });
+    const summary = row.locator(":scope > summary .more-row-summary");
+    await add.selectOption("driveway");
+    await expect(chips).toHaveText(["Driveway · Camera", "Driveway · also from Camera"]);
+    await expect(summary).toHaveText("Driveway");
+    expect((await draft(page, 0)).extra_areas).toEqual(["driveway"]);
+    await expect(add.locator("option")).toHaveText(["+ Add area", "Garage", "Yard"]);
+
+    await row.getByRole("button", { name: "Remove Driveway" }).click();
+    await expect(chips).toHaveText(["Driveway · Camera"]);
+    await add.selectOption("driveway");
+
+    await serveTree(page, savedTree("yard"));
+    await page.evaluate(() => window.__fireDataChanged("config"));
+    await expect(chips).toHaveText(["Yard · Camera", "Driveway"]);
+});
+
+test("a device's own area is named after Home Assistant", async ({ page }) => {
+    await mountEditor(page, { lampArea: "yard" });
+    const row = await areasRow(page, "lamp");
+    const add = row.getByRole("combobox", { name: "Add area" });
+    await expect(add.locator("option")).toHaveText(["+ Add area", "Driveway", "Garage", "Yard · already in Home Assistant"]);
+    await add.selectOption("yard");
+    await expect(row.locator(".area-chip")).toHaveText(["Yard", "gone", "Yard · also in Home Assistant"]);
 });
 
 test("a parent's rest counts by the rule or in an area it serves", async ({ page }) => {

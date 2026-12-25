@@ -5,8 +5,7 @@ import type { HomeAssistant } from "../../types/ha";
 import { TreeItem, isItemVisible } from "../shared/data/tree-item";
 
 /**
- * The rows in the order they are drawn, ranked by history total then by name,
- * the references after the devices the group counts.
+ * The rows in the order they are drawn, ranked by history total then by name.
  *
  * Each history is summed once and the comparator reads the sum, rather than
  * re-reducing both operands at every comparison — the same ordering for
@@ -20,7 +19,7 @@ function sortedIdsByHistoryAndName(devices: TreeItem[]): string[] {
         totals.set(device.id, total);
     }
     return [...devices]
-        .sort((a, b) => Number(!!a.isReference) - Number(!!b.isReference) || (totals.get(b.id)! - totals.get(a.id)!) || a.name.localeCompare(b.name))
+        .sort((a, b) => (totals.get(b.id)! - totals.get(a.id)!) || a.name.localeCompare(b.name))
         .map(device => device.id);
 }
 import "./tree-item-row";
@@ -132,8 +131,8 @@ export class HelmanTreeItemList extends LitElement {
                     <helman-tree-item
                         .hass=${this.hass}
                         .device=${device}
-                        .currentParentPower=${device.shareOf?.power ?? this.currentParentPower}
-                        .parentMaxPower=${device.shareOf?.maxPower ?? this._parentMaxPower}
+                        .currentParentPower=${this.currentParentPower}
+                        .parentMaxPower=${this._parentMaxPower}
                         .historyBuckets=${this.historyBuckets}
                         .historyRevision=${this.historyRevision}
                         .openNodeDetailOnIcon=${this.openNodeDetailOnIcon}

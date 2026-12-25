@@ -18,8 +18,10 @@ export class HelmanTreeItemPowerDisplay extends LitElement {
      *  parent's own power is unavailable: show that, not a misleading `0 W`. */
     @property({ type: Boolean }) public unavailable = false;
 
-    /** The figure counts elsewhere, not in this parent: muted, without a share. */
-    @property({ type: Boolean }) public reference = false;
+    /** The device's whole power as text, for a second line under a figure that is only a part of it. */
+    @property({ type: String }) public total?: string;
+    /** Only the total says something: the figure is muted, without a share. */
+    @property({ type: Boolean }) public muted = false;
 
     private _showMoreInfo(entityId: string) {
         const event = new CustomEvent("show-more-info", {
@@ -37,14 +39,21 @@ export class HelmanTreeItemPowerDisplay extends LitElement {
                 padding-left: 8px; /* Adds space between name and power */
                 padding-right: 8px; /* Adds space between power and right edge */
                 position: relative;
+                z-index: 2;
+                text-shadow: 0px 0px 4px rgba(0,0,0,1);
+            }
+            .figure {
                 display: flex;
                 flex-wrap: nowrap;
                 justify-content: flex-end;
                 align-items: center;
-                z-index: 2;
-                text-shadow: 0px 0px 4px rgba(0,0,0,1);
                 gap: 6px;
-
+            }
+            .total {
+                font-size: 0.75em;
+                color: var(--secondary-text-color);
+                text-align: right;
+                white-space: nowrap;
             }
             .powerDisplay.has-sensor{
                 cursor: pointer;
@@ -52,7 +61,7 @@ export class HelmanTreeItemPowerDisplay extends LitElement {
             .powerValue {
                 white-space: nowrap;
             }
-            .powerDisplay.reference {
+            .powerDisplay.muted {
                 color: var(--secondary-text-color);
             }
             .powerPercentages{
@@ -74,7 +83,7 @@ export class HelmanTreeItemPowerDisplay extends LitElement {
         const currentPercentage = (parentPower > 0) ? (Math.max(0, currentPower) / parentPower) * 100 : 0;
         const percentageDisplay = html`<span class=powerPercentages>${Math.round(currentPercentage).toFixed(0)}%</span>`;
 
-        const classes = `powerDisplay ${this.powerSensorId ? 'has-sensor' : ''} ${this.reference ? 'reference' : ''}`;
+        const classes = `powerDisplay ${this.powerSensorId ? 'has-sensor' : ''} ${this.muted ? 'muted' : ''}`;
 
         const onPowerClick = this.powerSensorId
             ? () => this._showMoreInfo(this.powerSensorId!)
@@ -82,15 +91,21 @@ export class HelmanTreeItemPowerDisplay extends LitElement {
 
         if (this.unavailable) {
             return html`<div class=${classes} @click=${onPowerClick}>
-                            <div class="powerValue unavailable">${this.estimated ? "≈ " : ""}—</div>
+                            <div class="figure"><div class="powerValue unavailable">${this.estimated ? "≈ " : ""}—</div></div>
                         </div>`;
         }
 
         const { value: powerValue, unit: powerUnit } = formatValue(currentPower, this.valueKind);
 
+        // Nothing is estimated about a device adding nothing here; its total has the sign.
+        const approximate = this.estimated && !(this.total && powerValue === "0");
+
         return html`<div class=${classes} @click=${onPowerClick}>
-                        <div class="powerValue">${this.estimated ? "≈" : ""}${powerValue} <span class="units">${powerUnit}</span></div>
-                        ${this.reference ? nothing : html`<div>${percentageDisplay}</div>`}
+                        <div class="figure">
+                            <div class="powerValue">${approximate ? "≈" : ""}${powerValue} <span class="units">${powerUnit}</span></div>
+                            ${this.muted ? nothing : html`<div>${percentageDisplay}</div>`}
+                        </div>
+                        ${this.total ? html`<div class="total">${this.total}</div>` : nothing}
                     </div>`;
     }
 }

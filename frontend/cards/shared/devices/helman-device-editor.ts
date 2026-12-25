@@ -399,7 +399,10 @@ export const deviceEditorStyles = css`
     }
 
     .mode-chips select.add-area {
+        /* As wide as its own label, not as the longest option. */
+        field-sizing: content;
         width: auto;
+        max-width: 100%;
         min-height: 34px;
         padding: 4px 13px;
         border-style: dashed;
@@ -1137,8 +1140,20 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
         const setExtra = (areaIds: string[]) => this.setValue([...path, "extra_areas"], areaIds.length ? areaIds : undefined);
         const listed = [...new Set([...derived, ...extra])];
         const addable = Object.keys(areas)
-            .filter((areaId) => !listed.includes(areaId))
+            .filter((areaId) => !extra.includes(areaId))
             .sort((a, b) => nameOf(a).localeCompare(nameOf(b)));
+        /** The devices right under this one that serve the area. */
+        const servedBy = (areaId: string) =>
+            this.savedNode!.children.filter((child) => child.areaIds.includes(areaId)).map((child) => child.name).join(", ");
+        /** What else gives the device an area the user adds: `already` before adding it, `also` after. */
+        const besides = (areaId: string, when: "already" | "also") => {
+            if (!derived.includes(areaId)) return "";
+            const devices = servedBy(areaId);
+            return `· ${devices ? this.t(`editor.areas.${when}_from`, { devices }) : this.t(`editor.areas.${when}_own`)}`;
+        };
+        const chipLabel = (areaId: string, from: string) => html`<span>${nameOf(areaId)}${from
+            ? html` <span class="area-chip-from">${from}</span>`
+            : nothing}</span>`;
         return this._renderRow(
             "areas",
             "editor.areas.title",
@@ -1149,12 +1164,8 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
                     ${derived.length
                         ? html`<div class="mode-chips">
                               ${derived.map((areaId) => {
-                                  const from = this.savedNode!.children.filter((child) => child.areaIds.includes(areaId));
-                                  return html`<span class="area-chip" data-area=${areaId}>
-                                      <span>${nameOf(areaId)}${from.length
-                                          ? html` <span class="area-chip-from">· ${from.map((child) => child.name).join(", ")}</span>`
-                                          : nothing}</span>
-                                  </span>`;
+                                  const devices = servedBy(areaId);
+                                  return html`<span class="area-chip" data-area=${areaId}>${chipLabel(areaId, devices && `· ${devices}`)}</span>`;
                               })}
                           </div>`
                         : nothing}
@@ -1165,7 +1176,7 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
                     <div class="mode-chips">
                         ${extra.map((areaId) => html`
                             <span class="area-chip" data-area=${areaId}>
-                                <span>${nameOf(areaId)}</span>
+                                ${chipLabel(areaId, besides(areaId, "also"))}
                                 <button
                                     type="button"
                                     class="chip-remove"
@@ -1181,9 +1192,10 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
                             @change=${(event: Event) => setExtra([...extra, (event.currentTarget as HTMLSelectElement).value])}
                         >
                             <option value="">+ ${this.t("editor.areas.add")}</option>
-                            ${addable.map((areaId) => html`<option value=${areaId}>${nameOf(areaId)}</option>`)}
+                            ${addable.map((areaId) => html`<option value=${areaId}>${nameOf(areaId)} ${besides(areaId, "already")}</option>`)}
                         </select>
                     </div>
+                    <div class="toggle-row-description">${this.t("editor.areas.added_note")}</div>
                 </div>
                 ${this._renderRestAreaField(device, listed.filter((areaId) => derived.includes(areaId) || areaId in areas))}
             `,
