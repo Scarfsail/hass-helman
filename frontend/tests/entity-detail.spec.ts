@@ -9,8 +9,8 @@ import { treeNode, treePayload, uiConfig } from "./support/payload-builders";
  * detail by entity id instead of HA's more-info.
  *
  * Its static `entityIds` lists the entities that open a detail: a config
- * device's switch, power sensor, meter and climate entity, and nothing of the
- * rows that are not devices -- the house, the sources root, the unmeasured
+ * device's switch, cover, power sensor, meter and climate entity, and nothing
+ * of the rows that are not devices -- the house, the sources root, the unmeasured
  * remainder. Mounted with one of them it opens that device's detail; closing it
  * fires a non-bubbling `closed`. An entity that no longer maps to a device gets
  * HA's more-info, then `closed`.
@@ -44,6 +44,15 @@ const TREE = treePayload({
                             isEstimated: true,
                         }),
                     ],
+                }),
+                treeNode({
+                    id: "sensor.helman_share_energy_awning",
+                    displayName: "Awning",
+                    powerSensorId: "sensor.helman_share_power_awning",
+                    energyEntityId: "sensor.helman_share_energy_awning",
+                    coverEntityId: "cover.awning",
+                    areaIds: ["terrace"],
+                    isEstimated: true,
                 }),
                 treeNode({
                     id: "house_unmeasured",
@@ -83,8 +92,10 @@ async function setup(page: Page): Promise<void> {
                 "sensor.boiler_power": state("1200"),
                 "sensor.boiler_energy": state("10"),
                 "sensor.helman_share_power_heat_pump": state("300"),
+                "sensor.helman_share_power_awning": state("0"),
                 "sensor.house_unmeasured": state("500"),
                 "switch.boiler": state("on"),
+                "cover.awning": state("closed"),
             },
             callWS: window.__mockHass({
                 "helman/get_device_tree": async () => tree,
@@ -109,7 +120,7 @@ async function mount(page: Page, entityId: string): Promise<void> {
 const dialog = (page: Page) => page.locator("helman-entity-detail node-detail-dialog ha-dialog");
 const events = (page: Page) => page.evaluate(() => (window as any).__events as string[]);
 
-test("entityIds lists the config devices' switch, power, energy and climate entities, and nothing else", async ({ page }) => {
+test("entityIds lists the config devices' switch, cover, power, energy and climate entities, and nothing else", async ({ page }) => {
     await setup(page);
     const ids = await page.evaluate(async () => {
         const element = customElements.get("helman-entity-detail") as any;
@@ -117,9 +128,12 @@ test("entityIds lists the config devices' switch, power, energy and climate enti
     });
     expect(ids).toEqual([
         "climate.heat_pump",
+        "cover.awning",
         "sensor.boiler_energy",
         "sensor.boiler_power",
+        "sensor.helman_share_energy_awning",
         "sensor.helman_share_energy_heat_pump",
+        "sensor.helman_share_power_awning",
         "sensor.helman_share_power_heat_pump",
         "switch.boiler",
     ]);
@@ -131,7 +145,11 @@ test("entityIdsByArea lists one entity per device under each area it serves", as
         const element = customElements.get("helman-entity-detail") as any;
         return [...await element.entityIdsByArea((window as any).__hass)];
     });
-    expect(byArea).toEqual([["cellar", ["switch.boiler"]], ["bedroom", ["switch.boiler", "climate.heat_pump"]]]);
+    expect(byArea).toEqual([
+        ["cellar", ["switch.boiler"]],
+        ["bedroom", ["switch.boiler", "climate.heat_pump"]],
+        ["terrace", ["cover.awning"]],
+    ]);
 });
 
 test("mounted with a device's switch it opens that device's detail, and closing it fires closed", async ({ page }) => {
