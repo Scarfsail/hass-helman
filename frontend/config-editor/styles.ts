@@ -819,6 +819,68 @@ export const devicesTabStyles = css`
     color: var(--secondary-text-color);
   }
 
+  .member-chip.lacking {
+    border-style: dashed;
+  }
+
+  .member-chip[role="button"]:hover,
+  .member-chip[role="button"]:focus-visible {
+    border-color: var(--primary-color);
+  }
+
+  .member-chip .room-circuit {
+    display: inline-flex;
+    --mdc-icon-size: 16px;
+    color: var(--warning-color, #ffa600);
+  }
+
+  /* A box, set in under the one that feeds it. */
+  .distribution-box,
+  .distribution-boxes > .member-lane {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+    padding: 12px;
+    border: 1px solid var(--divider-color);
+    border-radius: 12px;
+  }
+
+  .distribution-box {
+    margin-left: calc(var(--box-depth) * 28px);
+  }
+
+  .distribution-box-head {
+    display: grid;
+    grid-template-columns: 20px minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1.4fr) 36px;
+    gap: 8px;
+    align-items: center;
+  }
+
+  .distribution-box-head .field input,
+  .distribution-box-head .field select {
+    min-height: 40px;
+    padding: 8px 12px;
+  }
+
+  /* An unnamed box is shown everywhere by its area, so that reads as a name here too. */
+  .box-name-input,
+  .box-name-input::placeholder {
+    font-weight: 500;
+    color: var(--primary-text-color);
+    opacity: 1;
+  }
+
+  .distribution-box-icon {
+    width: 20px;
+    height: 20px;
+    fill: var(--secondary-text-color);
+  }
+
+  .distribution-boxes-actions {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
   .member-chip-glyph {
     width: 16px;
     height: 16px;
@@ -868,6 +930,23 @@ export const devicesTabStyles = css`
 
     .group-row-head {
       display: none;
+    }
+
+    .distribution-box {
+      margin-left: calc(var(--box-depth) * 12px);
+    }
+
+    .distribution-box-head {
+      grid-template-columns: 20px minmax(0, 1fr) 36px;
+    }
+
+    .distribution-box-head > .list-actions {
+      grid-column: 3;
+      grid-row: 1;
+    }
+
+    .distribution-box-head > .field:has(select) {
+      grid-column: 1 / -1;
     }
   }
 `;

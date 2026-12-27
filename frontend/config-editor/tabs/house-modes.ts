@@ -253,7 +253,7 @@ function renderModeDevices(host: HelmanConfigEditorPanel, controller: HouseModes
           // Refused, the draft is dropped and the source keeps the device.
           return assignOffInMode(draft, path, mode.id, true);
         } : null,
-        (entry, name) => {
+        { details: (entry, name) => {
           const assigned = controller.offModes(entry);
           return html`
             ${assigned.size ? html`
@@ -273,10 +273,10 @@ function renderModeDevices(host: HelmanConfigEditorPanel, controller: HouseModes
             ` : nothing}
           `;
         },
-        (entry) => {
+        fixed: (entry) => {
           const through = mode && controller.offModes(entry).get(mode.id);
           return through ? host._t("editor.house_modes.comes_from", { mode: nameOf(through) }) : undefined;
-        },
+        } },
       )}
       ${mode && modes.length > 1 ? html`
         <div class="mode-chips" role="group" aria-label=${host._t("editor.house_modes.also_off_from")}>

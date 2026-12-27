@@ -152,6 +152,97 @@ test("entityIdsByArea lists one entity per device under each area it serves", as
     ]);
 });
 
+/** `electricityTree` for a non-admin, or the message it rejects with. */
+const electricityTree = (page: Page, tree: unknown, hass: object = {}): Promise<any> => page.evaluate(async ({ tree, hass }) => {
+    const element = customElements.get("helman-entity-detail") as any;
+    const full = { ...(window as any).__hass, ...hass };
+    window.__setMockReply(full, "helman/get_device_tree", tree ?? new Error("not ready"));
+    return element.electricityTree(full).catch((error: Error) => `rejected: ${error.message}`);
+}, { tree, hass });
+
+test("electricityTree nests the devices under their boxes, and each opens its own detail", async ({ page }) => {
+    const device = (id: string, overrides: Parameters<typeof treeNode>[0] = {}) => treeNode({
+        id: `sensor.${id}_energy`, displayName: id, energyEntityId: `sensor.${id}_energy`, ...overrides,
+    });
+    const tree = treePayload({
+        consumers: [treeNode({
+            id: "house", powerSensorId: "sensor.house", valueType: "negative", houseModeEntityId: "select.house_mode",
+            houseModes: [
+                { id: "normal", option: "normal", name: null, icon: null, color: null, ownForecast: true },
+                { id: "night", option: "Night", name: "Night", icon: null, color: null, ownForecast: false },
+            ],
+            children: [
+                device("lights", {
+                    switchEntityId: "switch.shared", powerSensorId: "sensor.lights_power", icon: "mdi:lightbulb",
+                    distributionBoxId: "garage", isBreaker: true, roomCircuit: ["lights"],
+                    areaIds: ["yard"], countedAreaId: "yard", offInModes: ["night"],
+                    children: [
+                        device("unit", { switchEntityId: "climate.unit", climateEntityId: "climate.unit", isEstimated: true }),
+                        treeNode({ id: "lights_unmeasured", isUnmeasured: true, powerSensorId: "sensor.lights_rest" }),
+                    ],
+                }),
+                device("pump", { switchEntityId: "switch.shared" }),
+                treeNode({ id: "house_unmeasured", isUnmeasured: true, powerSensorId: "sensor.rest" }),
+            ],
+        })],
+        uiConfig: uiConfig({ distribution_boxes: [
+            { id: "garage", name: null, areaId: "garage", fedBy: "utility", backedUp: true },
+            { id: "utility", name: "Main", areaId: null, fedBy: "backup_line", backedUp: true },
+            { id: "shed", name: null, areaId: "shed", fedBy: null, backedUp: null },
+        ] }),
+    });
+    await setup(page);
+    const areas = { garage: { area_id: "garage", name: "Garage" }, shed: { area_id: "shed", name: "Shed" } };
+    const result = await electricityTree(page, tree, { areas });
+
+    expect(result).toEqual({
+        housePower: { entityId: "sensor.house", sign: -1 },
+        houseModeEntityId: "select.house_mode",
+        houseModes: [{ id: "normal", option: "normal", name: "Normal" }, { id: "night", option: "Night", name: "Night" }],
+        boxes: [
+            { id: "utility", displayName: "Main", areaId: null, fedBy: "backup_line", backedUp: true },
+            { id: "garage", displayName: "Garage, backed up", areaId: "garage", fedBy: "utility", backedUp: true },
+            { id: "shed", displayName: "Shed", areaId: "shed", fedBy: null, backedUp: null },
+        ],
+        devices: [
+            {
+                id: "sensor.lights_energy", name: "lights", icon: "mdi:lightbulb",
+                entityIds: ["switch.shared", "sensor.lights_power", "sensor.lights_energy"], detailEntityId: "sensor.lights_power",
+                powerEntityId: "sensor.lights_power", isEstimated: false,
+                switchEntityId: "switch.shared", coverEntityId: null, climateEntityId: null,
+                areaIds: ["yard"], countedAreaId: "yard",
+                boxId: "garage", isBreaker: true, roomCircuit: ["lights"], offInModes: ["night"],
+                children: [{
+                    id: "sensor.unit_energy", name: "unit", icon: null,
+                    entityIds: ["climate.unit", "sensor.unit_energy"], detailEntityId: "climate.unit",
+                    powerEntityId: null, isEstimated: true,
+                    switchEntityId: "climate.unit", coverEntityId: null, climateEntityId: "climate.unit",
+                    areaIds: [], countedAreaId: null,
+                    // The box of the device it is under.
+                    boxId: "garage", isBreaker: false, roomCircuit: [], offInModes: [], children: [],
+                }],
+            },
+            expect.objectContaining({ id: "sensor.pump_energy", detailEntityId: "sensor.pump_energy", boxId: null }),
+        ],
+    });
+
+    const czech = await electricityTree(page, tree, { areas, language: "cs", locale: { language: "cs" } });
+    expect(czech.boxes.map(({ displayName }: any) => displayName)).toEqual(["Main", "Garage, zálohovaný", "Shed"]);
+    expect(czech.houseModes[0].name).toBe("Normální");
+
+    // The lights and the pump share a switch, and each opens its own detail.
+    for (const { detailEntityId } of result.devices) await mount(page, detailEntityId);
+    await expect.poll(() => dialog(page).evaluateAll((dialogs: any[]) => dialogs.map(({ heading }) => heading))).toEqual(["lights", "pump"]);
+});
+
+test("electricityTree is empty without a house, and rejects while the backend is not ready", async ({ page }) => {
+    await setup(page);
+    expect(await electricityTree(page, treePayload())).toEqual({
+        housePower: null, houseModeEntityId: null, houseModes: [], boxes: [], devices: [],
+    });
+    expect(await electricityTree(page, null)).toBe("rejected: not ready");
+});
+
 test("mounted with a device's switch it opens that device's detail, and closing it fires closed", async ({ page }) => {
     await setup(page);
     await mount(page, "switch.boiler");

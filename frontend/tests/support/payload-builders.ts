@@ -122,6 +122,9 @@ export function treeNode(overrides: Partial<TreeItemDTO> = {}): TreeItemDTO {
         energyEntityId: null,
         isEstimated: false,
         phase: null,
+        distributionBoxId: null,
+        isBreaker: false,
+        roomCircuit: [],
         deviceId: null,
         offInModes: [],
         areaIds: [],
@@ -146,7 +149,7 @@ export function treeNode(overrides: Partial<TreeItemDTO> = {}): TreeItemDTO {
 
 /** The card's display options in a tree payload: no groupings, three 5-second history buckets. */
 export function uiConfig(overrides: Partial<TreePayload["uiConfig"]> = {}): TreePayload["uiConfig"] {
-    return { device_groupings: [], history_buckets: 3, history_bucket_duration: 5, ...overrides };
+    return { device_groupings: [], distribution_boxes: [], history_buckets: 3, history_bucket_duration: 5, ...overrides };
 }
 
 export function treePayload(overrides: Partial<TreePayload> = {}): TreePayload {
@@ -155,7 +158,7 @@ export function treePayload(overrides: Partial<TreePayload> = {}): TreePayload {
         consumers: [],
         consumptionTotalSensorId: null,
         productionTotalSensorId: null,
-        uiConfig: { device_groupings: [], history_buckets: 0, history_bucket_duration: 0 },
+        uiConfig: { device_groupings: [], distribution_boxes: [], history_buckets: 0, history_bucket_duration: 0 },
         ...overrides,
     };
 }
@@ -184,7 +187,7 @@ export function cardTree(gridSign: 1 | -1 = -1): TreePayload {
     return treePayload({
         sources: [node("solar", "sensor.solar", "solar"), node("grid", "sensor.grid", "grid"), node("battery", "sensor.battery", "battery")],
         consumers: [node("house", "sensor.house", null)],
-        uiConfig: { device_groupings: [], history_buckets: 3, history_bucket_duration: 60 },
+        uiConfig: { device_groupings: [], distribution_boxes: [], history_buckets: 3, history_bucket_duration: 60 },
     });
 }
 

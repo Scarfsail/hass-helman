@@ -8,6 +8,8 @@ import type { TreeItem } from "../shared/data/tree-item";
 import { hydrateDeviceTree } from "../shared/data/tree-item-hydrator";
 import { HistoryEngine } from "../shared/data/history-engine";
 import { deviceEntityIds, findDeviceForEntity } from "../shared/data/device-entities";
+import { getLocalizeFunction } from "../localize/localize";
+import { buildElectricityTree, type ElectricityTree } from "./electricity-tree";
 import "../node-detail/node-detail-dialog";
 import "../shared/schedule/dialogs/scheduling-day-editor-host";
 
@@ -45,6 +47,17 @@ export class HelmanEntityDetail extends LitElement {
             }
         }
         return byArea;
+    }
+
+    /**
+     * The way from the supply to every device: the distribution boxes, and the
+     * device tree with its entities, named in the user's language. A one-shot
+     * read like `entityIds`.
+     */
+    public static async electricityTree(hass: HomeAssistant): Promise<ElectricityTree> {
+        const payload = await getSharedHelmanStore(hass).getDeviceTree();
+        const localize = getLocalizeFunction(hass);
+        return buildElectricityTree(hydrateDeviceTree(payload, localize), payload.uiConfig.distribution_boxes, hass, localize);
     }
 
     // 3. Public & private properties & Host controller

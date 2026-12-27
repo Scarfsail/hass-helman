@@ -17,6 +17,7 @@ import {
 import {
   pruneUnassignablePhases,
 } from "../cards/shared/config/devices";
+import { pruneBreakerSettings } from "../cards/shared/config/distribution-boxes";
 import {
   configDefaultHint,
   fetchConfigDefaults,
@@ -246,7 +247,7 @@ export class HelmanConfigEditorPanel
     ];
     return (
       canonicalJson(this._config?.devices ?? null) !== canonicalJson(this._savedConfig?.devices ?? null) ||
-      scopes.some((scopeId) => Boolean(this._scopeYamlErrors[scopeId])) ||
+      this._hasScopeYamlErrors(scopes) ||
       this._devicesTab.list.hasYamlErrors()
     );
   }
@@ -935,12 +936,11 @@ export class HelmanConfigEditorPanel
   }
 
   private _hasBlockingDescendantYamlErrors(scopeId: ScopeId): boolean {
-    return getDescendantScopeIds(scopeId).some(
-      (descendantScopeId) => {
-        const error = this._scopeYamlErrors[descendantScopeId];
-        return typeof error === "string" && error.length > 0;
-      },
-    );
+    return this._hasScopeYamlErrors(getDescendantScopeIds(scopeId));
+  }
+
+  public _hasScopeYamlErrors(scopeIds: ScopeId[]): boolean {
+    return scopeIds.some((scopeId) => Boolean(this._scopeYamlErrors[scopeId]));
   }
 
   private _resetScopeYamlState(): void {
@@ -1157,13 +1157,14 @@ export class HelmanConfigEditorPanel
   }
 
   /**
-   * The draft as it is sent: a phase on a device that cannot carry one is
-   * wiring that cannot exist, so it is dropped from what is validated and
-   * saved. Never from the draft while editing, so a parent switched back to
-   * `3ph` before saving keeps its children's phases.
+   * The draft as it is sent: a phase or a breaker setting on a device that
+   * cannot carry one is wiring that cannot exist, so it is dropped from what
+   * is validated and saved. Never from the draft while editing, so a parent
+   * switched back to `3ph` before saving keeps its children's phases.
    */
   private _prunedConfig(): { config: JsonObject; pruned: boolean } {
     const config = cloneJson(this._config!);
+    pruneBreakerSettings(config);
     return { config, pruned: pruneUnassignablePhases(config) };
   }
 

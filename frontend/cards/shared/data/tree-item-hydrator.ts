@@ -33,6 +33,9 @@ export function hydrateItem(dto: TreeItemDTO, historyBuckets: number, localize: 
     item.snowCoverEntityId = dto.snowCoverEntityId;
     item.groups = dto.groups;
     item.phase = dto.phase ?? null;
+    item.distributionBoxId = dto.distributionBoxId;
+    item.isBreaker = dto.isBreaker;
+    item.roomCircuit = dto.roomCircuit;
     item.deviceId = dto.deviceId;
     item.offInModes = dto.offInModes;
     item.areaIds = dto.areaIds;

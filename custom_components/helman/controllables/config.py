@@ -109,6 +109,77 @@ def device_phase(device: Device) -> str | None:
     return phase if phase in DEVICE_PHASES else None
 
 
+#: The two wires a distribution box can hang on. Reserved: no box takes one as its id.
+BACKUP_LINE = "backup_line"
+GRID_LINE = "grid_line"
+DISTRIBUTION_LINES = (BACKUP_LINE, GRID_LINE)
+
+#: What a breaker can power in the areas it serves.
+ROOM_CIRCUITS = ("lights", "sockets")
+
+
+def read_distribution_boxes(
+    config: Mapping[str, Any] | None,
+) -> dict[str, Mapping[str, Any]]:
+    """``devices.distribution_boxes`` by box id, in config order.
+
+    A box without a usable id is left out, and so is a repeated id after the
+    first; the validator reports both.
+    """
+    raw_boxes = read_devices_section(config).get("distribution_boxes")
+    boxes: dict[str, Mapping[str, Any]] = {}
+    for box in raw_boxes if isinstance(raw_boxes, list) else []:
+        box_id = box.get("id") if isinstance(box, Mapping) else None
+        if isinstance(box_id, str) and box_id.strip() and box_id not in DISTRIBUTION_LINES:
+            boxes.setdefault(box_id, box)
+    return boxes
+
+
+def distribution_box_feeds(
+    box_id: str, boxes: Mapping[str, Mapping[str, Any]]
+) -> list[str]:
+    """What feeds a box, nearest first: the boxes above it, then their line.
+
+    A chain that comes back to itself ends there, with ``box_id`` in it when
+    the box is part of the loop.
+    """
+    feeds: list[str] = []
+    feed = boxes[box_id].get("fed_by")
+    while isinstance(feed, str) and feed not in feeds:
+        feeds.append(feed)
+        feed = boxes[feed].get("fed_by") if feed in boxes else None
+    return feeds
+
+
+def is_backed_up(box_id: str, boxes: Mapping[str, Mapping[str, Any]]) -> bool | None:
+    """Whether a box works in a power cut; ``None`` when no line is known above it."""
+    line = next(reversed(distribution_box_feeds(box_id, boxes)), None)
+    return line == BACKUP_LINE if line in DISTRIBUTION_LINES else None
+
+
+def device_distribution_box(
+    device: Device, parent: Device | None, boxes: Mapping[str, Mapping[str, Any]]
+) -> str | None:
+    """The box a top-level device's breaker sits in; the devices under it share it."""
+    box_id = device.get("distribution_box")
+    if parent is not None or not isinstance(box_id, str) or box_id not in boxes:
+        return None
+    return box_id
+
+
+def is_breaker(device: Device, parent: Device | None) -> bool:
+    """Whether a top-level device's switch cuts the power to everything behind it."""
+    return parent is None and device.get("breaker") is True
+
+
+def device_room_circuit(device: Device, parent: Device | None) -> list[str]:
+    """What a breaker powers in its areas, of :data:`ROOM_CIRCUITS`; empty for only its devices."""
+    circuits = device.get("room_circuit")
+    if not is_breaker(device, parent) or not isinstance(circuits, list):
+        return []
+    return [circuit for circuit in ROOM_CIRCUITS if circuit in circuits]
+
+
 def device_extra_areas(device: Device) -> list[str]:
     """The Home Assistant areas the user added to the ones a device serves by itself."""
     areas = device.get("extra_areas")

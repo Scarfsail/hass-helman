@@ -26,18 +26,23 @@ from .recent_power_history import read_recent_power_history
 from .controllables.areas import entity_area_id, resolve_device_areas
 from .controllables.config import (
     Device,
+    device_distribution_box,
     device_groups,
     device_energy_entity,
     device_off_in_modes,
     device_phase,
     device_power_entity,
+    device_room_circuit,
     entity_friendly_name,
+    is_backed_up,
+    is_breaker,
     is_estimated,
     is_schedulable,
     iter_devices,
     peek_controllable_id,
     peek_controllable_kind,
     read_carved_meters,
+    read_distribution_boxes,
     read_groupings,
     read_name_cleaner_regex,
     resolve_device_icon,
@@ -232,6 +237,12 @@ class TreeItemDTO:
     # wiring the house detail estimates per-phase load from; ``None`` when
     # unassigned and for every other item.
     phase: str | None = None
+    # A top-level house device's distribution box, whether its switch is a
+    # breaker, and what that breaker powers in its areas; ``None``, ``False``
+    # and empty when unset and for every other item.
+    distribution_box_id: str | None = None
+    is_breaker: bool = False
+    room_circuit: list[str] = field(default_factory=list)
     # The house modes a house device is off in; empty when no mode switches it.
     off_in_modes: list[str] = field(default_factory=list)
     # The Home Assistant areas a house device serves, those it serves without
@@ -292,6 +303,9 @@ class TreeItemDTO:
             "isEstimated": self.is_estimated,
             "deviceId": self.device_id,
             "phase": self.phase,
+            "distributionBoxId": self.distribution_box_id,
+            "isBreaker": self.is_breaker,
+            "roomCircuit": self.room_circuit,
             "offInModes": self.off_in_modes,
             "areaIds": self.area_ids,
             "derivedAreaIds": self.derived_area_ids,
@@ -419,6 +433,7 @@ class HelmanTreeBuilder:
             "productionTotalSensorId": PRODUCTION_TOTAL_ENTITY_ID,
             "uiConfig": {
                 "device_groupings": groupings,
+                "distribution_boxes": self._distribution_boxes(),
                 "history_buckets": recent_power_history["samples"],
                 "history_bucket_duration": recent_power_history[
                     "sampling_interval_seconds"
@@ -427,6 +442,24 @@ class HelmanTreeBuilder:
         }
 
         return DeviceTree(tree, TreeIndex.from_tree(tree))
+
+    def _distribution_boxes(self) -> list[dict[str, Any]]:
+        """The boxes in config order; the card orders and names them, in the user's language."""
+        boxes = read_distribution_boxes(self._config)
+
+        def text(value: Any) -> str | None:
+            return value if isinstance(value, str) and value.strip() else None
+
+        return [
+            {
+                "id": box_id,
+                "name": text(box.get("name")),
+                "areaId": text(box.get("area")),
+                "fedBy": text(box.get("fed_by")),
+                "backedUp": is_backed_up(box_id, boxes),
+            }
+            for box_id, box in boxes.items()
+        ]
 
     def _make_source_node(
         self,
@@ -521,8 +554,15 @@ class HelmanTreeBuilder:
             entity_area=partial(entity_area_id, self._hass),
         )
 
-        def apply_groups_and_phase(item: TreeItemDTO, device: Device) -> None:
+        boxes = read_distribution_boxes(self._config)
+
+        def apply_wiring_and_groups(
+            item: TreeItemDTO, device: Device, parent: Device | None
+        ) -> None:
             item.phase = device_phase(device)
+            item.distribution_box_id = device_distribution_box(device, parent, boxes)
+            item.is_breaker = is_breaker(device, parent)
+            item.room_circuit = device_room_circuit(device, parent)
             item.groups = device_groups(device)
             item.group_badge_texts = [
                 names[group_id]
@@ -584,7 +624,7 @@ class HelmanTreeBuilder:
                 derived_area_ids=areas[id(device)].derived_area_ids,
                 counted_area_id=areas[id(device)].counted_area_id,
             )
-            apply_groups_and_phase(item, device)
+            apply_wiring_and_groups(item, device, parent)
             devices[id(device)] = item
             (parent_device.children if parent_device is not None else tree).append(item)
 

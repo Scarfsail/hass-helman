@@ -47,6 +47,13 @@ import {
     validationPath,
 } from "../config/devices";
 import {
+    assignDistributionBox,
+    draftDistributionBoxes,
+    isBreaker,
+    ownRoomCircuit,
+    ROOM_CIRCUITS,
+} from "../config/distribution-boxes";
+import {
     entityGroupKey,
     renderEntityGroup,
     type EntityGroupOptions,
@@ -86,7 +93,8 @@ import { resolvedDraft } from "../config/resolved-draft";
 import { defineOnce } from "../define-once";
 import { draftHouseModes, expandOffModes, houseModeName } from "../house-modes";
 import type { HaEntityPickerEntityFilterFunc } from "../../../types/ha";
-import { areaName } from "../areas";
+import { areaIdsByName, areaName } from "../areas";
+import { distributionBoxName, inChainOrder } from "../distribution-boxes";
 import type { TreeItem } from "../data/tree-item";
 import { deviceAnchors, haDeviceEntityFilter, sharedHaDevice } from "./device-scope";
 
@@ -137,7 +145,7 @@ const APPLIANCE_ICON_SELECTOR = {
  * A device's folded "More settings" rows, in the order they are listed. The
  * fields every device is set up with are open above them.
  */
-type RowKey = "profile" | "parent" | "house_modes" | "groups" | "areas" | "ha_device" | "share" | "use_modes" | "eco_gears";
+type RowKey = "profile" | "parent" | "house_modes" | "groups" | "areas" | "breaker" | "ha_device" | "share" | "use_modes" | "eco_gears";
 
 /**
  * What the editor emits when the reader changes something: the value now at
@@ -195,6 +203,7 @@ function rowOfIssue(devicePath: readonly PathSegment[], issuePath: string): RowK
     if (under("off_in_modes")) return "house_modes";
     if (under("groups") || under("phase")) return "groups";
     if (under("extra_areas") || under("rest_area")) return "areas";
+    if (under("distribution_box") || under("breaker") || under("room_circuit")) return "breaker";
     if (under("consumption.children_tolerance_percent")) return "share";
     if (under("controls.use_mode.values")) return "use_modes";
     if (under("controls.eco_gear.values")) return "eco_gears";
@@ -738,6 +747,14 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
         }
     }
 
+    /** Open the card at one of its "More settings" rows, and bring that into view. */
+    async openRow(key: RowKey): Promise<void> {
+        this.querySelector<HTMLDetailsElement>("details.device-card")!.open = true;
+        this._openRows = new Set([...this._openRows, key]);
+        await this.updateComplete;
+        this.querySelector(`details.more-row[data-row="${key}"]`)?.scrollIntoView({ block: "center" });
+    }
+
     /**
      * One "More settings" row: its title, a line saying what it is set to,
      * and its fields, which open in place. Open while the reader keeps it open.
@@ -881,6 +898,7 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
                             this._renderHouseModesRow(resolved),
                             this._renderGroupsRow(device),
                             this._renderAreasRow(device),
+                            this._renderBreakerRow(device),
                             haDevice || showAll ? this._renderHaDeviceRow(haDevice, id) : nothing,
                             this._renderShareRow(resolved),
                             kind === "ev_charger" ? this._renderEvChargerRows(resolved) : nothing,
@@ -1134,14 +1152,12 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
         const path = this.path;
         if (path[1] !== "consumers") return nothing;
         const nameOf = (areaId: string) => areaName(this.hass, areaId);
-        const areas = this.hass?.areas ?? {};
         const derived = this.savedNode?.derivedAreaIds ?? [];
         const extra = stringItems(device.extra_areas);
         const setExtra = (areaIds: string[]) => this.setValue([...path, "extra_areas"], areaIds.length ? areaIds : undefined);
         const listed = [...new Set([...derived, ...extra])];
-        const addable = Object.keys(areas)
-            .filter((areaId) => !extra.includes(areaId))
-            .sort((a, b) => nameOf(a).localeCompare(nameOf(b)));
+        const known = areaIdsByName(this.hass);
+        const addable = known.filter((areaId) => !extra.includes(areaId));
         /** The devices right under this one that serve the area. */
         const servedBy = (areaId: string) =>
             this.savedNode!.children.filter((child) => child.areaIds.includes(areaId)).map((child) => child.name).join(", ");
@@ -1197,9 +1213,101 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
                     </div>
                     <div class="toggle-row-description">${this.t("editor.areas.added_note")}</div>
                 </div>
-                ${this._renderRestAreaField(device, listed.filter((areaId) => derived.includes(areaId) || areaId in areas))}
+                ${this._renderRestAreaField(device, listed.filter((areaId) => derived.includes(areaId) || known.includes(areaId)))}
             `,
         );
+    }
+
+    /**
+     * The box the device's breaker sits in, whether its switch is that breaker,
+     * and what it powers in its areas. A device under another one shares the
+     * box of the top-level device it hangs under, and has none of these.
+     */
+    private _renderBreakerRow(device: JsonObject): TemplateResult | typeof nothing {
+        const path = this.path;
+        if (path[1] !== "consumers") return nothing;
+        const boxes = draftDistributionBoxes(this.config);
+        const topPath = path.slice(0, 3);
+        const top = asJsonObject(this.getValue(topPath)) ?? {};
+        // The stored id, so that one naming a box that is gone is shown and can be changed.
+        const current = stringValue(top.distribution_box);
+        const currentBox = boxes.find(({ id }) => id === current);
+        const nameOf = (box: (typeof boxes)[number]) => distributionBoxName(box, this.hass, this.localize);
+        const boxName = currentBox ? nameOf(currentBox) : current || this.t("editor.distribution_boxes.none");
+        if (this.parent) {
+            return this._renderRow("breaker", "editor.distribution_boxes.row", boxName, html`
+                <div class="field">
+                    ${renderLabelRow(this, "editor.distribution_boxes.box", "editor.distribution_boxes.inherited_help")}
+                    <input
+                        class="distribution-box-inherited"
+                        .value=${this.t("editor.distribution_boxes.inherited", {
+                            parent: deviceName(this, this.inspections, top, topPath),
+                            box: boxName,
+                        })}
+                        readonly
+                    />
+                </div>
+            `);
+        }
+        const breaker = isBreaker(device);
+        const circuits = ownRoomCircuit(device);
+        const summary = [
+            boxName,
+            ...(breaker ? [this.t("distribution_box.breaker")] : []),
+            ...circuits.map((id) => this.t(`distribution_box.${id}`)),
+        ].join(" · ");
+        return this._renderRow("breaker", "editor.distribution_boxes.row", summary, html`
+            <div class="field">
+                ${renderLabelRow(this, "editor.distribution_boxes.box", "editor.distribution_boxes.box_help")}
+                <select
+                    class="device-distribution-box"
+                    aria-label=${this.t("editor.distribution_boxes.box")}
+                    .value=${live(current)}
+                    @change=${(event: Event) => {
+                        const value = (event.currentTarget as HTMLSelectElement).value;
+                        this._mutate(path, (draft) => assignDistributionBox(draft, path, value || null));
+                    }}
+                >
+                    <option value="" ?selected=${current === ""}>${this.t("editor.distribution_boxes.none")}</option>
+                    ${inChainOrder(boxes).map(({ box }) => html`
+                        <option value=${box.id} ?selected=${box.id === current}>${nameOf(box)}</option>
+                    `)}
+                    ${current && !currentBox ? html`<option value=${current} selected>${current}</option>` : nothing}
+                </select>
+            </div>
+            ${renderToggleRow(this, "editor.distribution_boxes.is_breaker", {
+                checked: breaker,
+                description: this.t("editor.distribution_boxes.is_breaker_note"),
+                // Off is stored too, so that it is not suggested again.
+                onChange: (checked) => this.setValue([...path, "breaker"], checked),
+            })}
+            ${breaker
+                ? html`
+                    <div class="field">
+                        <label>${this.t("editor.distribution_boxes.room_circuit")}</label>
+                        <div class="toggle-row-description">${this.t("editor.distribution_boxes.room_circuit_note")}</div>
+                        <div class="mode-chips" role="group" aria-label=${this.t("editor.distribution_boxes.room_circuit")}>
+                            ${ROOM_CIRCUITS.map(({ id, icon }) => {
+                                const on = circuits.includes(id);
+                                return html`
+                                    <button
+                                        type="button"
+                                        class="mode-chip"
+                                        style="--mode-color: var(--primary-color)"
+                                        aria-pressed=${on ? "true" : "false"}
+                                        @click=${() => {
+                                            const next = ROOM_CIRCUITS.map((circuit) => circuit.id)
+                                                .filter((circuit) => (circuit === id ? !on : circuits.includes(circuit)));
+                                            this.setValue([...path, "room_circuit"], next.length ? next : undefined);
+                                        }}
+                                    ><ha-icon .icon=${icon}></ha-icon><span>${this.t(`distribution_box.${id}`)}</span></button>
+                                `;
+                            })}
+                        </div>
+                    </div>
+                `
+                : nothing}
+        `);
     }
 
     /**

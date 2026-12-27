@@ -861,9 +861,20 @@
     "areas_also_in_count": "Also in {count} other areas",
     "areas_serves_count": "Serves {count} areas",
     "areas_total": "of {power}",
+    "distribution_boxes": "Distribution boxes",
+    "no_distribution_box": "No distribution box",
     "others": "Others",
     "show_more": "More",
     "show_less": "Less"
+  },
+  "distribution_box": {
+    "backup_line": "Backup line",
+    "grid_line": "Grid line",
+    "backed_up": "backed up",
+    "grid_only": "grid only",
+    "breaker": "Breaker",
+    "lights": "Lights",
+    "sockets": "Sockets"
   },
   "helman_card_editor": {
     "fields": {

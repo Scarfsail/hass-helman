@@ -205,6 +205,7 @@ test("the device settings sit above the list and the regex renames the cards", a
     const sections = page.locator("helman-config-editor-panel").locator("details.section-card");
     expect(await tabSections(page)).toEqual([
         { label: "Device settings", open: false },
+        { label: "Distribution boxes", open: false },
         { label: "Groupings and phases", open: false },
         { label: "Consumers", open: false },
     ]);
@@ -1278,7 +1279,7 @@ test("the EV charger gets a meter and its lists but no projection", async ({ pag
         projection: window.__own("ev", ".projection-strategy").length,
     }));
     expect(layout).toEqual({
-        rows: ["profile", "parent", "groups", "areas", "use_modes", "eco_gears"],
+        rows: ["profile", "parent", "groups", "areas", "breaker", "use_modes", "eco_gears"],
         vehicles: ["Vehicles"],
         projection: 0,
     });

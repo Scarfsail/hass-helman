@@ -103,6 +103,12 @@ export interface TreeItemDTO extends TreeItemDTOBase, EnergyNodeFields {
     isEstimated: boolean;
     /** A house device's own wiring, `null` when unassigned and for every other node. */
     phase?: DevicePhase | null;
+    /** The distribution box a top-level house device's breaker sits in; `null` for every other node. */
+    distributionBoxId: string | null;
+    /** A top-level house device whose switch cuts the power to everything behind it. */
+    isBreaker: boolean;
+    /** What that breaker powers in the areas it serves; empty when only its own devices. */
+    roomCircuit: RoomCircuit[];
     /** A house device's config id, `null` for every other node. */
     deviceId: string | null;
     /** The house modes a house device is off in; on in the others. Empty: no mode switches it. */
@@ -118,6 +124,9 @@ export interface TreeItemDTO extends TreeItemDTOBase, EnergyNodeFields {
 /** The house phase a device is wired to: one of the three, or all three. */
 export type DevicePhase = "L1" | "L2" | "L3" | "3ph";
 
+/** What a breaker can power in the areas it serves. */
+export type RoomCircuit = "lights" | "sockets";
+
 // ── UI config (part of the tree payload) ─────────────────────────────────────
 
 /** One entry of `devices.groupings`: an umbrella over groups, in display order. */
@@ -127,8 +136,20 @@ export interface DeviceGrouping {
     groups: { id: string; name: string; short_name: string }[];
 }
 
+/** One entry of `devices.distribution_boxes`, in config order. */
+export interface DistributionBox {
+    id: string;
+    name: string | null;
+    areaId: string | null;
+    /** `backup_line`, `grid_line` or the id of another box. */
+    fedBy: string | null;
+    /** Whether it works in a power cut; `null` when no line is known above it. */
+    backedUp: boolean | null;
+}
+
 export interface HelmanUiConfig {
     device_groupings: DeviceGrouping[];
+    distribution_boxes: DistributionBox[];
     history_buckets: number;
     history_bucket_duration: number;
 }
