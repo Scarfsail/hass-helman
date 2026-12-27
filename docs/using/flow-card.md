@@ -24,7 +24,7 @@
 - **Tap an icon** (sun, battery, pylon, house, a device's icon) to open its [node detail](node-details.md).
 - **Tap a row** to open or close its children.
 - **More** shows the devices beyond the first few.
-- **Group by** re-files the tree by one of your [groupings](../devices/groupings.md), for example by breaker box. Children assigned to a different group than their parent move to that group, and the parent's power drops accordingly, so the totals of a grouping add up.
+- **Group by** re-files the tree by one of your [groupings](../devices/groupings.md), for example by what to turn off at night. Children assigned to a different group than their parent move to that group, and the parent's power drops accordingly, so the totals of a grouping add up.
 - **Group by → Modes** lists the devices each [house mode](../devices/house-mode-devices.md) turns off, including those it takes from another mode, with the power they draw now. The current mode's icon is filled. The chip is there once a mode has a device.
     - A device is listed under every mode that turns it off, so the mode totals overlap and do not add up to the house.
     - A child stays under a parent the mode turns off, even when the child itself is not off in that mode. When the mode leaves the parent on, the child is listed on its own.
@@ -45,6 +45,16 @@
 - **A dashed row** is a device that serves two or more areas. The other ones are under its name: *Also in Bedroom*, or *Also in 6 other areas* when there are more than two.
 - **No area** holds devices without an area, under their parents. A parent's remaining power is here too when the only area it serves is known from the devices under it and one of them has no area and nothing under it. Give a device an area in Home Assistant or with **Add area** in the [device editor](../devices/areas.md#setting-it-up), and a parent's remaining power one with **Count the rest in** there.
 - Tap a device in any of the groups to open its detail, with all its subdevices.
+
+### Distribution boxes
+
+**Group by → Distribution boxes** shows what each [distribution box](../devices/distribution-boxes.md) draws now. The chip is there once you have a box.
+
+![Flow card grouped by Distribution boxes](../assets/images/flow-card-group-by-boxes.png){ .shot .shot--narrow }
+
+- **Each top-level device is in one box, with everything under it**, so every watt counts once. A device without a power sensor of its own counts with what the devices under it read.
+- **The boxes follow the wiring**, not their power: a box is followed by the ones it feeds. The devices inside a box are sorted by power as usual.
+- **No distribution box** is last and holds the devices in none.
 
 ## Why the numbers add up
 

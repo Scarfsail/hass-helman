@@ -1,4 +1,4 @@
-import { mdiHistory, mdiSineWave } from "@mdi/js";
+import { mdiFuse, mdiHistory, mdiSineWave } from "@mdi/js";
 import {
   createDocumentScopeAdapter,
   createPathScopeAdapter,
@@ -34,6 +34,7 @@ export type ScopeId =
   | "section:automation.appliance_optimizer_pipeline"
   | "section:automation.system_optimizer_pipeline"
   | "section:devices.settings"
+  | "section:devices.distribution_boxes"
   | "section:devices.groupings"
   | "section:devices.consumers";
 
@@ -77,6 +78,7 @@ export const SECTION_ICONS: Record<string, string> = {
   "section:automation.appliance_optimizer_pipeline": "M4,7H20V9H4V7M4,11H20V13H4V11M4,15H14V17H4V15",
   "section:automation.system_optimizer_pipeline": "M4,7H20V9H4V7M4,11H20V13H4V11M4,15H14V17H4V15",
   "section:devices.settings": CONFIGURATION_ICON,
+  "section:devices.distribution_boxes": mdiFuse,
   "section:devices.groupings": "M5.5,7A1.5,1.5 0 0,1 4,5.5A1.5,1.5 0 0,1 5.5,4A1.5,1.5 0 0,1 7,5.5A1.5,1.5 0 0,1 5.5,7M21.41,11.58L12.41,2.58C12.05,2.22 11.55,2 11,2H4C2.89,2 2,2.89 2,4V11C2,11.55 2.22,12.05 2.59,12.41L11.58,21.41C11.95,21.77 12.45,22 13,22C13.55,22 14.05,21.77 14.41,21.41L21.41,14.41C21.77,14.05 22,13.55 22,13C22,12.44 21.77,11.94 21.41,11.58Z",
   "section:devices.consumers": "M5,3H19A2,2 0 0,1 21,5V19A2,2 0 0,1 19,21H5A2,2 0 0,1 3,19V5A2,2 0 0,1 5,3M7,7V9H17V7H7M7,11V13H12V11H7Z",
 };
@@ -126,6 +128,7 @@ export const SECTION_SCOPE_IDS = {
   },
   devices: {
     settings: "section:devices.settings",
+    distribution_boxes: "section:devices.distribution_boxes",
     groupings: "section:devices.groupings",
     consumers: "section:devices.consumers",
   },
@@ -335,6 +338,17 @@ export const EDITOR_SCOPES = {
     tabId: "devices",
     labelKey: "editor.sections.device_settings",
     adapter: createProjectionScopeAdapter(DEVICES_SETTINGS_MEMBERS),
+  },
+  [SECTION_SCOPE_IDS.devices.distribution_boxes]: {
+    id: SECTION_SCOPE_IDS.devices.distribution_boxes,
+    kind: "section",
+    parentId: TAB_SCOPE_IDS.devices,
+    tabId: "devices",
+    labelKey: "editor.distribution_boxes.title",
+    adapter: createPathScopeAdapter(["devices", "distribution_boxes"], {
+      emptyValue: EMPTY_ARRAY,
+      rootKind: "array",
+    }),
   },
   [SECTION_SCOPE_IDS.devices.groupings]: {
     id: SECTION_SCOPE_IDS.devices.groupings,

@@ -104,6 +104,7 @@ nav:
       - EV charger: devices/ev-charger.md
       - Groupings and phases: devices/groupings.md
       - Areas: devices/areas.md
+      - Distribution boxes and breakers: devices/distribution-boxes.md
       - Switching devices by house mode: devices/house-mode-devices.md
       - Hardware profiles: devices/hardware-profiles.md
   - Data and learning:

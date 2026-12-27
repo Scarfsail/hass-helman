@@ -68,6 +68,8 @@ Helman replaces fixed rules with a plan built from tomorrow's forecast, your tar
 
 **What each room draws.** Group the flow card by Home Assistant areas. A breaker that feeds several rooms is listed in each of them and counted once, and its detail shows every room it serves.
 
+**What runs in a power cut.** Say which distribution box each breaker sits in and what feeds the box. The flow card then groups by boxes, and one named after its area says if it is backed up or grid only.
+
 **House modes that switch devices.** Night, Away, Vacation: pick the devices each mode turns off, and Helman switches them when the mode changes, confirms each one and retries those that did not follow.
 
 **Preview the schedule.** Helman starts planning at setup and applies scheduled actions only when you turn on **Execute actions**. The separate **House modes control devices** switch is on by default and lets house modes switch the devices you assign.

@@ -6,10 +6,10 @@ import {
 import { html, nothing, type ReactiveController, type TemplateResult } from "lit";
 import { repeat } from "lit/directives/repeat.js";
 import { keyed } from "lit/directives/keyed.js";
-import { mdiDragVertical } from "@mdi/js";
+import { mdiDragVertical, mdiFuse } from "@mdi/js";
 import { LatestRequest } from "../../cards/shared/data/latest-request";
 import { callHelman } from "../../cards/shared/data/helman-commands";
-import { SECTION_SCOPE_IDS } from "../config-editor-scopes";
+import { SECTION_SCOPE_IDS, type ScopeId } from "../config-editor-scopes";
 import {
   countSummary,
   formatError,
@@ -17,8 +17,10 @@ import {
   renderBooleanField,
   renderLabelRow,
   renderMoreRow,
+  renderOptionalSelect,
   renderOptionalTextField,
   renderSvgIcon,
+  setOptionalString,
   stringValue,
 } from "../../cards/shared/config/form-fields";
 import {
@@ -54,8 +56,28 @@ import {
   type GroupedDeviceEntry,
 } from "../../cards/shared/config/devices";
 import {
+  assignDistributionBox,
+  consumerBoxes,
+  convertGroupingToBoxes,
+  DISTRIBUTION_BOXES_PATH,
+  DISTRIBUTION_LINES,
+  draftDistributionBoxes,
+  isBreaker,
+  isDistributionLine,
+  ownRoomCircuit,
+  possibleFeeds,
+  removeDistributionBox,
+  ROOM_CIRCUITS,
+  suggestBreakers,
+  type DraftDistributionBox,
+} from "../../cards/shared/config/distribution-boxes";
+import { areaIdsByName, areaName } from "../../cards/shared/areas";
+import { distributionBoxName, inChainOrder } from "../../cards/shared/distribution-boxes";
+import { entityGroupKey } from "../../cards/shared/config/entity-group";
+import {
   deviceIdentityTargets,
   deviceName,
+  type HelmanDeviceEditor,
 } from "../../cards/shared/devices/helman-device-editor";
 import type { EnergyDeviceRow, EnergyExportPreview, EnergyImportPreview } from "../../cards/helman-api";
 import { configDefaultValue } from "../../cards/shared/config/config-defaults";
@@ -74,7 +96,7 @@ const stopEvent = (event: Event): void => event.stopPropagation();
  * Controller for the Devices tab.
  *
  * Exposes inspection targets to the panel (`extraTargets`) and owns filter state,
- * energy import preview, and groupings / phase board mutations. Device lists
+ * energy import preview, and distribution box / groupings / phase board mutations. Device lists
  * and their YAML modes are shared with the device edit dialog.
  */
 export class DevicesTabController implements ReactiveController {
@@ -325,13 +347,76 @@ export class DevicesTabController implements ReactiveController {
       input.value = oldId;
       return null;
     }
-    this.list.resetDeviceModes();
-    this.host._omitScopeIdsFromYaml([SECTION_SCOPE_IDS.devices.consumers]);
+    this.closeDevicesYaml();
     this.host._applyMutation((draft) => {
       setValueAtPath(draft, [...listPath, index, "id"], newId);
       rewrite(draft, oldId, newId);
     });
     return newId;
+  }
+
+  /** Before a change that rewrites devices: an open YAML editor of theirs would write the old ones back. */
+  closeDevicesYaml(): void {
+    this.list.resetDeviceModes();
+    this.host._omitScopeIdsFromYaml([SECTION_SCOPE_IDS.devices.consumers]);
+  }
+
+  /** Whether the devices' YAML, or that of `scopeIds`, has an error; closing it would lose the text, so the user is told. */
+  refuseBrokenYaml(scopeIds: ScopeId[] = []): boolean {
+    const broken = this.list.hasYamlErrors() ||
+      this.host._hasScopeYamlErrors([SECTION_SCOPE_IDS.devices.consumers, ...scopeIds]);
+    if (broken) this.host.setMessage({ kind: "error", text: this.host._t("editor.messages.fix_open_yaml_errors") });
+    return broken;
+  }
+
+  handleAddBox = (): void => {
+    const taken = [...DISTRIBUTION_LINES, ...draftDistributionBoxes(this.host.config).map(({ id }) => id)];
+    this.host._applyMutation((draft) => {
+      appendListItem(draft, DISTRIBUTION_BOXES_PATH, { id: slugId("", taken, "box") });
+    });
+  };
+
+  handleRemoveBox(box: DraftDistributionBox): void {
+    if (this.refuseBrokenYaml()) return;
+    this.closeDevicesYaml();
+    this.host._applyMutation((draft) => removeDistributionBox(draft, box));
+  }
+
+  handleUseAsBoxes(grouping: JsonObject): void {
+    if (this.refuseBrokenYaml([SECTION_SCOPE_IDS.devices.distribution_boxes])) return;
+    this.closeDevicesYaml();
+    this.host._omitScopeIdsFromYaml([SECTION_SCOPE_IDS.devices.distribution_boxes]);
+    this.host._applyMutation((draft) => convertGroupingToBoxes(draft, grouping));
+    this.host.setMessage({ kind: "info", text: this.host._t("editor.distribution_boxes.converted") });
+  }
+
+  handleSuggestBreakers = (): void => {
+    if (this.refuseBrokenYaml()) return;
+    let marked = 0;
+    this.host._applyMutation((draft) => {
+      marked = suggestBreakers(draft, (device, path) => deviceName(this.host, this.host.inspections.results, device, path));
+      return marked > 0;
+    });
+    if (marked > 0) this.closeDevicesYaml();
+    this.host.setMessage({
+      kind: "info",
+      text: marked > 0
+        ? countSummary(this.host, "editor.distribution_boxes.suggested", marked)
+        : this.host._t("editor.distribution_boxes.none_suggested"),
+    });
+  };
+
+  /** Opens a device's own editor at its breaker and distribution box, whatever hides it now. */
+  async openBreakerRow(path: PathSegment[]): Promise<void> {
+    if (this.refuseBrokenYaml()) return;
+    this.closeDevicesYaml();
+    this.deviceFilter = "all";
+    await this.host.updateComplete;
+    const editors = this.host.renderRoot.querySelectorAll<HelmanDeviceEditor>("helman-device-editor");
+    const editor = [...editors].find((candidate) => entityGroupKey(candidate.path) === entityGroupKey(path));
+    if (!editor) return;
+    editor.closest<HTMLDetailsElement>("details.section-card")!.open = true;
+    await editor.openRow("breaker");
   }
 
   handleRemoveGroup(groupingIndex: number, groupIndex: number): void {
@@ -498,22 +583,36 @@ export function renderDeviceFilter(
 
 type MemberDrag = { path: PathSegment[]; source: string | null };
 type MemberDetails = (entry: DeviceEntry, name: string) => TemplateResult;
-/** Why a member cannot be dragged out of this list; its chip is dashed. */
-type FixedMember = (entry: DeviceEntry) => string | undefined;
+/** How a lane draws its chips and what they do besides being dragged. */
+interface MemberOptions {
+  details?: MemberDetails;
+  /** Why a member cannot be dragged out of this list; its chip is dashed. */
+  fixed?: (entry: DeviceEntry) => string | undefined;
+  /** What a member lacks that the others have; its chip is dashed too. */
+  lacks?: (entry: DeviceEntry) => string | undefined;
+  onOpen?: (entry: DeviceEntry) => void;
+}
 
 function renderMemberChip(
   host: HelmanConfigEditorPanel,
   entry: DeviceEntry,
   source: string | null,
-  details?: MemberDetails,
-  fixed?: FixedMember,
+  { details, fixed, lacks, onOpen }: MemberOptions,
 ): TemplateResult {
   const { device, parent, path } = entry;
   const name = deviceName(host, host.inspections.results, device, path);
   const reason = fixed?.(entry);
+  const lack = lacks?.(entry);
   return html`
-    <div class="member-chip ${reason ? "fixed" : "draggable"}" title=${reason ?? nothing}
-      data-device-id=${stringValue(device.id)} .sortableData=${{ path, source }}>
+    <div class="member-chip ${reason ? "fixed" : "draggable"}${lack ? " lacking" : ""}" title=${reason ?? lack ?? nothing}
+      data-device-id=${stringValue(device.id)} .sortableData=${{ path, source }}
+      role=${onOpen ? "button" : nothing} tabindex=${onOpen ? "0" : nothing}
+      @click=${onOpen ? () => onOpen(entry) : nothing}
+      @keydown=${onOpen ? (event: KeyboardEvent) => {
+        if (event.key !== "Enter" && event.key !== " ") return;
+        event.preventDefault();
+        onOpen(entry);
+      } : nothing}>
       ${reason ? nothing : renderSvgIcon(mdiDragVertical, "member-chip-glyph")}
       <span class="member-name">${name}</span>
       ${details ? details(entry, name) : parent
@@ -530,8 +629,7 @@ export function renderGroupMembers(
   bucketId: string | null,
   members: DeviceEntry[],
   assign: ((draft: JsonObject, path: PathSegment[], target: string | null, source: string | null) => boolean) | null,
-  details?: MemberDetails,
-  fixed?: FixedMember,
+  options: MemberOptions = {},
 ): TemplateResult {
   return html`
     <ha-sortable
@@ -551,7 +649,7 @@ export function renderGroupMembers(
         ${repeat(
           members,
           (entry) => entry.path.join("."),
-          (entry) => renderMemberChip(host, entry, bucketId, details, fixed),
+          (entry) => renderMemberChip(host, entry, bucketId, options),
         )}
       </div>
     </ha-sortable>
@@ -714,6 +812,15 @@ export function renderGrouping(
           (draft, devicePath, groupId) => assignGroup(draft, devicePath, groupingId, groupId),
         ),
       )}
+      ${groups.length > 0 && draftDistributionBoxes(host.config).length === 0
+        ? html`
+            <div class="section-footer inline-actions">
+              <button type="button" class="add-button use-as-boxes" @click=${() => controller.handleUseAsBoxes(grouping)}>
+                ${host._t("editor.distribution_boxes.use_grouping")}
+              </button>
+            </div>
+          `
+        : nothing}
     `,
   );
 }
@@ -781,12 +888,138 @@ export function renderPhaseBoard(
   );
 }
 
+/** One setting of a box as a select; a stored value that is not offered stays picked. */
+function renderBoxSelect(
+  host: HelmanConfigEditorPanel,
+  path: PathSegment[],
+  labelKey: string,
+  offered: string[],
+  labelOf: (value: string) => string,
+): TemplateResult {
+  const stored = stringValue(host._getValue(path));
+  const options = [...new Set([...offered, ...(stored ? [stored] : [])])].map((value) => ({ value, label: labelOf(value) }));
+  return html`<div class="field field-compact">${renderOptionalSelect(host, path, labelKey, options, labelOf(""))}</div>`;
+}
+
+/** What each lane of the board shares: its chips drag between the boxes and open the device at its breaker. */
+function renderBoxMembers(
+  host: HelmanConfigEditorPanel,
+  controller: DevicesTabController,
+  boxId: string | null,
+  members: GroupedDeviceEntry[],
+): TemplateResult {
+  return renderGroupMembers(
+    host,
+    "helman-distribution-boxes",
+    boxId,
+    members.filter((entry) => entry.group === boxId),
+    (draft, devicePath, target) => {
+      if (controller.refuseBrokenYaml()) return false;
+      controller.closeDevicesYaml();
+      return assignDistributionBox(draft, devicePath, target);
+    },
+    {
+      details: ({ device }) => {
+        const circuits = ownRoomCircuit(device);
+        return html`${ROOM_CIRCUITS.filter(({ id }) => circuits.includes(id)).map(({ id, icon }) => {
+          const label = host._t(`distribution_box.${id}`);
+          return html`<ha-icon class="room-circuit" .icon=${icon} title=${label} aria-label=${label}></ha-icon>`;
+        })}`;
+      },
+      lacks: ({ device }) => (isBreaker(device) ? undefined : host._t("editor.distribution_boxes.not_a_breaker")),
+      onOpen: ({ path }) => void controller.openBreakerRow(path),
+    },
+  );
+}
+
+function renderDistributionBox(
+  host: HelmanConfigEditorPanel,
+  controller: DevicesTabController,
+  box: DraftDistributionBox,
+  depth: number,
+  boxes: DraftDistributionBox[],
+  members: GroupedDeviceEntry[],
+): TemplateResult {
+  const path = [...DISTRIBUTION_BOXES_PATH, box.index];
+  const nameOf = (id: string) => {
+    const named = boxes.find((other) => other.id === id);
+    return named ? distributionBoxName(named, host.hass, host.localizeFunction) : id;
+  };
+  const feedLabel = (id: string) => host._t("editor.distribution_boxes.fed_by_value", {
+    source: !id
+      ? host._t("editor.distribution_boxes.not_set")
+      : isDistributionLine(id) ? host._t(`distribution_box.${id}`) : nameOf(id),
+  });
+  return html`
+    <div class="distribution-box" data-box-id=${box.id} style="--box-depth: ${depth}">
+      <div class="distribution-box-head">
+        ${renderSvgIcon(mdiFuse, "distribution-box-icon")}
+        <div class="field field-compact">
+          <input
+            class="box-name-input"
+            .value=${box.name ?? ""}
+            placeholder=${distributionBoxName({ ...box, name: null }, host.hass, host.localizeFunction)}
+            aria-label=${host._t("editor.distribution_boxes.name")}
+            @change=${(event: Event) =>
+              setOptionalString(host, [...path, "name"], (event.currentTarget as HTMLInputElement).value)}
+          />
+        </div>
+        ${renderBoxSelect(host, [...path, "area"], "editor.distribution_boxes.area", areaIdsByName(host.hass),
+          (areaId) => areaId ? areaName(host.hass, areaId) : host._t("editor.distribution_boxes.no_area"))}
+        ${renderBoxSelect(host, [...path, "fed_by"], "editor.distribution_boxes.fed_by",
+          [...DISTRIBUTION_LINES, ...possibleFeeds(box, boxes).map(({ id }) => id)], feedLabel)}
+        <div class="list-actions">
+          ${renderRemoveButton(host, {
+            className: "remove-box",
+            label: host._t("editor.distribution_boxes.remove"),
+            onRemove: () => controller.handleRemoveBox(box),
+          })}
+        </div>
+      </div>
+      ${renderBoxMembers(host, controller, box.id, members)}
+    </div>
+  `;
+}
+
+/**
+ * The boxes as cards, each directly under the one that feeds it and indented,
+ * with the top-level devices whose breaker sits in them; those in no box last.
+ */
+function renderDistributionBoxes(host: HelmanConfigEditorPanel, controller: DevicesTabController): TemplateResult {
+  const boxes = draftDistributionBoxes(host.config);
+  const members = consumerBoxes(host.config);
+  return html`
+    <div class="list-stack distribution-boxes">
+      ${boxes.length > 0
+        ? html`
+            ${repeat(
+              inChainOrder(boxes),
+              ({ box }) => `${box.index}:${box.id}`,
+              ({ box, depth }) => renderDistributionBox(host, controller, box, depth, boxes, members),
+            )}
+            ${renderLane(
+              host._t("editor.distribution_boxes.not_in_a_box"),
+              renderBoxMembers(host, controller, null, members),
+            )}
+          `
+        : html`<div class="message info">${host._t("editor.distribution_boxes.empty")}</div>`}
+      <div class="section-footer distribution-boxes-actions">
+        ${renderAddLeaf(host._t("editor.distribution_boxes.add"), controller.handleAddBox, "add-box")}
+        <button type="button" class="add-button suggest-breakers" @click=${controller.handleSuggestBreakers}>
+          ${host._t("editor.distribution_boxes.suggest")}
+        </button>
+      </div>
+    </div>
+  `;
+}
+
 export function renderDevicesTab(
   host: HelmanConfigEditorPanel,
   controller: DevicesTabController,
 ): TemplateResult {
   const consumers = asJsonArray(host._getValue(["devices", "consumers"])) ?? [];
   const groupingCount = (asJsonArray(host._getValue(["devices", "groupings"])) ?? []).length;
+  const topLevel = consumers.flatMap((value) => asJsonObject(value) ?? []) as JsonObject[];
   return html`
     ${host._renderSectionScope(
       SECTION_SCOPE_IDS.devices.settings,
@@ -807,6 +1040,20 @@ export function renderDevicesTab(
         summary: host._t("editor.summaries.name_cleanup", {
           value: stringValue(host._getValue(["devices", "name_cleaner_regex"])) || host._t("editor.summaries.not_set"),
         }),
+      },
+    )}
+
+    ${host._renderSectionScope(
+      SECTION_SCOPE_IDS.devices.distribution_boxes,
+      renderDistributionBoxes(host, controller),
+      {
+        initialOpen: false,
+        summary: [
+          countSummary(host, "editor.distribution_boxes.boxes", draftDistributionBoxes(host.config).length),
+          countSummary(host, "editor.distribution_boxes.breakers", topLevel.filter(isBreaker).length),
+          countSummary(host, "editor.distribution_boxes.room_circuits", topLevel.filter((device) => ownRoomCircuit(device).length > 0).length),
+        ].join(" · "),
+        helpKey: "editor.distribution_boxes.help",
       },
     )}
 

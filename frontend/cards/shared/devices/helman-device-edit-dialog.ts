@@ -9,6 +9,7 @@ import { loadHaForm, loadHaSortable } from "../load-ha-elements";
 import { DataChangedController } from "../data/data-changed";
 import { cloneJson } from "../config/config-document";
 import { findDeviceByKey, iterDevices, pruneUnassignablePhases } from "../config/devices";
+import { pruneBreakerSettings } from "../config/distribution-boxes";
 import { EntityInspectionController } from "../config/entity-inspection-controller";
 import { formatError, stringValue } from "../config/form-fields";
 import { configFormStyles } from "../config/form-styles";
@@ -398,9 +399,10 @@ export class HelmanDeviceEditDialog extends LitElement {
         this._saving = true;
         this._message = null;
         try {
-            // As the config editor does: a phase no device can carry is not saved.
+            // As the config editor does: wiring no device can carry is not saved.
             const config = cloneJson(view.config);
             pruneUnassignablePhases(config);
+            pruneBreakerSettings(config);
             const outcome = await this._session.save(config);
             if (outcome.kind === "conflict") {
                 this._stale = true;

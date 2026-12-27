@@ -203,6 +203,99 @@ class ConfigValidationTests(unittest.TestCase):
             ),
             (
                 {
+                    "energy_nodes.inverter.distribution_box": "utility",
+                    "energy_nodes.inverter.breaker": True,
+                    "energy_nodes.inverter.room_circuit": ["lights"],
+                },
+                [
+                    ("energy_nodes.inverter.distribution_box", "distribution_box_not_allowed"),
+                    ("energy_nodes.inverter.breaker", "breaker_not_allowed"),
+                    ("energy_nodes.inverter.room_circuit", "room_circuit_not_allowed"),
+                ],
+                None,
+            ),
+            *(
+                (
+                    {"devices.distribution_boxes": boxes},
+                    [(f"devices.distribution_boxes{path}", code) for path, code in expected],
+                    None,
+                )
+                for boxes, expected in (
+                    ({"id": "utility"}, [("", "invalid_type")]),
+                    (["utility"], [("[0]", "invalid_type")]),
+                    ([{"name": "Utility"}, {"id": " "}], [("[0].id", "required"), ("[1].id", "required")]),
+                    (
+                        [{"id": "backup_line"}, {"id": "grid_line"}],
+                        [
+                            ("[0].id", "reserved_distribution_box_id"),
+                            ("[1].id", "reserved_distribution_box_id"),
+                        ],
+                    ),
+                    (
+                        [{"id": "utility"}, {"id": "utility"}],
+                        [("[1].id", "duplicate_distribution_box_id")],
+                    ),
+                    (
+                        [{"id": "utility", "name": 1, "area": ["garage"], "fed_by": 2}],
+                        [
+                            ("[0].name", "invalid_type"),
+                            ("[0].fed_by", "invalid_type"),
+                            ("[0].area", "invalid_type"),
+                        ],
+                    ),
+                    (
+                        [{"id": "utility", "fed_by": "cellar"}],
+                        [("[0].fed_by", "unknown_distribution_box")],
+                    ),
+                    (
+                        [{"id": "utility", "fed_by": "utility"}],
+                        [("[0].fed_by", "distribution_box_loop")],
+                    ),
+                    # The box fed by the loop is not part of it.
+                    (
+                        [
+                            {"id": "utility", "fed_by": "garage"},
+                            {"id": "garage", "fed_by": "utility"},
+                            {"id": "shed", "fed_by": "garage"},
+                        ],
+                        [
+                            ("[0].fed_by", "distribution_box_loop"),
+                            ("[1].fed_by", "distribution_box_loop"),
+                        ],
+                    ),
+                )
+            ),
+            *(
+                (
+                    {f"devices.consumers.0.{key}": value for key, value in keys.items()},
+                    [(f"devices.consumers[0].{key}", code) for key, code in expected],
+                    None,
+                )
+                for keys, expected in (
+                    (
+                        {"distribution_box": "cellar", "breaker": "yes"},
+                        [("distribution_box", "unknown_distribution_box"), ("breaker", "invalid_type")],
+                    ),
+                    (
+                        {"distribution_box": ["cellar"]},
+                        [("distribution_box", "unknown_distribution_box")],
+                    ),
+                    ({"room_circuit": ["lights"]}, [("room_circuit", "room_circuit_without_breaker")]),
+                    (
+                        {"breaker": False, "room_circuit": ["lights"]},
+                        [("room_circuit", "room_circuit_without_breaker")],
+                    ),
+                    *(
+                        (
+                            {"breaker": True, "room_circuit": circuits},
+                            [("room_circuit", "invalid_room_circuit")],
+                        )
+                        for circuits in ("lights", ["heating"], [["lights"]], ["lights", "lights"])
+                    ),
+                )
+            ),
+            (
+                {
                     "devices.consumers.0.extra_areas": ["garage", 1],
                     "devices.consumers.0.rest_area": ["garage"],
                 },
@@ -389,6 +482,17 @@ class ConfigValidationTests(unittest.TestCase):
             {
                 "devices.consumers.0.extra_areas": ["no_longer_an_area"],
                 "devices.consumers.0.rest_area": "no_longer_an_area",
+            },
+            # Boxes in any order, one with an area that is gone and one with a blank area and no line.
+            {
+                "devices.distribution_boxes": [
+                    {"id": "garage", "name": "Garage box", "fed_by": "utility"},
+                    {"id": "utility", "area": "no_longer_an_area", "fed_by": "backup_line"},
+                    {"id": "shed", "area": ""},
+                ],
+                "devices.consumers.0.distribution_box": "garage",
+                "devices.consumers.0.breaker": True,
+                "devices.consumers.0.room_circuit": ["sockets", "lights"],
             },
             {"energy_nodes.house.modes": []},
             {
@@ -1519,6 +1623,23 @@ class ConfigValidationTests(unittest.TestCase):
                 ("devices.consumers[0].phase", "invalid_phase"),
                 ("devices.consumers[1].phase", "invalid_phase"),
                 ("devices.consumers[1].children[1].phase", "invalid_phase"),
+            ],
+        )
+
+    def test_a_device_under_another_takes_no_breaker_settings(self) -> None:
+        breaker = _ac_breaker()
+        breaker["children"][0] |= {
+            "distribution_box": "utility", "breaker": False, "room_circuit": [],
+        }
+        config = _valid_config()
+        config["devices"]["distribution_boxes"] = [{"id": "utility"}]
+        config["devices"]["consumers"].append(breaker)
+
+        self.assertEqual(
+            _paths_and_codes(validate_config_document(config)),
+            [
+                (f"devices.consumers[1].children[0].{key}", f"{key}_not_allowed")
+                for key in ("distribution_box", "breaker", "room_circuit")
             ],
         )
 

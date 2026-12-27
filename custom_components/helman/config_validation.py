@@ -27,7 +27,10 @@ from .grid_price_forecast_builder import (
 from .controllables.config import (
     CONTROLLABLE_ID_INVERTER,
     DEVICE_PHASES,
+    DISTRIBUTION_LINES,
+    ROOM_CIRCUITS,
     device_children,
+    distribution_box_feeds,
     ev_charger_power_entity_ids,
     find_inverter_device,
     is_schedulable,
@@ -37,6 +40,7 @@ from .controllables.config import (
     peek_controllable_id,
     peek_controllable_kind,
     read_controllable_kinds_by_id,
+    read_distribution_boxes,
     read_groupings,
     read_schedulable_ids,
     running_signal,
@@ -109,9 +113,13 @@ _RELOCATED_DEVICE_KEYS = {
 _DEVICES_SECTION_KEYS = (
     "consumers",
     "groupings",
+    "distribution_boxes",
     "energy_dashboard_sync",
     "name_cleaner_regex",
 )
+
+#: What only a top-level device says about its breaker.
+_BREAKER_KEYS = ("distribution_box", "breaker", "room_circuit")
 
 #: The action options an inverter's ``controls.mode.options`` may carry, in the
 #: order the editor lays them out.
@@ -300,8 +308,8 @@ def _validate_inverter_config(
     Its id and kind are implied by where it lives, so the mapping holds only
     ``controls`` and ``profile`` (the latter judged by the vendor resolver). It
     is not a consumer: it moves energy rather than drawing it, never nests, is
-    always schedulable, belongs to no group, serves no area and is wired to no
-    house phase.
+    always schedulable, belongs to no group, serves no area, is wired to no
+    house phase and has no breaker.
     """
     section = "energy_nodes"
     path = "energy_nodes.inverter"
@@ -322,7 +330,7 @@ def _validate_inverter_config(
                     "implies its id, kind and name"
                 ),
             )
-    for key in ("consumption", "children", "schedulable", "groups", "phase", "off_in_modes", "extra_areas", "rest_area"):
+    for key in ("consumption", "children", "schedulable", "groups", "phase", "off_in_modes", "extra_areas", "rest_area", *_BREAKER_KEYS):
         if inverter.get(key) is not None:
             report.add_error(
                 section=section,
@@ -1317,6 +1325,10 @@ def _validate_controllables_config(
     )
 
     known_groups = _validate_groupings(read_groupings(config), report)
+    known_boxes = read_distribution_boxes(config)
+    _validate_distribution_boxes(
+        raw_section.get("distribution_boxes"), known_boxes, report
+    )
 
     raw_consumers = raw_section.get("consumers")
     if raw_consumers is not None and not isinstance(raw_consumers, list):
@@ -1392,6 +1404,7 @@ def _validate_controllables_config(
         # checked too.
         _validate_device_groups(raw_device.get("groups"), path, known_groups, report)
         _validate_device_phase(raw_device.get("phase"), path, report)
+        _validate_device_breaker(raw_device, path, parent, known_boxes, report)
         _validate_device_areas(raw_device, path, report)
         _validate_device_off_in_modes(raw_device, path, known_modes, mode_controls, report)
 
@@ -1675,6 +1688,145 @@ def _validate_device_phase(raw_phase: Any, path: str, report: ValidationReport) 
         code="invalid_phase",
         message=f"{path}.phase must be one of {', '.join(DEVICE_PHASES)}",
     )
+
+
+def _validate_distribution_boxes(
+    raw_boxes: Any,
+    known_boxes: Mapping[str, Mapping[str, Any]],
+    report: ValidationReport,
+) -> None:
+    """``devices.distribution_boxes``: unique ids, and feeds that lead to a line or stop.
+
+    A box's ``area`` is checked by type only, for the reason in
+    :func:`_validate_device_areas`.
+    """
+    section = "devices"
+    if raw_boxes is None:
+        return
+    if not isinstance(raw_boxes, list):
+        report.add_error(
+            section=section,
+            path="devices.distribution_boxes",
+            code="invalid_type",
+            message="devices.distribution_boxes must be a list",
+        )
+        return
+    for index, box in enumerate(raw_boxes):
+        path = f"devices.distribution_boxes[{index}]"
+        if not isinstance(box, Mapping):
+            report.add_error(
+                section=section,
+                path=path,
+                code="invalid_type",
+                message=f"{path} must be an object",
+            )
+            continue
+        for key in ("name", "fed_by"):
+            _validate_optional_string(report, section, f"{path}.{key}", box.get(key))
+        area = box.get("area")
+        if area is not None and not isinstance(area, str):
+            report.add_error(
+                section=section,
+                path=f"{path}.area",
+                code="invalid_type",
+                message=f"{path}.area must be an area id",
+            )
+        box_id = box.get("id")
+        if not _validate_required_string(report, f"{path}.id", box_id):
+            continue
+        if box_id in DISTRIBUTION_LINES:
+            report.add_error(
+                section=section,
+                path=f"{path}.id",
+                code="reserved_distribution_box_id",
+                message=f"{path}.id: {box_id!r} is the name of a line; choose another id",
+            )
+            continue
+        if known_boxes[box_id] is not box:
+            report.add_error(
+                section=section,
+                path=f"{path}.id",
+                code="duplicate_distribution_box_id",
+                message=f"distribution box id {box_id!r} is used more than once",
+            )
+            continue
+        fed_by = box.get("fed_by")
+        if not _is_non_empty_string(fed_by):
+            continue
+        if fed_by not in DISTRIBUTION_LINES and fed_by not in known_boxes:
+            report.add_error(
+                section=section,
+                path=f"{path}.fed_by",
+                code="unknown_distribution_box",
+                message=(
+                    f"{path}.fed_by must be {' or '.join(DISTRIBUTION_LINES)} "
+                    f"or the id of another box, not {fed_by!r}"
+                ),
+            )
+        elif box_id in distribution_box_feeds(box_id, known_boxes):
+            report.add_error(
+                section=section,
+                path=f"{path}.fed_by",
+                code="distribution_box_loop",
+                message=f"{path}.fed_by: the box feeds itself in a circle",
+            )
+
+
+def _validate_device_breaker(
+    raw_device: Mapping[str, Any],
+    path: str,
+    parent: Mapping[str, Any] | None,
+    known_boxes: Mapping[str, Mapping[str, Any]],
+    report: ValidationReport,
+) -> None:
+    """A device's optional ``distribution_box``, ``breaker`` and ``room_circuit``.
+
+    Only a top-level device has them: everything under it is behind its breaker.
+    """
+    section = "devices"
+    if parent is not None:
+        for key in _BREAKER_KEYS:
+            if raw_device.get(key) is not None:
+                report.add_error(
+                    section=section,
+                    path=f"{path}.{key}",
+                    code=f"{key}_not_allowed",
+                    message=f"{path}.{key}: only a top-level device takes it",
+                )
+        return
+    box_id = raw_device.get("distribution_box")
+    if box_id is not None and not (isinstance(box_id, str) and box_id in known_boxes):
+        report.add_error(
+            section=section,
+            path=f"{path}.distribution_box",
+            code="unknown_distribution_box",
+            message=f"{path}.distribution_box names no box in devices.distribution_boxes",
+        )
+    _validate_optional_bool(report, section, f"{path}.breaker", raw_device.get("breaker"))
+    circuits = raw_device.get("room_circuit")
+    if circuits is None:
+        return
+    if (
+        not isinstance(circuits, list)
+        or any(circuit not in ROOM_CIRCUITS for circuit in circuits)
+        or len(set(circuits)) < len(circuits)
+    ):
+        report.add_error(
+            section=section,
+            path=f"{path}.room_circuit",
+            code="invalid_room_circuit",
+            message=(
+                f"{path}.room_circuit must be a list of {' and '.join(ROOM_CIRCUITS)}, "
+                "each at most once"
+            ),
+        )
+    if raw_device.get("breaker") is not True:
+        report.add_error(
+            section=section,
+            path=f"{path}.room_circuit",
+            code="room_circuit_without_breaker",
+            message=f"{path}.room_circuit needs {path}.breaker: true",
+        )
 
 
 def _validate_device_areas(

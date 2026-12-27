@@ -16,9 +16,20 @@
     "areas_also_in_count": "Dalších oblastí: {count}",
     "areas_serves_count": "Počet oblastí: {count}",
     "areas_total": "z {power}",
+    "distribution_boxes": "Rozvaděče",
+    "no_distribution_box": "Žádný rozvaděč",
     "others": "Ostatní",
     "show_more": "Více",
     "show_less": "Méně"
+  },
+  "distribution_box": {
+    "backup_line": "Zálohovaná větev",
+    "grid_line": "Nezálohovaná větev",
+    "backed_up": "zálohovaný",
+    "grid_only": "nezálohovaný",
+    "breaker": "Jistič",
+    "lights": "Světla",
+    "sockets": "Zásuvky"
   },
   "helman_card_editor": {
     "fields": {

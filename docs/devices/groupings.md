@@ -2,13 +2,14 @@
 
 ## Groupings
 
-A **grouping** is one way of sorting devices, for example by breaker box, or by *what to turn off at night*. Each grouping has groups, and a device belongs to at most one group per grouping. To see your devices by room you need no grouping: Helman reads their [areas](areas.md) from Home Assistant.
+A **grouping** is one way of sorting devices, for example by *what to turn off at night*, or by who uses them. Each grouping has groups, and a device belongs to at most one group per grouping. Two sortings need no grouping: by room, because Helman reads the devices' [areas](areas.md) from Home Assistant, and by breaker box, which is a setting of its own: [distribution boxes](distribution-boxes.md).
 
 ![Groupings](../assets/images/cfg-groupings.png){ .shot }
 
 - On the flow card, each grouping is a **Group by** chip, and the group's **short name** (an emoji or a few letters) is the badge its devices show.
 - In the editor, each grouping is a folded row that counts its groups and assigned devices. Open it to edit the groups, one line each with its member chips under it, and drag chips between groups and *Unassigned*, the last lane. Or pick the group in each device's **More settings → Groups and phase**.
 - A child belongs to a group only through its own assignment. A child assigned to a different group than its parent moves to that group on the card, and its power is taken out of the parent so the totals still add up.
+- A grouping by breaker box from before can become distribution boxes in one step with **Use as distribution boxes** in its row, shown while there are no boxes. The grouping and its assignments stay. See [Turning a grouping into boxes](distribution-boxes.md#turning-a-grouping-into-boxes).
 
 ## Acting on a group from automations
 

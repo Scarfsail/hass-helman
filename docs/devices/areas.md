@@ -14,6 +14,8 @@ Assign areas in Home Assistant first. Often that is all: a breaker gets its area
 
 An area you add stays until you remove it, also when it is an area a device under this one has already. Add it to keep a breaker in a room even when that device moves elsewhere.
 
+A device's areas are where its power goes, not where its breaker is. Do not assign a breaker to the utility room only because the distribution box is there: Helman would count it as powering that room. Give the breaker's place through its [distribution box](distribution-boxes.md#a-boxs-area-and-a-breakers-areas), which has an area of its own.
+
 A change of an area in Home Assistant shows on the cards after a page refresh. An area you delete there disappears from the device too.
 
 ## Where its consumption counts

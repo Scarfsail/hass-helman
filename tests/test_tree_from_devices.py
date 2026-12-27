@@ -475,6 +475,98 @@ class DevicePhaseTests(unittest.TestCase):
         self.assertIsNone(rows["sensor.fridge_energy"])
 
 
+def _device(device_id: str, children: tuple[dict, ...] = (), **keys) -> dict:
+    return {
+        "id": device_id,
+        "consumption": {
+            "energy_entity_id": f"sensor.{device_id}_energy",
+            "power_entity_id": f"sensor.{device_id}_power",
+        },
+        "children": list(children),
+        **keys,
+    }
+
+
+class DistributionBoxTests(unittest.TestCase):
+    """The boxes reach the card with their line resolved, and a top-level device says where its breaker is."""
+
+    KEYS = ("distributionBoxId", "isBreaker", "roomCircuit")
+
+    def _tree(self, consumers: list[dict], boxes: list | None = None) -> dict:
+        return _build({
+            "energy_nodes": {"house": {"entities": {"power": "sensor.house_power"}}},
+            "devices": {"consumers": consumers, "distribution_boxes": boxes},
+        })
+
+    def _rows(self, tree: dict) -> dict[str, tuple]:
+        rows = {}
+
+        def walk(nodes):
+            for node in nodes:
+                rows[node["id"]] = tuple(node[key] for key in self.KEYS)
+                walk(node["children"])
+
+        walk(_house(tree)["children"])
+        return rows
+
+    def test_a_box_is_backed_up_by_the_line_above_it(self) -> None:
+        tree = self._tree([], [
+            {"id": "shed", "fed_by": "garage"},
+            {"id": "garage", "name": "Garage box", "area": "garage", "fed_by": "utility"},
+            {"id": "utility", "area": "utility_room", "fed_by": "backup_line"},
+            {"id": "cellar", "name": " ", "fed_by": "grid_line"},
+            {"id": "attic"},
+            {"id": "loop", "fed_by": "loop"},
+            # What the validator reports is left out.
+            {"id": "grid_line"}, {"id": "attic", "fed_by": "grid_line"}, "box", {"name": "No id"},
+        ])
+
+        self.assertEqual(
+            tree["uiConfig"]["distribution_boxes"],
+            [
+                {"id": box_id, "name": name, "areaId": area, "fedBy": fed_by, "backedUp": backed_up}
+                for box_id, name, area, fed_by, backed_up in (
+                    ("shed", None, None, "garage", True),
+                    ("garage", "Garage box", "garage", "utility", True),
+                    ("utility", None, "utility_room", "backup_line", True),
+                    ("cellar", None, None, "grid_line", False),
+                    ("attic", None, None, None, None),
+                    ("loop", None, None, "loop", None),
+                )
+            ],
+        )
+
+    def test_only_a_top_level_device_has_a_box_and_a_breaker(self) -> None:
+        settings = {"distribution_box": "utility", "breaker": True, "room_circuit": ["sockets", "lights"]}
+        rows = self._rows(self._tree(
+            [
+                _device("sockets", (_device("tv", **settings),), **settings),
+                _device("charger", distribution_box="utility", breaker=False, room_circuit=["lights"]),
+                _device("broken", distribution_box="gone", breaker="yes", room_circuit="lights"),
+                _device("pump", breaker=True, room_circuit=["heating"]),
+            ],
+            [{"id": "utility"}],
+        ))
+
+        unset = (None, False, [])
+        self.assertEqual(rows, {
+            "sensor.sockets_energy": ("utility", True, ["lights", "sockets"]),
+            "sensor.tv_energy": unset,
+            "sensor_sockets_energy_unmeasured": unset,
+            "sensor.charger_energy": ("utility", False, []),
+            "sensor.broken_energy": unset,
+            "sensor.pump_energy": (None, True, []),
+            "house_unmeasured": unset,
+        })
+
+    def test_a_config_without_boxes_has_only_the_empty_fields(self) -> None:
+        """The rest of that tree is what ``TreeFromDevicesTests`` compares with the Energy path."""
+        tree = _build(_live_config())
+
+        self.assertEqual(tree["uiConfig"]["distribution_boxes"], [])
+        self.assertEqual({repr(row) for row in self._rows(tree).values()}, {repr((None, False, []))})
+
+
 class NameResolutionTests(unittest.TestCase):
     """Every surface names an unnamed device alike, cleaned by ``devices.name_cleaner_regex``."""
 

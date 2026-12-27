@@ -1,4 +1,4 @@
-import type { DevicePhase, HouseModeOption, SignedPower, ValueType } from "../../helman-api";
+import type { DevicePhase, HouseModeOption, RoomCircuit, SignedPower, ValueType } from "../../helman-api";
 import type { ValueKind } from "../format";
 
 export class TreeItem {
@@ -87,6 +87,9 @@ export class TreeItem {
     public countedAreaId: string | null = null; // The one area its own consumption counts in
     public houseNode?: TreeItem; // The house a device hangs under, for the modes and their state
     public phase?: DevicePhase | null; // The house phase the device is wired to, its own; null when unassigned
+    public distributionBoxId: string | null = null; // The box a top-level device's breaker sits in
+    public isBreaker: boolean = false; // Its switch cuts the power to everything behind it
+    public roomCircuit: RoomCircuit[] = []; // What that breaker powers in the areas it serves
     // Virtual grouping metadata
     public displayName?: string; // Optional display name override (e.g., "Group (short name)")
     public virtualType?: 'group' | 'others';

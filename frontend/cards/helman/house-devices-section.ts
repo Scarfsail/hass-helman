@@ -4,17 +4,20 @@ import { customElement, property, state } from "lit/decorators.js";
 import type { HomeAssistant } from "../../types/ha";
 import { TreeItem } from "../shared/data/tree-item";
 import "./tree-item-list";
-import type { DeviceGrouping, HelmanUiConfig } from "../helman-api";
+import type { DeviceGrouping, DistributionBox, HelmanUiConfig } from "../helman-api";
 import { getLocalizeFunction, LocalizeFunction } from "../localize/localize";
 import { areaName } from "../shared/areas";
+import { distributionBoxName, inChainOrder } from "../shared/distribution-boxes";
 import { deviceModes } from "../shared/house-modes";
 
 /** The choice of the Modes chip. Not a string: a grouping may have any id, `modes` included. */
 const BY_MODE = Symbol("modes");
 /** The choice of the Areas chip, likewise. */
 const BY_AREA = Symbol("areas");
-/** What the devices can be grouped by: a grouping's id, the house modes or the areas. */
-type Category = string | typeof BY_MODE | typeof BY_AREA;
+/** The choice of the Distribution boxes chip, likewise. */
+const BY_BOX = Symbol("distribution boxes");
+/** What the devices can be grouped by: a grouping's id, the house modes, the areas or the distribution boxes. */
+type Category = string | typeof BY_MODE | typeof BY_AREA | typeof BY_BOX;
 
 /** What an item itself is filed under, if anything. */
 type OwnGroup = (item: TreeItem) => string | undefined;
@@ -94,6 +97,13 @@ function copyOf(item: TreeItem): TreeItem {
     return copy;
 }
 
+/** The item, or without a power sensor of its own a copy with what the items under it read. */
+function withReading(item: TreeItem): TreeItem {
+    if (item.powerSensorId || item.children.length === 0) return item;
+    const children = item.children.map(withReading);
+    return Object.assign(copyOf(item), sumOf(children), { children });
+}
+
 @customElement("helman-house-devices-section")
 export class HelmanHouseDevicesSection extends LitElement {
     @property({ attribute: false }) public hass!: HomeAssistant;
@@ -160,13 +170,14 @@ export class HelmanHouseDevicesSection extends LitElement {
             changedProperties.has('uiConfig') ||
             changedProperties.has('showEmptyGroups') ||
             changedProperties.has('showOthersGroup') ||
-            (cat === BY_AREA && changedProperties.has('hass') && changedProperties.get('hass')?.areas !== this.hass.areas) ||
+            ((cat === BY_AREA || cat === BY_BOX) && changedProperties.has('hass') && changedProperties.get('hass')?.areas !== this.hass.areas) ||
             this._groupedKey !== key;
 
         if (!inputsChanged) return;
 
         this._groupedDevices = cat === BY_MODE ? this._groupByMode(devices)
             : cat === BY_AREA ? this._groupByArea(devices)
+            : cat === BY_BOX ? this._groupByBox(devices)
                 : this._groupByGrouping(devices, cat);
         this._groupedKey = key;
     }
@@ -239,11 +250,18 @@ export class HelmanHouseDevicesSection extends LitElement {
         return this.uiConfig?.device_groupings ?? [];
     }
 
+    private _getBoxes(): DistributionBox[] {
+        return this.uiConfig?.distribution_boxes ?? [];
+    }
+
     /** The Group by chips, in order. */
     private _categories(): { value: Category; name: string }[] {
         const categories: { value: Category; name: string }[] = this._getGroupings().map(({ id, name }) => ({ value: id, name }));
         if (this._hasModeDevices) categories.unshift({ value: BY_MODE, name: this._localize?.('house_section.modes') ?? 'Modes' });
         if (this._hasAreas) categories.push({ value: BY_AREA, name: this._localize?.('house_section.areas') ?? 'Areas' });
+        if (this._getBoxes().length > 0) {
+            categories.push({ value: BY_BOX, name: this._localize?.('house_section.distribution_boxes') ?? 'Distribution boxes' });
+        }
         return categories;
     }
 
@@ -403,6 +421,21 @@ export class HelmanHouseDevicesSection extends LitElement {
         return this._listedGroups(groups, others);
     }
 
+    /**
+     * Every top-level device, whole, under the box its breaker sits in, so each
+     * watt counts once. A box is followed by the ones it feeds.
+     */
+    private _groupByBox(devices: TreeItem[]): TreeItem[] {
+        const t = this._localize!;
+        const groups = new Map(inChainOrder(this._getBoxes()).map(({ box }) =>
+            [box.id, this._groupItem(`box:${box.id}`, distributionBoxName(box, this.hass, t), 'group')]));
+        const others = this._othersItem('box-others', t('house_section.no_distribution_box'));
+        for (const device of devices.filter((dev) => !dev.isUnmeasured)) {
+            (groups.get(device.distributionBoxId ?? '') ?? others).children.push(withReading(device));
+        }
+        return this._listedGroups([...groups.values()], others);
+    }
+
     private _groupItem(id: string, name: string, virtualType: 'group' | 'others'): TreeItem {
         const item = new TreeItem(id, name, null, null, this.historyBuckets);
         item.virtualType = virtualType;
@@ -499,7 +532,7 @@ export class HelmanHouseDevicesSection extends LitElement {
                     .currentParentPower=${this.currentParentPower}
                     .parentPowerHistory=${this.parentPowerHistory}
                     .devices_full_width=${this.devices_full_width}
-                    .sortChildrenByPower=${this.sortChildrenByPower}
+                    .sortChildrenByPower=${this.sortChildrenByPower && activeCat !== BY_BOX}
                     .show_only_top_children=${showTop}
                 ></helman-tree-item-list>
             </div>

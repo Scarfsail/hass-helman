@@ -216,13 +216,15 @@ test("More settings folds what is set once, each row saying what it is set to", 
     const modes = { row: "house_modes", title: "House modes", summary: "no modes", open: false };
     const ungrouped = { row: "groups", title: "Groups and phase", summary: "Unassigned · no groups", open: false };
     const areas = { row: "areas", title: "Areas", summary: "no areas", open: false };
+    const box = { row: "breaker", title: "Breaker and distribution box", summary: "No distribution box", open: false };
 
-    expect(await rows(card(page, "heater"))).toEqual([custom, topLevel, modes, ungrouped, areas]);
+    expect(await rows(card(page, "heater"))).toEqual([custom, topLevel, modes, ungrouped, areas, box]);
     expect(await rows(card(page, "breaker"))).toEqual([
         custom,
         topLevel,
         ungrouped,
         areas,
+        box,
         { row: "share", title: "Share of the meter", summary: "Children get all energy", open: false },
     ]);
     expect(await rows(card(page, "klima_obyvak"))).toEqual([
@@ -230,12 +232,14 @@ test("More settings folds what is set once, each row saying what it is set to", 
         { ...topLevel, summary: "AC breaker" },
         ungrouped,
         areas,
+        box,
     ]);
     expect(await rows(card(page, "wallbox"))).toEqual([
         custom,
         topLevel,
         ungrouped,
         areas,
+        box,
         { row: "use_modes", title: "Use modes", summary: "fast, solar", open: false },
         { row: "eco_gears", title: "Eco gears", summary: "6A", open: false },
     ]);
@@ -291,6 +295,7 @@ test("an issue opens the row holding its field, and one on an open field opens n
         ["devices.consumers[0].consumption.energy_entity_id", []],
         ["devices.consumers[0].profile.device_id", ["profile"]],
         ["devices.consumers[0].phase", ["profile", "groups"]],
+        ["devices.consumers[0].room_circuit[0]", ["profile", "groups", "breaker"]],
     ];
     const seen = [];
     for (const [path, open] of cases) {
@@ -373,6 +378,7 @@ test("the device edit dialog opens its device with every row folded, its childre
         { row: "parent", open: false },
         { row: "groups", open: false },
         { row: "areas", open: false },
+        { row: "breaker", open: false },
         { row: "share", open: false },
     ]);
     await expect(dialog.locator(".device-node > .device-children details.device-card")).toHaveCount(2);

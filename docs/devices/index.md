@@ -72,6 +72,10 @@ Several devices often hang on one meter: four air conditioners on one breaker, t
 
 A device serves its own Home Assistant area, those of the devices under it and any you add, so a breaker shows every room it feeds. The flow card then adds up what each area draws. See [Areas](areas.md).
 
+## Distribution boxes
+
+Which box a device's breaker sits in, what feeds the box and whether the breaker powers a room's lights or sockets. The flow card then adds up what each box draws. See [Distribution boxes and breakers](distribution-boxes.md).
+
 ## House modes
 
 A house is not always used the same way: at night, when nobody is home, or during a vacation. **House modes** name those ways. The list is in **Energy nodes → House → House modes**, and you switch between them in the [House detail](../using/node-details.md#house-mode), with the House mode select or from an automation. A mode can also turn devices off: see [Switching devices by house mode](house-mode-devices.md). It can take over the devices of another mode, so that Away turns off everything Night does and more.
