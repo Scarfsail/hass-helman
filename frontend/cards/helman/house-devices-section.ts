@@ -7,6 +7,7 @@ import "./tree-item-list";
 import type { DeviceGrouping, DistributionBox, HelmanUiConfig } from "../helman-api";
 import { getLocalizeFunction, LocalizeFunction } from "../localize/localize";
 import { areaName } from "../shared/areas";
+import { searchDevices } from "../shared/device-search";
 import { distributionBoxName, inChainOrder } from "../shared/distribution-boxes";
 import { deviceModes } from "../shared/house-modes";
 
@@ -127,6 +128,10 @@ export class HelmanHouseDevicesSection extends LitElement {
     @state() private _activeCategory?: Category;
     @state() private _showAll: boolean = false;
     @state() private _groupedDevices?: TreeItem[];
+    /** The typed text; undefined while the search is closed. */
+    @state() private _searchText?: string;
+    /** What the search lists; undefined while there is no word to search for. */
+    private _foundDevices?: TreeItem[];
     private _localize?: LocalizeFunction;
     private _groupedKey?: string;
     /** Some device is off in a listed mode, so the Modes chip has something to show. */
@@ -149,6 +154,25 @@ export class HelmanHouseDevicesSection extends LitElement {
             this._activeCategory = undefined;
         }
 
+        this._updateGroupedDevices(changedProperties);
+        // The found rows are copies too, so a tick rebuilds them like the groups.
+        if (['devices', '_groupedDevices', '_searchText', 'historyRevision'].some((name) => changedProperties.has(name))) {
+            this._foundDevices = searchDevices(this._listedDevices(), this._searchText ?? '');
+        }
+    }
+
+    disconnectedCallback(): void {
+        super.disconnectedCallback();
+        // Home Assistant can put the same card back.
+        this._searchText = undefined;
+    }
+
+    /** The devices as grouped, or as they are without a grouping. */
+    private _listedDevices(): TreeItem[] {
+        return this._groupedDevices ?? this.devices ?? [];
+    }
+
+    private _updateGroupedDevices(changedProperties: Map<string, any>): void {
         const cat = this._activeCategory;
         if (!cat) {
             if (this._groupedDevices !== undefined) {
@@ -219,7 +243,60 @@ export class HelmanHouseDevicesSection extends LitElement {
                 justify-content: flex-end;
                 gap: 6px;
             }
-            button.chip {
+            /* On the left of the row; the grouping chips stay right. */
+            .list-tools {
+                display: flex;
+                align-items: center;
+                gap: 6px;
+                margin-right: auto;
+            }
+            .search-field {
+                flex: 1 1 200px;
+                min-width: 0;
+                box-sizing: border-box;
+                display: flex;
+                align-items: center;
+                gap: 8px;
+                padding-left: 13px;
+                border: 1px solid var(--primary-color);
+                border-radius: 999px;
+                background: var(--card-background-color, #1c1c1c);
+                color: var(--secondary-text-color);
+            }
+            .search-field input {
+                flex: 1;
+                min-width: 0;
+                padding: 5px 0;
+                border: none;
+                outline: none;
+                background: none;
+                color: var(--primary-text-color);
+                font-family: inherit;
+                /* iOS zooms in on a field with a smaller text. */
+                font-size: 16px;
+            }
+            .search-close {
+                appearance: none;
+                border: none;
+                background: none;
+                color: inherit;
+                padding: 5px 13px;
+                cursor: pointer;
+            }
+            .search-close:hover {
+                color: var(--primary-text-color);
+            }
+            .search-field ha-icon, .search-open ha-icon {
+                --mdc-icon-size: 18px;
+                display: flex;
+            }
+            .no-match {
+                padding: 20px 6px;
+                text-align: center;
+                color: var(--secondary-text-color);
+                overflow-wrap: anywhere;
+            }
+            button.chip, button.search-open {
                 appearance: none;
                 border: 1px solid var(--ha-card-border-color, var(--divider-color, #444));
                 background: var(--card-background-color, #1c1c1c);
@@ -230,13 +307,12 @@ export class HelmanHouseDevicesSection extends LitElement {
                 cursor: pointer;
                 transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
             }
-            button.chip:hover {
+            button.search-open {
+                padding: 1px 13px;
+            }
+            button.chip:hover, button.search-open:hover {
                 border-color: var(--primary-color);
                 color: var(--primary-text-color);
-            }
-            button.chip.show-toggle {
-                /* Sits on the left of the row; the grouping chips stay right. */
-                margin-right: auto;
             }
             button.chip.active {
                 background: var(--primary-color);
@@ -488,12 +564,64 @@ export class HelmanHouseDevicesSection extends LitElement {
         return { item: copy, lifted };
     }
 
+    /** Rendered at once, because iOS opens the keyboard only for a focus made within the tap. */
+    private _setSearch(text: string | undefined, focus: string): void {
+        this._searchText = text;
+        this.performUpdate();
+        this.renderRoot.querySelector<HTMLElement>(focus)?.focus();
+    }
+
+    private _closeSearch(): void {
+        this._setSearch(undefined, '.search-open');
+    }
+
+    private _onRowKeydown(event: KeyboardEvent): void {
+        if (event.key !== 'Escape' || this._searchText === undefined) return;
+        event.stopPropagation();
+        this._closeSearch();
+    }
+
+    private _renderSearchField() {
+        return html`
+            <div class="search-field">
+                <ha-icon icon="mdi:magnify"></ha-icon>
+                <input type="text" autocomplete="off" spellcheck="false"
+                    placeholder=${this._localize?.('house_section.search') ?? ''}
+                    aria-label=${this._localize?.('house_section.search') ?? ''}
+                    .value=${this._searchText}
+                    @input=${(event: Event) => { this._searchText = (event.target as HTMLInputElement).value; }} />
+                <button class="search-close" aria-label=${this._localize?.('house_section.search_close') ?? ''}
+                    @click=${this._closeSearch}><ha-icon icon="mdi:close"></ha-icon></button>
+            </div>
+        `;
+    }
+
+    /** The normal list is hidden and not removed while searching: only its rows know which of them are open. */
+    private _renderList(devices: TreeItem[], showTop: number, className: string, hidden = false) {
+        return html`
+            <helman-tree-item-list
+                class=${className}
+                ?hidden=${hidden}
+                .hass=${this.hass}
+                .devices=${devices}
+                .historyBuckets=${this.historyBuckets}
+                .historyRevision=${this.historyRevision}
+                .currentParentPower=${this.currentParentPower}
+                .parentPowerHistory=${this.parentPowerHistory}
+                .devices_full_width=${this.devices_full_width}
+                .sortChildrenByPower=${this.sortChildrenByPower && this._activeCategory !== BY_BOX}
+                .show_only_top_children=${showTop}
+            ></helman-tree-item-list>
+        `;
+    }
+
     render() {
-    const filtered = this.devices || [];
+        const filtered = this.devices || [];
         const chips = this._categories();
         const activeCat = this._activeCategory;
-        const devicesToShow = activeCat ? (this._groupedDevices ?? filtered) : filtered;
-    const showTop = activeCat ? 0 : (this._showAll ? 0 : this.initial_show_only_top_children);
+        const found = this._foundDevices;
+        const showTop = activeCat ? 0 : (this._showAll ? 0 : this.initial_show_only_top_children);
+        const hasDevices = filtered.some((device) => !device.isUnmeasured);
 
         const canToggleShowAll = !activeCat
             && this.initial_show_only_top_children > 0
@@ -501,16 +629,24 @@ export class HelmanHouseDevicesSection extends LitElement {
 
         return html`
             <div class="house-section">
-                ${canToggleShowAll || chips.length > 0 ? html`
-                    <div class="categories-row">
-                        ${canToggleShowAll ? html`
-                            <button class="chip show-toggle"
-                                @click=${() => { this._showAll = !this._showAll; }}>
-                                ${this._showAll
-                                    ? (this._localize?.('house_section.show_less') ?? 'Méně')
-                                    : (this._localize?.('house_section.show_more') ?? 'Více')}
-                            </button>
-                        ` : nothing}
+                ${hasDevices || chips.length > 0 || this._searchText !== undefined ? html`
+                    <div class="categories-row" @keydown=${this._onRowKeydown}>
+                        ${this._searchText !== undefined ? this._renderSearchField() : html`
+                            <div class="list-tools">
+                                ${hasDevices ? html`
+                                    <button class="search-open" aria-label=${this._localize?.('house_section.search') ?? ''}
+                                        @click=${() => this._setSearch('', 'input')}><ha-icon icon="mdi:magnify"></ha-icon></button>
+                                ` : nothing}
+                                ${canToggleShowAll ? html`
+                                    <button class="chip show-toggle"
+                                        @click=${() => { this._showAll = !this._showAll; }}>
+                                        ${this._showAll
+                                            ? (this._localize?.('house_section.show_less') ?? 'Méně')
+                                            : (this._localize?.('house_section.show_more') ?? 'Více')}
+                                    </button>
+                                ` : nothing}
+                            </div>
+                        `}
                         ${chips.length > 0 ? html`
                             <div class="categories-title">${this._localize?.('house_section.group_by') ?? 'Group by'}</div>
                             <div class="chips">
@@ -524,17 +660,10 @@ export class HelmanHouseDevicesSection extends LitElement {
                     </div>
                 ` : nothing}
 
-                <helman-tree-item-list
-                    .hass=${this.hass}
-                    .devices=${devicesToShow}
-                    .historyBuckets=${this.historyBuckets}
-                    .historyRevision=${this.historyRevision}
-                    .currentParentPower=${this.currentParentPower}
-                    .parentPowerHistory=${this.parentPowerHistory}
-                    .devices_full_width=${this.devices_full_width}
-                    .sortChildrenByPower=${this.sortChildrenByPower && activeCat !== BY_BOX}
-                    .show_only_top_children=${showTop}
-                ></helman-tree-item-list>
+                ${this._renderList(this._listedDevices(), showTop, 'devices', found !== undefined)}
+                ${found === undefined ? nothing : found.length > 0 ? this._renderList(found, 0, 'found') : html`
+                    <div class="no-match">${this._localize?.('house_section.search_none', { text: this._searchText!.trim() })}</div>
+                `}
             </div>
         `;
     }

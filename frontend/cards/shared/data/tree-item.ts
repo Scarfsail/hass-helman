@@ -100,6 +100,9 @@ export class TreeItem {
     // Set only on a row of the Areas view, whose power is what the device adds to that group
     public totalPower?: number; // The device's own reading
     public isShared?: boolean; // The device serves two or more areas
+    // Set only on a row the device search lists
+    public nameMatches?: [start: number, end: number][]; // The parts of the shown name to highlight
+    public hasMatchUnder?: boolean; // Something under the row matches, so it starts open
 
     // Derived-color caches; invalidated by reference comparison against the latest bucket
     public _cachedDominantBucketRef?: object;

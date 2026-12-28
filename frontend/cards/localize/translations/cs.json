@@ -20,7 +20,10 @@
     "no_distribution_box": "Žádný rozvaděč",
     "others": "Ostatní",
     "show_more": "Více",
-    "show_less": "Méně"
+    "show_less": "Méně",
+    "search": "Hledat zařízení",
+    "search_close": "Zavřít hledání",
+    "search_none": "Názvu „{text}“ neodpovídá žádné zařízení"
   },
   "distribution_box": {
     "backup_line": "Zálohovaná větev",
