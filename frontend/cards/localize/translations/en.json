@@ -865,7 +865,10 @@
     "no_distribution_box": "No distribution box",
     "others": "Others",
     "show_more": "More",
-    "show_less": "Less"
+    "show_less": "Less",
+    "search": "Search devices",
+    "search_close": "Close search",
+    "search_none": "No device matches “{text}”"
   },
   "distribution_box": {
     "backup_line": "Backup line",

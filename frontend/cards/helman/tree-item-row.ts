@@ -59,10 +59,16 @@ export class HelmanTreeItem extends LitElement {
 
     @state() private _childrenCollapsed = true;
 
-
-
-    firstUpdated() {
-        this._childrenCollapsed = this.device.childrenCollapsed ?? true; // Default to true if not set
+    willUpdate(changedProperties: Map<string, unknown>): void {
+        if (!changedProperties.has('device')) return;
+        const previous = changedProperties.get('device') as TreeItem | undefined;
+        const { hasMatchUnder, childrenCollapsed } = this.device;
+        if (hasMatchUnder !== undefined) {
+            // A search result opens and closes with its matches, and otherwise stays as the user left it.
+            if (hasMatchUnder !== previous?.hasMatchUnder) this._childrenCollapsed = !hasMatchUnder;
+        } else if (!previous) {
+            this._childrenCollapsed = childrenCollapsed ?? true; // Default to true if not set
+        }
     }
 
 
@@ -168,6 +174,11 @@ export class HelmanTreeItem extends LitElement {
                 z-index: 2;
                 text-shadow: 0px 0px 4px rgba(0,0,0,1);
             }
+            .deviceName mark {
+                background: color-mix(in srgb, var(--primary-color) 55%, transparent);
+                color: inherit;
+                border-radius: 2px;
+            }
             .deviceNote {
                 font-size: 0.75em;
                 color: var(--secondary-text-color);
@@ -269,6 +280,17 @@ export class HelmanTreeItem extends LitElement {
                     style="border-width: ${borderWidth}; border-color: ${color}; box-shadow: ${boxShadow}"></div>
             </div>
         `;
+    }
+
+    /** The name, with the parts the search found highlighted. */
+    private _renderName() {
+        const name = this.device.displayName || this.device.name;
+        const matches = this.device.nameMatches;
+        if (!matches) return name;
+        return [
+            matches.map(([start, end], i) => html`${name.slice(matches[i - 1]?.[1] ?? 0, start)}<mark>${name.slice(start, end)}</mark>`),
+            name.slice(matches[matches.length - 1][1]),
+        ];
     }
 
     private _renderChildren(children: TreeItem[], currentPower: number, historyToRender: number[]): TemplateResult {
@@ -375,7 +397,7 @@ export class HelmanTreeItem extends LitElement {
                                 @show-more-info=${(e: CustomEvent) => this._showMoreInfo(e.detail.entityId)}
                             ></helman-tree-item-icon>
                             ${indicator ? html`<span class="childrenToggle" @click=${this._onChevronClick}>${indicator}</span>` : nothing}
-                            <div class="deviceName ${hasChildren ? 'has-children' : ''} ${opensDetail(device) ? 'is-device' : ''}" @click=${this._onNameClick}>${device.displayName || device.name}${device.note ? html`<div class="deviceNote">${device.note}</div>` : nothing}</div>
+                            <div class="deviceName ${hasChildren ? 'has-children' : ''} ${opensDetail(device) ? 'is-device' : ''}" @click=${this._onNameClick}>${this._renderName()}${device.note ? html`<div class="deviceNote">${device.note}</div>` : nothing}</div>
                             ${this.centreContent ? html`<div class="centre">${this.centreContent}</div>` : nothing}
                             <helman-tree-item-power-display
                                 .powerValue=${this.device.powerValue ?? 0}

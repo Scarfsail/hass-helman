@@ -23,6 +23,14 @@
 
 - **Tap an icon** (sun, battery, pylon, house, a device's icon) to open its [node detail](node-details.md).
 - **Tap a row** to open or close its children.
+- **Search** (the magnifier above the devices) finds a device by name in the whole tree, also inside closed rows and beyond the first few. It starts with the first letter and stays until you close it with ✕ or Esc, so you can open several results in a row. Closing brings back the list with the same rows open, and a grouping you switched during the search stays.
+    - A name matches when it contains every word you type, in any order. Case and accents do not matter: *obyv svet* finds *Světlo obývák*. The matching part is highlighted.
+    - When nothing matches, close spellings are tried: one wrong letter in a word of 4 to 7 letters, two in a longer one. Two swapped neighbouring letters count as one, so *kitchne* finds *Kitchen*.
+    - A found device is shown under its parents. A row that matches by its own name keeps everything under it, any other row lists only the branches with a match. Power, percentages and order stay the same as without the search.
+    - With **Group by** on, the search covers what that view lists, including the names of the groups. You can switch the grouping during a search. *Untracked consumption* is never found.
+
+    ![Searching the devices for kitchen](../assets/images/flow-card-search.png){ .shot }
+
 - **More** shows the devices beyond the first few.
 - **Group by** re-files the tree by one of your [groupings](../devices/groupings.md), for example by what to turn off at night. Children assigned to a different group than their parent move to that group, and the parent's power drops accordingly, so the totals of a grouping add up.
 - **Group by → Modes** lists the devices each [house mode](../devices/house-mode-devices.md) turns off, including those it takes from another mode, with the power they draw now. The current mode's icon is filled. The chip is there once a mode has a device.
