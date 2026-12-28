@@ -9,6 +9,8 @@ from .const import (
     ENERGY_DASHBOARD_SYNC_DEFAULT,
     GRID_DEFAULT_MAX_POWER_W,
     HOUSE_MODE_SWITCH_DELAY_MS_DEFAULT,
+    HOUSE_MODE_SWITCH_OFF_PAUSE_S_DEFAULT,
+    HOUSE_MODE_SWITCH_ON_PAUSE_S_DEFAULT,
     HOUSE_FORECAST_DEFAULT_MIN_HISTORY_DAYS,
     HOUSE_FORECAST_DEFAULT_TRAINING_WINDOW_DAYS,
     SNOW_COVER_DEFAULT_CLEARING_PER_SUN_HOUR,
@@ -131,8 +133,10 @@ CONFIG_FIELD_DEFAULTS: dict[str, object] = {
     "energy_nodes.solar.max_power": SOLAR_DEFAULT_MAX_POWER_W,
     "energy_nodes.battery.max_power": BATTERY_DEFAULT_MAX_POWER_W,
     "energy_nodes.grid.max_power": GRID_DEFAULT_MAX_POWER_W,
-    # house_mode_devices.py: _read_delay_seconds
+    # house_mode_devices.py: _read_house_number
     "energy_nodes.house.mode_switch_delay_ms": HOUSE_MODE_SWITCH_DELAY_MS_DEFAULT,
+    "energy_nodes.house.mode_switch_off_pause_s": HOUSE_MODE_SWITCH_OFF_PAUSE_S_DEFAULT,
+    "energy_nodes.house.mode_switch_on_pause_s": HOUSE_MODE_SWITCH_ON_PAUSE_S_DEFAULT,
     # automation/config.py: _read_day_context
     "automation.day_context.deficit_below_ratio": (
         DAY_CONTEXT_DEFAULT_DEFICIT_BELOW_RATIO

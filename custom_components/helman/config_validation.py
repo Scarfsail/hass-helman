@@ -717,14 +717,15 @@ def _validate_house_config(raw_house: object, report: ValidationReport) -> None:
         )
 
     _validate_house_modes(house.get("modes"), section, report)
-    _validate_optional_number(
-        report,
-        section,
-        "energy_nodes.house.mode_switch_delay_ms",
-        house.get("mode_switch_delay_ms"),
-        integer=True,
-        ge=0,
-    )
+    for key in ("mode_switch_delay_ms", "mode_switch_off_pause_s", "mode_switch_on_pause_s"):
+        _validate_optional_number(
+            report,
+            section,
+            f"energy_nodes.house.{key}",
+            house.get(key),
+            integer=True,
+            ge=0,
+        )
 
     forecast = house.get("forecast")
     if forecast is None:

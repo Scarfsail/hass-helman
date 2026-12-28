@@ -11,6 +11,7 @@ import asyncio
 from collections.abc import Callable
 from contextlib import asynccontextmanager, nullcontext
 from copy import deepcopy
+from dataclasses import dataclass, field
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -263,14 +264,14 @@ def _turned(service: str, *entity_ids: str) -> list[tuple[str, str]]:
 
 
 def test_every_change_gives_each_assigned_device_the_new_modes_state(run):
-    """Only what is not there yet is sent: Off first from the leaves up, then On from the root down."""
+    """Only what is not there yet is sent: Off from the leaves up, On from the root down."""
 
     async def scenario(house):
         for mode, expected in (
             ("night", _turned("off", SOCKET, TV)),
-            ("away", _turned("off", BREAKER, PUMP)),
+            ("away", _turned("off", PUMP, BREAKER)),
             ("normal", _turned("on", BREAKER, TV, PUMP, SOCKET)),
-            ("away", _turned("off", SOCKET, BREAKER, TV, PUMP)),
+            ("away", _turned("off", SOCKET, TV, PUMP, BREAKER)),
             ("night", _turned("on", BREAKER, PUMP)),
             ("normal", _turned("on", TV, SOCKET)),
         ):
@@ -310,7 +311,7 @@ def test_a_mode_also_turns_off_what_the_modes_it_takes_from_do(run):
 def test_off_comes_before_on_and_the_starts_are_spaced(run):
     def swap(devices):
         devices["pump"]["off_in_modes"] = ["night"]
-        devices["house"]["mode_switch_delay_ms"] = 800
+        devices["house"].update(mode_switch_delay_ms=800, mode_switch_off_pause_s=0)
 
     async def scenario(house):
         await house.select("night")
@@ -415,6 +416,282 @@ def test_devices_sharing_a_control_are_switched_once(run):
     run(scenario, _edited(share))
 
 
+# --- what waits for what -----------------------------------------------------
+
+STRIP = "switch.strip"
+
+
+def _strip_between(**extra) -> Callable[[dict], None]:
+    """A power strip between the breaker and the socket."""
+
+    def change(devices):
+        devices["breaker"]["children"] = [_device(STRIP, children=[devices["socket"]], **extra)]
+
+    return change
+
+
+def _pauses(off: int, on: int) -> Callable[[dict], None]:
+    return lambda devices: devices["house"].update(
+        mode_switch_off_pause_s=off, mode_switch_on_pause_s=on
+    )
+
+
+OTHERS_OFF = [(0.5, TV, "off"), (1.0, PUMP, "off")]
+OTHERS_ON = [(0.5, TV, "on"), (1.0, PUMP, "on")]
+
+
+@dataclass
+class _Timeline:
+    """A change of mode at 0 s, what happens after it, and every command it leads to."""
+
+    modes: tuple[str, str]
+    sent: list[tuple[float, str, str]]
+    #: States before the change, and the ones reported later by themselves.
+    states: dict[str, str] = field(default_factory=dict)
+    reports: list[tuple[float, str, str]] = field(default_factory=list)
+    #: Another mode, chosen at a time.
+    then: tuple[float, str] | None = None
+    drops: dict[str, int] = field(default_factory=dict)
+    delays: dict[str, float] = field(default_factory=dict)
+    change: Callable[[dict], None] = lambda devices: None
+
+
+TO_AWAY, TO_NORMAL, TO_NIGHT = ("normal", "away"), ("away", "normal"), ("away", "night")
+TIMELINES = {
+    "a breaker turns off after its socket": _Timeline(
+        TO_AWAY, [(0, SOCKET, "off"), *OTHERS_OFF, (5, BREAKER, "off")]
+    ),
+    "a socket is turned on after its breaker": _Timeline(
+        TO_NORMAL, [(0, BREAKER, "on"), *OTHERS_ON, (20, SOCKET, "on")]
+    ),
+    "the pauses are settings": _Timeline(
+        TO_AWAY, [(0, SOCKET, "off"), *OTHERS_OFF, (3, BREAKER, "off")], change=_pauses(3, 7)
+    ),
+    "also the one for On": _Timeline(
+        TO_NORMAL, [(0, BREAKER, "on"), *OTHERS_ON, (7, SOCKET, "on")], change=_pauses(3, 7)
+    ),
+    "no pause still waits for a socket to confirm": _Timeline(
+        TO_AWAY,
+        [(0, SOCKET, "off"), *OTHERS_OFF, (2, BREAKER, "off")],
+        delays={SOCKET: 2},
+        change=_pauses(0, 0),
+    ),
+    "no pause still waits for a breaker to confirm": _Timeline(
+        TO_NORMAL,
+        [(0, BREAKER, "on"), *OTHERS_ON, (2, SOCKET, "on")],
+        delays={BREAKER: 2},
+        change=_pauses(0, 0),
+    ),
+    "a socket confirms on its second attempt": _Timeline(
+        TO_AWAY,
+        [(0, SOCKET, "off"), *OTHERS_OFF, (5, SOCKET, "off"), (10, BREAKER, "off")],
+        drops={SOCKET: 1},
+    ),
+    "a socket never confirms": _Timeline(
+        TO_AWAY,
+        [(0, SOCKET, "off"), *OTHERS_OFF, *((at, SOCKET, "off") for at in (5, 10))]
+        + [(15, BREAKER, "off")],
+        drops={SOCKET: 3},
+    ),
+    "a breaker never confirms": _Timeline(
+        TO_NORMAL,
+        [(0, BREAKER, "on"), *OTHERS_ON, *((at, BREAKER, "on") for at in (5, 10))]
+        + [(15, SOCKET, "on")],
+        drops={BREAKER: 3},
+    ),
+    "a socket is unavailable": _Timeline(
+        TO_AWAY,
+        [(0, BREAKER, "off"), *OTHERS_OFF],
+        states={SOCKET: "unavailable"},
+    ),
+    "a breaker is unavailable": _Timeline(
+        TO_NORMAL,
+        [(0, TV, "on"), (0.5, PUMP, "on"), (1, SOCKET, "on")],
+        states={BREAKER: "unavailable"},
+    ),
+    "a socket returns within the pause": _Timeline(
+        TO_NORMAL,
+        [(0, BREAKER, "on"), *OTHERS_ON, (3, SOCKET, "on")],
+        states={SOCKET: "unavailable"},
+        reports=[(3, SOCKET, "off")],
+    ),
+    "a socket returns before its breaker confirms": _Timeline(
+        TO_NORMAL,
+        [(0, BREAKER, "on"), *OTHERS_ON, (4, SOCKET, "on")],
+        states={SOCKET: "unavailable"},
+        delays={BREAKER: 4},
+        reports=[(2, SOCKET, "off")],
+    ),
+    "a socket returns after the pause": _Timeline(
+        TO_NORMAL,
+        [(0, BREAKER, "on"), *OTHERS_ON, (30, SOCKET, "on")],
+        states={SOCKET: "unavailable"},
+        reports=[(30, SOCKET, "off")],
+    ),
+    # The report of Off is the state from before it lost power.
+    "a socket that is to stay off comes up on": _Timeline(
+        TO_NIGHT,
+        [(0, BREAKER, "on"), (0.5, PUMP, "on"), (20, SOCKET, "off")],
+        reports=[(3, SOCKET, "off"), (6, SOCKET, "on")],
+    ),
+    "one that returns with its old state comes up on": _Timeline(
+        TO_NIGHT,
+        [(0, BREAKER, "on"), (0.5, PUMP, "on"), (4, SOCKET, "off")],
+        states={SOCKET: "unavailable"},
+        delays={BREAKER: 4},
+        reports=[(2, SOCKET, "off"), (3, SOCKET, "on")],
+    ),
+    "the device between them is not assigned": _Timeline(
+        TO_AWAY,
+        [(0, SOCKET, "off"), *OTHERS_OFF, (5, BREAKER, "off")],
+        change=_strip_between(),
+    ),
+    "an early return does not count for a breaker turned on after it": _Timeline(
+        TO_NORMAL,
+        [(0, BREAKER, "on"), *OTHERS_ON, (20, STRIP, "on"), (40, SOCKET, "on")],
+        states={STRIP: "off", SOCKET: "unavailable"},
+        reports=[(3, SOCKET, "off")],
+        change=_strip_between(off_in_modes=["away"]),
+    ),
+    "a socket that drops out lets its breaker go": _Timeline(
+        TO_AWAY,
+        [(0, SOCKET, "off"), (0.5, TV, "off"), (1, PUMP, "off"), (1.5, BREAKER, "off")]
+        + [(5, SOCKET, "off")],
+        drops={SOCKET: 1},
+        reports=[(1.2, SOCKET, "unavailable"), (1.3, SOCKET, "on")],
+    ),
+    "a socket that keeps dropping out lets the others go first": _Timeline(
+        TO_AWAY,
+        [(0, SOCKET, "off"), (6, BREAKER, "off"), (12, TV, "off"), (18, PUMP, "off")]
+        + [(at, SOCKET, "off") for at in (24, 29, 34)],
+        drops={SOCKET: 3},
+        reports=[
+            (at + after, SOCKET, state)
+            for at in (0, 6, 12)
+            for after, state in ((1, "unavailable"), (5.5, "on"))
+        ],
+        change=lambda devices: devices["house"].update(mode_switch_delay_ms=6000),
+    ),
+    "its later confirmation starts no pause": _Timeline(
+        TO_AWAY,
+        [(0, SOCKET, "off"), (0.5, BREAKER, "off"), (1, TV, "off"), (1.5, PUMP, "off")],
+        delays={SOCKET: 0.3},
+        reports=[(0.1, SOCKET, "unavailable"), (0.2, SOCKET, "on")],
+    ),
+    "back to normal during the Off pause": _Timeline(
+        TO_AWAY,
+        [(0, SOCKET, "off"), *OTHERS_OFF, (2, TV, "on"), (2.5, PUMP, "on"), (3, SOCKET, "on")],
+        then=(2, "normal"),
+    ),
+    "back to away during the On pause": _Timeline(
+        TO_NORMAL,
+        [(0, BREAKER, "on"), *OTHERS_ON]
+        + [(5, BREAKER, "off"), (5.5, TV, "off"), (6, PUMP, "off")],
+        then=(5, "away"),
+    ),
+    "on to night during the On pause": _Timeline(
+        TO_NORMAL,
+        [(0, BREAKER, "on"), *OTHERS_ON, (5, TV, "off"), (20, SOCKET, "off")],
+        then=(5, "night"),
+        reports=[(10, SOCKET, "on")],
+    ),
+    # The breaker's repeated On is confirmed at the end of its window.
+    "an early return counts from the On of the run before": _Timeline(
+        TO_NORMAL,
+        [(0, BREAKER, "on"), *OTHERS_ON]
+        + [(2, TV, "off"), (2.5, BREAKER, "on"), (7.5, SOCKET, "off")],
+        states={SOCKET: "unavailable"},
+        delays={BREAKER: 4},
+        reports=[(1.5, SOCKET, "on")],
+        then=(2, "night"),
+    ),
+    "a return during a failed On does not count for the next one": _Timeline(
+        TO_NORMAL,
+        [(0, BREAKER, "on"), *OTHERS_ON, *((at, BREAKER, "on") for at in (5, 10))]
+        + [(at, SOCKET, "on") for at in (15, 20, 25)]
+        + [(32, TV, "off"), (32.5, BREAKER, "on"), (52.5, SOCKET, "off")],
+        states={SOCKET: "unavailable"},
+        drops={BREAKER: 3, SOCKET: 3},
+        reports=[(7, SOCKET, "off"), (40, SOCKET, "on")],
+        then=(32, "night"),
+    ),
+}
+
+
+@pytest.mark.parametrize("line", TIMELINES.values(), ids=TIMELINES)
+def test_a_device_waits_for_those_above_and_behind_it(run, line):
+    async def scenario(house):
+        start, mode = line.modes
+        await house.select(start)
+        await house.settled()
+        for entity_id, state in line.states.items():
+            house.set(entity_id, state)
+        house.devices.drops.update(line.drops)
+        house.devices.delays.update({e: [delay] for e, delay in line.delays.items()})
+        house.take()
+        loop = asyncio.get_running_loop()
+        # Past the time between devices since the last command.
+        await advance(1)
+        began = loop.time()
+        for at, entity_id, state in line.reports:
+            loop.call_at(began + at, house.set, entity_id, state)
+        await house.select(mode)
+        if line.then is not None:
+            at, mode = line.then
+            await advance(at)
+            await house.select(mode)
+        await advance(60)
+        assert [
+            (round(at - began, 2), entity_id, service.removeprefix("turn_"))
+            for at, entity_id, service in house.devices.sent
+        ] == line.sent
+
+    run(scenario, _edited(line.change))
+
+
+def test_try_again_waits_for_the_socket_again(run):
+    async def scenario(house):
+        house.devices.drops.update({SOCKET: 4, BREAKER: 3})
+        await house.select("away")
+        await house.settled()
+        assert house.ids("failed") == ["socket", "breaker"]
+        house.take()
+        await house.call("retry_house_mode_devices")
+        await house.settled()
+        assert house.take() == _turned("off", SOCKET, SOCKET, BREAKER)
+
+    run(scenario)
+
+
+def test_try_again_does_not_wait_for_a_pause_elsewhere(run):
+    async def scenario(house):
+        house.devices.drops[TV] = 3
+        await house.select("away")
+        await house.until(lambda: house.ids("failed") == ["tv"])
+        assert house.take()[-1] == (TV, "turn_off")
+        await house.call("retry_house_mode_devices")
+        await advance(1)
+        assert house.take() == _turned("off", TV)
+        assert BREAKER not in house.off()
+
+    run(scenario, _edited(_pauses(30, 20)))
+
+
+def test_pausing_the_switching_during_a_wait_sends_nothing_until_resumed(run):
+    async def scenario(house):
+        await house.select("away")
+        await house.until(lambda: len(house.devices.sent) == 3)
+        await house.switch.async_turn_off()
+        assert house.take() == _turned("off", SOCKET, TV, PUMP)
+        await advance(30)
+        assert house.take() == []
+        await house.switch.async_turn_on()
+        await house.settled()
+        assert house.take() == _turned("off", BREAKER)
+
+    run(scenario)
+
+
 # --- a change during a run ---------------------------------------------------
 
 
@@ -446,7 +723,7 @@ def test_changing_back_at_once_ends_with_everything_on(run, late, raises):
     run(scenario)
 
 
-@pytest.mark.parametrize("preparing", [None, SOCKET, BREAKER])
+@pytest.mark.parametrize("preparing", [None, SOCKET, TV])
 def test_cancelling_during_a_write_keeps_only_commands_actually_sent(run, preparing):
     async def scenario(house):
         house.devices.hangs[SOCKET] = 1
@@ -460,7 +737,7 @@ def test_cancelling_during_a_write_keeps_only_commands_actually_sent(run, prepar
             await house.settled()
             release.set()
         await pause
-        sent = [SOCKET] if preparing == BREAKER else []
+        sent = [SOCKET] if preparing == TV else []
         assert house.take() == _turned("off", *sent)
         assert not house.stored["enabled"]
         assert set(house.stored["pending"]) == ASSIGNED
@@ -468,7 +745,9 @@ def test_cancelling_during_a_write_keeps_only_commands_actually_sent(run, prepar
         house.set(SOCKET, "off")
         await house.switch.async_turn_on()
         await house.settled()
-        assert house.take() == _turned("off", *sent, BREAKER, TV, PUMP)
+        # The breaker waits only for a socket that was sent its command.
+        order = (SOCKET, TV, PUMP, BREAKER) if sent else (BREAKER, TV, PUMP)
+        assert house.take() == _turned("off", *order)
         assert house.off() == OFF["away"]
 
     run(scenario)
@@ -560,8 +839,12 @@ def test_first_send_checks_state_after_writing_the_marker(run, state):
 
 def test_a_socket_that_lost_power_gets_no_retry_until_available(run):
     async def scenario(house):
+        def lose_power() -> None:
+            house.devices.on_call.clear()
+            house.set(SOCKET, "unavailable")
+
         house.devices.drops[SOCKET] = 1
-        house.devices.on_call[BREAKER] = lambda: house.set(SOCKET, "unavailable")
+        house.devices.on_call[SOCKET] = lose_power
         await house.select("away")
         await house.settled()
         assert house.take() == _turned("off", SOCKET, BREAKER, TV, PUMP)
@@ -575,16 +858,15 @@ def test_a_socket_that_lost_power_gets_no_retry_until_available(run):
 
 def test_reaching_target_while_queued_retires_even_the_last_device(run):
     async def scenario(house):
-        house.devices.delays[TV] = [1]
         await house.select("away")
         await house.until(lambda: len(house.devices.sent) == 3)
-        house.set(PUMP, "off")
-        house.set(PUMP, "on")
-        await house.until(lambda: PUMP not in house.stored["pending"])
+        house.set(BREAKER, "off")
+        house.set(BREAKER, "on")
+        await house.until(lambda: BREAKER not in house.stored["pending"])
         await house.settled()
         await house.restart()
         await house.settled()
-        assert house.take() == _turned("off", SOCKET, BREAKER, TV)
+        assert house.take() == _turned("off", SOCKET, TV, PUMP)
 
     run(scenario)
 
@@ -995,19 +1277,19 @@ def test_a_reload_during_a_run_continues_with_the_unconfirmed_devices(run):
         await house.until(lambda: house.devices.sent)
         # The work was stored before the first command.
         assert stored == [(OFF["away"], [SOCKET])]
-        await house.until(lambda: {BREAKER, TV} <= {e for _, e, _ in house.devices.sent})
-        assert set(house.stored["pending"]) == {TV, PUMP}
+        await house.until(lambda: {SOCKET, TV} <= {e for _, e, _ in house.devices.sent})
+        assert set(house.stored["pending"]) == {BREAKER, TV, PUMP}
         # A finished device is not repeated, not even one changed by hand since.
         house.set(SOCKET, "on")
         house.take()
         await house.coordinator.async_unload()
-        # Both the pump's start and the TV's first retry would now be due.
+        # The pump, the TV's first retry and the breaker's pause would now be due.
         await advance(CONFIRM_TIMEOUT_S)
         assert house.take() == []
         assert house.stored["unconfirmed"] == [TV]
         await house.load()
         await house.settled()
-        assert house.take() == _turned("off", TV, PUMP)
+        assert house.take() == _turned("off", BREAKER, TV, PUMP)
         assert house.off() == OFF["away"] - {SOCKET}
 
     run(scenario)
@@ -1051,7 +1333,7 @@ def test_the_paused_switch_sends_nothing_and_resuming_applies_the_mode(run):
         house.set(LAMP, "on")
         await house.switch.async_turn_on()
         await house.settled()
-        assert house.take() == _turned("off", SOCKET, BREAKER, TV, PUMP, LAMP)
+        assert house.take() == _turned("off", SOCKET, TV, PUMP, LAMP, BREAKER)
         # Resuming applies to all of them, also one changed by hand before.
         await house.switch.async_turn_off()
         house.set(PUMP, "on")
@@ -1065,6 +1347,7 @@ def test_the_paused_switch_sends_nothing_and_resuming_applies_the_mode(run):
 def test_the_switch_carries_the_progress_of_each_half(run):
     def swap(devices):
         devices["pump"]["off_in_modes"] = ["night"]
+        devices["house"]["mode_switch_off_pause_s"] = 0
 
     async def scenario(house):
         seen = []

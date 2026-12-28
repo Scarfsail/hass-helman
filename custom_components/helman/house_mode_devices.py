@@ -2,9 +2,11 @@
 
 A device's ``off_in_modes`` lists the modes it is off in, and a mode's
 ``also_off_from`` adds the devices of other modes; it is on in every other
-one. A changed mode gives every assigned device the new mode's state, Off
-commands first. Each device stays *pending* until its state confirms the
-command, across restarts and reloads; a confirmed one is never corrected.
+one. A changed mode gives every assigned device the new mode's state, but a
+device waits for those above and behind it in the device tree: a parent turns
+off after its children, and a child is switched after its parent turned on.
+Each device stays *pending* until its state confirms the command, across
+restarts and reloads; a confirmed one is never corrected.
 
 Everything is keyed by the control entity, which several devices may share.
 """
@@ -15,7 +17,9 @@ import asyncio
 import logging
 from collections import Counter
 from collections.abc import Callable, Coroutine, Iterable, Mapping
-from dataclasses import dataclass
+from contextlib import suppress
+from dataclasses import dataclass, replace
+from math import inf
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.core import Event, HomeAssistant, callback
@@ -23,7 +27,11 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.event import async_track_state_change_event
 
 from .config_read import read_mapping
-from .const import HOUSE_MODE_SWITCH_DELAY_MS_DEFAULT
+from .const import (
+    HOUSE_MODE_SWITCH_DELAY_MS_DEFAULT,
+    HOUSE_MODE_SWITCH_OFF_PAUSE_S_DEFAULT,
+    HOUSE_MODE_SWITCH_ON_PAUSE_S_DEFAULT,
+)
 from .consumption_forecast_builder import read_house_modes
 from .controllables.config import (
     device_off_in_modes,
@@ -57,6 +65,9 @@ class _Control:
     #: Every mode it is off in, through another one included. Empty: Helman
     #: leaves the devices alone.
     off_in: frozenset[str]
+    #: The controls of the devices above it, at any distance. This, ``depth``
+    #: and ``position`` are those of its first device.
+    ancestors: frozenset[str]
     depth: int
     position: int
 
@@ -75,6 +86,25 @@ class _Pending:
     away: bool = False
     #: It came back from that during the current attempts.
     returned: bool = False
+    #: Its one round of attempts is over or it was unavailable: nothing waits
+    #: for it any more, though it may still be sent its command.
+    released: bool = False
+    #: The loop time of the first command for this target, until a round of
+    #: attempts ends without confirmation.
+    sent_at: float | None = None
+
+
+@dataclass(frozen=True)
+class _Confirmation:
+    """A command that was really sent and that the control's state confirmed."""
+
+    target: str
+    sent_at: float
+    at: float
+
+
+def _is_missing(state: str | None) -> bool:
+    return state is None or state in NO_STATE
 
 
 def _read_controls(config: Mapping[str, Any]) -> dict[str, _Control]:
@@ -82,31 +112,36 @@ def _read_controls(config: Mapping[str, Any]) -> dict[str, _Control]:
     modes = read_house_modes(config)
     controls: dict[str, _Control] = {}
     depths: dict[int, int] = {}
+    #: By device: the controls above its children, its own included.
+    above_children: dict[int, frozenset[str]] = {}
     for position, (device, parent) in enumerate(iter_devices(config)):
         depth = depths[id(device)] = 0 if parent is None else depths[id(parent)] + 1
+        ancestors = above_children[id(device)] = (
+            frozenset() if parent is None else above_children[id(parent)]
+        )
         entity_id, device_id = mode_control_entity(device), peek_controllable_id(device)
         if entity_id is None or device_id is None:
             continue
+        above_children[id(device)] = ancestors | {entity_id}
         known = controls.get(entity_id)
         controls[entity_id] = (
             _Control(
                 (device_id,),
                 frozenset(expand_off_modes(device_off_in_modes(device), modes)),
+                ancestors,
                 depth,
                 position,
             )
             if known is None
-            else _Control(
-                (*known.device_ids, device_id), known.off_in, known.depth, known.position
-            )
+            else replace(known, device_ids=(*known.device_ids, device_id))
         )
     return controls
 
 
-def _read_delay_seconds(config: Mapping[str, Any]) -> float:
+def _read_house_number(config: Mapping[str, Any], key: str, default: int) -> int:
     house = read_mapping(read_mapping(config.get("energy_nodes")).get("house"))
-    delay_ms = house.get("mode_switch_delay_ms")
-    return (HOUSE_MODE_SWITCH_DELAY_MS_DEFAULT if delay_ms is None else delay_ms) / 1000
+    value = house.get(key)
+    return default if value is None else value
 
 
 class HouseModeDevices:
@@ -114,9 +149,9 @@ class HouseModeDevices:
 
     A change of mode computes every target at once and replaces the run under
     way: :meth:`_apply` never awaits. A run is a queue of controls: one pump task
-    starts them apart by the configured delay, and each is then sent, confirmed
-    and retried in a task of its own. A device that comes back, or *Try again*,
-    puts its control into the same queue.
+    starts those that may start (:meth:`_may_start_at`) apart by the configured
+    delay, and each is then sent, confirmed and retried in a task of its own. A
+    device that comes back, or *Try again*, puts its control into the same queue.
     """
 
     def __init__(
@@ -138,7 +173,7 @@ class HouseModeDevices:
         self.enabled = True
 
         self._controls: dict[str, _Control] = {}
-        self._delay = 0.0
+        self._delay = self._off_pause = self._on_pause = 0.0
         # What is stored: the mode last applied (None: apply the next in full),
         # the controls it keeps off, the ones not confirmed yet, and those sent
         # a command that was never confirmed.
@@ -157,6 +192,12 @@ class HouseModeDevices:
         self._unsubscribe: Callable[[], None] | None = None
         self._queue: set[str] = set()
         self._pump: asyncio.Task[None] | None = None
+        #: Something changed that may let a queued control start.
+        self._wake = asyncio.Event()
+        #: The last confirmed command of each control, and the loop time at which
+        #: it came back from no usable state, until it goes away again.
+        self._confirmed: dict[str, _Confirmation] = {}
+        self._returned_at: dict[str, float] = {}
         self._last_start = float("-inf")
         #: The controls being sent or confirmed, with the event of a state change.
         self._active: dict[str, asyncio.Event] = {}
@@ -169,7 +210,16 @@ class HouseModeDevices:
     async def async_load(self) -> None:
         config = self._read_config()
         self._controls = _read_controls(config)
-        self._delay = _read_delay_seconds(config)
+        self._delay = (
+            _read_house_number(config, "mode_switch_delay_ms", HOUSE_MODE_SWITCH_DELAY_MS_DEFAULT)
+            / 1000
+        )
+        self._off_pause = _read_house_number(
+            config, "mode_switch_off_pause_s", HOUSE_MODE_SWITCH_OFF_PAUSE_S_DEFAULT
+        )
+        self._on_pause = _read_house_number(
+            config, "mode_switch_on_pause_s", HOUSE_MODE_SWITCH_ON_PAUSE_S_DEFAULT
+        )
         stored = await self._store.async_load()
         if stored is None:
             return
@@ -299,7 +349,10 @@ class HouseModeDevices:
         """Try the devices that did not switch again."""
         if self._running:
             self._save()
-            self._enqueue(entity_id for entity_id in self._pending if not self._is_busy(entity_id))
+            idle = [entity_id for entity_id in self._pending if not self._is_busy(entity_id)]
+            for entity_id in idle:
+                self._pending[entity_id].released = False
+            self._enqueue(idle)
             self._on_changed()
 
     @property
@@ -361,7 +414,8 @@ class HouseModeDevices:
 
         Another mode decides every assigned device; the same one only those the
         config now newly keeps off. Both continue with the pending ones and turn
-        on what the mode no longer keeps off, assigned or not.
+        on what the mode no longer keeps off, assigned or not. A pause under way
+        goes on, unless its control is now to do the opposite.
         """
         mode = self._read_mode()
         off = self._kept_off(mode)
@@ -375,23 +429,75 @@ class HouseModeDevices:
         self._cancel()
         self._mode = mode
         self._off = off
-        self._pending = {
-            entity_id: _Pending(
+        self._confirmed = {
+            entity_id: confirmed
+            for entity_id, confirmed in self._confirmed.items()
+            if (confirmed.target == TURN_OFF) == (entity_id in off)
+        }
+        previous, self._pending = self._pending, {}
+        for entity_id in targets:
+            pending = self._pending[entity_id] = _Pending(
                 TURN_OFF if entity_id in off else TURN_ON,
                 settle=entity_id in self._unconfirmed,
             )
-            for entity_id in targets
-        }
+            before = previous.get(entity_id)
+            if before is not None and before.target == pending.target:
+                pending.sent_at = before.sent_at
         self._save()
         self._enqueue(targets)
         self._on_changed()
 
-    def _order(self, entity_id: str) -> tuple[int, int, int]:
-        """Off before On; children before their parents for Off, after them for On."""
-        control = self._controls[entity_id]
+    def _order(self, entity_id: str) -> tuple[bool, int, int, int]:
+        """The preference among controls that may start: Off before On.
+
+        Children come before their parents for Off, after them for On. Released
+        ones come last, so that one that keeps returning cannot hold up the rest.
+        """
+        control, pending = self._controls[entity_id], self._pending[entity_id]
+        if pending.target == TURN_OFF:
+            return (pending.released, 0, -control.depth, control.position)
+        return (pending.released, 1, control.depth, control.position)
+
+    def _may_start_at(self, entity_id: str) -> float:
+        """The loop time from which a queued control may be sent its command.
+
+        Infinite while another one it waits for is not done. It waits for what
+        is above it to turn on and, to turn off, for what is behind it to do so.
+        """
+        at = self._powered_at(entity_id)
         if self._pending[entity_id].target == TURN_OFF:
-            return (0, -control.depth, control.position)
-        return (1, control.depth, control.position)
+            for other, control in self._controls.items():
+                if entity_id in control.ancestors:
+                    at = max(at, self._holds_until(other, TURN_OFF, self._off_pause))
+        return at
+
+    def _powered_at(self, entity_id: str) -> float:
+        """The loop time from which everything above a control is on and it had time to start.
+
+        One that came back after an ancestor was sent On has started already.
+        """
+        at = -inf
+        returned_at = self._returned_at.get(entity_id, -inf)
+        for ancestor in self._controls[entity_id].ancestors:
+            confirmed = self._confirmed.get(ancestor)
+            started = confirmed is not None and returned_at > confirmed.sent_at
+            at = max(at, self._holds_until(ancestor, TURN_ON, 0 if started else self._on_pause))
+        return at
+
+    def _holds_until(self, entity_id: str, target: str, pause: float) -> float:
+        """The loop time until which a control turning to ``target`` holds others back."""
+        pending = self._pending.get(entity_id)
+        if (
+            pending is not None
+            and pending.target == target
+            and not pending.released
+            and self._is_busy(entity_id)
+        ):
+            return inf
+        confirmed = self._confirmed.get(entity_id)
+        if confirmed is None or confirmed.target != target:
+            return -inf
+        return confirmed.at + pause
 
     # --- the run -------------------------------------------------------------
 
@@ -408,6 +514,7 @@ class HouseModeDevices:
                 self._controls[entity_id].device_ids
             )
         self._queue.update(entity_ids)
+        self._wake.set()
         if self._queue and (self._pump is None or self._pump.done()):
             self._pump = self._create_task(self._async_pump(), "helman house mode devices")
 
@@ -439,17 +546,54 @@ class HouseModeDevices:
             self._fail_queue()
             return
         while self._queue:
-            await asyncio.sleep(
-                max(0.0, self._last_start + self._delay - self._hass.loop.time())
-            )
+            self._wake.clear()
+            self._drop_unavailable()
             if not self._queue:
                 return
-            entity_id = min(self._queue, key=self._order)
+            now = self._hass.loop.time()
+            start_at = {entity_id: self._may_start_at(entity_id) for entity_id in self._queue}
+            ready = sorted((e for e, at in start_at.items() if at <= now), key=self._order)
+            # One that needs no command needs no spacing, and others may wait for it.
+            there = next((entity_id for entity_id in ready if self._is_there(entity_id)), None)
+            if there is not None:
+                self._retire(there)
+                self._on_changed()
+                continue
+            until = self._last_start + self._delay if ready else min(start_at.values())
+            if until > now:
+                with suppress(TimeoutError):
+                    async with asyncio.timeout_at(None if until == inf else until):
+                        await self._wake.wait()
+                continue
+            entity_id = ready[0]
             self._queue.discard(entity_id)
             if await self._async_start_device(entity_id):
                 self._last_start = self._hass.loop.time()
             else:
                 self._on_changed()
+
+    def _drop_unavailable(self) -> None:
+        """Take what reports no usable state out of the queue, until it returns."""
+        gone = [entity_id for entity_id in self._queue if self._is_away(entity_id)]
+        if gone:
+            self._queue.difference_update(gone)
+            for entity_id in gone:
+                self._pending[entity_id].failed = False
+            self._on_changed()
+
+    def _is_away(self, entity_id: str) -> bool:
+        """Whether a pending control has no usable state now. Nothing waits for one that has none."""
+        pending = self._pending[entity_id]
+        pending.away = _is_missing(read_state(self._hass, entity_id))
+        pending.released |= pending.away
+        return pending.away
+
+    def _is_there(self, entity_id: str) -> bool:
+        """Whether a queued control shows its target state and no earlier command may change it."""
+        pending = self._pending[entity_id]
+        return not pending.settle and in_target(
+            entity_id, pending.target, read_state(self._hass, entity_id)
+        )
 
     def _fail_queue(self) -> None:
         for entity_id in self._queue:
@@ -458,16 +602,9 @@ class HouseModeDevices:
         self._on_changed()
 
     async def _async_start_device(self, entity_id: str) -> bool:
-        """Send a control its command, unless its state now says otherwise."""
+        """Send a control its command; whether that is under way."""
         pending = self._pending[entity_id]
-        state = read_state(self._hass, entity_id)
         pending.failed = pending.returned = False
-        pending.away = state is None or state in NO_STATE
-        if pending.away:
-            return False
-        if not pending.settle and in_target(entity_id, pending.target, state):
-            self._retire(entity_id)
-            return False
         # Persist the marker before dispatch, even if HA stops without unload.
         self._active[entity_id] = changed = asyncio.Event()
         self._save()
@@ -495,15 +632,17 @@ class HouseModeDevices:
             nonlocal sent
             if self._active.get(entity_id) is not changed:
                 return False
-            state = read_state(self._hass, entity_id)
-            pending.away = state is None or state in NO_STATE
-            if pending.away:
+            if self._is_away(entity_id):
                 return False
-            if (attempt or not pending.settle) and in_target(entity_id, pending.target, state):
+            if (attempt or not pending.settle) and in_target(
+                entity_id, pending.target, read_state(self._hass, entity_id)
+            ):
                 self._retire(entity_id)
                 self._on_changed()
                 return False
             sent = True
+            if pending.sent_at is None:
+                pending.sent_at = self._hass.loop.time()
             self._unconfirmed.add(entity_id)
             return True
 
@@ -531,8 +670,11 @@ class HouseModeDevices:
             # Keep the forced send if the device vanished before its first attempt.
             if sent:
                 pending.settle = False
+                pending.sent_at = None
                 self._unconfirmed.discard(entity_id)
             self._save()
+            pending.released = True
+            self._wake.set()
             if pending.returned and not pending.away:
                 self._enqueue([entity_id])
             else:
@@ -543,26 +685,51 @@ class HouseModeDevices:
     def _retire(self, entity_id: str) -> None:
         self._queue.discard(entity_id)
         self._active.pop(entity_id, None)
-        del self._pending[entity_id]
+        pending = self._pending.pop(entity_id)
+        # Only a command that was sent needs a pause after it, and a released
+        # control's Off holds nothing back any more.
+        if entity_id in self._unconfirmed and not (
+            pending.released and pending.target == TURN_OFF
+        ):
+            self._confirmed[entity_id] = _Confirmation(
+                pending.target, pending.sent_at, self._hass.loop.time()
+            )
         self._unconfirmed.discard(entity_id)
+        self._wake.set()
         self._save()
 
     @callback
     def _on_state_changed(self, event: Event) -> None:
         entity_id = event.data["entity_id"]
+        old, state = (
+            None if item is None else item.state
+            for item in (event.data["old_state"], event.data["new_state"])
+        )
+        active = self._active.get(entity_id)
+        now = self._hass.loop.time()
+        # Read before a return is noted, which may end the pause.
+        powered = self._powered_at(entity_id) <= now
+        if _is_missing(state):
+            self._returned_at.pop(entity_id, None)
+        elif _is_missing(old):
+            self._returned_at[entity_id] = now
         pending = self._pending.get(entity_id)
         if pending is None or not self._running:
             return
-        active = self._active.get(entity_id)
+        self._wake.set()
         if active is not None:
             active.set()
-        new_state = event.data["new_state"]
-        state = None if new_state is None else new_state.state
-        if state is None or state in NO_STATE:
-            pending.away, pending.failed = True, False
+        if _is_missing(state):
+            pending.away, pending.failed, pending.released = True, False, True
         else:
             came_back, pending.away = pending.away, False
-            if not pending.settle and in_target(entity_id, pending.target, state):
+            # What waits for power is queued instead: its first report can be the old state.
+            waits = active is None and (came_back or entity_id in self._queue)
+            if (
+                not pending.settle
+                and (powered or not waits)
+                and in_target(entity_id, pending.target, state)
+            ):
                 self._retire(entity_id)
                 self._on_changed()
                 return

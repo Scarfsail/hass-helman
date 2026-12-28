@@ -129,7 +129,11 @@ class FakeStateTracker:
         attributes = None if current is None else current.attributes
         self._hass.states.set(entity_id, FakeState(state, attributes=attributes))
         event = SimpleNamespace(
-            data={"entity_id": entity_id, "new_state": self._hass.states.get(entity_id)}
+            data={
+                "entity_id": entity_id,
+                "old_state": current,
+                "new_state": self._hass.states.get(entity_id),
+            }
         )
         for entity_ids, action in list(self._listeners):
             if entity_id in entity_ids:

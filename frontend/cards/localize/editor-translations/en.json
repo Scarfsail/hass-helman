@@ -955,7 +955,11 @@
       "would_loop": "{source} already takes from {mode}. The two cannot take from each other.",
       "comes_from": "Comes from {mode}",
       "delay": "Time between devices",
-      "delay_hint": "Raise it if a breaker trips or Zigbee can't keep up."
+      "delay_hint": "Raise it if a breaker trips or Zigbee can't keep up.",
+      "off_pause": "Pause before a parent turns off",
+      "off_pause_hint": "Raise it if the devices behind it need longer to finish.",
+      "on_pause": "Pause after a parent turns on",
+      "on_pause_hint": "Raise it if the devices behind it don't switch after a short absence."
     }
   },
   "common": {
