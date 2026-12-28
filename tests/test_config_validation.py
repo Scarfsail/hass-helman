@@ -14,6 +14,12 @@ from custom_components.helman.controllables.config import running_signal
 from custom_components.helman.const import CONFIG_DOCUMENT_VERSION
 from custom_components.helman.storage import HelmanStorage
 
+HOUSE_MODE_SWITCH_TIMES = (
+    "mode_switch_delay_ms",
+    "mode_switch_off_pause_s",
+    "mode_switch_on_pause_s",
+)
+
 
 class ConfigValidationTests(unittest.TestCase):
     def test_off_in_modes_needs_known_modes_and_a_control_to_switch(self) -> None:
@@ -77,16 +83,20 @@ class ConfigValidationTests(unittest.TestCase):
                 )
 
     def test_bad_delay_does_not_hide_an_unknown_mode(self) -> None:
-        report = validate_config_document({
-            "energy_nodes": {"house": {"mode_switch_delay_ms": -1}},
-            "devices": {"consumers": [{
-                "id": "tv",
-                "consumption": {"energy_entity_id": "sensor.tv"},
-                "controls": {"switch": {"entity_id": "switch.tv"}},
-                "off_in_modes": ["missing"],
-            }]},
-        })
-        self.assertEqual({issue.code for issue in report.errors}, {"invalid_range", "unknown_house_mode"})
+        for key in HOUSE_MODE_SWITCH_TIMES:
+            with self.subTest(key=key):
+                report = validate_config_document({
+                    "energy_nodes": {"house": {key: -1}},
+                    "devices": {"consumers": [{
+                        "id": "tv",
+                        "consumption": {"energy_entity_id": "sensor.tv"},
+                        "controls": {"switch": {"entity_id": "switch.tv"}},
+                        "off_in_modes": ["missing"],
+                    }]},
+                })
+                self.assertEqual(
+                    {issue.code for issue in report.errors}, {"invalid_range", "unknown_house_mode"}
+                )
 
     def test_a_schedulable_device_takes_no_off_in_modes(self) -> None:
         config = _valid_config()
@@ -97,13 +107,12 @@ class ConfigValidationTests(unittest.TestCase):
             ["off_in_modes_schedulable"],
         )
 
-    def test_the_time_between_devices_is_a_whole_number_from_zero(self) -> None:
-        for value, valid in ((0, True), (500, True), (-1, False), (0.5, False), ("500", False)):
-            with self.subTest(value=value):
-                report = validate_config_document(
-                    {"energy_nodes": {"house": {"mode_switch_delay_ms": value}}}
-                )
-                self.assertEqual(report.valid, valid)
+    def test_the_times_of_switching_devices_are_whole_numbers_from_zero(self) -> None:
+        for key in HOUSE_MODE_SWITCH_TIMES:
+            for value, valid in ((0, True), (500, True), (-1, False), (0.5, False), ("500", False)):
+                with self.subTest(key=key, value=value):
+                    report = validate_config_document({"energy_nodes": {"house": {key: value}}})
+                    self.assertEqual(report.valid, valid)
 
     def test_bounded_unknown_keys_warn_without_blocking(self) -> None:
         config = _valid_config()

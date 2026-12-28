@@ -47,6 +47,13 @@ import {
 import type { HelmanConfigEditorPanel } from "../helman-config-editor";
 import { renderGroupMembers } from "./devices";
 
+/** How far apart the devices are switched, by key in the house's settings, with the text of each. */
+const SWITCH_TIMES = [
+  { key: "mode_switch_delay_ms", text: "delay", suffix: "ms" },
+  { key: "mode_switch_off_pause_s", text: "off_pause", suffix: "s" },
+  { key: "mode_switch_on_pause_s", text: "on_pause", suffix: "s" },
+];
+
 /**
  * The house modes list of the Energy nodes tab: what each mode has learned,
  * the field for a new one, and the deletions confirmed for the next save.
@@ -402,17 +409,17 @@ export function renderHouseModes(host: HelmanConfigEditorPanel, controller: Hous
           renderItem: (mode) => renderMode(host, controller, mode),
           onMove: (from, to) => controller.move(from, to),
         })}
-        <div class="house-mode-delay">
+        ${SWITCH_TIMES.map(({ key, text, suffix }) => html`<div class="house-mode-delay">
           ${renderOptionalNumberField(
             host,
-            ["energy_nodes", "house", "mode_switch_delay_ms"],
-            "editor.house_modes.delay",
+            ["energy_nodes", "house", key],
+            `editor.house_modes.${text}`,
             undefined,
             undefined,
-            { min: 0, step: "1", suffix: "ms" },
+            { min: 0, step: "1", suffix },
           )}
-          <span class="house-mode-status">${host._t("editor.house_modes.delay_hint")}</span>
-        </div>
+          <span class="house-mode-status">${host._t(`editor.house_modes.${text}_hint`)}</span>
+        </div>`)}
         ${controller.adding
           ? html`<input
               class="new-house-mode"

@@ -955,7 +955,11 @@
       "would_loop": "{source} už přebírá z režimu {mode}. Režimy nemohou přebírat navzájem.",
       "comes_from": "Z režimu {mode}",
       "delay": "Čas mezi zařízeními",
-      "delay_hint": "Zvyšte ho, když vypadává jistič nebo Zigbee nestíhá."
+      "delay_hint": "Zvyšte ho, když vypadává jistič nebo Zigbee nestíhá.",
+      "off_pause": "Pauza před vypnutím nadřazeného zařízení",
+      "off_pause_hint": "Zvyšte ji, když zařízení za ním potřebují na dokončení víc času.",
+      "on_pause": "Pauza po zapnutí nadřazeného zařízení",
+      "on_pause_hint": "Zvyšte ji, když se zařízení za ním po krátké nepřítomnosti nepřepnou."
     }
   },
   "common": {

@@ -286,11 +286,14 @@ HOUSE_MODE_VACATION_ICON = "mdi:beach"
 HOUSE_MODE_VACATION_COLOR = "#f97316"
 HOUSE_MODE_MIN_LEARNED_HOURS = 12
 # Switching devices by house mode (#881): what it is still to do, the switch
-# that pauses it, and the gap between two devices' commands.
+# that pauses it, the gap between two devices' commands, and the pauses before a
+# parent turns off and after it turned on.
 HOUSE_MODE_DEVICES_STORAGE_KEY = f"{DOMAIN}.house_mode_devices"
 HOUSE_MODE_DEVICES_STORAGE_VERSION = 1
 HOUSE_MODE_DEVICES_ENTITY_ID = "switch.helman_house_mode_devices"
 HOUSE_MODE_SWITCH_DELAY_MS_DEFAULT = 500
+HOUSE_MODE_SWITCH_OFF_PAUSE_S_DEFAULT = 5
+HOUSE_MODE_SWITCH_ON_PAUSE_S_DEFAULT = 20
 
 #: `devices.energy_dashboard_sync`: off, so a Save never writes Energy unasked.
 ENERGY_DASHBOARD_SYNC_DEFAULT = False

@@ -71,7 +71,7 @@ Below the House power reading is a button for each mode, with the mode's icon, i
 
 When modes turn [devices](../devices/house-mode-devices.md) off, the buttons are followed by:
 
-- **Progress** while a change runs: *Turning off 3 of 6…*, then *Turning on…*.
+- **Progress** while a change runs: *Turning off 3 of 6…*, then *Turning on…*. Off and On commands may overlap: the line shows *Turning off* until all Off commands are done. When the count stands still for a while, a device may be [waiting for its parent or its children](../devices/house-mode-devices.md#what-happens-when-the-mode-changes).
 - **A warning box** when devices did not follow: *2 of 6 devices are not off yet*, with each one and why (*still on*, *unavailable*). **Try again** sends the command again to the devices that failed. An unavailable device is switched by itself when it returns.
 - **House modes control devices**: turn it off to change modes without switching devices. Turning it on gives every assigned device the current mode's state.
 

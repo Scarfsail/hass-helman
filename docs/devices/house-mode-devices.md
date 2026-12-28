@@ -48,7 +48,16 @@ energy_nodes:
 
 ## What happens when the mode changes
 
-Helman sends every assigned device the new mode's state: all Off commands first, then the On commands, one device after another. **Time between devices** (default 500 ms) is the gap between two commands. Raise it if a breaker trips when several devices start together, or a Zigbee network drops commands.
+Helman sends every assigned device the new mode's state, one device after another. **Time between devices** (default 500 ms) is the gap between two commands. Raise it if a breaker trips when several devices start together, or a Zigbee network drops commands.
+
+Off commands go before On commands, except where a device has to wait for its parent or its children in the device tree, at any level:
+
+- **A parent turns off after its children.** A breaker is sent Off once the devices behind it that the new mode also turns off have confirmed Off, plus the **Pause before a parent turns off** (default 5 s), so that they can finish before they lose power. Raise it if they need longer.
+- **A child is switched after its parent turned on.** A socket gets its command once the breaker above it has confirmed On, plus the **Pause after a parent turns on** (default 20 s), so that it has time to start. The same goes for a socket that stays off in the new mode: Helman checks it after the pause and turns it off if it came up on. A socket that was unavailable and returns is switched at once, without the rest of the pause. Raise the pause if, after a short absence, a device ends as *failed* or comes up in the wrong state.
+- **Everything else goes on meanwhile.** Devices without an assigned parent or child do not wait, so an On may go out while a parent is still waiting to turn off. A pause starts only after a command that was really sent: a child that was already off does not delay its parent.
+- **A device that does not answer blocks nothing.** Once a device has used up its attempts, or as soon as it is unavailable, the others stop waiting for it and go on.
+
+The order follows the device tree, that is a device's *children*, not the [distribution boxes](distribution-boxes.md). Devices that share one control entity take the place of the first of them in the tree.
 
 - **Each command is confirmed** by the device's state. A device that does not confirm within 5 seconds is sent the command again, up to 3 attempts in all.
 - **A device that is unavailable** gets the command as soon as it reports a usable state again, also after a restart.

@@ -541,7 +541,7 @@ export const houseModesStyles = css`
   }
 
   .house-mode-delay .field {
-    grid-template-columns: auto 130px;
+    grid-template-columns: minmax(0, 190px) 130px;
     align-items: center;
     gap: 10px;
   }

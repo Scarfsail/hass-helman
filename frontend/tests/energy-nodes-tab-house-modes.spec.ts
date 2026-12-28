@@ -405,13 +405,19 @@ test("deleting a mode drops the links to it and names the modes that took from i
     expect(await lists(page)).toEqual({ hob: undefined, oven: ["away"] });
 });
 
-test("a long device list stays visible, and the time between devices is optional", async ({ page }) => {
+test("a long device list stays visible, and the times of switching are optional", async ({ page }) => {
     await mount(page, [NIGHT], Array.from({ length: 9 }, (_, index) => device(`d${index}`, `Device ${index}`, { off_in_modes: ["night"] })));
     await expect(chips(page, "night")).toHaveCount(9);
-    const delay = page.locator(".house-mode-delay input");
-    for (const { typed, stored } of [{ typed: "1500", stored: 1500 }, { typed: "", stored: undefined }]) {
-        await delay.fill(typed);
-        await delay.press("Tab");
-        expect((await draft(page)).energy_nodes.house.mode_switch_delay_ms).toBe(stored);
+    for (const { label, key } of [
+        { label: "Time between devices", key: "mode_switch_delay_ms" },
+        { label: "Pause before a parent turns off", key: "mode_switch_off_pause_s" },
+        { label: "Pause after a parent turns on", key: "mode_switch_on_pause_s" },
+    ]) {
+        const input = page.locator(".house-mode-delay", { hasText: label }).locator("input");
+        for (const { typed, stored } of [{ typed: "1500", stored: 1500 }, { typed: "", stored: undefined }]) {
+            await input.fill(typed);
+            await input.press("Tab");
+            expect((await draft(page)).energy_nodes.house[key]).toBe(stored);
+        }
     }
 });

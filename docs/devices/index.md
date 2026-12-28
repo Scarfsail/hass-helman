@@ -93,6 +93,8 @@ A house is not always used the same way: at night, when nobody is home, or durin
 | **Own consumption forecast** | Off | Off: the mode's hours count as Normal in learning and in the forecast. On: the mode learns only from its own time and has its own forecast |
 | **Turned off in this mode** | None | The devices the mode turns off. They are on in every other mode. See [Switching devices by house mode](house-mode-devices.md) |
 | **Time between devices** | 500 ms | One setting for all modes: the gap between two devices' commands when the mode changes |
+| **Pause before a parent turns off** | 5 s | One setting for all modes: how long a device stays on after the devices behind it that the mode also turns off confirmed that they are off. See [what waits for what](house-mode-devices.md#what-happens-when-the-mode-changes) |
+| **Pause after a parent turns on** | 20 s | One setting for all modes: how long the devices behind a device wait after it confirmed that it is on, so that they have time to start |
 
 **When to turn the own forecast on.** Turn it on for time that is unlike your normal days and should not change them, such as a vacation or a week with guests. Leave it off for a mode used every day, such as *Night*: Normal must keep learning those hours, or it would forecast them as zero. Next to the switch is how many days the mode has learned. *Under 12 hours learned · uses Normal* means its periods still use the Normal forecast. More: [Forecasts → House modes](../concepts/forecasts.md#house-modes).
 
