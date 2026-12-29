@@ -248,7 +248,7 @@ class TrainingArtifactsStore:
                                "last_attempt_at": str, "last_outcome": str,
                                "error_reason": str | None,
                                "failed_appliances": {appliance_id: reason},
-                               "shared_meter_weights": {member_id: kw | None},
+                               "shared_meters": {meter: {"idle_kw", "members"}},
                                "devices": {device_key: record}}}
 
     Every section is the same shape, so they share the read/write helpers below.
@@ -263,11 +263,19 @@ class TrainingArtifactsStore:
     ``failed_appliances`` is written by a successful appliance run only and is
     dropped by a wholesale failure, which produced no per-appliance results.
 
-    Nor for ``shared_meter_weights``, each shared meter member's learned power,
-    which the live split shares a parent's own power by: a section without it
-    splits evenly, as before it existed. Unlike ``failed_appliances`` it
-    outlives a wholesale failure, like ``data``: a fit that could not run does
-    not make the last weights wrong.
+    Nor for ``shared_meters``, what each meter with meterless children taught
+    about them, which the live split shares a parent's own power by::
+
+        {meter: {"idle_kw": kw,
+                 "members": {member_id: {"entity_id": str, "kw": kw | None,
+                                         "source": "steps" | "energy" | None,
+                                         "changes": int, "dimmable": bool,
+                                         "together_with": [member_id]}}}}
+
+    ``entity_id`` is the running signal it was learned from and ``kw`` the power
+    at full brightness. A section without it has learned nothing yet. Unlike
+    ``failed_appliances`` it outlives a wholesale failure, like ``data``: a run
+    that failed does not make the last result wrong.
 
     Nor for ``devices``, each consumer device's usage record by the card's
     ``deviceKey`` (see ``training.device_stats``): a section without it has
@@ -348,7 +356,7 @@ class TrainingArtifactsStore:
         trained_at: str,
         last_outcome: str,
         failed_appliances: dict[str, str],
-        shared_meter_weights: dict[str, float | None],
+        shared_meters: dict[str, dict[str, Any]],
         devices: dict[str, dict[str, Any]],
     ) -> None:
         """Store freshly resolved per-appliance when-active hourly energy.
@@ -356,7 +364,7 @@ class TrainingArtifactsStore:
         ``failed_appliances`` maps each appliance whose estimate could not be
         resolved to why; those fall back to their configured hourly energy.
         Another device that learned nothing is listed by its ``deviceKey``.
-        ``shared_meter_weights`` is every shared meter member's learned kW,
+        ``shared_meters`` is what each shared meter taught about its members,
         and ``devices`` every device's usage record.
         """
         await self._async_record(
@@ -366,7 +374,7 @@ class TrainingArtifactsStore:
             trained_at=trained_at,
             last_outcome=last_outcome,
             failed_appliances=failed_appliances,
-            shared_meter_weights=shared_meter_weights,
+            shared_meters=shared_meters,
             devices=devices,
         )
 
@@ -377,13 +385,13 @@ class TrainingArtifactsStore:
         error_reason: str | None,
         attempted_at: str,
     ) -> None:
-        """Record a failed resolve, keeping the previous estimates, weights and records."""
+        """Record a failed resolve, keeping the previous estimates, shared meters and records."""
         await self._async_record_failure(
             self.APPLIANCE_ENERGY,
             attempted_at=attempted_at,
             last_outcome=last_outcome,
             error_reason=error_reason,
-            kept=("shared_meter_weights", "devices"),
+            kept=("shared_meters", "devices"),
         )
 
     def _read_section(self, name: str) -> dict[str, Any] | None:

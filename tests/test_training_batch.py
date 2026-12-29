@@ -413,6 +413,32 @@ class TrainingBatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(bias_service.calls, 1)
         self.assertEqual(appliance_job.calls, 1)
 
+    async def test_an_appliance_refit_trains_after_another_jobs_run(self) -> None:
+        """A flipped config switch must not wait for the night because a house
+        refit was running; only a run that trains the appliances is joined."""
+        for running in (
+            "async_run_house_consumption",
+            "async_run_solar_bias",
+            "async_run_appliance_energy",
+            "async_run",
+        ):
+            with self.subTest(running):
+                order: list[str] = []
+                appliance_job = _StubApplianceEnergyJob()
+                batch = self._make_batch(
+                    bias_service=_FakeBiasService(),
+                    house_job=self._make_recording_house_job(order),
+                    appliance_energy_job=appliance_job,
+                )
+
+                await asyncio.gather(
+                    getattr(batch, running)(reason="first"),
+                    batch.async_run_appliance_energy(reason="config_changed"),
+                )
+
+                self.assertEqual(appliance_job.calls, 1)
+                self.assertFalse(batch.is_running)
+
     async def test_house_only_run_leaves_the_bias_job_alone(self) -> None:
         """Startup and config-save refits want the profile, not a bias
         re-train: the bias fingerprint is untouched by a forecast config

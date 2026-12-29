@@ -656,31 +656,38 @@ class SharedMeterReaderTests(unittest.TestCase):
                 "sensor.study_energy": {
                     "members": [("lamp", "switch.lamp", "switch")],
                     "metered_children": ["sensor.plug_energy"],
-                    "tolerance": None,
+                    "metered_children_power": [None],
+                    "power_entity_id": None,
+                    "switch_entity_id": None,
+                    "complete": False,
                 }
             },
         )
 
-    def test_the_owners_tolerance_percent_is_read_as_a_fraction(self) -> None:
-        study = _study()
-        study["consumption"]["power_entity_id"] = "sensor.study_power"
-        study["consumption"]["children_tolerance_percent"] = 20
+    def test_a_circuit_is_complete_only_when_said_so_and_its_power_is_read(self) -> None:
+        for known, power, complete in (
+            (True, "sensor.study_power", True),
+            (False, "sensor.study_power", False),
+            (None, "sensor.study_power", False),
+            (True, None, False),
+        ):
+            with self.subTest(known=known, power=power):
+                study = _study()
+                study["controls"] = {"switch": {"entity_id": "switch.study"}}
+                study["children"][0]["consumption"]["power_entity_id"] = "sensor.plug_power"
+                if known is not None:
+                    study["consumption"]["all_devices_known"] = known
+                if power is not None:
+                    study["consumption"]["power_entity_id"] = power
 
-        shared = read_shared_meters({"devices": {"consumers": [study]}})
+                shared = read_shared_meters({"devices": {"consumers": [study]}})[
+                    "sensor.study_energy"
+                ]
 
-        self.assertEqual(shared["sensor.study_energy"]["tolerance"], 0.2)
-
-    def test_a_tolerance_left_on_an_owner_without_a_power_sensor_is_ignored(
-        self,
-    ) -> None:
-        # No unmeasured row to show the excess on, and no editor field to undo
-        # it: a leftover key must not keep capping the members.
-        study = _study()
-        study["consumption"]["children_tolerance_percent"] = 20
-
-        shared = read_shared_meters({"devices": {"consumers": [study]}})
-
-        self.assertIsNone(shared["sensor.study_energy"]["tolerance"])
+                self.assertEqual(shared["complete"], complete)
+                self.assertEqual(shared["power_entity_id"], power)
+                self.assertEqual(shared["switch_entity_id"], "switch.study")
+                self.assertEqual(shared["metered_children_power"], ["sensor.plug_power"])
 
     def test_each_member_runs_by_its_own_control(self) -> None:
         shared = read_shared_meters({"devices": {"consumers": [_ac_breaker()]}})

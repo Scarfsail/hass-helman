@@ -15,6 +15,7 @@ from ..const import DEFAULT_HISTORY_LOOKBACK_DAYS
 from ..controllables.config import (
     device_energy_entity,
     device_power_entity,
+    is_active_state,
     is_estimated,
     iter_devices,
     peek_controllable_id,
@@ -25,8 +26,17 @@ from ..controllables.config import (
     shared_member_ids,
 )
 from ..recorder_slot_energy import _states_within
+from ..shared_meter_split import usable_members
+from ..shared_meter_steps import (
+    MIN_EVIDENCE,
+    idle_power_w,
+    known_spans,
+    learn_from_steps,
+    own_power_pieces,
+    read_member,
+)
 from ..storage import TrainingArtifactsStore
-from .device_stats import local_midnights, metered_record
+from .device_stats import local_midnights, metered_record, power_pieces
 
 if TYPE_CHECKING:
     from ..appliances.climate_appliance import ClimateApplianceRuntime
@@ -64,9 +74,35 @@ class SharedMeter:
     #: The owner's children with a meter of their own. The members split what
     #: is left of the meter once these are subtracted — its own energy.
     metered_children: tuple[str, ...] = ()
-    #: The owner's ``children_tolerance_percent`` as a fraction, or ``None``
-    #: to hand the members all own energy — see ``read_shared_meters``.
-    tolerance: float | None = None
+    #: The power sensor of each of them, ``None`` for one without.
+    metered_children_power: tuple[str | None, ...] = ()
+    power_entity_id: str | None = None
+    switch_entity_id: str | None = None
+    #: Whether nothing else draws from the meter — see ``read_shared_meters``.
+    complete: bool = False
+
+    @classmethod
+    def from_config(cls, shared: Mapping[str, Any]) -> SharedMeter:
+        """One entry of ``read_shared_meters``."""
+        return cls(
+            members=tuple(
+                SharedMeterMember.for_signal(*member) for member in shared["members"]
+            ),
+            metered_children=tuple(shared["metered_children"]),
+            metered_children_power=tuple(shared["metered_children_power"]),
+            power_entity_id=shared["power_entity_id"],
+            switch_entity_id=shared["switch_entity_id"],
+            complete=shared["complete"],
+        )
+
+    @property
+    def own_power_entities(self) -> tuple[str, ...]:
+        """The sensors own power is read from: the owner's, then what to subtract.
+
+        Empty when one of them is missing, since own power is then unknown.
+        """
+        entities = (self.power_entity_id, *self.metered_children_power)
+        return () if None in entities else entities
 
 
 @dataclass(frozen=True)
@@ -121,15 +157,12 @@ class ApplianceEnergyTrainingRequest:
         Who shares a meter changes the answer too: adding a fourth air
         conditioner to a breaker shrinks the other three's share, even though
         none of their own entities moved. So does a sub-meter added behind it,
-        which takes its reading out of what the members split, and the owner's
-        tolerance, which caps what they are handed. The tolerance is always
-        part of it, so a shared meter fingerprinted before the split learned
-        weights is refitted once rather than staying even until the nightly
-        run.
+        which takes its reading out of what the members split, the sensors and
+        the switch the steps are read from, and whether the circuit is complete,
+        which decides what may be learned at all.
         """
-        # Records were keyed by a meterless child's id before every device read
-        # its own energy entity; the version retrains them once.
-        parts = ["v2"]
+        # The version retrains once what an older one learned another way.
+        parts = ["v3"]
         parts.extend(
             "|".join((
                 subject.device_key,
@@ -158,7 +191,9 @@ class ApplianceEnergyTrainingRequest:
                 if shared.metered_children
                 else ""
             )
-            + f"|tolerance|{shared.tolerance!r}"
+            + f"|power|{shared.power_entity_id}"
+            + f"|{sorted(shared.metered_children_power, key=str)}"
+            + f"|switch|{shared.switch_entity_id}|complete|{shared.complete}"
             for energy_entity_id, shared in sorted(self.shared_meters.items())
         )
         return hashlib.sha256("\n".join(parts).encode()).hexdigest()
@@ -179,11 +214,10 @@ def read_appliance_energy_training_request(
     reader the forecast uses; a device that is not one learns over the
     default window.
 
-    Shared meters come from the device tree too, for the weights the live
-    split learns: a meter owner's meterless children split its own energy,
-    and each runs by its own switch or climate entity — a ``fixed`` or
-    passive child included, since it still runs and so still divides the
-    meter.
+    Shared meters come from the device tree too, for the power the live split
+    shares by: a meter owner's meterless children split its own power, and
+    each runs by its own switch or climate entity — a ``fixed`` or passive
+    child included, since it still runs and so still divides the meter.
     """
     shared = read_shared_meters(config)
     learners = {
@@ -218,14 +252,7 @@ def read_appliance_energy_training_request(
     return ApplianceEnergyTrainingRequest(
         subjects=tuple(subjects.values()),
         shared_meters={
-            energy_entity_id: SharedMeter(
-                members=tuple(
-                    SharedMeterMember.for_signal(*member)
-                    for member in meter_shared["members"]
-                ),
-                metered_children=tuple(meter_shared["metered_children"]),
-                tolerance=meter_shared["tolerance"],
-            )
+            energy_entity_id: SharedMeter.from_config(meter_shared)
             for energy_entity_id, meter_shared in shared.items()
         },
     )
@@ -248,13 +275,11 @@ class ApplianceEnergyTrainingJob:
     the house consumption fit, for exactly the reasons #24 moved that one.
 
     A meter with devices drawing from it (a parent's meterless children) is
-    fitted once for all of them, minus any sub-meters behind it, to learn
-    each member's power -- see
-    :func:`..shared_meter_fit.estimate_shared_meter_hourly_energy_kwh`. The
-    live share sensors split by those weights, stored flat, by member id,
-    under ``shared_meter_weights``. Every device's record, a meterless
-    child's included, is read from its own energy entity: for a meterless
-    child that is its share-energy sensor.
+    learned once for all of them, to know each member's power -- see
+    :func:`_learn_shared_meter`. The live share sensors split by it, stored by
+    meter under ``shared_meters``. Every device's record, a meterless child's
+    included, is read from its own energy entity: for a meterless child that
+    is its share-energy sensor.
 
     Never raises for a resolve failure: it records the outcome itself, and the
     failure record is what keeps the previous estimates alive.
@@ -290,7 +315,7 @@ class ApplianceEnergyTrainingJob:
                     trained_at=dt_util.now().isoformat(),
                     last_outcome=outcome,
                     failed_appliances={},
-                    shared_meter_weights={},
+                    shared_meters={},
                     devices={},
                 )
             else:
@@ -315,7 +340,7 @@ class ApplianceEnergyTrainingJob:
         reference_time = dt_util.now()
         local_tz = dt_util.as_local(reference_time).tzinfo
         previous = self._store.appliance_energy or {}
-        previous_weights = previous.get("shared_meter_weights") or {}
+        previous_meters = previous.get("shared_meters") or {}
         previous_devices = previous.get("devices") or {}
 
         window_end = dt_util.as_utc(reference_time)
@@ -326,7 +351,7 @@ class ApplianceEnergyTrainingJob:
         # A shared meter's window is the longest lookback among its members
         # that learn, else the default. Sharers of one meter are expected to
         # agree on it and nothing enforces that; a member with a shorter one is
-        # simply split over the longer window, since the meter is fitted once.
+        # simply learned over the longer window, since the meter is learned once.
         meter_starts = {
             meter: window_start(
                 max(
@@ -351,34 +376,25 @@ class ApplianceEnergyTrainingJob:
 
         #: Appliance id (else device key) -> why it learned nothing.
         failed_appliances: dict[str, str] = {}
-        #: Member id -> learned kW, for every shared meter's members.
-        weights: dict[str, float | None] = {}
+        #: Meter -> what it taught about its members, as the store keeps it.
+        shared_meters: dict[str, dict[str, Any]] = {}
         for meter, shared in request.shared_meters.items():
-            start = meter_starts[meter]
             try:
-                fit = recorder.estimate_shared_meter_hourly_energy_kwh(
-                    {
-                        member.controllable_id: (
-                            histories.states(member.entity_id, start),
-                            member.active_states,
-                        )
-                        for member in shared.members
-                    },
-                    histories.states(meter, start),
-                    start,
+                # Seconds of CPU for a fortnight of power readings, so not on
+                # the event loop.
+                shared_meters[meter] = await self._hass.async_add_executor_job(
+                    _learn_shared_meter,
+                    meter,
+                    shared,
+                    histories,
+                    meter_starts[meter],
                     window_end,
-                    histories.unit(meter),
-                    metered_children=[
-                        (histories.states(child, start), histories.unit(child))
-                        for child in shared.metered_children
-                    ],
-                    tolerance=shared.tolerance,
-                    previous_weights=previous_weights,
+                    previous_meters.get(meter),
                 )
             except Exception as err:
                 # One read serves the whole meter, so its failure is each
                 # member's -- recorded under its deviceKey, its id, so the run
-                # is not reported healthy while it keeps stale weights -- but
+                # is not reported healthy while it keeps an old result -- but
                 # still only this meter's.
                 _LOGGER.exception("Error learning shared meter %r", meter)
                 reason = _failure_reason(err)
@@ -386,14 +402,8 @@ class ApplianceEnergyTrainingJob:
                     (member.controllable_id, reason) for member in shared.members
                 )
                 # The section is replaced whole, so without this one transient
-                # failure would drop this meter's live split back to even.
-                _carry_over(
-                    weights,
-                    previous_weights,
-                    (member.controllable_id for member in shared.members),
-                )
-                continue
-            weights.update(fit.weights)
+                # failure would drop what this meter's live split goes by.
+                _carry_over(shared_meters, previous_meters, (meter,))
 
         #: Device key -> its usage record.
         devices: dict[str, dict[str, Any]] = {}
@@ -447,8 +457,12 @@ class ApplianceEnergyTrainingJob:
                 ", ".join(sorted(failed_appliances)),
             )
 
-        # A learned weight is a trained result too: it drives the live split.
-        trained = learned or any(weight is not None for weight in weights.values())
+        # A learned power is a trained result too: it drives the live split.
+        trained = learned or any(
+            member["kw"] is not None
+            for shared in shared_meters.values()
+            for member in shared["members"].values()
+        )
         outcome = "estimates_trained" if trained else "no_history"
         await self._store.async_record_appliance_energy(
             data=estimates,
@@ -456,10 +470,121 @@ class ApplianceEnergyTrainingJob:
             trained_at=dt_util.now().isoformat(),
             last_outcome=outcome,
             failed_appliances=failed_appliances,
-            shared_meter_weights=weights,
+            shared_meters=shared_meters,
             devices=devices,
         )
         return outcome
+
+
+def _learn_shared_meter(
+    meter: str,
+    shared: SharedMeter,
+    histories: _Histories,
+    window_start: datetime,
+    window_end: datetime,
+    previous: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    """What one meter's history says about its members, as the store keeps it.
+
+    A member's power comes from its on/off steps. While they are too few to
+    settle it, it keeps what earlier ones taught (a light unused all winter);
+    enough of them that do not agree drop that. On a complete circuit the
+    meter's energy is the backup, and the idle power is learned too.
+    """
+
+    def switch_spans(value: str) -> list[tuple[datetime, datetime]]:
+        return known_spans(
+            histories.states(shared.switch_entity_id, window_start),
+            lambda state: is_active_state(state.state, (value,)),
+            window_start,
+            window_end,
+        )
+
+    signals = {
+        member.controllable_id: (
+            histories.states(member.entity_id, window_start),
+            member.active_states,
+        )
+        for member in shared.members
+    }
+    members = {
+        key: read_member(states, active_states, window_start, window_end)
+        for key, (states, active_states) in signals.items()
+    }
+    parent, *metered_children = [
+        power_pieces(
+            histories.states(entity_id, window_start),
+            "default",
+            window_start,
+            window_end,
+            unit=histories.unit(entity_id),
+        )
+        for entity_id in shared.own_power_entities
+    ] or [[]]
+    own = own_power_pieces(parent, metered_children)
+    switch_on = switch_spans("on") if shared.switch_entity_id is not None else None
+    steps = learn_from_steps(own, members, switch_on)
+
+    idle_kw = (previous or {}).get("idle_kw") or 0.0
+    energy_kw: dict[str, float | None] = {}
+    if shared.complete:
+        idle_w = idle_power_w(own, list(members.values()), switch_on)
+        if idle_w is not None:
+            idle_kw = round(idle_w / 1000, 4)
+        energy_kw = recorder.fit_members_from_energy(
+            signals,
+            histories.states(meter, window_start),
+            window_start,
+            window_end,
+            histories.unit(meter),
+            metered_children=[
+                (histories.states(child, window_start), histories.unit(child))
+                for child in shared.metered_children
+            ],
+            switched_off=(
+                switch_spans("off") if shared.switch_entity_id is not None else ()
+            ),
+        )
+
+    kept = usable_members(
+        previous,
+        {member.controllable_id: member.entity_id for member in shared.members},
+        complete=shared.complete,
+    )
+
+    def learned(member: SharedMeterMember) -> dict[str, Any]:
+        key = member.controllable_id
+        step = steps[key]
+        before = kept.get(key) or {}
+        kw, source = step.kw, "steps"
+        if kw is None:
+            if before.get("source") == "steps" and step.evidence < MIN_EVIDENCE:
+                return before
+            kw, source = energy_kw.get(key), "energy"
+            if kw is None and before.get("source") == "energy":
+                return before
+        return {
+            "entity_id": member.entity_id,
+            "kw": kw,
+            "source": source if kw is not None else None,
+            "changes": step.changes,
+            "dimmable": members[key].dimmable,
+            "together_with": list(step.together_with),
+        }
+
+    return {
+        "idle_kw": idle_kw,
+        "members": {member.controllable_id: learned(member) for member in shared.members},
+    }
+
+
+@dataclass(frozen=True)
+class _Read:
+    """How one entity is read: from when, and what beside its state."""
+
+    start: datetime
+    with_unit: bool = False
+    with_brightness: bool = False
 
 
 class _Histories:
@@ -476,17 +601,22 @@ class _Histories:
         self._reads: dict[str, tuple[list[Any], list[datetime], Any, datetime] | Exception] = {}
 
     async def async_read(
-        self, hass: HomeAssistant, reads: Mapping[str, tuple[datetime, bool]]
+        self, hass: HomeAssistant, reads: Mapping[str, _Read]
     ) -> None:
         """Read each entity once, from its earliest start, one after another.
 
         Sequential on purpose: the batch runs on the recorder executor under a
         single flight, so this slows only the nightly run, never a card.
         """
-        for entity_id, (start, meter) in reads.items():
+        for entity_id, read in reads.items():
             try:
                 states, unit = await recorder.read_entity_history(
-                    hass, entity_id, start, self._window_end, meter=meter
+                    hass,
+                    entity_id,
+                    read.start,
+                    self._window_end,
+                    with_unit=read.with_unit,
+                    with_brightness=read.with_brightness,
                 )
             except Exception as err:  # noqa: BLE001 - raised again per slice
                 self._reads[entity_id] = err
@@ -497,7 +627,7 @@ class _Histories:
                 if getattr(state, "last_updated", None) is not None
             ]
             instants = [dt_util.as_utc(state.last_updated) for state in states]
-            self._reads[entity_id] = (states, instants, unit, start)
+            self._reads[entity_id] = (states, instants, unit, read.start)
 
     def states(self, entity_id: str, start: datetime) -> list[Any]:
         """The rows a read of ``entity_id`` from ``start`` alone would return."""
@@ -520,34 +650,48 @@ def _reads(
     request: ApplianceEnergyTrainingRequest,
     starts: Mapping[str, datetime],
     meter_starts: Mapping[str, datetime],
-) -> dict[str, tuple[datetime, bool]]:
-    """Entity id -> (the earliest start any device reads it from, is a meter).
+) -> dict[str, _Read]:
+    """Entity id -> how to read it, once, from the earliest start any use needs.
 
     Over every subject's meter, power sensor and running signal, and every
     shared meter's own entities, its metered children included: a meter a
     parent subtracts is often a device of its own too, and is still read once.
     """
-    reads: dict[str, tuple[datetime, bool]] = {}
+    reads: dict[str, _Read] = {}
 
-    def need(entity_id: str | None, start: datetime, *, meter: bool = False) -> None:
+    def need(
+        entity_id: str | None,
+        start: datetime,
+        *,
+        with_unit: bool = False,
+        with_brightness: bool = False,
+    ) -> None:
         if entity_id is None:
             return
-        earliest, is_meter = reads.get(entity_id, (start, meter))
-        reads[entity_id] = (min(earliest, start), is_meter or meter)
+        read = reads.get(entity_id, _Read(start))
+        reads[entity_id] = _Read(
+            min(read.start, start),
+            read.with_unit or with_unit,
+            read.with_brightness or with_brightness,
+        )
 
     for subject in request.subjects:
         start = starts[subject.device_key]
-        need(subject.device_key, start, meter=True)
-        need(subject.power_entity_id, start)
+        need(subject.device_key, start, with_unit=True)
+        need(subject.power_entity_id, start, with_unit=True)
         if subject.running_signal is not None:
             need(subject.running_signal[0], start)
     for meter, shared in request.shared_meters.items():
         start = meter_starts[meter]
-        need(meter, start, meter=True)
-        for child in shared.metered_children:
-            need(child, start, meter=True)
+        for entity_id in (meter, *shared.metered_children, *shared.own_power_entities):
+            need(entity_id, start, with_unit=True)
+        need(shared.switch_entity_id, start)
         for member in shared.members:
-            need(member.entity_id, start)
+            need(
+                member.entity_id,
+                start,
+                with_brightness=member.entity_id.startswith("light."),
+            )
     return reads
 
 
@@ -561,8 +705,7 @@ def _metered_record(
     """A device's record from its energy entity: its total energy, children included.
 
     Its daily energy is the meter's change at local midnights, and its
-    ``on_kwh_per_hour`` the shared estimator with itself as the only member --
-    exactly the lone-device figure its forecast always used.
+    ``on_kwh_per_hour`` that energy over the hours its running signal was active.
     """
     meter_states = histories.states(subject.device_key, window_start)
     unit = histories.unit(subject.device_key)
@@ -579,13 +722,9 @@ def _metered_record(
         entity_id, activity = subject.running_signal
         active_states = running_active_states(activity)
         signal_states = histories.states(entity_id, window_start)
-        on_kwh_per_hour = recorder.estimate_shared_meter_hourly_energy_kwh(
-            {subject.device_key: (signal_states, active_states)},
-            meter_states,
-            window_start,
-            window_end,
-            unit,
-        ).estimates[subject.device_key]
+        on_kwh_per_hour = recorder.estimate_hourly_energy_kwh(
+            signal_states, active_states, meter_states, window_start, window_end, unit
+        )
         running = recorder.build_active_state_intervals(
             states=signal_states,
             window_start=window_start,
@@ -611,6 +750,11 @@ def _metered_record(
             else None
         ),
         power_value_type=subject.power_value_type,
+        power_unit=(
+            histories.unit(subject.power_entity_id)
+            if subject.power_entity_id is not None
+            else None
+        ),
         running=running,
         observed=observed,
         on_kwh_per_hour=on_kwh_per_hour,
@@ -650,8 +794,8 @@ def _carry_over(
     """Keep each key's previous entry, where it had one.
 
     The section is replaced whole, so a device or meter whose read failed
-    would otherwise lose what it learned before. One rule for the weights and
-    the records alike: a read that could not run does not make them wrong.
+    would otherwise lose what it learned before. One rule for the shared meters
+    and the records alike: a read that could not run does not make them wrong.
     """
     target.update((key, previous[key]) for key in keys if key in previous)
 

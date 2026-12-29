@@ -55,23 +55,36 @@ A parent's meter already includes its children, so Helman never adds children up
 
 ## Power for devices without a meter
 
-This is where the bundle pays off. A subdevice with **only a switch**, like a light, a TV or an air conditioner on a shared breaker, has no power reading of its own. Helman still shows its power, its energy, its runs and what it cost.
+This is where the bundle pays off. A subdevice with **only a switch**, like a light, a TV or an air conditioner on a shared breaker, has no power reading of its own. Helman can still show its power, its energy, its runs and what it cost, once it has learned what the device draws from the meter above it.
 
-**How.** Helman knows two things: the parent meter's power over time, and when each child was switched on. Every night it looks back over the parent's history and cuts it into stretches where the same set of children was on:
+**How.** When a light is switched on, the breaker's power goes up by what the light draws, whatever else hangs on the circuit. Every night Helman goes through the parent's power history (30 days, or as much as Recorder still holds) and compares it shortly before and after each on/off change:
 
-| Stretch | Children on | Parent drew | Tells Helman |
+| Change | Breaker before | Breaker after | Tells Helman |
 | --- | --- | --- | --- |
-| night | none | 0.10 kW | standby of the circuit |
-| evening | AC A | 1.50 kW | A ≈ 1.40 kW |
-| morning | AC B | 0.80 kW | B ≈ 0.70 kW |
-| afternoon | A and B | 2.40 kW | A + B ≈ 2.30 kW |
+| TV backlight on | 93 W | 141 W | +48 W |
+| TV backlight off | 160 W | 113 W | −47 W |
+| TV backlight on at half brightness | 90 W | 114 W | +24 W, so 48 W at full |
 
-From all such stretches it fits each child's **typical power while on**: here A ≈ 1.44 kW, B ≈ 0.78 kW. Longer stretches count more, and a child that ran less than an hour in total gets the average of the others until it has more history.
+A power counts as learned only when enough changes agree with each other, so a light that is merely on while a computer runs does not get the computer's power. Until then the device says **not known yet**. The device's card in the editor shows the result as **Learned power**, with the number of changes behind it. For a light that reports its brightness it is the power at full brightness, and the live figure follows the brightness.
 
-**Live.** At any moment, the parent's own power (its reading minus children with their own meters) is shared among the children that are on, in the ratio of their learned power. Each child gets two entities:
+**Live.** What a running child gets of the parent's own power (its reading minus children with their own meters) depends on one switch of the parent, **More settings → Share of the meter → All devices on this circuit are in Helman**:
+
+| | Off (default) | On |
+| --- | --- | --- |
+| **Use it for** | A circuit where anything else may be connected, such as sockets | A circuit that feeds only this device's children, such as a breaker with two garage doors |
+| **A running child gets** | Its learned power, never more | Its part of everything the meter reads, in the ratio of learned power |
+| **A running child not learned yet** | No figure (`unavailable`) | Its part, counted as an average child |
+| **What the circuit draws at rest** | Stays *Not measured* | Split evenly among the children, running or not |
+| **Not measured** | Whatever the known children do not explain | Nothing |
+
+- **Socket circuit: leave it off.** An LED strip shares a breaker with notebooks. The strip shows only what it was seen to draw, or no figure while that is not known, and the notebooks stay in *Not measured*.
+- **Garage door circuit: turn it on.** Two doors draw a steady 16 W while nothing moves, and nothing else is on the breaker. Each door then shows 8 W at rest, and the one that moves gets the rest.
+- **Air conditioners or a heat pump on their own breaker: turn it on.** Their power varies too much to be read from on/off changes. On such a circuit Helman estimates it from the circuit's energy instead. With the switch off they usually show no power while they run.
+
+Each child gets two entities:
 
 - `sensor.helman_share_power_<id>`: its estimated power now;
-- `sensor.helman_share_energy_<id>`: its cumulative energy, back-filled once from history, usable in the Energy dashboard.
+- `sensor.helman_share_energy_<id>`: its cumulative energy, back-filled once from history, usable in the Energy dashboard. It holds its total while the power is not known.
 
 Estimated figures are marked **≈** wherever they appear.
 
@@ -79,9 +92,10 @@ Estimated figures are marked **≈** wherever they appear.
 
 !!! tip "Getting the most out of it"
     - **One meter per circuit is enough.** A metered breaker plus the switches you already have gives a per-appliance breakdown without a plug meter on each device.
-    - **The meter needs a power sensor** to share live power. The learned figures come from its energy history.
+    - **The meter needs a power sensor.** Both the learning and the live split read it. Children with their own meter need one too, or on/off changes teach nothing on that circuit.
     - **Children with their own meter** are measured, not estimated, and are taken out of the parent before the split.
-    - **Too many children always on together** cannot be told apart, and they get equal shares. A few days with different combinations improve the fit.
+    - **Two devices always switched together** cannot be told apart, so they get equal parts. Switching each of them alone a few times tells them apart.
+    - **A device that is never switched** teaches nothing. A few on/off changes at a quiet moment are enough.
 
 The full method, with worked examples for every learned figure: [learned device energy](../device-energy.md).
 

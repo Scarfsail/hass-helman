@@ -15,6 +15,8 @@ Helman publishes its live figures and forecasts as entities, so you can use them
 | `sensor.helman_unmeasured_power_<device>` | A device's untracked consumption (its meter minus its children) |
 | `sensor.helman_share_power_<device>`, `sensor.helman_share_energy_<device>` | The estimated share of a device without its own meter |
 
+A share power is `unavailable` while the device runs and its power is [not known yet](../concepts/devices.md#power-for-devices-without-a-meter), unless all devices on its circuit are in Helman. The share energy holds its total meanwhile, and the unmeasured power includes what the device draws. While the device is off, its share power is 0 W. On a circuit whose devices are all in Helman it is instead an equal part of what the circuit draws at rest, and the share energy keeps counting it.
+
 The two battery times are `unknown` when there is no estimate: the battery has not moved in that direction lately, it is already at its target, or the time would be above 48 h. They are `unavailable` when the battery's SoC, remaining energy, min SoC or max SoC entity is. In an automation, check that the state is a number before you compare it: a template with `float(0)` reads `unknown` as 0 minutes.
 
 ### When they update

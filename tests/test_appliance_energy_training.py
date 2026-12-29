@@ -21,7 +21,11 @@ from _fakes import (
     KITCHEN_OWN_KW,
     KITCHEN_POWER,
     KITCHEN_REMAINDER_KWH,
+    FakeCircuit,
+    FakeHass,
+    FakeRecorder,
     kitchen_config,
+    learned_member,
 )
 
 ApplianceEnergyTrainingJob = appliance_energy_module.ApplianceEnergyTrainingJob
@@ -81,7 +85,7 @@ def _child(
     )
 
 
-def _shared(*children, metered_children=(), tolerance=None):
+def _shared(*children, metered_children=(), **options):
     return SharedMeter(
         tuple(
             SharedMeterMember.for_signal(
@@ -90,8 +94,16 @@ def _shared(*children, metered_children=(), tolerance=None):
             for child in children
         ),
         tuple(metered_children),
-        tolerance,
+        **options,
     )
+
+
+def _powers(section, meter=_SHARED_METER):
+    """What a stored meter taught: each member's kW and where it came from."""
+    return {
+        key: (member["kw"], member["source"])
+        for key, member in section["shared_meters"][meter]["members"].items()
+    }
 
 
 class _FakeStore:
@@ -111,7 +123,7 @@ class _FakeStore:
         trained_at,
         last_outcome,
         failed_appliances,
-        shared_meter_weights,
+        shared_meters,
         devices,
     ) -> None:
         self.section = {
@@ -121,7 +133,7 @@ class _FakeStore:
             "last_outcome": last_outcome,
             "error_reason": None,
             "failed_appliances": failed_appliances,
-            "shared_meter_weights": shared_meter_weights,
+            "shared_meters": shared_meters,
             "devices": devices,
         }
         self.writes.append(last_outcome)
@@ -141,8 +153,8 @@ class _FakeStore:
 class _FakeRecorder:
     """Stands in for the one history read per entity: canned states, every call kept.
 
-    A meter comes back with ``kWh`` as its unit, anything else with none, as
-    the live states would give them.
+    A meter comes back with ``kWh`` as its unit, a power sensor with ``W`` and
+    anything else with none, as the live states would give them.
     """
 
     def __init__(self, states: dict[str, list], *, error_ids=()) -> None:
@@ -150,11 +162,14 @@ class _FakeRecorder:
         self._error_ids = set(error_ids)
         self.calls: list[str] = []
 
-    async def __call__(self, _hass, entity_id, _start, _end, *, meter):
+    async def __call__(
+        self, _hass, entity_id, _start, _end, *, with_unit=False, with_brightness=False
+    ):
         self.calls.append(entity_id)
         if entity_id in self._error_ids:
             raise RuntimeError("recorder is down")
-        return self._states.get(entity_id, []), "kWh" if meter else None
+        unit = "W" if "power" in entity_id else "kWh"
+        return self._states.get(entity_id, []), unit if with_unit else None
 
 
 def _at(hour: int, minute: int = 0) -> datetime:
@@ -199,7 +214,7 @@ class ApplianceEnergyTrainingJobTests(unittest.IsolatedAsyncioTestCase):
 
     def _make_job(self, store, subjects, *, on_trained=None, shared_meters=None):
         return ApplianceEnergyTrainingJob(
-            SimpleNamespace(),
+            FakeHass(),
             store,
             read_request=lambda: ApplianceEnergyTrainingRequest(
                 subjects=tuple(subjects), shared_meters=shared_meters or {}
@@ -210,10 +225,10 @@ class ApplianceEnergyTrainingJobTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_shared_meter_is_split_among_the_members_running(self) -> None:
         """Both run for the first hour, only A for the second.
 
-        A alone draws 1 kW and both 1.5 kW, so B learns 0.5 kW: the weights the
-        live split hands the shared hour out 2:1 by. Each one's figures come
-        from its share sensors, which accumulated exactly that split: A
-        learns (1 + 1) / 2 h and B 0.5 / 1 h.
+        A alone draws 1 kW and both 1.5 kW, so on a complete circuit B is worth
+        0.5 kW, which the live split hands the shared hour out by. Each one's
+        figures come from its share sensors, which accumulated exactly that
+        split: A learns (1 + 1) / 2 h and B 0.5 / 1 h.
         """
         store = _FakeStore()
         self._install(
@@ -231,14 +246,16 @@ class ApplianceEnergyTrainingJobTests(unittest.IsolatedAsyncioTestCase):
         )
         a = _child("ac-a", history_average=True, power=True)
         b = _child("ac-b", history_average=True, power=True)
-        job = self._make_job(store, [a, b], shared_meters={_SHARED_METER: _shared(a, b)})
+        job = self._make_job(
+            store, [a, b], shared_meters={_SHARED_METER: _shared(a, b, complete=True)}
+        )
 
         outcome = await job.async_train()
 
         self.assertEqual(outcome, "estimates_trained")
         self.assertEqual(store.section["data"], {"ac-a": 1.0, "ac-b": 0.5})
         self.assertEqual(
-            store.section["shared_meter_weights"], {"ac-a": 1.0, "ac-b": 0.5}
+            _powers(store.section), {"ac-a": (1.0, "energy"), "ac-b": (0.5, "energy")}
         )
         self.assertEqual(store.section["devices"][_share("ac-a")]["running_kw"], 1.0)
         self.assertEqual(store.section["devices"][_share("ac-b")]["running_kw"], 0.5)
@@ -265,7 +282,7 @@ class ApplianceEnergyTrainingJobTests(unittest.IsolatedAsyncioTestCase):
             [(subject.device_key, subject.power_entity_id) for subject in request.subjects],
             [(KITCHEN_ENERGY, KITCHEN_POWER), (DISHWASHER_ENERGY, DISHWASHER_POWER)],
         )
-        job = ApplianceEnergyTrainingJob(SimpleNamespace(), store, read_request=lambda: request)
+        job = ApplianceEnergyTrainingJob(FakeHass(), store, read_request=lambda: request)
 
         await job.async_train()
 
@@ -526,7 +543,13 @@ class ApplianceEnergyTrainingJobTests(unittest.IsolatedAsyncioTestCase):
             store,
             [breaker, heater, pump],
             shared_meters={
-                _SHARED_METER: _shared(pump, metered_children=["sensor.heater_energy"])
+                _SHARED_METER: _shared(
+                    pump,
+                    metered_children=["sensor.heater_energy"],
+                    metered_children_power=("sensor.heater_power",),
+                    power_entity_id="sensor.breaker_power",
+                    switch_entity_id="switch.breaker",
+                )
             },
         )
 
@@ -540,6 +563,7 @@ class ApplianceEnergyTrainingJobTests(unittest.IsolatedAsyncioTestCase):
                     "sensor.breaker_power",
                     "sensor.heater_energy",
                     "sensor.heater_power",
+                    "switch.breaker",
                     "switch.heater",
                     "switch.pump",
                     _share("pump"),
@@ -650,7 +674,7 @@ class ApplianceEnergyTrainingJobTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(_share("ac-fixed"), store.section["devices"])
 
     async def test_a_failed_shared_read_fails_every_member_under_its_key(self) -> None:
-        """Passive members too: the run must not look healthy on stale weights.
+        """Passive members too: the run must not look healthy on an old result.
 
         Their records and estimates are their own sensors', which still read.
         """
@@ -664,7 +688,7 @@ class ApplianceEnergyTrainingJobTests(unittest.IsolatedAsyncioTestCase):
                     _share("ac-a"): _meter_readings((0.0, 0), (0.0, 10), (0.6, 11), (0.6, 23)),
                     _share("pump"): _meter_readings((0.0, 0), (0.0, 23)),
                 },
-                error_ids=(_SHARED_METER,),
+                error_ids=("sensor.breaker_power",),
             )
         )
         dishwasher = _metered(
@@ -678,7 +702,9 @@ class ApplianceEnergyTrainingJobTests(unittest.IsolatedAsyncioTestCase):
         job = self._make_job(
             store,
             [dishwasher, a, pump],
-            shared_meters={_SHARED_METER: _shared(a, pump)},
+            shared_meters={
+                _SHARED_METER: _shared(a, pump, power_entity_id="sensor.breaker_power")
+            },
         )
 
         with self.assertLogs(appliance_energy_module.__name__, level="WARNING") as logs:
@@ -693,90 +719,172 @@ class ApplianceEnergyTrainingJobTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(appliance_energy_module.health_for(store.section), "degraded")
 
-    async def test_a_meter_whose_children_are_all_passive_gets_their_weights(
-        self,
-    ) -> None:
-        """No appliance learns, yet the live split needs the weights."""
+    async def _learn_steps(self, light_w, blinks, *, previous=None, **options):
+        """One run over a breaker feeding a lamp and an unknown 100 W, the lamp
+        switched on and off ``blinks`` times; what it stored for the lamp."""
+        circuit = FakeCircuit(_at(0))
+        circuit.load((0, 100))
+        states = circuit.light(
+            light_w,
+            (0, 0),
+            *((600 * (index + 1), index % 2 == 0) for index in range(2 * blinks)),
+        )
         store = _FakeStore()
+        if previous is not None:
+            store.section = {
+                "shared_meters": {_SHARED_METER: {"idle_kw": 0.1, "members": {"lamp": previous}}}
+            }
         self._install(
-            _FakeRecorder(
-                {
-                    "switch.pump": _switch(("on", 10), ("off", 11)),
-                    "switch.lamp": _switch(("off", 10), ("on", 11), ("off", 12)),
-                    _SHARED_METER: _meter_readings((0.0, 10), (2.0, 11), (2.5, 12)),
-                }
-            )
+            _FakeRecorder({"switch.lamp": states, "sensor.breaker_power": circuit.power()})
         )
-        pump, lamp = _child("pump"), _child("lamp")
-        job = self._make_job(
-            store,
-            [pump, lamp],
-            shared_meters={_SHARED_METER: _shared(pump, lamp, tolerance=0.2)},
-        )
+        lamp = _child("lamp")
+        shared = _shared(lamp, power_entity_id="sensor.breaker_power", **options)
+        job = self._make_job(store, [lamp], shared_meters={_SHARED_METER: shared})
 
-        outcome = await job.async_train()
+        await job.async_train()
 
-        self.assertEqual(outcome, "estimates_trained")
-        self.assertEqual(store.section["data"], {})
+        return store.section["shared_meters"][_SHARED_METER]["members"]["lamp"]
+
+    async def test_a_member_learns_from_its_steps_on_any_circuit(self) -> None:
         self.assertEqual(
-            store.section["shared_meter_weights"], {"pump": 2.0, "lamp": 0.5}
+            await self._learn_steps(40, 3),
+            learned_member("switch.lamp", 0.04, changes=6),
         )
 
-    async def test_a_member_that_learns_nothing_keeps_its_previous_weight(
-        self,
-    ) -> None:
-        """Air conditioners idle all winter have not changed their power."""
+    async def test_what_becomes_of_the_previous_result(self) -> None:
+        steps = learned_member("switch.lamp", 0.06, changes=17)
+        energy = learned_member("switch.lamp", 0.06, "energy")
+        seen = learned_member("switch.lamp", None, None)
+        for name, light_w, blinks, options, previous, expected in (
+            ("too little evidence keeps it", 0, 1, {}, steps, steps),
+            ("unconvincing evidence drops it", 0, 3, {}, steps, {**seen, "changes": 6}),
+            ("it was learned from another entity", 0, 1, {},
+             {**steps, "entity_id": "switch.old_lamp"}, {**seen, "changes": 2}),
+            ("no energy to fit keeps an estimate", 0, 1, {"complete": True}, energy, energy),
+            ("an estimate ends with the complete circuit", 0, 1, {}, energy, {**seen, "changes": 2}),
+        ):
+            with self.subTest(name):
+                self.assertEqual(
+                    await self._learn_steps(light_w, blinks, previous=previous, **options),
+                    expected,
+                )
+
+    def _install_history(self, states: dict[str, list]) -> None:
+        """``states`` behind the real reader."""
+        recorder = FakeRecorder(states)
+        for name in ("state_changes_during_period", "get_significant_states"):
+            self.enterContext(patch.object(recorder_module, name, getattr(recorder, name)))
+        self.enterContext(
+            patch.object(recorder_module, "get_instance", lambda _hass: recorder)
+        )
+
+    async def test_a_light_configured_with_capitals_still_reads(self) -> None:
+        """The recorder stores ids lowered, and ``get_significant_states`` looks
+        them up as they are given."""
+        self._install_history(
+            {"light.lamp": FakeCircuit(_at(0)).light(40, (0, 0), (600, 0.5))}
+        )
+
+        states, _unit = await recorder_module.read_entity_history(
+            FakeHass(), "light.Lamp", _at(0), _at(1), with_brightness=True
+        )
+
+        self.assertEqual([state.state for state in states], ["off", "on"])
+
+    async def test_the_steps_are_read_in_watts_and_with_every_brightness(self) -> None:
+        """Through the real reader: the meter reports kW, and the lamp is dimmed
+        from 100 % to 60 % while it stays on, a row where only its attributes
+        moved. Its off steps are 60 % of what they would be at full."""
+        circuit = FakeCircuit(_at(0))
+        lamp = circuit.light(
+            80,
+            (0, 0),
+            *(
+                change
+                for index in range(4)
+                for change in (
+                    (600 + index * 1800, 1.0),
+                    (1200 + index * 1800, 0.6),
+                    (1800 + index * 1800, 0),
+                )
+            ),
+        )
+        self._install_history(
+            {"light.lamp": lamp, "sensor.breaker_power": circuit.power(kilo=True)}
+        )
         store = _FakeStore()
-        store.section = {
-            "data": {},
-            "fingerprint": "old",
-            "shared_meter_weights": {"pump": 9.0, "lamp": 0.7},
-        }
-        self._install(
-            _FakeRecorder(
-                {
-                    "switch.pump": _switch(("on", 10), ("off", 12)),
-                    "switch.lamp": _switch(("off", 10)),
-                    _SHARED_METER: _meter_readings((0.0, 10), (4.0, 12)),
-                }
-            )
+        shared = SharedMeter(
+            (SharedMeterMember.for_signal("lamp", "light.lamp", "switch"),),
+            power_entity_id="sensor.breaker_power",
         )
-        pump, lamp = _child("pump"), _child("lamp")
-        job = self._make_job(
-            store, [pump, lamp], shared_meters={_SHARED_METER: _shared(pump, lamp)}
-        )
+        job = self._make_job(store, [_child("lamp")], shared_meters={_SHARED_METER: shared})
 
         await job.async_train()
 
         self.assertEqual(
-            store.section["shared_meter_weights"], {"pump": 2.0, "lamp": 0.7}
+            store.section["shared_meters"][_SHARED_METER]["members"]["lamp"],
+            learned_member("light.lamp", 0.08, changes=8, dimmable=True),
         )
 
-    async def test_a_failing_meter_read_keeps_its_members_previous_weights_and_records(
+    async def test_a_complete_circuits_idle_power_is_learned_with_its_breaker_on(
+        self,
+    ) -> None:
+        circuit = FakeCircuit(_at(0))
+        circuit.load((0, 16), (6 * 3600, 0))
+        store = _FakeStore()
+        self._install(
+            _FakeRecorder(
+                {
+                    "switch.door": _switch(("off", 0)),
+                    "switch.breaker": _switch(("on", 0), ("off", 6)),
+                    "sensor.breaker_power": circuit.power(),
+                }
+            )
+        )
+        door = _child("door")
+        shared = _shared(
+            door,
+            complete=True,
+            power_entity_id="sensor.breaker_power",
+            switch_entity_id="switch.breaker",
+        )
+
+        await self._make_job(
+            store, [door], shared_meters={_SHARED_METER: shared}
+        ).async_train()
+
+        self.assertEqual(store.section["shared_meters"][_SHARED_METER]["idle_kw"], 0.016)
+
+    async def test_a_failing_meter_read_keeps_its_previous_result_and_records(
         self,
     ) -> None:
         """The section is replaced whole; one bad read must not reset the split.
 
-        Only the failing meter's members carry over: a member no longer on any
-        meter is dropped with the rest of the old section.
+        Only the failing meter's result carries over: a meter nobody shares any
+        more is dropped with the rest of the old section.
         """
         store = _FakeStore()
+        previous = {"idle_kw": 0.1, "members": {"ac-a": learned_member("switch.ac-a", 1.2)}}
         store.section = {
             "data": {},
             "fingerprint": "old",
-            "shared_meter_weights": {"ac-a": 1.2, "ac-b": None, "gone": 3.0},
+            "shared_meters": {_SHARED_METER: previous, "sensor.gone": previous},
             "devices": {_share("ac-a"): {"running_kw": 1.2}},
         }
-        self._install(_FakeRecorder({}, error_ids=(_SHARED_METER,)))
+        self._install(_FakeRecorder({}, error_ids=("sensor.breaker_power",)))
         a, b = _child("ac-a"), _child("ac-b")
-        job = self._make_job(store, [a, b], shared_meters={_SHARED_METER: _shared(a, b)})
+        job = self._make_job(
+            store,
+            [a, b],
+            shared_meters={
+                _SHARED_METER: _shared(a, b, power_entity_id="sensor.breaker_power")
+            },
+        )
 
         with self.assertLogs(appliance_energy_module.__name__, level="ERROR"):
             await job.async_train()
 
-        self.assertEqual(
-            store.section["shared_meter_weights"], {"ac-a": 1.2, "ac-b": None}
-        )
+        self.assertEqual(store.section["shared_meters"], {_SHARED_METER: previous})
         self.assertEqual(store.section["devices"], {_share("ac-a"): {"running_kw": 1.2}})
 
     async def test_no_subjects_records_not_configured_without_reading(self) -> None:
@@ -951,22 +1059,54 @@ class ApplianceEnergyFingerprintTests(unittest.TestCase):
             self._fingerprint(a, b, shared_meters={_SHARED_METER: _shared(a, b, c)}),
         )
 
-    def test_changing_a_parents_tolerance_moves_the_fingerprint(self) -> None:
-        """The tolerance caps what the members are handed, so their figures."""
+    def test_what_a_shared_meter_is_learned_from_moves_the_fingerprint(self) -> None:
+        """Above all the switch saying its circuit is complete, which decides
+        what may be learned, so flipping it retrains right away."""
         a = _child("ac-a")
 
-        def _with(tolerance):
-            return self._fingerprint(
-                a, shared_meters={_SHARED_METER: _shared(a, tolerance=tolerance)}
-            )
+        def _with(**options):
+            return self._fingerprint(a, shared_meters={_SHARED_METER: _shared(a, **options)})
 
-        self.assertNotEqual(_with(None), _with(0.1))
-        self.assertNotEqual(_with(0.1), _with(0.2))
+        base = {
+            "power_entity_id": "sensor.power",
+            "switch_entity_id": "switch.breaker",
+            "metered_children": ("sensor.heater_energy",),
+            "metered_children_power": ("sensor.heater_power",),
+        }
+        for change in (
+            {"complete": True},
+            {"power_entity_id": "sensor.other"},
+            {"switch_entity_id": None},
+            {"metered_children_power": (None,)},
+        ):
+            with self.subTest(change):
+                self.assertNotEqual(_with(**base), _with(**{**base, **change}))
 
     def test_subject_order_does_not_move_the_fingerprint(self) -> None:
         self.assertEqual(
             self._fingerprint(_metered("sensor.a"), _metered("sensor.b")),
             self._fingerprint(_metered("sensor.b"), _metered("sensor.a")),
+        )
+
+    def test_the_order_of_metered_children_does_not_move_the_fingerprint(self) -> None:
+        a = _child("ac-a")
+        energy = ("sensor.heater_energy", "sensor.fridge_energy")
+        power = ("sensor.heater_power", None)
+
+        self.assertEqual(
+            *(
+                self._fingerprint(
+                    a,
+                    shared_meters={
+                        _SHARED_METER: _shared(
+                            a,
+                            metered_children=energy[::step],
+                            metered_children_power=power[::step],
+                        )
+                    },
+                )
+                for step in (1, -1)
+            )
         )
 
 

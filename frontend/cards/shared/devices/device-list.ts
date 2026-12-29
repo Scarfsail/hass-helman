@@ -52,7 +52,7 @@ import {
   type HelmanDeviceEditor,
 } from "./helman-device-editor";
 import { SENSOR_KIND_FILTERS } from "../config/sensor-kind";
-import type { DeviceEnergyInput } from "./device-energy";
+import type { DeviceEnergyInput, SharedMember } from "./device-energy";
 import { SavedDeviceNodes } from "./saved-device-nodes";
 
 type EditorMode = "visual" | "yaml";
@@ -73,6 +73,8 @@ export interface DeviceListSource {
   reportError(text: string): void;
   deviceVisible?(device: JsonObject): boolean;
   energyEstimate?(device: JsonObject, path: PathSegment[]): DeviceEnergyInput | undefined;
+  /** What a child without a meter learned, `null` for nothing yet, `undefined` while that is not known. */
+  sharedMember?(device: JsonObject): SharedMember | null | undefined;
 }
 
 /** The chevron of a collapsible card, as the device cards draw it. */
@@ -474,6 +476,7 @@ export function renderDeviceCard(
       .vendors=${controller.source.vendors()}
       .expanded=${controller.addedDeviceId !== null && device.id === controller.addedDeviceId}
       .energyEstimate=${controller.source.energyEstimate?.(device, path)}
+      .sharedMember=${controller.source.sharedMember?.(device)}
       .listActions=${(devicePath: PathSegment[]) => renderDeviceListActions(controller, devicePath)}
       .renderAddChild=${(parentDevice: JsonObject, devicePath: PathSegment[]) =>
         renderAddDevice(controller, [...devicePath, "children"], parentDevice)}

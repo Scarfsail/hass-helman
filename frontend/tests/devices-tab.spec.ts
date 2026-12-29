@@ -785,11 +785,13 @@ test("a toggle row shows its label beside the switch and toggles from anywhere o
     await row("study", "schedulable-field").locator(".toggle-row-title").click();
     expect((await config(page))[1].schedulable).toBeUndefined();
 
-    // The distribute switch is the same row: off writes the tolerance.
-    const distribute = row("study", "children-distribute-field");
-    await expect(distribute.locator(".toggle-row-title > span")).toHaveText("Distribute all energy to children");
-    await distribute.locator(".toggle-row-title").click();
-    await expect.poll(async () => (await config(page))[1].consumption.children_tolerance_percent).toBeDefined();
+    // The complete-circuit switch is the same row: on writes the key, off removes it.
+    const known = row("study", "all-devices-known-field");
+    await expect(known.locator(".toggle-row-title > span")).toHaveText("All devices on this circuit are in Helman");
+    await known.locator(".toggle-row-title").click();
+    await expect.poll(async () => (await config(page))[1].consumption.all_devices_known).toBe(true);
+    await known.locator(".toggle-row-title").click();
+    await expect.poll(async () => "all_devices_known" in (await config(page))[1].consumption).toBe(false);
 });
 
 test("an entity group's ? holds its help and the note that used to sit under the picker", async ({ page }) => {

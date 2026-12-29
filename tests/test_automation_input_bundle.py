@@ -880,24 +880,6 @@ class ApplianceEnergyAdoptionTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(coordinator.training.appliance_energy_estimates, {"dishwasher": 0.83})
 
-    async def test_the_shared_meter_weights_are_adopted_for_the_live_split(self) -> None:
-        # An unlearned member stays None (it takes the others' mean); junk is
-        # read as unlearned rather than as a weight.
-        coordinator = await self._make_coordinator(
-            section={
-                "data": {},
-                "fingerprint": "stale",
-                "shared_meter_weights": {"ac-1": 1.2, "ac-2": None, "ac-3": "x"},
-            }
-        )
-
-        coordinator.training.adopt_appliance_energy()
-
-        self.assertEqual(
-            coordinator.training.shared_meter_weights,
-            {"ac-1": 1.2, "ac-2": None, "ac-3": None},
-        )
-
     async def test_a_fixed_appliance_learns_a_record_but_no_estimate(self) -> None:
         coordinator = await self._make_coordinator(
             section=None,

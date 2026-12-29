@@ -9,7 +9,7 @@ Every night the training batch reads each consumer device's recorder history and
 | **Energy meter** (kWh, cumulative) | Typical day; average while switched on |
 | **Power sensor** (W) | Runs: how many, how long, how much, average power while active |
 | **Running signal** (a `switch` or `climate` entity) | Average while switched on; limits runs to the times the signal is on |
-| **Parent's meter** (for a child device with no meter of its own) | The child's share of that meter, which is then used for everything above |
+| **Parent's power sensor and meter** (for a child device with no meter of its own) | The child's learned power and, from it, its share of the parent's power, which is then used for everything above |
 
 - **Window:** the last `consumption.projection.lookback_days` days (default 30), counted back from the time of the run. If the recorder has already deleted older history (after 10 days by default), the window is shorter, and the title shows the real number of days.
 - **Missing values:** a figure the history can't answer is left out of the record, and the UI shows no tile for it.
@@ -105,17 +105,38 @@ If the device's projection is `history_average`, this figure becomes its forecas
 
 ## 5. Devices without their own meter (shared meter)
 
-A child device with only a running signal (for example one of several AC units on one breaker meter) gets a **share of its parent's own energy**. The parent's own energy is its meter minus any metered children.
+A child device with only a running signal (for example a light on a breaker) gets a **share of its parent's own power**. The parent's own power is its power sensor minus the power sensors of its metered children. If one of those children has no power sensor, nothing can be learned from steps on that circuit.
 
-1. **Cut the window into segments** at every on/off edge of every member's signal. Within a segment, the same set of members is running the whole time.
-2. **Learn each member's power (its weight):**
-   - Segments where no member runs give the parent's standby: *baseline = kWh ÷ hours*.
-   - Every other segment says: *(kWh ÷ hours) − baseline = the sum of the running members' powers*.
-   - Solve this with a non-negative least-squares fit, where longer segments count more. A member that ran for less than 1 h in total gets no weight and takes the mean of the others.
-3. **Split each segment's energy** between the members running in it, in the ratio of their weights. If the parent has `children_tolerance_percent` set, each member's share is capped at *weight × (1 + tolerance)*, and anything above the cap is left unassigned. The live share sensors use the same split.
-4. A member's **average while switched on** = the energy it was given ÷ the hours it was running. Its typical day adds up what it was given per local day. Its runs are its signal's on-intervals (segments that touch are joined into one run), each with the energy it was given, so its **average power while active** equals its average while switched on. A device with its own meter but no power sensor gets no average power while active: a parent's power sensor is never used for it.
+The parent's `consumption.all_devices_known` (*All devices on this circuit are in Helman*, off by default) says whether anything else may draw from the meter. A circuit with the switch on is called *complete* below.
 
-**Example — two ACs, A and B, on one breaker:**
+### Learning from on/off steps
+
+1. **Events.** Every on/off change of a child is an event. Changes within 5 s of each other are one event. A change does not count within 120 s after the signal came back from `unavailable`, because a power strip switched on wakes everything on it together.
+2. **Step.** The median own power from 10 s to 70 s after the event, minus the median from 60 s to 2 s before it. An event with less than 15 s of readings on either side, with a gap in them, or with the parent's own switch not on throughout is skipped. So is one in which the level of a child changed without an on/off change of its own that counts, if that child was `unavailable`, or back for less than 120 s, at any time from the first reading to the last: it may have been woken together with something else. A child that is away without a change of its level, such as a dead bulb, does not matter.
+3. **Level.** 1 for a running device, brightness ÷ 255 for a running light that reports one, 0 when off. So a learned power is the power **at full brightness**.
+4. **Fit.** Each event says: *step = the sum of level change × power* over the children that changed. All events are solved together by a non-negative fit in which steady readings count more and outliers count less.
+5. **Always together.** Two children that are almost never switched apart are fitted as one, with equal power, until at least 3 agreeing changes tell them apart.
+6. **Convincing or not.** An event agrees when it is within 3 W or 25 % of the predicted step. A child's power is accepted when its events carry enough evidence (worth at least 4 equally good ones), at least half of them agree and the power is at least 3 W.
+7. **Next time.** With too little evidence (a light unused all winter), the previous result is kept. With enough evidence that does not agree, it is dropped. A replaced signal entity starts from nothing.
+
+**Example — a light strip on a socket circuit**, three events of a longer series:
+
+| Event | Before | After | Step | Level change | Agrees with 48 W |
+| --- | --- | --- | --- | --- | --- |
+| on, full brightness | 93 W | 141 W | +48 W | +1 | yes |
+| off from 10 % | 98 W | 93 W | −5 W | −0.1 | yes |
+| on, while a kettle starts | 93 W | 2100 W | +2007 W | +1 | no |
+
+→ with more events like the first two, at least 4 in all, it learns **48 W**, although the kettle made one of the steps useless.
+
+### Complete circuits
+
+Two more things are learned when nothing else can draw from the meter:
+
+- **Idle power:** the time-weighted median own power while no child runs. Time with the parent's own switch off does not count. It takes at least 1 h of such time.
+- **Backup from energy:** a child the steps did not teach, such as an air conditioner whose power varies, takes its power from the parent's energy meter. The window is cut into segments at every on/off edge, the segments where nobody runs give the baseline, and every other one says *(kWh ÷ hours) − baseline = the sum of the running children's powers*. A non-negative fit solves them, longer segments counting more. A child that ran less than 1 h gets no answer. This figure is an average while running, so it does not follow brightness.
+
+**Example — two ACs, A and B, on one complete breaker:**
 
 | Segment | Hours | kWh | kW | − baseline |
 | --- | --- | --- | --- | --- |
@@ -124,11 +145,23 @@ A child device with only a running signal (for example one of several AC units o
 | B only | 1 | 0.8 | 0.80 | 0.70 |
 | A + B | 1 | 2.4 | 2.40 | 2.30 |
 
-- Fitted weights: **A = 1.44 kW, B = 0.78 kW**
-- The A+B segment's 2.4 kWh is split 1.44 : 0.78 → A 1.56 kWh, B 0.84 kWh
-- A: (3.0 + 1.56) ÷ 3 h = **1.52 kWh/h** while switched on, shown as **1.5 kW**
-- B: (0.8 + 0.84) ÷ 2 h = **0.82 kWh/h** while switched on, shown as **820 W**
-- The standby (1.0 kWh while nobody ran) is not given to either AC.
+→ **A = 1.44 kW, B = 0.78 kW**.
+
+### The live split
+
+| | Complete circuit | Other devices too |
+| --- | --- | --- |
+| Nobody runs | Own power split evenly among all children | 0 W each |
+| Somebody runs | The idle power is split evenly among all children. The rest goes to the running ones in the ratio of learned power × level, and one not learned yet counts as the average of the learned ones running | Each running child gets learned power × level, all scaled down if that is more than the own power |
+| Running, not learned | As above | `unavailable` |
+
+The rest of the own power is the parent's unmeasured remainder. On a complete circuit it is always 0.
+
+**Example.** The two ACs above run together and the breaker reads 2.40 kW, with 0.10 kW idle power. Each gets 0.05 kW of the idle power, and the other 2.30 kW splits 1.44 : 0.78 → A **1.54 kW**, B **0.86 kW**. With nobody running, each shows 0.05 kW.
+
+### The usage record
+
+A child's record is read from its own `sensor.helman_share_energy_*` and `sensor.helman_share_power_*`, so every figure above applies to it like to a metered device. Earlier days keep the split that was used then, so after a change of the learned power or of the switch, 30-day averages take up to a month to follow. A device with its own meter but no power sensor gets no average power while active: a parent's power sensor is never used for it.
 
 ---
 
@@ -136,7 +169,7 @@ A child device with only a running signal (for example one of several AC units o
 
 Every per-hour figure is shown as **power**, auto-scaled the same way as the helman-card boxes: `XXX W` below 1000 W, `X.X kW` from there. A stored 0.034 kWh/h reads **34 W**, a stored 1.52 kWh/h reads **1.5 kW**. Only *Per day* stays in kWh. The configured `hourly_energy_kwh` is still entered in kWh per hour in the device form; it is only displayed as power.
 
-The **headline** figure depends on whether the device scheduler can plan the device. The device editor, the Training tab's device table and the device detail dialog all choose it the same way:
+The **headline** figure depends on whether the device scheduler can plan the device. The device editor, the Training tab's device table and the device detail dialog all choose it the same way, except that the editor shows a child without a meter its **Learned power** instead (below):
 
 | Device | Headline | Falls back to | Scheduler note |
 | --- | --- | --- | --- |
@@ -153,6 +186,15 @@ Its colour tells you where the number came from:
 | green | `on_kwh_per_hour` or `running_kw` | the headline figure above is in the record |
 | orange | `daily_kwh.mean ÷ 24` | the headline figure is missing. *Example: 1.41 kWh/day → 59 W* |
 | blue | the configured `hourly_energy_kwh` | a schedulable device whose forecast projects with it: `fixed`, or `history_average` with no adopted estimate. The learned value follows in parentheses: `1.0 kW (59 W)`. The scheduler note then belongs to the blue figure |
+
+**A child without a meter, in the editor.** Its card shows **Learned power** (section 5) in place of the headline, also when nothing is learned. The headline averages the last 30 days of its share, old splits included, and the Training tab and the detail dialog still show that one, so the two can differ. The estimate next to a *history average* appliance's consumption settings stays the headline figure, because that is what the forecast uses.
+
+| Learned power | Meaning |
+| --- | --- |
+| **48 W at full brightness** (green) | Learned from the on/off changes that agree. *At full brightness* only for a light that reports its brightness |
+| **8 W** (green), always switched together with another device | The two cannot be told apart, so their power is divided evenly |
+| **1.4 kW** (green), estimated from the circuit's energy | The backup fit, only on a complete circuit |
+| **not known yet** (orange) | No changes were seen, or the ones seen do not agree. The line says how many |
 
 Hovering over the value shows every measure, in this order: *Average while switched on*, *Average power while active*, *Daily average*, *Per day* (kWh), *Configured* (when the forecast projects with it), then the scheduler note and the reason when there is no estimate.
 

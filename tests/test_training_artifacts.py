@@ -1,7 +1,7 @@
 """``TrainingArtifacts``: one adoption plumbing, two adoption policies.
 
 The house profile has an expiry arm and is blanked on a fingerprint change; the
-appliance estimates are kept on one and also carry the shared-meter weights.
+appliance estimates are kept on one and also carry what the shared meters taught.
 Both are adopted at setup, again when their job finishes, and refit once Home
 Assistant has started when adoption says one is due.
 """
@@ -17,7 +17,7 @@ from unittest.mock import AsyncMock, patch
 from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
 from homeassistant.core import CoreState
 
-from _fakes import FakeHass, in_memory_stores, running_coordinator
+from _fakes import FakeHass, in_memory_stores, learned_member, running_coordinator
 from automation_pipeline_support import clock_at_reference_time  # noqa: F401  (autouse)
 from custom_components.helman.storage import TRAINING_ARTIFACTS_STORAGE_KEY
 from custom_components.helman.training.artifacts import TrainingArtifacts
@@ -144,12 +144,18 @@ class HouseProfileAdoptionTests(unittest.TestCase):
 class ApplianceEnergyAdoptionPolicyTests(unittest.TestCase):
     """The other policy: no expiry arm, and a stale fingerprint blanks nothing."""
 
-    def test_a_stale_fingerprint_keeps_the_estimates_and_adopts_the_weights(self) -> None:
+    def test_a_stale_fingerprint_keeps_the_estimates_and_the_shared_meters(self) -> None:
+        shared_meters = {
+            "sensor.breaker": {
+                "idle_kw": 0.0,
+                "members": {"ac-1": learned_member("climate.ac_1", 1.2)},
+            }
+        }
         artifacts = _make_artifacts(
             appliance={
                 "data": {"dishwasher": 0.83},
                 "fingerprint": "ap-old",
-                "shared_meter_weights": {"ac-1": 1.2, "ac-2": None},
+                "shared_meters": shared_meters,
             }
         )
 
@@ -157,7 +163,22 @@ class ApplianceEnergyAdoptionPolicyTests(unittest.TestCase):
 
         self.assertEqual(reason, "config_changed")
         self.assertEqual(artifacts.appliance_energy_estimates, {"dishwasher": 0.83})
-        self.assertEqual(artifacts.shared_meter_weights, {"ac-1": 1.2, "ac-2": None})
+        self.assertEqual(artifacts.shared_meters, shared_meters)
+
+    def test_the_weights_of_an_older_version_have_no_effect(self) -> None:
+        artifacts = _make_artifacts(
+            appliance={
+                "data": {"dishwasher": 0.83},
+                "fingerprint": "ap-old",
+                "shared_meter_weights": {"ac-1": 3.4},
+            }
+        )
+
+        reason = artifacts.adopt_appliance_energy()
+
+        self.assertEqual(reason, "config_changed")
+        self.assertEqual(artifacts.appliance_energy_estimates, {"dishwasher": 0.83})
+        self.assertEqual(artifacts.shared_meters, {})
 
     def test_an_old_matching_section_needs_no_refit(self) -> None:
         artifacts = _make_artifacts(

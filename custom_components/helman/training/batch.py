@@ -46,7 +46,8 @@ class TrainingBatch:
         #: The run currently in flight, if any, so a second trigger joins it
         #: instead of starting a competing set of recorder scans.
         self._run_task: asyncio.Task[Any] | None = None
-        self._running_full_batch = False
+        #: What the run in flight covers: a sub-job's name, or ``"all"``.
+        self._running = ""
         #: What each sub-job last reported, for the log line and for tests.
         self.last_outcomes: dict[str, str] = {}
         #: The sub-job running right now. ``None`` between sub-jobs and while a
@@ -91,7 +92,7 @@ class TrainingBatch:
 
     async def async_run(self, *, reason: str) -> None:
         """Run every sub-job. The nightly entry point."""
-        await self._async_single_flight(reason, self._async_run_all, full=True)
+        await self._async_single_flight(reason, self._async_run_all, "all", insist=True)
 
     async def async_run_house_consumption(self, *, reason: str) -> None:
         """Run only the house consumption fit.
@@ -102,7 +103,9 @@ class TrainingBatch:
         batch's single flight all the same — the two jobs read the same
         recorder on the same executor thread and must never overlap.
         """
-        await self._async_single_flight(reason, self._async_run_house_consumption)
+        await self._async_single_flight(
+            reason, self._async_run_house_consumption, "house_consumption"
+        )
 
     async def async_run_appliance_energy(self, *, reason: str) -> None:
         """Run only the per-appliance when-active energy estimates.
@@ -110,35 +113,40 @@ class TrainingBatch:
         Same rationale as ``async_run_house_consumption``: a startup or
         config-save refit wants the estimates refreshed, not the bias profile
         re-trained. Shares the batch's single flight — these reads queue on the
-        same recorder executor thread as every other sub-job.
+        same recorder executor thread as every other sub-job. Joining another
+        job's run would leave a changed config untrained until the nightly one,
+        so this waits for it and then trains.
         """
-        await self._async_single_flight(reason, self._async_run_appliance_energy)
+        await self._async_single_flight(
+            reason, self._async_run_appliance_energy, "appliance_energy", insist=True
+        )
 
     async def async_run_solar_bias(self, *, reason: str) -> None:
         """Run only the solar bias fit, under the batch's single flight."""
-        await self._async_single_flight(reason, self._async_run_solar_bias)
+        await self._async_single_flight(reason, self._async_run_solar_bias, "solar_bias")
 
     async def _async_single_flight(
         self,
         reason: str,
         run: Callable[[str], Awaitable[None]],
+        covers: str,
         *,
-        full: bool = False,
+        insist: bool = False,
     ) -> None:
         """Join the run in flight, or start one.
 
-        A full batch waits out a single job, then checks again in case another
-        trigger started a run while it waited.
+        With ``insist`` a run that does not cover ``covers`` is waited out, then
+        checked again in case another trigger started one meanwhile.
         """
         while (in_flight := self._run_task) is not None and not in_flight.done():
-            joined = not full or self._running_full_batch
+            joined = not insist or self._running in ("all", covers)
             await asyncio.wait({in_flight})
             if joined:
                 return
 
         task = self._create_task(run(reason))
         self._run_task = task
-        self._running_full_batch = full
+        self._running = covers
         try:
             await task
         finally:

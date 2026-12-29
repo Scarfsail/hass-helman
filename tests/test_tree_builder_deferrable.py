@@ -21,8 +21,8 @@ from _fakes import (
     DISHWASHER_KWH,
     DISHWASHER_POWER,
     DISHWASHER_SWITCH,
-    DISHWASHER_WEIGHTS,
     KITCHEN_ENERGY,
+    KITCHEN_LEARNED,
     KITCHEN_OWN_KW,
     KITCHEN_POWER,
     KITCHEN_REMAINDER_KWH,
@@ -264,7 +264,7 @@ class TestKitchenSplit(unittest.TestCase):
 
         # One hour of the live split: one tick an hour long.
         config["data_and_learning"]["recent_power_history"]["sampling_interval_seconds"] = 3600
-        live = LiveTicks(hass, make_live_tracker(hass, config, weights=DISHWASHER_WEIGHTS))
+        live = LiveTicks(hass, make_live_tracker(hass, config, learned=KITCHEN_LEARNED))
         now = datetime(2026, 11, 1, 12, tzinfo=timezone.utc)
         with frozen_now(now - timedelta(hours=1)):
             live.track(tree)

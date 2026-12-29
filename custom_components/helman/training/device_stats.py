@@ -29,13 +29,12 @@ cover. One idle hour sets it, and a short dip barely moves a loaded hour.
 
 from __future__ import annotations
 
-import math
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import datetime, time, timedelta, timezone, tzinfo
 from statistics import mean, median
 from typing import Any
 
-from ..power_polarity import watts_for_value_type
+from ..power_reading import state_watts
 
 #: A device runs while its power is above the standby floor by at least this
 #: much, in W ...
@@ -66,6 +65,7 @@ def metered_record(
     days: Sequence[Span],
     power_states: Sequence[Any] | None = None,
     power_value_type: str = "default",
+    power_unit: str | None = None,
     running: Sequence[Span] | None = None,
     observed: Sequence[Span] | None = None,
     on_kwh_per_hour: float | None = None,
@@ -82,7 +82,9 @@ def metered_record(
     covered_start = window_start
     covered = None
     if power_states is not None:
-        pieces = power_pieces(power_states, power_value_type, window_start, window_end)
+        pieces = power_pieces(
+            power_states, power_value_type, window_start, window_end, unit=power_unit
+        )
         runs = power_runs(pieces, running)
         if pieces:
             # The recorder may hold less than the window (purged after 10
@@ -91,11 +93,11 @@ def metered_record(
             covered_start = pieces[0][0]
             covered = sum((end - start for start, end, _ in pieces), timedelta())
             # Nor is a day the readings do not fully cover a zero-run day.
-            days = [day for day in days if _covers(pieces, day)]
+            days = [day for day in days if covers(pieces, day)]
             # Nor is a day the running signal was unavailable for: gated by
             # it, the power shows no runs there either.
             if observed is not None:
-                days = [day for day in days if _covers(observed, day)]
+                days = [day for day in days if covers(observed, day)]
     return _record(
         covered_start,
         window_end,
@@ -130,12 +132,29 @@ def power_pieces(
     value_type: str,
     window_start: datetime,
     window_end: datetime,
+    *,
+    unit: str | None = None,
 ) -> list[Piece]:
-    """Each power reading carried forward until the next state.
+    """:func:`held_pieces` of a power sensor, in W; ``unit`` is its live unit."""
+    return held_pieces(
+        states,
+        lambda state: state_watts(state, value_type, unit=unit),
+        window_start,
+        window_end,
+    )
+
+
+def held_pieces(
+    states: Sequence[Any],
+    read: Callable[[Any], float | None],
+    window_start: datetime,
+    window_end: datetime,
+) -> list[Piece]:
+    """What ``read`` makes of each state, carried forward until the next one.
 
     Home Assistant records only changes, so 0 W held all night is a single
-    sample. A state that is no number (``unavailable``, ``unknown``) ends the
-    carry, and the time until the next reading is a gap: no piece covers it.
+    sample. A state ``read`` has no value for (``unavailable``, ``unknown``)
+    ends the carry, and the time until the next one is a gap: no piece covers it.
     """
     pieces: list[Piece] = []
     carried: tuple[datetime, float] | None = None
@@ -148,10 +167,8 @@ def power_pieces(
         instant = max(updated, window_start)
         if carried is not None and instant > carried[0]:
             pieces.append((carried[0], instant, carried[1]))
-        raw = _read_float(getattr(state, "state", None))
-        carried = (
-            None if raw is None else (instant, watts_for_value_type(raw, value_type))
-        )
+        value = read(state)
+        carried = None if value is None else (instant, value)
     if carried is not None and window_end > carried[0]:
         pieces.append((carried[0], window_end, carried[1]))
     return pieces
@@ -173,11 +190,11 @@ def power_runs(
     floor = _standby_floor(pieces)
     threshold = floor + max(
         RUNNING_MARGIN_W,
-        RUNNING_MARGIN_FRACTION * (_percentile(pieces, LOADED_POWER_PERCENTILE) - floor),
+        RUNNING_MARGIN_FRACTION * (percentile(pieces, LOADED_POWER_PERCENTILE) - floor),
     )
     above: list[Span] = [(start, end) for start, end, watts in pieces if watts > threshold]
     if running is not None:
-        above = _intersect(above, running)
+        above = intersect(above, running)
 
     merged: list[Span] = []
     for start, end in above:
@@ -220,7 +237,7 @@ def _standby_floor(pieces: Sequence[Piece]) -> float:
     return min(watts for _start, _end, watts in pieces)
 
 
-def _percentile(pieces: Sequence[Piece], fraction: float) -> float:
+def percentile(pieces: Sequence[Piece], fraction: float) -> float:
     """The time-weighted ``fraction`` percentile of the carried power."""
     ordered = sorted(pieces, key=lambda piece: piece[2])
     reach = fraction * sum((end - start).total_seconds() for start, end, _ in ordered)
@@ -232,15 +249,18 @@ def _percentile(pieces: Sequence[Piece], fraction: float) -> float:
     return ordered[-1][2]
 
 
-def _intersect(spans: Sequence[Span], others: Sequence[Span]) -> list[Span]:
-    """Where two sorted, disjoint span lists overlap."""
-    out: list[Span] = []
+def intersect(spans: Sequence[tuple], others: Sequence[tuple]) -> list[tuple]:
+    """Where two sorted, disjoint lists of spans or pieces overlap.
+
+    An overlap keeps the values of both: ``(start, end, *values)``.
+    """
+    out: list[tuple] = []
     index = other_index = 0
     while index < len(spans) and other_index < len(others):
         start = max(spans[index][0], others[other_index][0])
         end = min(spans[index][1], others[other_index][1])
         if start < end:
-            out.append((start, end))
+            out.append((start, end, *spans[index][2:], *others[other_index][2:]))
         if spans[index][1] < others[other_index][1]:
             index += 1
         else:
@@ -311,7 +331,7 @@ def _record(
     return record or None
 
 
-def _covers(pieces: Sequence[Piece] | Sequence[Span], span: Span) -> bool:
+def covers(pieces: Sequence[Piece] | Sequence[Span], span: Span) -> bool:
     """Whether the sorted, disjoint ``pieces`` (or spans) cover all of ``span``."""
     start, end = span
     seen = sum(
@@ -331,11 +351,3 @@ def _spread(values: Sequence[float], *, digits: int = 4) -> dict[str, float]:
         "min": round(min(values), digits),
         "max": round(max(values), digits),
     }
-
-
-def _read_float(value: Any) -> float | None:
-    try:
-        parsed = float(value)
-    except (TypeError, ValueError):
-        return None
-    return parsed if math.isfinite(parsed) else None

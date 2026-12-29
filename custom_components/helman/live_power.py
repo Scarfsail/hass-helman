@@ -33,7 +33,6 @@ from .const import (
     house_consumption_phase_entity_id,
 )
 from .controllables.config import (
-    is_active_state,
     read_shared_meters,
     running_active_states,
     share_energy_entity_id,
@@ -41,7 +40,7 @@ from .controllables.config import (
 from .node_details.inverter import run_mode_condition
 from .power_polarity import is_power_inverted, watts_for_value_type
 from .power_reading import state_watts
-from .shared_meter_split import split_own_power
+from .shared_meter_split import running_level, split_own_power, usable_members
 from .tree_builder import TreeIndex
 from .vendors import INVERTER_TELEMETRY_KEY, DeviceTelemetry, resolve_vendor_telemetry
 from .recent_power_history import read_recent_power_history
@@ -98,12 +97,12 @@ class LivePowerTracker:
         entry_id: str,
         *,
         read_config: Callable[[], Mapping[str, Any]],
-        read_shared_meter_weights: Callable[[], Mapping[str, float | None]],
+        read_learned_meters: Callable[[], Mapping[str, Mapping[str, Any]]],
     ) -> None:
         self._hass = hass
         self._signal = entry_signal(SIGNAL_LIVE_TICK, entry_id)
         self._read_config = read_config
-        self._read_shared_meter_weights = read_shared_meter_weights
+        self._read_learned_meters = read_learned_meters
         self._unloaded = False
         # The device tree the buffers were built for.
         self._tree: dict | None = None
@@ -131,9 +130,8 @@ class LivePowerTracker:
         self._unmeasured_entity_id_map: dict[str, str] = {}
         # Mapping: share node id (a meterless child's share-energy entity) → its share-power entity id
         self._share_entity_id_map: dict[str, str] = {}
-        # Mapping: meterless child id → (running-signal entity, "switch" | "climate")
-        self._share_running_signals: dict[str, tuple[str, str]] = {}
-        self._share_tolerances: dict[str, float | None] = {}
+        # Mapping: a parent's energy entity, its node id → who shares its meter and how
+        self._shared_meters: dict[str, dict[str, Any]] = {}
         # Entity IDs whose values are computed by the tick (not read from hass.states)
         self._virtual_sensor_ids: set[str] = set()
 
@@ -195,21 +193,9 @@ class LivePowerTracker:
             share_energy_entity_id(device_id): entity_id
             for device_id, (entity_id, _name) in index.share_devices.items()
         }
-        # The very members the shared-meter history split reads, with the same
-        # running signal each, so the live split cannot pick other devices.
-        shared_meters = read_shared_meters(self._read_config()).values()
-        self._share_running_signals = {
-            member_id: (entity_id, activity)
-            for shared in shared_meters
-            for member_id, entity_id, activity in shared["members"]
-        }
-        # Every member of one meter carries its parent's tolerance, so a share
-        # node's parent is found without walking the config again.
-        self._share_tolerances = {
-            member_id: shared["tolerance"]
-            for shared in shared_meters
-            for member_id, _entity_id, _activity in shared["members"]
-        }
+        # The very members training learns from, with the same running signal
+        # each, so the live split cannot pick other devices.
+        self._shared_meters = read_shared_meters(self._read_config())
         # Keep smoothing windows only for unmeasured entity ids that survive.
         self._unmeasured_raw_history = {
             node_id: history
@@ -503,7 +489,7 @@ class LivePowerTracker:
 
         Both come from each parent's own power, one way: the remainder is own
         power minus the shares, so the two always add up to it. ``None`` is
-        unavailable.
+        unavailable, and an unavailable share is still part of the remainder.
         """
         unmeasured: dict[str, float | None] = {}
         shares: dict[str, float | None] = {}
@@ -522,13 +508,13 @@ class LivePowerTracker:
                 # own power cannot be read, so its shares publish unavailable.
                 if has_unmeasured or share_nodes:
                     own = self._own_power(node, children, strict=bool(share_nodes))
-                    node_shares = self._split_own_power(own, share_nodes)
+                    node_shares = self._split_own_power(own, node["id"], share_nodes)
                     shares.update(node_shares)
                     if has_unmeasured:
                         unmeasured[node["id"]] = (
                             None
                             if own is None
-                            else max(0.0, own - sum(node_shares.values()))
+                            else max(0.0, own - sum(w or 0.0 for w in node_shares.values()))
                         )
             self._traverse_for_unmeasured(children, unmeasured, shares)
 
@@ -571,40 +557,48 @@ class LivePowerTracker:
         return self._smooth_unmeasured(node["id"], raw)
 
     def _split_own_power(
-        self, own: float | None, share_nodes: list
+        self, own: float | None, meter: str, share_nodes: list
     ) -> dict[str, float | None]:
-        """Own power split among the running meterless children; 0 W for the rest.
+        """Own power split among the meterless children; ``None`` is unavailable.
 
-        In the ratio of their learned power and in the parent's tolerance mode,
-        by the very function the training estimate splits history with -- see
-        :func:`.shared_meter_split.split_own_power`. What a capped split does
-        not hand out stays in the parent's remainder.
+        By their learned power, see :func:`.shared_meter_split.split_own_power`.
+        What the split does not hand out stays in the parent's remainder.
         """
-        if own is None:
-            return {n["id"]: None for n in share_nodes}
-        running = [n["deviceId"] for n in share_nodes if self._is_share_running(n["deviceId"])]
-        shares = (
-            split_own_power(
-                own,
-                running,
-                self._read_shared_meter_weights(),
-                tolerance=self._share_tolerances.get(running[0]),
+        if own is None or not share_nodes:
+            return {node["id"]: None for node in share_nodes}
+        shared = self._shared_meters[meter]
+        stored = self._read_learned_meters().get(meter)
+        learned = usable_members(
+            stored,
+            {member_id: entity_id for member_id, entity_id, _ in shared["members"]},
+            complete=shared["complete"],
+        )
+        switch_entity_id = shared["switch_entity_id"]
+        parent_switch = self._hass.states.get(switch_entity_id) if switch_entity_id else None
+        levels = {
+            member_id: running_level(
+                self._hass.states.get(entity_id),
+                running_active_states(activity),
+                parent_switch=parent_switch,
             )
-            if running
-            else {}
+            for member_id, entity_id, activity in shared["members"]
+        }
+        for member_id, entry in learned.items():
+            # An average while running already holds however it was dimmed.
+            if entry["source"] == "energy" and levels[member_id] is not None:
+                levels[member_id] = 1.0
+        shares = split_own_power(
+            own,
+            levels,
+            {
+                member_id: entry["kw"] * 1000
+                for member_id, entry in learned.items()
+                if entry["kw"] is not None
+            },
+            complete=shared["complete"],
+            idle_w=((stored or {}).get("idle_kw") or 0.0) * 1000,
         )
-        return {n["id"]: shares.get(n["deviceId"], 0.0) for n in share_nodes}
-
-    def _is_share_running(self, device_id: str) -> bool:
-        """Whether a meterless child runs now, by the predicate its history split uses."""
-        signal = self._share_running_signals.get(device_id)
-        if signal is None:
-            return False
-        entity_id, activity = signal
-        state = self._hass.states.get(entity_id)
-        return is_active_state(
-            getattr(state, "state", None), running_active_states(activity)
-        )
+        return {node["id"]: shares[node["deviceId"]] for node in share_nodes}
 
     def _smooth_unmeasured(self, node_id: str, raw_watts: float) -> float:
         """Median of the last few raw own-power readings, floored at zero.

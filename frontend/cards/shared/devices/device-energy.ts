@@ -37,6 +37,23 @@ export interface DeviceEnergyInput {
     note?: string;
 }
 
+/**
+ * What a child without a meter of its own learned from its parent's, as
+ * `helman/training/status` carries it under `sharedMembers`.
+ */
+export interface SharedMember {
+    /** Its power while it runs, at full brightness; `null` when it is not known. */
+    kw: number | null;
+    /** From its on/off changes, or from the energy of a circuit all of whose devices are known. */
+    source: "steps" | "energy" | null;
+    /** The agreeing on/off changes when learned from them, else those seen. */
+    changes: number;
+    /** Whether it is a light that reported a brightness. */
+    dimmable: boolean;
+    /** The ids of the devices it always switches with, whose power is learned as one. */
+    together_with: string[];
+}
+
 /** A catalog lookup over the `device_energy.*` key block. */
 export type DeviceEnergyText = (key: string) => string;
 
@@ -162,10 +179,12 @@ export const deviceEnergyStyles = css`
         cursor: help;
     }
     .device-energy-value.on,
-    .device-energy-value.running {
+    .device-energy-value.running,
+    .device-energy-value.learned {
         color: var(--success-color);
     }
-    .device-energy-value.day {
+    .device-energy-value.day,
+    .device-energy-value.unknown {
         color: var(--warning-color);
     }
     .device-energy-value.configured {

@@ -143,10 +143,10 @@ const TRAINING_STATUS = {
     ],
 };
 
-async function mountEditor(page: Page): Promise<void> {
+async function mountEditor(page: Page, config = CONFIG, status: Record<string, unknown> = TRAINING_STATUS): Promise<void> {
     await mountConfigEditor(page, {
-        config: CONFIG,
-        arg: TRAINING_STATUS,
+        config,
+        arg: status,
         replies: (trainingStatus) => ({
             "helman/training/status": () => structuredClone(trainingStatus),
             "helman/inspect_entities": async (request: any) => ({
@@ -330,7 +330,6 @@ test("each device's settings show the same value as its table row", async ({ pag
         Dryer: "Average while switched on",
         Heater: "Average while switched on",
         Fridge: "Daily average",
-        Lamp: "Average power while active",
     };
     const names = Object.keys(labels);
     const table = [];
@@ -343,6 +342,69 @@ test("each device's settings show the same value as its table row", async ({ pag
     }
     // A fixed device without a record has nothing learned to show.
     await expect(estimateLine(page, "Pool")).toHaveCount(0);
+    // A child on its parent's meter says what it learned from that instead.
+    await expect(estimateLine(page, "Lamp")).toHaveCount(0);
+});
+
+test("a child on its parent's meter says what it learned from it, or that it is not known", async ({ page }) => {
+    const child = (id: string, name: string): JsonObject => ({ id, name, controls: { switch: { entity_id: `light.${id}` } } });
+    const config = configDoc({
+        devices: { consumers: [
+            {
+                id: "breaker",
+                name: "Breaker",
+                consumption: { energy_entity_id: "sensor.breaker_energy", power_entity_id: "sensor.breaker_power" },
+                children: [
+                    child("strip", "LED kitchen"),
+                    child("hall_1", "Hall light 1"),
+                    child("hall_2", "Hall light 2"),
+                    child("desk", "LED desk"),
+                    child("new", "New light"),
+                ],
+            },
+            {
+                id: "gate_breaker",
+                name: "Gate breaker",
+                // Only a complete circuit estimates from its energy.
+                consumption: {
+                    energy_entity_id: "sensor.gate_breaker_energy",
+                    power_entity_id: "sensor.gate_breaker_power",
+                    all_devices_known: true,
+                },
+                children: [child("door", "Garage door")],
+            },
+        ] },
+    });
+    const member = { source: "steps", changes: 0, dimmable: false, together_with: [] };
+    await mountEditor(page, config, {
+        ...TRAINING_STATUS,
+        jobs: [job("appliance_energy", {
+            sharedMembers: {
+                strip: { ...member, kw: 0.053, changes: 17, dimmable: true },
+                hall_1: { ...member, kw: 0.0081, changes: 9, together_with: ["hall_2"] },
+                hall_2: { ...member, kw: 0.0081, changes: 9, together_with: ["hall_1"] },
+                door: { ...member, kw: 0.24, source: "energy" },
+                desk: { ...member, kw: null, source: null, changes: 7, dimmable: true },
+            },
+        })],
+    });
+    await openEditorTab(page, "Devices");
+
+    for (const [name, state, text] of [
+        ["LED kitchen", "learned", "Learned power: 53 W at full brightness From 17 on/off changes that agree. Follows the brightness."],
+        ["Hall light 1", "learned", "Learned power: 8 W Always switched together with Hall light 2. Their 16 W is divided evenly."],
+        ["Garage door", "learned", "Learned power: 240 W Estimated from the circuit's energy, because its on/off changes do not show it."],
+        ["LED desk", "unknown", "Learned power: not known yet 7 on/off changes seen, but the breaker’s power did not clearly change."],
+        ["New light", "unknown", "Learned power: not known yet No usable on/off changes seen yet."],
+    ]) {
+        const line = page
+            .locator("details.device-card", {
+                has: page.locator(":scope > summary strong", { hasText: new RegExp(`^${name}$`) }),
+            })
+            .locator(":scope > .appliance-body .learned-power");
+        await expect(line).toHaveText(text.replace(/\s+/g, " "));
+        await expect(line.locator(".device-energy-value")).toHaveClass(new RegExp(`\\b${state}\\b`));
+    }
 });
 
 test("the consumption estimate opens on the configured strategy and names the kWh field by it", async ({

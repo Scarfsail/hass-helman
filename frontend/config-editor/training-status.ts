@@ -7,6 +7,7 @@ import {
 } from "../cards/localize/localize";
 import { formatAge } from "../cards/shared/format";
 import type { DeviceStats } from "../cards/helman-api";
+import type { SharedMember } from "../cards/shared/devices/device-energy";
 
 /**
  * The Training tab's status surface, read from `helman/training/status`.
@@ -37,6 +38,8 @@ export interface TrainingJobStatus {
   estimates?: Record<string, number>;
   /** Present on `appliance_energy` only: every device's usage record, by deviceKey. */
   devices?: Record<string, DeviceStats>;
+  /** Present on `appliance_energy` only: what each child without a meter learned, by controllable id. */
+  sharedMembers?: Record<string, SharedMember>;
   /** Present on `solar_bias` only: the Training tab's diagnostics. */
   details?: SolarBiasDetails;
 }

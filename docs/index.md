@@ -30,7 +30,7 @@ Helman replaces those fixed rules with a plan. It knows tomorrow's solar forecas
 
     ---
 
-    One live card for solar, battery, grid and house, with the house split into a tree of devices, breakers and sockets. A light or TV with only a switch still shows its power, learned from the circuit's meter.
+    One live card for solar, battery, grid and house, with the house split into a tree of devices, breakers and sockets. A light with only a switch can still show its power, learned from how the circuit's meter moves when it is switched.
 
     [:octicons-arrow-right-24: The Helman device](concepts/devices.md)
 

@@ -101,8 +101,10 @@ import { deviceAnchors, haDeviceEntityFilter, sharedHaDevice } from "./device-sc
 import {
     deviceEnergyFigure,
     deviceEnergyLabel,
+    formatDeviceEnergyWatts,
     renderDeviceEnergyValue,
     type DeviceEnergyInput,
+    type SharedMember,
 } from "./device-energy";
 import {
     deviceProfile,
@@ -123,9 +125,6 @@ export const EDITABLE_DEVICE_KINDS = ["generic", "climate", "ev_charger"] as con
  * editor displays by default, and the figure the backend requires with it.
  */
 export const SEEDED_PROJECTION = { strategy: "fixed", hourly_energy_kwh: 1 } as const;
-
-/** The tolerance a parent gets when it stops handing its children all its own power. */
-const SEEDED_CHILDREN_TOLERANCE_PERCENT = 20;
 
 const GENERIC_PROJECTION_STRATEGIES = [
     { value: "fixed", labelKey: "editor.values.fixed" },
@@ -204,7 +203,7 @@ function rowOfIssue(devicePath: readonly PathSegment[], issuePath: string): RowK
     if (under("groups") || under("phase")) return "groups";
     if (under("extra_areas") || under("rest_area")) return "areas";
     if (under("distribution_box") || under("breaker") || under("room_circuit")) return "breaker";
-    if (under("consumption.children_tolerance_percent")) return "share";
+    if (under("consumption.all_devices_known")) return "share";
     if (under("controls.use_mode.values")) return "use_modes";
     if (under("controls.eco_gear.values")) return "eco_gears";
     return null;
@@ -513,6 +512,24 @@ export const deviceEditorStyles = css`
         margin: 0;
     }
 
+    .learned-power {
+        display: grid;
+        gap: 4px;
+        padding: 12px 14px;
+        border: 1px solid var(--divider-color);
+        border-radius: 12px;
+        background: var(--secondary-background-color);
+        line-height: 1.4;
+    }
+
+    .learned-power-value {
+        font-size: 1rem;
+    }
+
+    .learned-power-value .device-energy-value {
+        font-weight: 600;
+    }
+
     .device-subsection {
         display: grid;
         grid-template-columns: minmax(0, 1fr);
@@ -674,6 +691,12 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
      * learned-value line is left out where nobody has asked.
      */
     @property({ attribute: false }) energyEstimate?: DeviceEnergyInput;
+
+    /**
+     * What the same job learned from the parent's meter about a child without
+     * one of its own: `null` for nothing yet, `undefined` where nobody asked.
+     */
+    @property({ attribute: false }) sharedMember?: SharedMember | null;
 
     /** The summary row's list controls: drag, YAML toggle, remove. */
     @property({ attribute: false })
@@ -883,10 +906,12 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
                                     helperKey: "editor.helpers.consumption_power_entity",
                                 },
                             )}
-                            ${this.energyEstimate && deviceEnergyFigure(this.energyEstimate.record, this.energyEstimate.schedulable) &&
-                            !historyAverage
-                                ? this._renderEnergyEstimateLine()
-                                : nothing}
+                            ${meterless
+                                ? this._renderLearnedPower()
+                                : this.energyEstimate && deviceEnergyFigure(this.energyEstimate.record, this.energyEstimate.schedulable) &&
+                                    !historyAverage
+                                  ? this._renderEnergyEstimateLine()
+                                  : nothing}
                             ${this._renderSchedulableField(resolved)}
                             ${this._renderDeviceControls(kind, schedulable || meterless, scope)}
                             ${schedulable && kind !== "ev_charger" ? this._renderProjectionFields(kind) : nothing}
@@ -1523,46 +1548,32 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
     }
 
     /**
-     * Whether a parent hands its meterless children all of its own power, in
-     * the ratio of their learned power, or caps each at that plus a tolerance.
+     * Whether a parent's meterless children are all that draws from its meter,
+     * and so get everything it reads.
      *
      * Only on a parent with meterless children and a power sensor: without the
-     * sensor there is no unmeasured row, so a capped excess would have nowhere
-     * to show. Turning the switch off writes the tolerance, which the field
-     * below it then edits; turning it on removes the key.
+     * sensor there is no power to share.
      */
     private _renderShareRow(device: JsonObject): TemplateResult | typeof nothing {
         const consumption = asJsonObject(device.consumption) ?? {};
         if (!meterlessChildren(device).length || !stringValue(consumption.power_entity_id).trim()) {
             return nothing;
         }
-        const path: PathSegment[] = [...this.path, "consumption", "children_tolerance_percent"];
-        const distributeAll = consumption.children_tolerance_percent === undefined;
+        const known = consumption.all_devices_known === true;
         return this._renderRow(
             "share",
             "editor.more_settings.share",
-            distributeAll
-                ? this.t("editor.more_settings.share_all")
-                : this.t("editor.more_settings.share_tolerance", { value: stringValue(consumption.children_tolerance_percent) }),
+            this.t(known ? "editor.more_settings.share_all_known" : "editor.more_settings.share_others"),
             html`<div class="device-form">
-                <div class="field children-distribute-field span-2">
-                    ${renderToggleRow(this, "editor.fields.children_distribute_all", {
-                        checked: distributeAll,
-                        helpKey: "editor.help.children_distribute_all",
-                        helperKey: "editor.helpers.children_distribute_all",
-                        onChange: (next) => this.setValue(path, next ? undefined : SEEDED_CHILDREN_TOLERANCE_PERCENT),
+                <div class="field all-devices-known-field span-2">
+                    ${renderToggleRow(this, "editor.fields.all_devices_known", {
+                        checked: known,
+                        helpKey: "editor.help.all_devices_known",
+                        description: this.t(known ? "editor.helpers.all_devices_known_on" : "editor.helpers.all_devices_known_off"),
+                        onChange: (next) =>
+                            this.setValue([...this.path, "consumption", "all_devices_known"], next || undefined),
                     })}
                 </div>
-                ${distributeAll
-                    ? nothing
-                    : renderRequiredNumberField(
-                          this,
-                          path,
-                          "editor.fields.children_tolerance_percent",
-                          undefined,
-                          "any",
-                          "editor.help.children_tolerance_percent",
-                      )}
             </div>`,
         );
     }
@@ -1830,7 +1841,7 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
     /**
      * The learned figure, read-only: with the consumption estimate for a
      * `history_average` device, under the meters for any other device with
-     * a record.
+     * a record and a meter of its own.
      *
      * Rendered by the same helper, from the same resolver, as the Training
      * tab's appliance table, so the two agree.
@@ -1842,6 +1853,51 @@ export class HelmanDeviceEditor extends LitElement implements HardwareProfileHos
         return html`<p class="inline-note appliance-energy-estimate span-2">
             ${deviceEnergyLabel(text, estimate)}: ${renderDeviceEnergyValue(text, estimate)}
         </p>`;
+    }
+
+    /** What a child without a meter learned to draw, or that it is not known, and why. */
+    private _renderLearnedPower(): TemplateResult | typeof nothing {
+        const member = this.sharedMember;
+        if (member === undefined) return nothing;
+        const text = (key: string, values?: Record<string, string | number>) => this.t(`learned_power.${key}`, values);
+        const watts = member?.kw != null ? member.kw * 1000 : null;
+        const power = watts === null
+            ? text("unknown")
+            : member!.dimmable && member!.source === "steps"
+              ? text("full_brightness", { power: formatDeviceEnergyWatts(watts) })
+              : formatDeviceEnergyWatts(watts);
+        return html`<div class="inline-note learned-power span-2">
+            <div class="learned-power-value">
+                ${text("label")}: <span class="device-energy-value ${watts === null ? "unknown" : "learned"}">${power}</span>
+            </div>
+            <div>${this._learnedPowerReason(member, watts, text)}</div>
+        </div>`;
+    }
+
+    private _learnedPowerReason(
+        member: SharedMember | null,
+        watts: number | null,
+        text: (key: string, values?: Record<string, string | number>) => string,
+    ): string {
+        if (!member || watts === null) {
+            return member?.changes
+                ? text(member.changes === 1 ? "unclear_one" : "unclear", { count: member.changes })
+                : text("unseen");
+        }
+        if (member.source === "energy") return text("from_energy");
+        const names = member.together_with.map((id) => {
+            const other = findDeviceByKey(this.config, id, "id");
+            return other ? deviceName(this, this.inspections, other.device, other.path) : id;
+        });
+        return [
+            names.length
+                ? text("together", {
+                      devices: names.join(", "),
+                      power: formatDeviceEnergyWatts(watts * (names.length + 1)),
+                  })
+                : text("from_changes", { count: member.changes }),
+            ...(member.dimmable ? [text("follows_brightness")] : []),
+        ].join(" ");
     }
 
     /** One use mode; a profile's is shown read-only, without its remove. */

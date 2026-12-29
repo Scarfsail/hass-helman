@@ -1,11 +1,10 @@
-"""The shared-meter split: learning each member's power, and sharing by it."""
+"""The shared-meter split: the backup energy fit, and sharing by learned power."""
 
 from __future__ import annotations
 
 import importlib
 import unittest
-
-
+from types import SimpleNamespace
 
 
 split = importlib.import_module("custom_components.helman.shared_meter_split")
@@ -95,62 +94,64 @@ class FitMemberWeightsTests(unittest.TestCase):
 
 
 class SplitOwnPowerTests(unittest.TestCase):
-    def test_ratio_mode_shares_all_own_power_by_weight(self) -> None:
-        shares = split_own_power(
-            1500.0, ["heater", "pump"], {"heater": 2.0, "pump": 1.0}, tolerance=None
+    def test_the_split_of_each_kind_of_circuit(self) -> None:
+        """Levels are ``None`` for a member that does not run; powers in W."""
+        learned = {"a": 100.0, "b": 50.0}
+        cases = (
+            # own W, complete, idle W, levels, learned W, expected shares
+            ("complete, nobody runs", 16, True, 16, {"a": None, "b": None}, {}, {"a": 8, "b": 8}),
+            ("complete, breaker off", 0, True, 16, {"a": None, "b": None}, learned, {"a": 0, "b": 0}),
+            ("complete, one runs", 152, True, 16, {"a": 1, "b": None}, {}, {"a": 144, "b": 8}),
+            ("complete, below idle", 10, True, 16, {"a": 1, "b": None}, learned, {"a": 5, "b": 5}),
+            ("complete, by power and level", 216, True, 16, {"a": 0.5, "b": 1, "c": None}, learned,
+             {"a": 16 / 3 + 100, "b": 16 / 3 + 100, "c": 16 / 3}),
+            ("complete, unlearned takes the mean", 225, True, 0, {"a": 1, "b": 1, "c": 1}, learned,
+             {"a": 100, "b": 50, "c": 75}),
+            ("complete, none learned", 90, True, 0, {"a": 1, "b": 0.2}, {}, {"a": 45, "b": 45}),
+            ("complete, all come to nothing", 90, True, 0, {"a": 0, "b": 1}, {"a": 100.0, "b": 0.0},
+             {"a": 45, "b": 45}),
+            ("other devices, nobody runs", 139, False, 16, {"a": None, "b": None}, learned, {"a": 0, "b": 0}),
+            ("other devices, by power and level", 139, False, 16, {"a": 0.5, "b": None}, learned,
+             {"a": 50, "b": 0}),
+            ("other devices, scaled down", 75, False, 16, {"a": 1, "b": 1}, learned, {"a": 50, "b": 25}),
+            ("other devices, not learned", 139, False, 16, {"a": 1, "c": 1, "d": None}, learned,
+             {"a": 100, "c": None, "d": 0}),
         )
+        for name, own_w, complete, idle_w, levels, learned_w, expected in cases:
+            with self.subTest(name):
+                shares = split_own_power(
+                    own_w, levels, learned_w, complete=complete, idle_w=idle_w
+                )
 
-        self.assertEqual(shares, {"heater": 1000.0, "pump": 500.0})
+                self.assertEqual(shares.keys(), expected.keys())
+                for member, watts in expected.items():
+                    self.assertAlmostEqual(shares[member], watts)
+                if complete:
+                    self.assertAlmostEqual(sum(shares.values()), own_w)
 
-    def test_an_untrained_member_takes_the_mean_of_the_trained(self) -> None:
-        shares = split_own_power(
-            3000.0,
-            ["heater", "pump", "new"],
-            {"heater": 2.0, "pump": 1.0, "new": None},
-            tolerance=None,
-        )
 
-        # The newcomer weighs 1.5 kW, the mean of 2 and 1.
-        for member, watts in (("heater", 4000 / 3), ("pump", 2000 / 3), ("new", 1000.0)):
-            self.assertAlmostEqual(shares[member], watts)
+class RunningLevelTests(unittest.TestCase):
+    def test_a_member_runs_by_its_signal_its_brightness_and_its_parents_switch(self) -> None:
+        def state(value, entity_id="light.lamp", **attributes):
+            return SimpleNamespace(entity_id=entity_id, state=value, attributes=attributes)
 
-    def test_no_weights_at_all_is_the_even_split(self) -> None:
-        shares = split_own_power(900.0, ["a", "b", "c"], {}, tolerance=None)
-
-        self.assertEqual(shares, {"a": 300.0, "b": 300.0, "c": 300.0})
-
-    def test_nobody_running_shares_nothing(self) -> None:
-        self.assertEqual(split_own_power(900.0, [], {"a": 1.0}, tolerance=None), {})
-
-    def test_capped_mode_caps_at_the_learned_kw_plus_tolerance_in_watts(self) -> None:
-        # 2 kW and 1 kW learned, 10 % tolerance: caps of 2,200 W and 1,100 W.
-        # Of 4,500 W the ratio would hand out 3,000 W and 1,500 W; the
-        # remaining 1,200 W is the excess nobody gets.
-        shares = split_own_power(
-            4500.0, ["heater", "pump"], {"heater": 2.0, "pump": 1.0}, tolerance=0.1
-        )
-
-        self.assertAlmostEqual(shares["heater"], 2200.0)
-        self.assertAlmostEqual(shares["pump"], 1100.0)
-
-    def test_capped_mode_below_the_caps_is_the_ratio_split(self) -> None:
-        shares = split_own_power(
-            1500.0, ["heater", "pump"], {"heater": 2.0, "pump": 1.0}, tolerance=0.1
-        )
-
-        self.assertEqual(shares, {"heater": 1000.0, "pump": 500.0})
-
-    def test_capped_mode_never_caps_an_untrained_member(self) -> None:
-        # The new member weighs 1.5 kW (the mean) but has no cap: it keeps its
-        # 3,000 W ratio share while the trained ones stop at theirs.
-        shares = split_own_power(
-            9000.0,
-            ["heater", "pump", "new"],
-            {"heater": 2.0, "pump": 1.0},
-            tolerance=0.0,
-        )
-
-        self.assertEqual(shares, {"heater": 2000.0, "pump": 1000.0, "new": 3000.0})
+        for signal, parent, expected in (
+            (state("on"), None, 1.0),
+            (state("on", brightness=51), None, 0.2),
+            (state("on", brightness=300), None, 1.0),
+            (state("on", brightness=None), None, 1.0),
+            (state("on", "switch.display", brightness=51), None, 1.0),
+            (state("off"), None, None),
+            (state("unavailable"), None, None),
+            (None, None, None),
+            (state("on"), state("on"), 1.0),
+            (state("on"), state("off"), None),
+            (state("on"), state("unavailable"), 1.0),
+        ):
+            with self.subTest(signal=signal, parent=parent):
+                self.assertEqual(
+                    split.running_level(signal, ("on",), parent_switch=parent), expected
+                )
 
 
 if __name__ == "__main__":

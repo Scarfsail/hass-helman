@@ -8,7 +8,7 @@ import selectors
 from collections.abc import Iterator
 from copy import deepcopy
 from contextlib import ExitStack, asynccontextmanager, contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -147,7 +147,9 @@ class FakeRecorder:
     A window read behaves like the real one: rows inside the window, the start
     inclusive and the end exclusive (open when ``None``), led by the state in force
     before the window opens stamped with the window start, as
-    ``include_start_time_state`` does. ``statistics``
+    ``include_start_time_state`` does. As the real one does,
+    ``state_changes_during_period`` leaves out a row whose ``last_changed`` says
+    only its attributes moved. ``statistics``
     maps a period to statistic ids to rows; an id with no rows in the window is
     left out, as the real reader does. ``windows`` records every state read,
     ``state_reads`` the entity ids each one asked for, and ``statistics_calls``
@@ -180,6 +182,7 @@ class FakeRecorder:
             window.insert(
                 0,
                 SimpleNamespace(
+                    entity_id=entity_id,
                     state=earlier[-1].state,
                     attributes=getattr(earlier[-1], "attributes", {}),
                     last_updated=start,
@@ -191,7 +194,13 @@ class FakeRecorder:
     def state_changes_during_period(self, _hass, start, end, entity_id, *_args, **_kwargs):
         self.windows.append((start, end))
         self.state_reads.append(entity_id)
-        return {entity_id: self.replay(entity_id, start, end)}
+        return {
+            entity_id: [
+                state
+                for state in self.replay(entity_id, start, end)
+                if getattr(state, "last_changed", state.last_updated) == state.last_updated
+            ]
+        }
 
     def get_significant_states(self, _hass, start, end, entity_ids, *_args, **_kwargs):
         self.windows.append((start, end))
@@ -216,6 +225,70 @@ class FakeRecorder:
             if statistic_id in statistic_ids and inside:
                 result[statistic_id] = inside
         return result
+
+
+class FakeCircuit:
+    """The recorded history of a metered circuit and the lights on it.
+
+    Times are seconds from ``start``. A light's level is ``0`` for off,
+    ``True`` for on without a brightness, a fraction for a dimmed one and
+    ``None`` for ``unavailable``; the meter follows a second after every change,
+    and like the recorder it keeps changed readings only.
+    """
+
+    def __init__(self, start: datetime) -> None:
+        self.start = start
+        self._loads: list[list[tuple[float, float]]] = []
+
+    def load(self, *changes: tuple[float, float]) -> None:
+        """Something else on the circuit: ``(seconds, watts from then on)``."""
+        self._loads.append(sorted((at + 1.0 if at else 0.0, watts) for at, watts in changes))
+
+    def light(self, full_w: float, *levels: tuple[float, float | bool | None]) -> list[Any]:
+        """A light drawing ``full_w`` at full brightness; its recorded states."""
+        self.load(*((at, full_w * (level or 0.0)) for at, level in levels))
+        states: list[Any] = []
+        for at, level in levels:
+            value = "unavailable" if level is None else "on" if level else "off"
+            dimmed = level and level is not True
+            updated = self.start + timedelta(seconds=at)
+            same = states and states[-1].state == value
+            states.append(
+                SimpleNamespace(
+                    entity_id="light.fake",
+                    state=value,
+                    attributes={"brightness": round(level * 255)} if dimmed else {},
+                    last_updated=updated,
+                    last_changed=states[-1].last_changed if same else updated,
+                )
+            )
+        return states
+
+    def power(self, *, gaps: tuple[tuple[float, float], ...] = (), kilo: bool = False) -> list[Any]:
+        """The meter's readings, ``unavailable`` between each of ``gaps``."""
+        times = sorted(
+            {0.0}
+            | {at for load in self._loads for at, _ in load}
+            | {at for gap in gaps for at in gap}
+        )
+        states: list[Any] = []
+        for at in times:
+            watts = sum(
+                next((watts for since, watts in reversed(load) if since <= at), 0.0)
+                for load in self._loads
+            )
+            value = str(watts / 1000 if kilo else watts)
+            if any(start <= at < end for start, end in gaps):
+                value = "unavailable"
+            if not states or states[-1].state != value:
+                states.append(
+                    SimpleNamespace(
+                        state=value,
+                        attributes={"unit_of_measurement": "kW" if kilo else "W"},
+                        last_updated=self.start + timedelta(seconds=at),
+                    )
+                )
+        return states
 
 
 class FakeBus:
@@ -793,10 +866,24 @@ class LiveTicks:
         return self.tracker.get_history()["entity_history"][entity_id]
 
 
-def make_live_tracker(hass: Any, config: dict, *, weights: dict | None = None):
+def learned_member(entity_id: str, kw: float | None, source: str | None = "steps", **extra: Any) -> dict:
+    """One member of a meter's stored ``shared_meters`` entry."""
+    return {
+        "entity_id": entity_id,
+        "kw": kw,
+        "source": source,
+        "changes": 0,
+        "dimmable": False,
+        "together_with": [],
+        **extra,
+    }
+
+
+def make_live_tracker(hass: Any, config: dict, *, learned: dict | None = None):
     """A ``LivePowerTracker`` over ``config``, sending on the default entry's signal.
 
-    ``config`` is read live, so a test may edit it in place afterwards.
+    ``config`` is read live, so a test may edit it in place afterwards, and so
+    is ``learned``, the adopted ``shared_meters``.
     """
     from custom_components.helman.live_power import LivePowerTracker
 
@@ -804,7 +891,7 @@ def make_live_tracker(hass: Any, config: dict, *, weights: dict | None = None):
         hass,
         FakeConfigEntry().entry_id,
         read_config=lambda: config,
-        read_shared_meter_weights=lambda: weights or {},
+        read_learned_meters=lambda: learned or {},
     )
 
 
@@ -1150,7 +1237,12 @@ DISHWASHER_SWITCH = "switch.dishwasher"
 DISHWASHER_ENERGY = "sensor.helman_share_energy_dishwasher"
 DISHWASHER_POWER = "sensor.helman_share_power_dishwasher"
 KITCHEN_OWN_KW = 1.3
-DISHWASHER_WEIGHTS = {"dishwasher": 1.0}
+KITCHEN_LEARNED = {
+    KITCHEN_ENERGY: {
+        "idle_kw": 0.0,
+        "members": {"dishwasher": learned_member(DISHWASHER_SWITCH, 1.0)},
+    }
+}
 DISHWASHER_KWH = 1.0
 KITCHEN_REMAINDER_KWH = 0.3
 
@@ -1219,7 +1311,6 @@ def kitchen_config() -> dict:
                     "consumption": {
                         "energy_entity_id": KITCHEN_ENERGY,
                         "power_entity_id": KITCHEN_POWER,
-                        "children_tolerance_percent": 0,
                     },
                     "children": [
                         {
