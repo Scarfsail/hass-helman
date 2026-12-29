@@ -17,8 +17,17 @@ from homeassistant.exceptions import Unauthorized
 
 from _fakes import FakeConnection as SharedFakeConnection
 from _fakes import (
+    DISHWASHER_POWER,
+    DISHWASHER_SWITCH,
+    KITCHEN_ENERGY,
+    KITCHEN_LEARNED,
+    KITCHEN_POWER,
     FakeHass,
+    FakeState,
     FakeStorage,
+    LiveTicks,
+    kitchen_config,
+    learned_member,
     loaded_config_entries,
     running_coordinator,
     solar_bias_config,
@@ -26,6 +35,7 @@ from _fakes import (
 )
 from custom_components.helman import const
 from custom_components.helman import coordinator as coordinator_module
+from custom_components.helman import shared_meter_fit
 from custom_components.helman import storage as storage_module
 from custom_components.helman import websockets as websockets_module
 from custom_components.helman.solar_bias_correction import models
@@ -252,20 +262,27 @@ class TrainingStatusTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(appliance["artifactInUse"])
         self.assertFalse(appliance["usingOlderArtifact"])
 
-    async def test_learned_weights_alone_are_an_artifact_in_use(self) -> None:
-        # Every child of the shared meter is passive, so no estimate is
-        # learned, yet the weights drive the live split.
+    async def test_the_appliance_job_carries_what_each_shared_member_learned(self) -> None:
+        # Its only child is passive, so no estimate is learned, yet the learned
+        # power drives the live split: an artifact in use on its own.
         coordinator = await _make_coordinator(
-            self, training=dict(
+            self,
+            config={**solar_bias_config(), "devices": kitchen_config()["devices"]},
+            training=dict(
                 appliance_energy=_section(
-                    "estimates_trained", data={}, fingerprint=APPLIANCE_FP
+                    "estimates_trained",
+                    data={},
+                    fingerprint=APPLIANCE_FP,
+                    shared_meters={**KITCHEN_LEARNED, "sensor.gone": {"members": {}}},
                 )
-            )
+            ),
         )
-        coordinator.training.shared_meter_weights = {"pump": 2.0}
 
         appliance = _job(self._payload(coordinator), "appliance_energy")
 
+        self.assertEqual(
+            appliance["sharedMembers"], KITCHEN_LEARNED[KITCHEN_ENERGY]["members"]
+        )
         self.assertTrue(appliance["artifactInUse"])
 
     async def test_the_appliance_job_carries_the_stored_device_records(self) -> None:
@@ -464,7 +481,7 @@ class TrainingStatusAfterRealRunsTests(unittest.IsolatedAsyncioTestCase):
             trained_at=TRAINED_AT,
             last_outcome="estimates_trained",
             failed_appliances={"boiler": "sensor.boiler_energy is gone"},
-            shared_meter_weights={},
+            shared_meters={},
             devices={},
         )
         await store.async_record_appliance_energy_failure(
@@ -479,6 +496,59 @@ class TrainingStatusAfterRealRunsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(appliance["health"], "failed")
         self.assertEqual(appliance["issues"], [])
         self.assertTrue(appliance["usingOlderArtifact"])
+
+    async def test_an_estimate_from_energy_ends_with_the_complete_circuit(self) -> None:
+        """Even when the refit the switch asks for fails: the failed meter keeps
+        its stored result, which neither the live split nor the status uses."""
+        stored = {
+            KITCHEN_ENERGY: {
+                "idle_kw": 0.0,
+                "members": {"dishwasher": learned_member(DISHWASHER_SWITCH, 1.0, "energy")},
+            }
+        }
+        for complete, share_w in ((True, 1300.0), (False, None)):
+            with self.subTest(complete=complete):
+                config = {**solar_bias_config(), **kitchen_config()}
+                config["devices"]["consumers"][0]["consumption"]["all_devices_known"] = complete
+                hass = FakeHass()
+                hass.states.set(KITCHEN_POWER, FakeState("1300"))
+                hass.states.set(DISHWASHER_SWITCH, FakeState("on"))
+                coordinator = await _make_coordinator(
+                    self,
+                    hass=hass,
+                    config=config,
+                    training=dict(
+                        appliance_energy=_section("estimates_trained", shared_meters=stored)
+                    ),
+                )
+                request = appliance_module.read_appliance_energy_training_request(config, [])
+
+                async def _adopt() -> None:
+                    coordinator.training.adopt_appliance_energy()
+
+                job = appliance_module.ApplianceEnergyTrainingJob(
+                    hass,
+                    coordinator.training.store,
+                    read_request=lambda: request,
+                    on_trained=_adopt,
+                )
+
+                with (
+                    patch.object(
+                        shared_meter_fit,
+                        "read_entity_history",
+                        AsyncMock(side_effect=RuntimeError("recorder is down")),
+                    ),
+                    self.assertLogs(appliance_module.__name__, level="ERROR"),
+                ):
+                    await job.async_train()
+
+                self.assertEqual(coordinator.training.shared_meters, stored)
+                members = _job(self._payload(coordinator), "appliance_energy")["sharedMembers"]
+                self.assertEqual(set(members), {"dishwasher"} if complete else set())
+                live = LiveTicks(hass, coordinator.live)
+                live.track(await coordinator.get_device_tree())
+                self.assertEqual(live.tick()[DISHWASHER_POWER], share_w)
 
     async def test_a_house_request_that_raises_is_persisted_and_still_reported(
         self,
@@ -806,7 +876,7 @@ class TrainNowTests(unittest.IsolatedAsyncioTestCase):
                     trained_at=TRAINED_AT,
                     last_outcome="estimates_trained",
                     failed_appliances={},
-                    shared_meter_weights={},
+                    shared_meters={},
                     devices={},
                 )
                 return "estimates_trained"

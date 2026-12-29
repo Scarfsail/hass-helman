@@ -191,6 +191,10 @@ export class DevicesTabController implements ReactiveController {
           path.length > 3 ? asJsonObject(getValueAtPath(config, path.slice(0, -2))) ?? null : null,
         );
       },
+      sharedMember: (device) => {
+        const job = host.trainingTab.trainingJob("appliance_energy");
+        return job ? job.sharedMembers?.[stringValue(device.id)] ?? null : undefined;
+      },
     });
   }
 

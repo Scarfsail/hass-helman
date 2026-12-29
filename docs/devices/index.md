@@ -66,7 +66,9 @@ How Helman estimates what an appliance draws: [Appliances](appliances.md).
 
 ## Shared meters
 
-Several devices often hang on one meter: four air conditioners on one breaker, three lamps on a smart plug. A child **without its own meter**, only a switch, gets an estimate: the parent's own power, shared among the children that are on, in the ratio of each child's power as learned from history. Helman publishes it as `sensor.helman_share_power_<id>`, with a cumulative `sensor.helman_share_energy_<id>`. Estimated values are marked ≈ everywhere. How the learning works: [The Helman device](../concepts/devices.md#power-for-devices-without-a-meter).
+Several devices often hang on one meter: four air conditioners on one breaker, three lamps on a smart plug. A child **without its own meter**, only a switch, gets an estimate, based on how much the parent's power moves when the child is switched on and off. Helman publishes it as `sensor.helman_share_power_<id>`, with a cumulative `sensor.helman_share_energy_<id>`. Estimated values are marked ≈ everywhere.
+
+Tell Helman what kind of circuit it is, on the parent under **More settings → Share of the meter → All devices on this circuit are in Helman**. Leave it **off** (the default) where anything else may be connected, such as a socket circuit: each child gets only its learned power, and the rest stays unmeasured. Turn it **on** where only the listed children draw power, such as a breaker with two garage doors or four air conditioners: everything the meter reads then goes to them, standby included. The row is there only when the parent has a power sensor. How the learning works: [The Helman device](../concepts/devices.md#power-for-devices-without-a-meter).
 
 ## Areas
 

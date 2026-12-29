@@ -225,9 +225,9 @@ class PowerRunTests(unittest.TestCase):
             )
             for value, instant in ((0.0, DAY_START), (0.0, _at(10)), (2.0, _at(11)), (2.0, DAY_END))
         ]
-        on_kwh_per_hour = recorder_module.estimate_shared_meter_hourly_energy_kwh(
-            {"boiler": (switch, ("on",))}, meter, DAY_START, DAY_END, "kWh"
-        ).estimates["boiler"]
+        on_kwh_per_hour = recorder_module.estimate_hourly_energy_kwh(
+            switch, ("on",), meter, DAY_START, DAY_END, "kWh"
+        )
         running = recorder_module.build_active_state_intervals(
             states=switch, window_start=DAY_START, window_end=DAY_END, active_states=("on",)
         )

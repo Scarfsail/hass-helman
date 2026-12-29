@@ -225,7 +225,7 @@ test("More settings folds what is set once, each row saying what it is set to", 
         ungrouped,
         areas,
         box,
-        { row: "share", title: "Share of the meter", summary: "Children get all energy", open: false },
+        { row: "share", title: "Share of the meter", summary: "Other devices too", open: false },
     ]);
     expect(await rows(card(page, "klima_obyvak"))).toEqual([
         custom,
@@ -246,8 +246,8 @@ test("More settings folds what is set once, each row saying what it is set to", 
 
     // A row opens in place, onto its fields.
     const share = await openDeviceRow(card(page, "breaker"), "share");
-    await share.locator(".children-distribute-field .toggle-row").click();
-    await expect(share.locator(":scope > summary .more-row-summary")).toHaveText("Tolerance 20 %");
+    await share.locator(".all-devices-known-field .toggle-row").click();
+    await expect(share.locator(":scope > summary .more-row-summary")).toHaveText("All devices are in Helman");
 });
 
 test("on a narrow screen a long row summary ellipsises, its chevron inside the card", async ({ page }) => {
@@ -317,24 +317,24 @@ test("an issue opens the row holding its field, and one on an open field opens n
 
 test("a row closed by hand stays closed until a new issue appears in it", async ({ page }) => {
     await mountEditor(page, [BREAKER]);
-    const tolerance = issue("devices.consumers[0].consumption.children_tolerance_percent", "tolerance is odd");
+    const known = issue("devices.consumers[0].consumption.all_devices_known", "the switch is odd");
     const groups = issue("devices.consumers[0].groups.boxes", "group is odd");
     const breaker = card(page, "breaker");
 
-    await validate(page, { valid: false, errors: [], warnings: [tolerance] });
+    await validate(page, { valid: false, errors: [], warnings: [known] });
     await expect.poll(() => openRows(breaker)).toEqual(["share"]);
 
     await breaker.locator('details.more-row[data-row="share"]').evaluate((details) => ((details as HTMLDetailsElement).open = false));
     await expect.poll(() => openRows(breaker)).toEqual([]);
 
     // The same issue again: nothing new, so the row stays closed.
-    await validate(page, { valid: false, errors: [], warnings: [tolerance] });
-    await validate(page, { valid: false, errors: [groups], warnings: [tolerance] });
+    await validate(page, { valid: false, errors: [], warnings: [known] });
+    await validate(page, { valid: false, errors: [groups], warnings: [known] });
     await expect.poll(() => openRows(breaker)).toEqual(["groups"]);
 
     // Gone and back: a new issue in it opens it again.
     await validate(page, VALID);
-    await validate(page, { valid: false, errors: [], warnings: [tolerance] });
+    await validate(page, { valid: false, errors: [], warnings: [known] });
     await expect.poll(() => openRows(breaker)).toEqual(["groups", "share"]);
 });
 

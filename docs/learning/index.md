@@ -72,7 +72,7 @@ The modes, the switch and what each mode has learned are in **Energy nodes → H
 
 ## Device energy
 
-Learns how every device uses energy: its typical day, its runs (how many, how long, how much) and its average power while running. These figures fill the device details. An appliance on the **history average** strategy also learns its energy per hour while on, which its forecast then uses. How each figure is calculated: [learned device energy](../device-energy.md).
+Learns how every device uses energy: its typical day, its runs (how many, how long, how much) and its average power while running. These figures fill the device details. An appliance on the **history average** strategy also learns its energy per hour while on, which its forecast then uses. For a device without its own meter, it also learns its power, from how much the parent's power moves when the device is switched on or off. Changing who shares a meter, or **All devices on this circuit are in Helman**, retrains right away. How each figure is calculated: [learned device energy](../device-energy.md).
 
 ## Recent power history
 

@@ -2,11 +2,10 @@
 
 A metered parent's meterless children have no meter of their own, only a
 running signal, so their power is a share of the parent's *own* power. The
-share follows each child's learned power: :func:`fit_member_weights` learns it
-from history, and :func:`split_own_power` hands out own power in its ratio.
-The live share sensors and the training estimate both call the split with the
-same stored weights, so a child's forecast figure means what its live share
-means.
+share follows each child's learned power: :mod:`.shared_meter_steps` learns it
+from what the meter does when the child switches, and :func:`fit_member_weights`
+is the backup on a circuit that feeds nothing else. :func:`split_own_power`
+hands out own power by it, for the live share sensors.
 
 Pure and Home Assistant free: the coordinator's live path uses it as much as
 training does.
@@ -14,7 +13,10 @@ training does.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping
+from typing import Any
+
+from .controllables.config import is_active_state
 
 #: The ridge term, relative to the trace of the normal equations. Small enough
 #: not to bias a well-determined fit; large enough that members which always
@@ -67,7 +69,7 @@ def fit_member_weights(
     for row in range(len(ids)):
         gram[row][row] += ridge
 
-    powers = _non_negative_least_squares(gram, rhs)
+    powers = non_negative_least_squares(gram, rhs)
     return {
         member: powers[index[member]]
         if running_hours[index[member]] >= min_running_hours
@@ -76,51 +78,113 @@ def fit_member_weights(
     }
 
 
+def running_level(
+    state: Any, active_states: Collection[str], *, parent_switch: Any = None
+) -> float | None:
+    """How hard a member runs, from its signal's state; ``None`` while it does not.
+
+    A member runs when its signal is active and its parent's switch is not known
+    to be off. Its level is a light's brightness as a fraction of full, else 1.
+    The one definition for the learning and the live split.
+    """
+    if not is_active_state(getattr(state, "state", None), active_states):
+        return None
+    if is_active_state(getattr(parent_switch, "state", None), ("off",)):
+        return None
+    brightness = light_brightness(state)
+    return 1.0 if brightness is None else min(max(brightness / 255, 0.0), 1.0)
+
+
+def light_brightness(state: Any) -> Any:
+    """The brightness a light reports, 0-255; another entity's is not its level."""
+    if not getattr(state, "entity_id", "").startswith("light."):
+        return None
+    return (getattr(state, "attributes", None) or {}).get("brightness")
+
+
+def usable_members(
+    learned: Mapping[str, Any] | None,
+    entity_ids: Mapping[str, str],
+    *,
+    complete: bool,
+) -> dict[str, dict[str, Any]]:
+    """What a meter's stored result still says about its members, by member id.
+
+    ``learned`` is one meter's entry of the store's ``shared_meters`` and
+    ``entity_ids`` each current member's running signal. A result learned from
+    another signal is about another device, and one estimated from the meter's
+    energy holds only while the circuit is ``complete``. The config can change
+    before a refit has run, so everybody who reads a stored result asks here.
+    """
+    stored = (learned or {}).get("members") or {}
+    return {
+        member: entry
+        for member, entity_id in entity_ids.items()
+        if (entry := stored.get(member)) is not None
+        and entry["entity_id"] == entity_id
+        and (complete or entry["source"] != "energy")
+    }
+
+
 def split_own_power(
     own_w: float,
-    running: Sequence[str],
-    weights_kw: Mapping[str, float | None],
+    levels: Mapping[str, float | None],
+    learned_w: Mapping[str, float],
     *,
-    tolerance: float | None,
-) -> dict[str, float]:
-    """``own_w`` shared among the ``running`` members, in W, by their weights.
+    complete: bool,
+    idle_w: float = 0.0,
+) -> dict[str, float | None]:
+    """``own_w`` shared among a meter's members, in W; ``None`` is unknown.
 
-    A member without a learned weight takes the mean of the running members
-    that have one, or 1 when none does, so the all-unknown case is the even
-    split. With ``tolerance`` ``None`` all of ``own_w`` is handed out, in the
-    ratio of the weights. Otherwise each member with a learned weight is capped
-    at that power plus ``tolerance`` (a fraction; weights are kW, ``own_w`` is
-    W), and a member without one is never capped. The caps scale with the
-    weights, so every capped member reaches its cap at the same point and
-    there is nothing to redistribute: the excess is simply not handed out.
+    ``levels`` has every member, ``None`` for one that does not run -- see
+    :func:`running_level` -- and ``learned_w`` the power at full level of those
+    that have learned it.
+
+    On a ``complete`` circuit all of ``own_w`` goes to the members. Each keeps an
+    equal part of the idle power, running or not, and the running ones get the
+    rest by learned power times level, an unlearned one counting as the mean of
+    the learned ones running. While nobody runs, everything is idle power.
+
+    Otherwise something else may draw from the meter too: a running member gets
+    what it has learned and no more, scaled down when ``own_w`` does not reach,
+    and ``None`` when it has learned nothing.
     """
-    if not running:
-        return {}
-    learned = {
-        member: weight
-        for member in running
-        if (weight := weights_kw.get(member)) is not None
+    running = {member: level for member, level in levels.items() if level is not None}
+    if not complete:
+        expected = {
+            member: learned_w[member] * level
+            for member, level in running.items()
+            if member in learned_w
+        }
+        total = sum(expected.values())
+        scale = own_w / total if total > own_w else 1.0
+        return {
+            member: 0.0
+            if member not in running
+            else expected[member] * scale
+            if member in expected
+            else None
+            for member in levels
+        }
+
+    idle_w = min(idle_w, own_w) if running else own_w
+    learned = [learned_w[member] for member in running if member in learned_w]
+    mean_w = sum(learned) / len(learned) if learned else 0.0
+    weights = {
+        member: learned_w.get(member, mean_w) * level for member, level in running.items()
     }
-    fallback = sum(learned.values()) / len(learned) if learned else 1.0
-    weights = {member: learned.get(member, fallback) for member in running}
     total = sum(weights.values())
-    shares = {
-        # Every running member learned 0 kW: nothing to weigh by, so the even
-        # split, as before any weight existed.
-        member: own_w * weight / total if total > 0 else own_w / len(running)
-        for member, weight in weights.items()
-    }
-    if tolerance is None:
-        return shares
-    return {
-        member: min(share, learned[member] * 1000 * (1 + tolerance))
-        if member in learned
-        else share
-        for member, share in shares.items()
-    }
+
+    def active_w(member: str) -> float:
+        if member not in running:
+            return 0.0
+        fraction = weights[member] / total if total > 0 else 1 / len(running)
+        return (own_w - idle_w) * fraction
+
+    return {member: idle_w / len(levels) + active_w(member) for member in levels}
 
 
-def _non_negative_least_squares(
+def non_negative_least_squares(
     gram: list[list[float]], rhs: list[float]
 ) -> list[float]:
     """Minimise ``x·G·x/2 - b·x`` subject to ``x >= 0``, for a positive definite ``G``.

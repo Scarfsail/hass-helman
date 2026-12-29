@@ -517,8 +517,8 @@ def running_active_states(activity: str) -> tuple[str, ...]:
     """The active states of a :func:`running_signal`'s activity.
 
     With :func:`is_active_state`, the one definition of "running" for a
-    meterless child: the shared-meter history split and the live share power
-    both ask it, so the trained and the live split cannot disagree.
+    meterless child: the learning from its parent's meter and the live share
+    power both ask it, so the two cannot disagree.
     """
     if activity == "switch":
         return SWITCH_ACTIVE_STATES
@@ -654,22 +654,23 @@ def read_carved_meters(
 def read_shared_meters(
     config: Mapping[str, Any] | None,
 ) -> dict[str, dict[str, Any]]:
-    """``meter -> {members, metered_children, tolerance}`` for every meter with meterless children.
+    """Every meter with meterless children, by its energy entity: who shares it and how.
 
-    The one source of truth for "which devices split this meter": a meter
-    owner's meterless children, schedulable or passive — a passive child still
-    runs and still draws from the meter. Each member is
-    ``(id, running-signal entity, "switch" | "climate")``; a child without an id
-    or a running signal is skipped (validation requires both).
+    The one source of truth for "which devices split this meter". Per meter:
 
-    ``metered_children`` are the owner's children with their own meter, whose
-    readings own energy subtracts before the split.
-
-    ``tolerance`` is the owner's ``consumption.children_tolerance_percent`` as
-    a fraction, or ``None`` without one: all own power then goes to the
-    running members in the ratio of their learned power. With one, each member
-    is capped at its learned power plus that much, and the excess stays on the
-    owner's unmeasured row.
+    * ``members``: the owner's meterless children, schedulable or passive — a
+      passive child still runs and still draws from the meter — each
+      ``(id, running-signal entity, "switch" | "climate" | "cover")``. A child
+      without an id or a running signal is skipped (validation requires both).
+    * ``metered_children``: the energy entities of the owner's children with
+      their own meter, whose readings own energy subtracts before the split,
+      and ``metered_children_power``, the power sensor of each, or ``None``.
+    * ``power_entity_id`` and ``switch_entity_id``: the owner's power sensor
+      and switch, or ``None``.
+    * ``complete``: the owner's ``consumption.all_devices_known``. Nothing else
+      draws from the meter, so all its power belongs to its children.
+      Never without a power sensor: there is then no power to hand out, and
+      the editor hides the setting.
     """
     shared: dict[str, dict[str, Any]] = {}
     for device, _parent in iter_devices(config):
@@ -685,10 +686,18 @@ def read_shared_meters(
             and (signal := running_signal(child)) is not None
         ]
         if members:
+            power = device_power_entity(device, None)
+            metered = [child for child in children if own_meter(child) is not None]
             shared[meter] = {
                 "members": members,
-                "metered_children": _metered_children(children),
-                "tolerance": _children_tolerance(device),
+                "metered_children": [own_meter(child) for child in metered],
+                "metered_children_power": [
+                    device_power_entity(child, device) for child in metered
+                ],
+                "power_entity_id": power,
+                "switch_entity_id": _switch_entity(device),
+                "complete": power is not None
+                and device["consumption"].get("all_devices_known") is True,
             }
     return shared
 
@@ -706,21 +715,11 @@ def shared_member_ids(config: Mapping[str, Any] | None) -> set[str]:
     }
 
 
-def _children_tolerance(device: Device) -> float | None:
-    consumption = device.get("consumption")
-    if not isinstance(consumption, Mapping) or not consumption.get("power_entity_id"):
-        # Without a power sensor there is no unmeasured row to show a capped
-        # excess on, and the editor hides the setting, so a leftover key must
-        # not keep capping what nobody can see.
-        return None
-    percent = consumption.get("children_tolerance_percent")
-    if isinstance(percent, bool) or not isinstance(percent, (int, float)) or percent < 0:
-        return None
-    return percent / 100
-
-
-def _metered_children(children: list[Device]) -> list[str]:
-    return [meter for child in children if (meter := own_meter(child)) is not None]
+def _switch_entity(device: Device) -> str | None:
+    controls = device.get("controls")
+    switch = controls.get("switch") if isinstance(controls, Mapping) else None
+    entity_id = switch.get("entity_id") if isinstance(switch, Mapping) else None
+    return entity_id.strip() if isinstance(entity_id, str) and entity_id.strip() else None
 
 
 def find_inverter_device(config: Mapping[str, Any] | None) -> Mapping[str, Any]:

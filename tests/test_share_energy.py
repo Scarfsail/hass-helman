@@ -43,7 +43,7 @@ _real_sleep = asyncio.sleep
 async def _no_wait(_seconds: float) -> None:
     await _real_sleep(0)
 
-ENERGY = "sensor.helman_share_energy_klima_bartik"
+ENERGY = "sensor.helman_share_energy_klima_bedroom"
 NOW = datetime(2026, 11, 1, 12, 0, 0, tzinfo=timezone.utc)
 
 
@@ -51,7 +51,7 @@ def _states(**extra: str) -> dict[str, str]:
     return {
         HOUSE: "3000",
         BREAKER_POWER: "1000",
-        **{f"climate.{room}": "heat" if room == "bartik" else "off" for room in ROOMS},
+        **{f"climate.{room}": "heat" if room == "bedroom" else "off" for room in ROOMS},
         **extra,
     }
 
@@ -70,7 +70,7 @@ class TrackerShareEnergyTests(unittest.TestCase):
 
         # 1,000 W for a 2 s tick, and 0 W for the children that are off.
         self.assertAlmostEqual(sent[ENERGY], 1000 * 2 / 3_600_000)
-        self.assertEqual(sent["sensor.helman_share_energy_klima_obyvak"], 0.0)
+        self.assertEqual(sent["sensor.helman_share_energy_klima_living_room"], 0.0)
 
     def test_energy_spans_the_real_time_since_the_last_tick_across_a_restart(self) -> None:
         started = NOW
@@ -89,7 +89,7 @@ class TrackerShareEnergyTests(unittest.TestCase):
     def test_an_unavailable_share_sends_no_energy(self) -> None:
         sent = self._sent(**{HEATER_POWER: "unavailable"})
 
-        self.assertIsNone(sent["sensor.helman_share_power_klima_bartik"])
+        self.assertIsNone(sent["sensor.helman_share_power_klima_bedroom"])
         self.assertNotIn(ENERGY, sent)
 
 
@@ -105,7 +105,7 @@ class ShareEnergySensorTests(unittest.IsolatedAsyncioTestCase):
         self.hass = FakeHass()
         self.entry = FakeConfigEntry()
         if sensor is None:
-            sensor = sensor_module.HelmanShareEnergySensor(self.entry, "klima-bartik")
+            sensor = sensor_module.HelmanShareEnergySensor(self.entry, "klima-bedroom")
         sensor.hass = self.hass
         sensor.async_write_ha_state = Mock()
         last = None if restored is None else SensorExtraStoredData(restored, "kWh")
@@ -143,7 +143,7 @@ class ShareEnergySensorTests(unittest.IsolatedAsyncioTestCase):
         sensor = await self._added(restored=0.0)
 
         self.assertEqual(sensor.entity_id, ENERGY)
-        self.assertEqual(sensor.unique_id, "helman-entry_share_energy_klima-bartik")
+        self.assertEqual(sensor.unique_id, "helman-entry_share_energy_klima-bedroom")
         self.assertEqual(sensor.translation_key, "share_energy")
         self.assertEqual(sensor.state_class, "total_increasing")
         self.assertEqual(sensor.device_class, "energy")
@@ -162,7 +162,7 @@ class ShareEnergySensorTests(unittest.IsolatedAsyncioTestCase):
     async def test_ticks_without_its_energy_add_nothing(self) -> None:
         sensor = await self._added(restored=1.0)
 
-        self._tick({"sensor.helman_share_power_klima_bartik": None})
+        self._tick({"sensor.helman_share_power_klima_bedroom": None})
 
         self.assertEqual(sensor.extra_restore_state_data.native_value, 1.0)
         self.assertTrue(sensor.available)
@@ -176,9 +176,9 @@ class ShareEnergySensorTests(unittest.IsolatedAsyncioTestCase):
         self.start.assert_awaited_once_with(
             self.hass,
             restored=4.25,
-            source_entity_id="sensor.helman_share_power_klima_bartik",
+            source_entity_id="sensor.helman_share_power_klima_bedroom",
             target_entity_id=ENERGY,
-            store_key="helman-entry_share_energy_klima-bartik",
+            store_key="helman-entry_share_energy_klima-bedroom",
         )
         self.assertEqual(sensor.native_value, 4.5)
         sensor.async_write_ha_state.assert_called_once()
@@ -189,7 +189,7 @@ class ShareEnergySensorTests(unittest.IsolatedAsyncioTestCase):
         await self._added(restored=1.0, registry=registry)
 
         registry.async_get_entity_id.assert_called_once_with(
-            "sensor", "helman", "helman-entry_share_power_klima-bartik"
+            "sensor", "helman", "helman-entry_share_power_klima-bedroom"
         )
         self.assertEqual(
             self.start.await_args.kwargs["source_entity_id"], "sensor.renamed_share"
@@ -278,7 +278,7 @@ class ShareEntityLifecycleTests(unittest.IsolatedAsyncioTestCase):
         hass = FakeHass()
         hass.state = CoreState.starting
         entry = FakeConfigEntry()
-        trees = FakeTreeBuilder(_share_tree("klima-bartik"))
+        trees = FakeTreeBuilder(_share_tree("klima-bedroom"))
         self.enterContext(patch.object(coordinator_module, "HelmanTreeBuilder", trees))
         coordinator = await self.enterAsyncContext(
             running_coordinator(_hass=hass, _entry=entry)
@@ -308,7 +308,7 @@ class ShareEntityLifecycleTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(
                 [entity.entity_id for entity in added],
-                ["sensor.helman_share_power_klima_bartik", ENERGY],
+                ["sensor.helman_share_power_klima_bedroom", ENERGY],
             )
 
             # The child is gone from the tree.
@@ -320,7 +320,7 @@ class ShareEntityLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(
             [c.args[0] for c in registry.async_remove.call_args_list],
-            ["sensor.helman_share_power_klima_bartik", ENERGY],
+            ["sensor.helman_share_power_klima_bedroom", ENERGY],
         )
         # The device they sat on goes with them.
         remove_stale_devices.assert_called_once_with(hass, entry)

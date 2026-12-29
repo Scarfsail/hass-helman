@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+from bisect import bisect_left
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
 from homeassistant.components.recorder import get_instance
-from homeassistant.components.recorder.history import state_changes_during_period
+from homeassistant.components.recorder.history import (
+    get_significant_states,
+    state_changes_during_period,
+)
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
@@ -20,24 +23,51 @@ from .recorder_slot_energy import (
     _parse_energy_observations,
     _sample_energy_observations_at_boundaries,
 )
-from .shared_meter_split import fit_member_weights, split_own_power
+from .shared_meter_split import fit_member_weights
 
 
-@dataclass(frozen=True)
-class SharedMeterFit:
-    """What one meter's history taught about the devices splitting it.
+def estimate_hourly_energy_kwh(
+    states: list[Any],
+    active_states: tuple[str, ...],
+    energy_states: list[Any],
+    window_start: datetime,
+    window_end: datetime,
+    default_unit: Any,
+) -> float | None:
+    """A device's energy per hour its activity entity is active, from its own meter.
 
-    ``estimates`` is each member's kWh per running hour, ``None`` where history
-    did not answer. ``weights`` is each member's learned power in kW, ``None``
-    for one that did not run long enough -- the ratio the live split shares
-    own power in. Both are keyed by member, every member present.
+    Intervals with a missing sample or a negative delta are skipped. ``None``
+    when history did not answer: it never ran, or what it used rounds to nothing.
     """
+    intervals = build_active_state_intervals(
+        states=states,
+        window_start=window_start,
+        window_end=window_end,
+        active_states=active_states,
+    )
+    # These boundaries are active-state transitions, not a fixed slot grid, so
+    # the staleness limit's "multiple of the interval" shape does not apply --
+    # this estimator is out of scope for the carry-staleness rule and keeps
+    # the plain carry-forward.
+    own_deltas = own_energy_observations(
+        _observation_pairs(
+            _parse_energy_observations(energy_states, default_unit=default_unit)
+        ),
+        [],
+        [boundary for interval in intervals for boundary in interval],
+    )
+    energy_kwh = 0.0
+    active_hours = 0.0
+    for start, end in intervals:
+        if (delta := own_deltas.get(start)) is not None:
+            energy_kwh += delta
+            active_hours += (end - start).total_seconds() / 3600
+    if active_hours <= 0 or energy_kwh <= _ENERGY_TOLERANCE_KWH:
+        return None
+    return round(energy_kwh / active_hours, 4)
 
-    estimates: Mapping[str, float | None]
-    weights: Mapping[str, float | None]
 
-
-def estimate_shared_meter_hourly_energy_kwh(
+def fit_members_from_energy(
     members: Mapping[str, tuple[list[Any], tuple[str, ...]]],
     energy_states: list[Any],
     window_start: datetime,
@@ -45,43 +75,25 @@ def estimate_shared_meter_hourly_energy_kwh(
     default_unit: Any,
     *,
     metered_children: Sequence[tuple[list[Any], Any]] = (),
-    tolerance: float | None = None,
-    previous_weights: Mapping[str, float | None] | None = None,
-) -> SharedMeterFit:
-    """Split one meter among whichever members were running, by learned power.
+    switched_off: Sequence[tuple[datetime, datetime]] = (),
+) -> dict[str, float | None]:
+    """Each member's average power in kW while it runs, from the meter's energy.
 
-    Several devices behind one meter -- four air conditioners on one breaker,
-    a pump next to a heater -- each need their own when-running figure, but
-    the meter only knows their total. Each member is ``(activity entity
-    states, active states)``.
+    The backup for a member its on/off steps do not teach, on a circuit that
+    feeds nothing but its members. Each member is ``(activity entity states,
+    active states)``, and every one is in the answer, ``None`` for one that
+    hardly ran.
 
     Every member's active-interval boundaries, and the window's two edges,
     together cut the window into segments, and within one segment the set of
-    running members is constant. With more than one member, the segments first
-    teach each member's power -- see
+    running members is constant -- see
     :func:`.shared_meter_split.fit_member_weights`, which also takes the
-    standby out of the time nobody runs. Then every segment where members run
-    hands each of them its :func:`.shared_meter_split.split_own_power` share
-    of the segment's energy, in the parent's ``tolerance`` mode, and the
-    segment's full duration as running hours; each member's estimate is its
-    accumulated energy over its own hours. That is the very split the live
-    share sensors make with the same weights, so a figure means what its live
-    share means: in the capped mode, the excess stays out of both. A member
-    without a learned weight takes the mean of the others, and one member
-    takes all of it -- the lone device's plain when-active average. A member
-    this window teaches nothing (idle all winter) keeps its
-    ``previous_weights`` entry instead, in the split and in the answer, since
-    its power has not changed and the live split reads the stored weight.
-
-    Segments with a missing sample or a negative delta are skipped, the same
-    way the single-device average always skipped them. A member's estimate is
-    ``None`` when it never ran or what it accumulated rounds to nothing, the
-    same two "history did not answer" cases a lone device has.
-
-    What is split is the meter's *own* energy -- see
-    :func:`own_energy_observations` -- sampled at the segment boundaries, so a
-    meter with ``metered_children`` (each ``(states, default unit)``) hands its
-    members only what those children did not measure.
+    standby out of the time nobody runs. The energy of a segment is the
+    meter's *own* -- see :func:`own_energy_observations` -- so what
+    ``metered_children`` (each ``(states, default unit)``) measured is left out.
+    Segments with a missing sample or a negative delta are skipped, and so is
+    the time the parent was ``switched_off``: no member runs then, whatever its
+    signal says.
     """
     intervals_by_member = {
         key: build_active_state_intervals(
@@ -92,36 +104,15 @@ def estimate_shared_meter_hourly_energy_kwh(
         )
         for key, (states, active_states) in members.items()
     }
-    previous_weights = previous_weights or {}
-    nothing = SharedMeterFit(
-        estimates={key: None for key in members},
-        weights={key: previous_weights.get(key) for key in members},
-    )
-    if not any(intervals_by_member.values()):
-        return nothing
-
-    observations = _parse_energy_observations(
-        energy_states,
-        default_unit=default_unit,
-    )
-    if not observations:
-        return nothing
-
+    spans = [*intervals_by_member.values(), switched_off]
     boundaries = sorted(
         {window_start, window_end}
-        | {
-            boundary
-            for intervals in intervals_by_member.values()
-            for interval in intervals
-            for boundary in interval
-        }
+        | {boundary for intervals in spans for interval in intervals for boundary in interval}
     )
-    # These boundaries are active-state transitions, not a fixed slot grid, so
-    # the staleness limit's "multiple of the interval" shape does not apply --
-    # this estimator is out of scope for the carry-staleness rule and keeps
-    # the plain carry-forward.
     own_deltas = own_energy_observations(
-        _observation_pairs(observations),
+        _observation_pairs(
+            _parse_energy_observations(energy_states, default_unit=default_unit)
+        ),
         [
             _observation_pairs(
                 _parse_energy_observations(states, default_unit=child_unit)
@@ -130,65 +121,41 @@ def estimate_shared_meter_hourly_energy_kwh(
         ],
         boundaries,
     )
-
+    running_at = {
+        key: _starts_within(boundaries, intervals)
+        for key, intervals in intervals_by_member.items()
+    }
+    off_at = _starts_within(boundaries, switched_off)
     #: ``(running members, duration h, own kWh)``, nobody-running ones included.
-    segments: list[tuple[tuple[str, ...], float, float]] = []
-    # Each member's intervals are sorted and disjoint, and every one of their
-    # ends is a boundary, so walking the segments in order only ever advances a
-    # per-member cursor: a segment is running for a member exactly when it lies
-    # inside that member's current interval.
-    cursors = {key: 0 for key in members}
-    for segment_start, segment_end in zip(boundaries, boundaries[1:]):
-        running: list[str] = []
-        for key, intervals in intervals_by_member.items():
-            index = cursors[key]
-            while index < len(intervals) and intervals[index][1] <= segment_start:
-                index += 1
-            cursors[key] = index
-            if index < len(intervals) and intervals[index][0] <= segment_start:
-                running.append(key)
-
-        delta = own_deltas.get(segment_start)
-        if delta is None:
-            continue
-
-        duration_hours = (segment_end - segment_start).total_seconds() / 3600
-        if duration_hours <= 0:
-            continue
-        segments.append((tuple(running), duration_hours, delta))
-
-    # Rounded before the split, so the estimates below use exactly the weights
-    # the live split will read back from the store.
-    # Fitted for a lone member too: its ratio split hands it all own power
-    # either way, but a capped split needs its weight.
-    fitted = fit_member_weights(segments)
-    weights: dict[str, float | None] = {
-        key: (
-            previous_weights.get(key)
-            if (weight := fitted.get(key)) is None
-            else round(weight, 4)
+    segments = [
+        (
+            tuple(key for key, starts in running_at.items() if start in starts),
+            (end - start).total_seconds() / 3600,
+            own_deltas[start],
         )
+        for start, end in zip(boundaries, boundaries[1:])
+        if start in own_deltas and start not in off_at
+    ]
+    fitted = fit_member_weights(segments)
+    return {
+        key: None if (weight := fitted.get(key)) is None else round(weight, 4)
         for key in members
     }
 
-    energy_kwh = {key: 0.0 for key in members}
-    active_hours = {key: 0.0 for key in members}
-    for running, duration_hours, delta in segments:
-        # Power in and out, in W as the live split takes it.
-        shares_w = split_own_power(
-            delta / duration_hours * 1000, running, weights, tolerance=tolerance
-        )
-        for key, share_w in shares_w.items():
-            share_kwh = share_w * duration_hours / 1000
-            energy_kwh[key] += share_kwh
-            active_hours[key] += duration_hours
 
-    estimates: dict[str, float | None] = {key: None for key in members}
-    for key in members:
-        if active_hours[key] <= 0 or energy_kwh[key] <= _ENERGY_TOLERANCE_KWH:
-            continue
-        estimates[key] = round(energy_kwh[key] / active_hours[key], 4)
-    return SharedMeterFit(estimates=estimates, weights=weights)
+def _starts_within(
+    boundaries: Sequence[datetime], intervals: Sequence[tuple[datetime, datetime]]
+) -> set[datetime]:
+    """The boundaries that start a segment inside one of ``intervals``, all sorted.
+
+    Every end of an interval is a boundary, so a segment lies inside an interval
+    exactly when it starts there.
+    """
+    return {
+        boundary
+        for start, end in intervals
+        for boundary in boundaries[bisect_left(boundaries, start) : bisect_left(boundaries, end)]
+    }
 
 
 def own_energy_observations(
@@ -311,23 +278,38 @@ async def read_entity_history(
     utc_start: datetime,
     utc_end: datetime,
     *,
-    meter: bool,
+    with_unit: bool = False,
+    with_brightness: bool = False,
 ) -> tuple[list[Any], Any]:
-    """One entity's state changes over the window, and a meter's live unit.
+    """One entity's states over the window, and a sensor's live unit.
 
-    One read on the recorder executor. The unit is ``None`` for anything but a
-    meter. A sensor's unit does not change across its history, so once a
-    meter's live state has given one the attributes join buys nothing. Without
-    one the join is the only source of a unit, and dropping it would normalize
-    every row to None and hand back an empty history. Anything else is read
-    for its state alone.
+    One read on the recorder executor. ``with_unit`` is for a meter or a power
+    sensor, and the unit is ``None`` without it. A sensor's unit does not change
+    across its history, so once its live state has given one the attributes join
+    buys nothing. Without one the join is the only source of a unit, and
+    dropping it would normalize every row to None and hand back an empty
+    history. ``with_brightness`` is for a light: every write and its attributes,
+    since a plain read drops the rows where only the brightness moved (see
+    :mod:`.solar_forecast_backfill`). Anything else is read for its state alone.
     """
     unit = None
-    if meter and (live := hass.states.get(entity_id)) is not None:
+    if with_unit and (live := hass.states.get(entity_id)) is not None:
         unit = live.attributes.get("unit_of_measurement")
-    no_attributes = not meter or unit is not None
-    history = await get_instance(hass).async_add_executor_job(
-        lambda: state_changes_during_period(
+
+    def _query() -> Mapping[str, list[Any]]:
+        if with_brightness:
+            return get_significant_states(
+                hass,
+                utc_start,
+                utc_end,
+                # Looked up as stored, lowered; the other read lowers it itself.
+                [entity_id.lower()],
+                include_start_time_state=True,
+                significant_changes_only=False,
+                no_attributes=False,
+            )
+        no_attributes = not with_unit or unit is not None
+        return state_changes_during_period(
             hass,
             utc_start,
             utc_end,
@@ -337,5 +319,6 @@ async def read_entity_history(
             None,
             True,
         )
-    )
+
+    history = await get_instance(hass).async_add_executor_job(_query)
     return history.get(entity_id) or history.get(entity_id.lower()) or [], unit

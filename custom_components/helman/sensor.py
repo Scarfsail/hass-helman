@@ -431,9 +431,9 @@ class HelmanUnmeasuredPowerSensor(_HelmanDerivedPowerSensor):
 class HelmanSharePowerSensor(_HelmanDerivedPowerSensor):
     """A meterless child's share of its parent's own power.
 
-    The parent's own power split among its running meterless children, in the
-    ratio of their learned power and capped by the parent's tolerance, while
-    this one runs, else 0 W. On the child's device (``binding``), which
+    Its part of the parent's own power by learned power, as
+    :func:`.shared_meter_split.split_own_power` splits it; unavailable while it
+    runs and nothing says how much. On the child's device (``binding``), which
     supplies its name.
     """
 

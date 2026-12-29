@@ -53,7 +53,7 @@ class TrainingArtifacts:
     setup and again whenever its job finishes, and a refit is scheduled when
     adoption says one is due. The policies differ on purpose: the house
     profile has an expiry arm and is blanked on a fingerprint change; the
-    appliance estimates are kept and also carry the shared-meter weights. See
+    appliance estimates are kept and also carry the shared meters' results. See
     each ``_apply_*_policy`` method.
 
     Lives as long as its entry: a reload builds a new one that adopts from the
@@ -95,11 +95,10 @@ class TrainingArtifacts:
         # hourly_energy_kwh, which is what the resolvers did for a failed
         # estimate before this was stored at all.
         self.appliance_energy_estimates: dict[str, float] = {}
-        # Each shared meter member's learned power in kW, adopted from the same
-        # section: the ratio the live split shares a parent's own power in. A
-        # member missing from it takes the others' mean, so before the first
-        # fit lands the split is even.
-        self.shared_meter_weights: dict[str, float | None] = {}
+        # What each shared meter taught about its members, by meter, adopted
+        # from the same section as stored. Whoever reads it checks it against
+        # the current config with ``usable_members``.
+        self.shared_meters: dict[str, dict[str, Any]] = {}
         self._house = _Adoption(
             adopt=self._apply_house_consumption_policy,
             refit=lambda batch: batch.async_run_house_consumption,
@@ -281,11 +280,11 @@ class TrainingArtifacts:
         house profile is blanked. The map is keyed per appliance, so the entries
         for appliances that did not change are still right, and dropping them
         would push those appliances onto their fixed fallback for no reason
-        until the refit lands. The same holds for the shared-meter weights,
-        keyed per member.
+        until the refit lands. The same holds for the shared meters, whose
+        readers leave out what the changed config made void.
         """
         self.appliance_energy_estimates = {}
-        self.shared_meter_weights = {}
+        self.shared_meters = {}
 
         section = self.store.appliance_energy
         if section is None:
@@ -305,17 +304,7 @@ class TrainingArtifacts:
                 and value > 0
             }
 
-        weights = section.get("shared_meter_weights")
-        if isinstance(weights, dict):
-            self.shared_meter_weights = {
-                member_id: float(value)
-                if isinstance(value, (int, float))
-                and not isinstance(value, bool)
-                and value >= 0
-                else None
-                for member_id, value in weights.items()
-                if isinstance(member_id, str)
-            }
+        self.shared_meters = section.get("shared_meters") or {}
 
         if section.get("fingerprint") != self.read_appliance_request().fingerprint:
             return "config_changed"

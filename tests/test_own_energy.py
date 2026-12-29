@@ -2,7 +2,7 @@
 
 One definition, :func:`~custom_components.helman.shared_meter_fit.own_energy_observations`,
 serves every path that reads a carved or shared meter -- the shared-meter
-split, the house baseline fit and the forecast actuals. These fixtures are the
+fit, the house baseline fit and the forecast actuals. These fixtures are the
 two live shapes it exists for: the study breaker with a sub-metered plug, and a
 breaker whose meterless children split what its sub-meters do not measure.
 """
@@ -152,14 +152,14 @@ class OwnEnergyObservationTests(unittest.TestCase):
 
 
 class SharedMeterOwnEnergyTests(unittest.TestCase):
-    """The split of a meter among its meterless children uses own energy."""
+    """What a meter's energy teaches about its meterless children is its own energy."""
 
     def test_a_meterless_child_trains_on_the_parents_own_share(self) -> None:
         """1,000 W on the parent, 600 W on a metered sibling: 400 W is the child's."""
         parent = _meter((_at(10), 0.0), (_at(11), 1.0), (_at(12), 2.0))
         sibling = _meter((_at(10), 0.0), (_at(11), 0.6), (_at(12), 1.2))
 
-        estimates = series.estimate_shared_meter_hourly_energy_kwh(
+        weights = series.fit_members_from_energy(
             {"lamp": (_switch(("on", _at(10)), ("off", _at(12))), ("on",))},
             parent,
             _at(10),
@@ -168,24 +168,7 @@ class SharedMeterOwnEnergyTests(unittest.TestCase):
             metered_children=[(sibling, "kWh")],
         )
 
-        self.assertEqual(estimates.estimates, {"lamp": 0.4})
-
-    def test_two_children_running_half_an_hour_each_get_their_own_half(self) -> None:
-        """0.8 kWh while A ran, 0.2 kWh while B ran -- not 0.5 kWh each."""
-        meter = _meter((_at(10), 0.0), (_at(10, 30), 0.8), (_at(11), 1.0))
-
-        estimates = series.estimate_shared_meter_hourly_energy_kwh(
-            {
-                "a": (_switch(("on", _at(10)), ("off", _at(10, 30))), ("on",)),
-                "b": (_switch(("on", _at(10, 30)), ("off", _at(11))), ("on",)),
-            },
-            meter,
-            _at(10),
-            _at(11),
-            "kWh",
-        )
-
-        self.assertEqual(estimates.estimates, {"a": 1.6, "b": 0.4})
+        self.assertEqual(weights, {"lamp": 0.4})
 
 
 class HouseBaselineOwnEnergyTests(unittest.TestCase):
@@ -324,13 +307,7 @@ class TopologyFingerprintTests(unittest.TestCase):
     def _appliance_fingerprint(config: dict) -> str:
         return appliance_energy.ApplianceEnergyTrainingRequest(
             shared_meters={
-                meter: appliance_energy.SharedMeter(
-                    members=tuple(
-                        appliance_energy.SharedMeterMember.for_signal(*member)
-                        for member in shared["members"]
-                    ),
-                    metered_children=tuple(shared["metered_children"]),
-                )
+                meter: appliance_energy.SharedMeter.from_config(shared)
                 for meter, shared in devices.read_shared_meters(config).items()
             }
         ).fingerprint

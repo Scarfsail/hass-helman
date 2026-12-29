@@ -76,6 +76,7 @@ from .controllables.config import (
     iter_devices,
     peek_controllable_id,
     read_carved_meters,
+    read_shared_meters,
 )
 from .controllables.spec import (
     CONTROLLABLE_KIND_INVERTER,
@@ -113,6 +114,7 @@ from .scheduling.schedule import (
     read_schedule_control_config,
 )
 from .scheduling.schedule_service import ScheduleService
+from .shared_meter_split import usable_members
 from .solar_bias_correction.correction_layers import CorrectionLayer
 from .solar_bias_correction.models import read_bias_config
 from .solar_bias_correction.service import SolarBiasCorrectionService
@@ -346,7 +348,7 @@ class HelmanCoordinator:
             ),
         )
         #: The training artifacts store and the house profile, appliance
-        #: estimates and shared-meter weights adopted from it.
+        #: estimates and shared meters' results adopted from it.
         self.training = TrainingArtifacts(
             hass,
             read_house_request=self._read_house_training_request,
@@ -366,7 +368,7 @@ class HelmanCoordinator:
             hass,
             entry.entry_id,
             read_config=lambda: self._active_config,
-            read_shared_meter_weights=lambda: self.training.shared_meter_weights,
+            read_learned_meters=lambda: self.training.shared_meters,
         )
         # Today's completed slots are immutable, so the reader keeps the ones it
         # has already resolved. It lives here because the forecast builder is
@@ -1082,6 +1084,7 @@ class HelmanCoordinator:
         training = self.training
         house = training.store.house_consumption
         appliance = training.store.appliance_energy
+        shared_members = self._shared_members()
         jobs = [
             {
                 **_training_job_status(
@@ -1136,12 +1139,11 @@ class HelmanCoordinator:
                     "appliance_energy",
                     appliance,
                     health=appliance_energy_health_for(appliance),
-                    # Learned weights drive the live split, and records the
+                    # Learned powers drive the live split, and records the
                     # device detail, even when no appliance learns an estimate.
                     artifact_in_use=bool(training.appliance_energy_estimates)
                     or any(
-                        weight is not None
-                        for weight in training.shared_meter_weights.values()
+                        member["kw"] is not None for member in shared_members.values()
                     )
                     or bool((appliance or {}).get("devices")),
                     read_live_fingerprint=lambda: (
@@ -1158,6 +1160,9 @@ class HelmanCoordinator:
                 # projection and automation actually read. kWh per running
                 # hour, keyed by controllable id.
                 "estimates": dict(training.appliance_energy_estimates),
+                # What each meterless child learned from its parent's meter, by
+                # device id, as the live split reads it.
+                "sharedMembers": shared_members,
                 # Every device's usage record, by deviceKey, as stored.
                 "devices": dict((appliance or {}).get("devices") or {}),
             },
@@ -1169,6 +1174,18 @@ class HelmanCoordinator:
             "currentJob": batch.current_job,
             "anyFailed": any(job["health"] == "failed" for job in jobs),
             "jobs": jobs,
+        }
+
+    def _shared_members(self) -> dict[str, dict[str, Any]]:
+        """The learned power of every meterless child, by device id."""
+        return {
+            member_id: entry
+            for meter, shared in read_shared_meters(self._active_config).items()
+            for member_id, entry in usable_members(
+                self.training.shared_meters.get(meter),
+                {member[0]: member[1] for member in shared["members"]},
+                complete=shared["complete"],
+            ).items()
         }
 
     def get_device_stats(self, device_key: str) -> dict[str, Any] | None:

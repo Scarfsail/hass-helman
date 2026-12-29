@@ -181,26 +181,25 @@ class ForecastRecorderSlotTests(unittest.TestCase):
             ),
         ]
 
-        # A lone device's estimate is the shared split with itself as the only
-        # member, which hands it all of its meter's energy.
-        fit = shared_meter_fit.estimate_shared_meter_hourly_energy_kwh(
-            {"only": (entity_states, ("heat", "cool"))},
-            energy_states,
-            datetime(2026, 3, 20, 10, 0, tzinfo=UTC),
-            datetime(2026, 3, 20, 11, 0, tzinfo=UTC),
-            "kWh",
+        self.assertEqual(
+            shared_meter_fit.estimate_hourly_energy_kwh(
+                entity_states,
+                ("heat", "cool"),
+                energy_states,
+                datetime(2026, 3, 20, 10, 0, tzinfo=UTC),
+                datetime(2026, 3, 20, 11, 0, tzinfo=UTC),
+                "kWh",
+            ),
+            1.3333,
         )
-
-        self.assertEqual(fit.estimates, {"only": 1.3333})
 
     @staticmethod
     def _shared_meter(
         switches: dict[str, tuple[tuple[str, int], ...]],
         readings: tuple[tuple[float, int], ...],
-        *,
-        tolerance: float | None = None,
+        **options,
     ):
-        """The shared estimator over hourly switch changes and meter readings."""
+        """The energy fit over hourly switch changes and meter readings."""
 
         def _at(hour: int) -> datetime:
             return datetime(2026, 3, 20, hour, 0, tzinfo=UTC)
@@ -213,7 +212,7 @@ class ForecastRecorderSlotTests(unittest.TestCase):
             )
             for value, hour in readings
         ]
-        return shared_meter_fit.estimate_shared_meter_hourly_energy_kwh(
+        return shared_meter_fit.fit_members_from_energy(
             {
                 key: (
                     [
@@ -228,122 +227,53 @@ class ForecastRecorderSlotTests(unittest.TestCase):
             _at(readings[0][1]),
             _at(readings[-1][1]),
             "kWh",
-            tolerance=tolerance,
+            **options,
         )
 
-    def test_shared_meter_gives_identical_members_equal_figures(self) -> None:
-        # Two members only ever seen together at 2 kW: nothing tells them
-        # apart, so each takes half, as the even split gave.
-        fit = self._shared_meter(
-            {
-                "a": (("on", 10), ("off", 12)),
-                "b": (("on", 10), ("off", 12)),
-                # Never ran: nothing to learn, and it takes no share.
-                "c": (("off", 10),),
-            },
-            ((0.0, 10), (2.0, 11), (4.0, 12)),
-        )
-
-        self.assertEqual(fit.estimates, {"a": 1.0, "b": 1.0, "c": None})
-        self.assertAlmostEqual(fit.weights["a"], fit.weights["b"])
-        self.assertIsNone(fit.weights["c"])
-
-    def test_shared_meter_splits_unequal_members_by_their_learned_power(self) -> None:
-        # A alone draws 2 kW, B alone 1 kW, and together 3 kW. The shared hour
-        # is split 2:1, not halved as the even split did (1.75 and 1.25).
-        fit = self._shared_meter(
-            {
-                "a": (("on", 10), ("off", 11), ("on", 12), ("off", 13)),
-                "b": (("off", 10), ("on", 11), ("off", 13)),
-            },
-            ((0.0, 10), (2.0, 11), (3.0, 12), (6.0, 13)),
-        )
-
-        self.assertEqual(fit.estimates, {"a": 2.0, "b": 1.0})
-        self.assertEqual(fit.weights, {"a": 2.0, "b": 1.0})
-
-    def test_shared_meter_capped_mode_leaves_the_excess_out(self) -> None:
-        # A alone 2 kW for 2 h, B alone 1 kW for 2 h, and together 3.6 kW for
-        # an hour: the fit learns 2.15 and 1.15 kW. With a 0 % tolerance each
-        # is capped at exactly that in the shared hour, so the 0.3 kWh above
-        # 3.3 kW reaches neither, where the ratio mode hands all of it out.
-        switches = {
-            "a": (("on", 10), ("off", 12), ("on", 14), ("off", 15)),
-            "b": (("off", 10), ("on", 12), ("off", 15)),
-        }
-        readings = ((0.0, 10), (4.0, 12), (6.0, 14), (9.6, 15))
-
-        ratio = self._shared_meter(switches, readings)
-        capped = self._shared_meter(switches, readings, tolerance=0.0)
-
-        self.assertEqual(capped.weights, {"a": 2.15, "b": 1.15})
-        self.assertEqual(capped.estimates, {"a": 2.05, "b": 1.05})
-        # Each ran 3 h: together the members lost exactly the excess.
-        self.assertAlmostEqual(
-            sum(ratio.estimates[key] - capped.estimates[key] for key in switches) * 3,
-            0.3,
-            places=3,
-        )
-
-    def test_shared_meter_caps_a_lone_member_too(self) -> None:
-        # One heater on a breaker that idles at 0.5 kW: the heater learns
-        # 1.5 kW, so a 0 % tolerance leaves the standby off its figure, where
-        # the ratio mode hands it everything the meter saw while it ran.
-        switches = {"a": (("on", 10), ("off", 12))}
-        readings = ((0.0, 10), (4.0, 12), (4.5, 13))
-
-        ratio = self._shared_meter(switches, readings)
-        capped = self._shared_meter(switches, readings, tolerance=0.0)
-
-        self.assertEqual(capped.weights, {"a": 1.5})
-        self.assertEqual(ratio.estimates, {"a": 2.0})
-        self.assertEqual(capped.estimates, {"a": 1.5})
-
-    def test_shared_meter_splits_by_a_carried_over_weight(self) -> None:
-        # A runs 2 kW alone for 1.5 h, then B joins for half an hour at 3 kW
-        # together: too short for B to learn, so without an earlier weight it
-        # takes the mean (an even half). With 0.5 kW carried over from an
-        # earlier window, the shared half hour is split 2:0.5 instead, just as
-        # the live split will with that stored weight.
-        def _at(hour: int, minute: int = 0) -> datetime:
-            return datetime(2026, 3, 20, hour, minute, tzinfo=UTC)
-
-        members = {
-            "a": ([SimpleNamespace(state="on", last_updated=_at(10))], ("on",)),
-            "b": (
-                [
-                    SimpleNamespace(state="off", last_updated=_at(10)),
-                    SimpleNamespace(state="on", last_updated=_at(11, 30)),
-                ],
-                ("on",),
+    def test_members_of_a_meter_are_fitted_from_its_energy(self) -> None:
+        for name, switches, readings, expected in (
+            (
+                # Two only ever seen together at 2 kW: nothing tells them
+                # apart. The third never ran.
+                "identical",
+                {
+                    "a": (("on", 10), ("off", 12)),
+                    "b": (("on", 10), ("off", 12)),
+                    "c": (("off", 10),),
+                },
+                ((0.0, 10), (2.0, 11), (4.0, 12)),
+                {"a": 1.0, "b": 1.0, "c": None},
             ),
-        }
-        energy_states = [
-            SimpleNamespace(
-                state=str(value),
-                attributes={"unit_of_measurement": "kWh"},
-                last_updated=instant,
-            )
-            for value, instant in ((0.0, _at(10)), (3.0, _at(11, 30)), (4.5, _at(12)))
-        ]
+            (
+                # A alone draws 2 kW, B alone 1 kW, and together 3 kW.
+                "unequal",
+                {
+                    "a": (("on", 10), ("off", 11), ("on", 12), ("off", 13)),
+                    "b": (("off", 10), ("on", 11), ("off", 13)),
+                },
+                ((0.0, 10), (2.0, 11), (3.0, 12), (6.0, 13)),
+                {"a": 2.0, "b": 1.0},
+            ),
+        ):
+            with self.subTest(name):
+                self.assertEqual(self._shared_meter(switches, readings), expected)
 
-        def _fit(previous_weights=None):
-            return shared_meter_fit.estimate_shared_meter_hourly_energy_kwh(
-                members,
-                energy_states,
-                _at(10),
-                _at(12),
-                "kWh",
-                previous_weights=previous_weights,
-            )
+    def test_the_time_the_parent_is_switched_off_teaches_nothing(self) -> None:
+        # The breaker idles at 0.5 kW and is off from 13:00 to 17:00, the last
+        # hour of it with the heater's switch on. With that time the idle
+        # power would read as 0.2 kW and the heater as 1.05 kW.
+        weights = self._shared_meter(
+            {"a": (("off", 10), ("on", 11), ("off", 12), ("on", 16), ("off", 17))},
+            ((0.0, 10), (0.5, 11), (2.5, 12), (3.0, 13), (3.0, 17)),
+            switched_off=[
+                (
+                    datetime(2026, 3, 20, 13, tzinfo=UTC),
+                    datetime(2026, 3, 20, 17, tzinfo=UTC),
+                )
+            ],
+        )
 
-        fresh = _fit()
-        carried = _fit({"b": 0.5})
-
-        self.assertEqual(fresh.weights, {"a": 2.0, "b": None})
-        self.assertEqual(fresh.estimates["a"], 1.875)
-        self.assertEqual(carried.weights, {"a": 2.0, "b": 0.5})
-        self.assertEqual(carried.estimates, {"a": 2.1, "b": 0.6})
+        self.assertEqual(weights, {"a": 1.5})
 
 
 class CumulativeSlotEnergyWindowEndTests(unittest.IsolatedAsyncioTestCase):
@@ -538,17 +468,14 @@ class ActiveEnergyEstimateAttributeJoinTests(unittest.IsolatedAsyncioTestCase):
             ),
         ):
             entity_states, _unit = await shared_meter_fit.read_entity_history(
-                hass, self.ENTITY_ID, *window, meter=False
+                hass, self.ENTITY_ID, *window
             )
             meter_states, unit = await shared_meter_fit.read_entity_history(
-                hass, self.ENERGY_ENTITY_ID, *window, meter=True
+                hass, self.ENERGY_ENTITY_ID, *window, with_unit=True
             )
-        estimate = shared_meter_fit.estimate_shared_meter_hourly_energy_kwh(
-            {"only": (entity_states, ("heat", "cool"))},
-            meter_states,
-            *window,
-            unit,
-        ).estimates["only"]
+        estimate = shared_meter_fit.estimate_hourly_energy_kwh(
+            entity_states, ("heat", "cool"), meter_states, *window, unit
+        )
         # An activity entity is read for its state alone, always.
         self.assertTrue(recorded_no_attributes[self.ENTITY_ID])
         return estimate, recorded_no_attributes[self.ENERGY_ENTITY_ID]
