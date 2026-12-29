@@ -169,7 +169,7 @@ test("electricityTree nests the devices under their boxes, and each opens its ow
             id: "house", powerSensorId: "sensor.house", valueType: "negative", houseModeEntityId: "select.house_mode",
             houseModes: [
                 { id: "normal", option: "normal", name: null, icon: null, color: null, ownForecast: true },
-                { id: "night", option: "Night", name: "Night", icon: null, color: null, ownForecast: false },
+                { id: "night", option: "Night", name: "Night", icon: "mdi:weather-night", color: "#1e40af", ownForecast: false },
             ],
             children: [
                 device("lights", {
@@ -198,7 +198,10 @@ test("electricityTree nests the devices under their boxes, and each opens its ow
     expect(result).toEqual({
         housePower: { entityId: "sensor.house", sign: -1 },
         houseModeEntityId: "select.house_mode",
-        houseModes: [{ id: "normal", option: "normal", name: "Normal" }, { id: "night", option: "Night", name: "Night" }],
+        houseModes: [
+            { id: "normal", option: "normal", name: "Normal", icon: "mdi:home", color: "var(--helman-house, #a855f7)" },
+            { id: "night", option: "Night", name: "Night", icon: "mdi:weather-night", color: "#1e40af" },
+        ],
         boxes: [
             { id: "utility", displayName: "Main", areaId: null, fedBy: "backup_line", backedUp: true },
             { id: "garage", displayName: "Garage, backed up", areaId: "garage", fedBy: "utility", backedUp: true },

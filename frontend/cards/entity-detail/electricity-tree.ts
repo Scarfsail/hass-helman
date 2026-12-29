@@ -5,14 +5,15 @@ import { deviceEntityIds } from "../shared/data/device-entities";
 import { HistoryEngine } from "../shared/data/history-engine";
 import type { TreeItem } from "../shared/data/tree-item";
 import { distributionBoxName, inChainOrder } from "../shared/distribution-boxes";
-import { houseModeName } from "../shared/house-modes";
+import { houseModeColor, houseModeIcon, houseModeName } from "../shared/house-modes";
 
 /** The way from the supply to every device: structure and entity ids, whose states the consumer reads. */
 export interface ElectricityTree {
     /** Raw × sign is consumption; `null` without a house power sensor. */
     housePower: SignedPower | null;
     houseModeEntityId: string | null;
-    houseModes: (Pick<HouseModeOption, "id" | "option"> & { name: string })[];
+    /** As Helman itself shows them; `color` is any CSS colour, `var()` included. */
+    houseModes: (Pick<HouseModeOption, "id" | "option"> & { name: string; icon: string; color: string })[];
     /** In chain order: a box is followed by the ones it feeds. */
     boxes: (Pick<DistributionBox, "id" | "areaId" | "fedBy" | "backedUp"> & { displayName: string })[];
     devices: ElectricityDevice[];
@@ -84,7 +85,13 @@ export function buildElectricityTree(
     return {
         housePower: house?.powerSensorId ? { entityId: house.powerSensorId, sign: house.valueType === "negative" ? -1 : 1 } : null,
         houseModeEntityId: house?.houseModeEntityId ?? null,
-        houseModes: modes.map(({ id, option }) => ({ id, option, name: houseModeName(modes, id, localize) })),
+        houseModes: modes.map((mode) => ({
+            id: mode.id,
+            option: mode.option,
+            name: houseModeName(modes, mode.id, localize),
+            icon: houseModeIcon(mode),
+            color: houseModeColor(modes, mode.id),
+        })),
         boxes: inChainOrder(boxes).map(({ box }) => ({
             id: box.id,
             displayName: distributionBoxName(box, hass, localize),
