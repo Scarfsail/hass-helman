@@ -6,6 +6,12 @@ export function getFlowColor(source: FlowSource): string {
     return `var(--helman-${source})`;
 }
 
+/** The colour of the source that gives the most now; `undefined` while none gives anything. */
+export function mainSourceColor(sources: ReadonlyArray<{ node: FlowSource; powerW: number }>): string | undefined {
+    const main = [...sources].filter((source) => source.powerW > 0).sort((a, b) => b.powerW - a.powerW)[0];
+    return main && getFlowColor(main.node);
+}
+
 /** Keep the history bucket's highest-power source; use its type for theme-aware paint. */
 export function dominantFlowColor(node: TreeItem | null | undefined, sources: readonly TreeItem[]): string | undefined {
     const history = node?.sourcePowerHistory;

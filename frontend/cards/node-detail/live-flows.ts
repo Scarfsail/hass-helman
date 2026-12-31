@@ -42,6 +42,19 @@ export function estimatedConsumerMix(flows: LiveFlows | null | undefined, powerW
 }
 
 /**
+ * What supplies the house, W, each source with its share however small:
+ * nothing while the house is idle or the split is not known.
+ */
+export function houseSources(flows: LiveFlows | null | undefined, housePower: number | null): Array<{ node: "solar" | "battery" | "grid"; powerW: number }> {
+    if (!flows || housePower === null || housePower <= IDLE_W) return [];
+    return [
+        { node: "solar", powerW: flows.solarToHouse },
+        { node: "battery", powerW: flows.batteryToHouse },
+        { node: "grid", powerW: flows.gridToHouse },
+    ];
+}
+
+/**
  * Where the grid power the card shows goes, or comes from, W: nothing while it
  * is idle. The split's grid edges are residuals of the solar, house and battery
  * meters, so they need not add up to the grid meter; the battery's share is

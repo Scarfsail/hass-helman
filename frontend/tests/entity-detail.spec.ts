@@ -1,8 +1,8 @@
 import { test, expect, type Page } from "@playwright/test";
 
 import { HA_DIALOG_STUB } from "./support/ha-dialog-stub";
-import { loadBundle } from "./support/card-page";
-import { treeNode, treePayload, uiConfig } from "./support/payload-builders";
+import { loadBundle, nextFrame } from "./support/card-page";
+import { cardTree, treeNode, treePayload, uiConfig } from "./support/payload-builders";
 
 /**
  * `helman-entity-detail` is how another dashboard's card opens a Helman device
@@ -13,7 +13,8 @@ import { treeNode, treePayload, uiConfig } from "./support/payload-builders";
  * of the rows that are not devices -- the house, the sources root, the unmeasured
  * remainder. Mounted with one of them it opens that device's detail; closing it
  * fires a non-bubbling `closed`. An entity that no longer maps to a device gets
- * HA's more-info, then `closed`.
+ * HA's more-info, then `closed`. Mounted with `node` it opens that energy
+ * node's detail; one the config does not have gets `closed` alone.
  */
 
 const TREE = treePayload({
@@ -67,7 +68,7 @@ const TREE = treePayload({
 });
 
 /** Load the bundle with HA's stubs and put a hass answering the tree on `window.__hass`. */
-async function setup(page: Page): Promise<void> {
+async function setup(page: Page, tree = TREE): Promise<void> {
     await loadBundle(page, "helman-entity-detail");
     await page.addScriptTag({ content: HA_DIALOG_STUB });
     await page.evaluate((tree) => {
@@ -102,19 +103,19 @@ async function setup(page: Page): Promise<void> {
                 "helman/get_history": async () => ({ entity_history: {} }),
             }).callWS,
         };
-    }, TREE);
+    }, tree);
 }
 
-/** Append the element for `entityId`, recording its `closed` and whether it bubbled to the body. */
-async function mount(page: Page, entityId: string): Promise<void> {
-    await page.evaluate((entityId) => {
+/** Append the element for `target`, recording its `closed` and whether it bubbled to the body. */
+async function mount(page: Page, target: { entityId?: string; node?: string }): Promise<void> {
+    await page.evaluate((target) => {
         document.body.addEventListener("closed", () => (window as any).__events.push("closed-bubbled"));
         const element = document.createElement("helman-entity-detail") as any;
         element.addEventListener("closed", () => (window as any).__events.push("closed"));
         element.hass = (window as any).__hass;
-        element.entityId = entityId;
+        Object.assign(element, target);
         document.body.appendChild(element);
-    }, entityId);
+    }, target);
 }
 
 const dialog = (page: Page) => page.locator("helman-entity-detail node-detail-dialog ha-dialog");
@@ -234,7 +235,7 @@ test("electricityTree nests the devices under their boxes, and each opens its ow
     expect(czech.houseModes[0].name).toBe("Normální");
 
     // The lights and the pump share a switch, and each opens its own detail.
-    for (const { detailEntityId } of result.devices) await mount(page, detailEntityId);
+    for (const { detailEntityId } of result.devices) await mount(page, { entityId: detailEntityId });
     await expect.poll(() => dialog(page).evaluateAll((dialogs: any[]) => dialogs.map(({ heading }) => heading))).toEqual(["lights", "pump"]);
 });
 
@@ -248,7 +249,7 @@ test("electricityTree is empty without a house, and rejects while the backend is
 
 test("mounted with a device's switch it opens that device's detail, and closing it fires closed", async ({ page }) => {
     await setup(page);
-    await mount(page, "switch.boiler");
+    await mount(page, { entityId: "switch.boiler" });
 
     await expect(dialog(page)).toBeVisible();
     await expect(dialog(page)).toHaveJSProperty("heading", "Boiler");
@@ -260,7 +261,7 @@ test("mounted with a device's switch it opens that device's detail, and closing 
 
 test("a schedule lane's device icon swaps the open detail to that device without firing closed", async ({ page }) => {
     await setup(page);
-    await mount(page, "switch.boiler");
+    await mount(page, { entityId: "switch.boiler" });
     await expect(dialog(page)).toHaveJSProperty("heading", "Boiler");
 
     await page.locator("helman-entity-detail node-detail-dialog").evaluate((element) => {
@@ -277,7 +278,7 @@ test("a schedule lane's device icon swaps the open detail to that device without
 
 test("an entity that maps to no device gets more-info, then closed", async ({ page }) => {
     await setup(page);
-    await mount(page, "sensor.house");
+    await mount(page, { entityId: "sensor.house" });
 
     await expect.poll(() => events(page)).toEqual(["hass-more-info:sensor.house", "closed"]);
     await expect(page.locator("helman-entity-detail node-detail-dialog")).toHaveCount(0);
@@ -285,7 +286,7 @@ test("an entity that maps to no device gets more-info, then closed", async ({ pa
 
 test("a config refresh that removes the open device closes the detail and fires closed", async ({ page }) => {
     await setup(page);
-    await mount(page, "switch.boiler");
+    await mount(page, { entityId: "switch.boiler" });
     await expect(dialog(page)).toBeVisible();
 
     await page.evaluate((tree) => {
@@ -300,8 +301,47 @@ test("a config refresh that removes the open device closes the detail and fires 
 test("a failed load gets more-info, then closed", async ({ page }) => {
     await setup(page);
     await page.evaluate(() => window.__setMockReply((window as any).__hass, "helman/get_device_tree", new Error("not ready")));
-    await mount(page, "switch.boiler");
+    await mount(page, { entityId: "switch.boiler" });
 
     await expect.poll(() => events(page)).toEqual(["hass-more-info:switch.boiler", "closed"]);
     await expect(page.locator("helman-entity-detail node-detail-dialog")).toHaveCount(0);
 });
+
+for (const [node, heading, other] of [
+    ["solar", "Solar", "battery"],
+    ["battery", "Battery", "grid"],
+    ["grid", "Grid", "house"],
+    ["house", "House", "solar"],
+] as const) {
+    test(`mounted with node "${node}" it opens that node's detail, and only closing it fires closed`, async ({ page }) => {
+        await setup(page, cardTree());
+        // The node is used instead of the entity.
+        await mount(page, { node, entityId: "switch.boiler" });
+        await expect(dialog(page)).toBeVisible();
+        await expect(dialog(page)).toHaveJSProperty("heading", heading);
+
+        // A hop to another node keeps the detail open.
+        await page.locator(`helman-entity-detail node-detail-${node}-content`).evaluate((content, target) => {
+            content.dispatchEvent(new CustomEvent("helman-node-detail-request", { detail: { target }, bubbles: true, composed: true }));
+        }, other);
+        await expect(page.locator(`helman-entity-detail node-detail-${other}-content`)).toBeAttached();
+        expect(await events(page)).toEqual([]);
+
+        await dialog(page).evaluate((element: any) => element.close());
+        await expect(page.locator("helman-entity-detail node-detail-dialog")).toHaveCount(0);
+        await nextFrame(page);
+        expect(await events(page)).toEqual(["closed"]);
+    });
+}
+
+for (const [name, ready] of [["a node the config does not have", true], ["a node after a failed load", false]] as const) {
+    test(`${name} fires closed alone, without a dialog`, async ({ page }) => {
+        await setup(page);
+        if (!ready) await page.evaluate(() => window.__setMockReply((window as any).__hass, "helman/get_device_tree", new Error("not ready")));
+        await mount(page, { node: ready ? "battery" : "solar" });
+        await expect.poll(() => events(page)).toEqual(["closed"]);
+        await nextFrame(page);
+        expect(await events(page)).toEqual(["closed"]);
+        await expect(page.locator("helman-entity-detail node-detail-dialog")).toHaveCount(0);
+    });
+}

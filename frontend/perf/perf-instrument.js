@@ -26,6 +26,7 @@
     "simple-card-battery",
     "simple-card-grid",
     "simple-card-house",
+    "helman-house-status",
     "scheduling-entity-day-band",
     "helman-slot-gridlines",
     "helman-soc-columns",
