@@ -67,7 +67,7 @@ can count renders per `hass` update and is how the numbers above were obtained.
 
 ---
 
-# Embedding the device detail
+# Embedding the device detail and the house status
 
 Another dashboard's card can open a Helman device's detail for an entity instead of HA's more-info. The card bundle registers [`helman-entity-detail`](entity-detail/helman-entity-detail.ts) on every dashboard, and that element is the whole contract:
 
@@ -81,6 +81,19 @@ Another dashboard's card can open a Helman device's detail for an entity instead
     - What a parent reads beyond its children is not listed. Compute it: the parent's reading less what its children account for, not below zero. Helman's own remainder sensor is smoothed and can be unavailable.
     - Without a house power sensor there is no device tree, so `devices` is empty.
 - Instance: properties `hass` and `entityId`. Rendered into the consumer's tree, it opens that entity's device detail; when the dialog closes it fires a non-bubbling **`closed`** event and the consumer removes it.
+- Instance: property `node`, one of `"solar"`, `"battery"`, `"grid"` and `"house"`, used instead of `entityId`: it opens that energy node's detail, with the same single `closed`. Moving to another node or device inside the open detail does not close it. When the config has no such node, or Helman's data fails to load, it fires `closed` at once, without a more-info.
 - If the entity no longer maps to a device (config changed since the lookup), it fires `hass-more-info` for the entity (bubbling, composed) and then `closed`. The same happens when Helman's data fails to load. If a config refresh removes the device while its detail is open, the dialog goes away and `closed` fires.
 
 All the lookups and the open path match entities through [`shared/data/device-entities.ts`](shared/data/device-entities.ts); nothing else derives that mapping.
+
+## The house icon and the source pills
+
+[`helman-house-status`](entity-detail/helman-house-status.ts) shows what supplies the house now, with the house detail's own icon and pills. It arrived together with the `node` property above, so one check covers both: `customElements.get("helman-house-status")`.
+
+- Properties: `hass` and `variant`. Place one element per variant.
+    - `variant="house"` (the default): the 40 px house icon as a button, in the colour of the source that gives the house the most now, with the simple card's halo in that colour. The halo reaches up to 26 px past the icon, so leave it room and don't clip it. There is no halo without a flow, and no house mode badge.
+    - `variant="sources"`: the solar, battery and grid pills, as wide as the element's container and 30 px high. A pill shows its watts and its share of the house's supply; a narrow one leaves the share out.
+- Both show exactly what the house detail shows for the same states: nothing flows while the house uses 50 W or less, or while the solar, battery or house reading is missing.
+- Event: a tap fires **`helman-open-node`**, bubbling and composed, with `detail: { node: "house" | "solar" | "battery" | "grid" }`. The element opens nothing itself; hand the node to `helman-entity-detail`.
+- Until Helman's data has loaded for the first time, the element is invisible at its own height. It loads again when a Helman config is saved, when `hass` brings a new connection, or when the element is put back into the page; if that fails, it keeps what it had.
+- Hand it every new `hass`: it renders only when a state it shows changes.

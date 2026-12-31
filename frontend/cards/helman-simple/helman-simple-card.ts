@@ -1,5 +1,5 @@
 import { houseModeBadge } from "../shared/house-modes";
-import { LitElement, PropertyValues, css, html, nothing, svg } from "lit-element";
+import { LitElement, PropertyValues, css, html, svg } from "lit-element";
 import { customElement, state } from "lit/decorators.js";
 import { keyed } from "lit/directives/keyed.js";
 import type { HomeAssistant, LovelaceCard } from "../../types/ha";
@@ -15,8 +15,9 @@ import "./simple-card-battery";
 import "./simple-card-grid";
 import "./simple-card-house";
 import { helmanColorVars } from "../color-vars";
-import { FLOW_SURGE_LENGTH, flowBeam, flowBeatStyles, flowFadeShare, flowGlow, flowHalo, flowRatio, flowSurges, flowTrailStops, syncFlowRates, type FlowBeam, type FlowBeamLengths } from "../shared/flow-style";
+import { FLOW_SURGE_LENGTH, flowBeam, flowBeatStyles, flowFadeShare, flowRatio, flowSurges, flowTrailStops, syncFlowRates, type FlowBeam, type FlowBeamLengths } from "../shared/flow-style";
 import { dominantFlowColor, getFlowColor, type FlowSource } from "./flow-colors";
+import { haloStyles, renderHalo, type Halo } from "./node-halo";
 import { IDLE_W, liveFlows } from "../node-detail/live-flows";
 
 /** One flow the card draws: its power against its source's maximum. */
@@ -40,12 +41,6 @@ const OVERLAY_H = 168;
 /** A beam's coordinate as a CSS length: a percentage as it is, a bare number in px. */
 /** The vertical connectors' row, px: their length on screen until it is measured. */
 const CONNECTOR_ROW_H = 28;
-
-/** A node's halo, while it has a flow: its ratio and its colour. */
-interface Halo {
-    r: number;
-    color: string;
-}
 
 /**
  * A node's halo from its flows: it emits in its own colour, or receives in
@@ -89,7 +84,7 @@ export class HelmanSimpleCard extends LitElement implements LovelaceCard {
     }
 
     // 2. Static styles
-    static styles = [helmanColorVars, flowBeatStyles, css`
+    static styles = [helmanColorVars, flowBeatStyles, haloStyles, css`
         :host { display: block; }
         ha-card { overflow: hidden; }
         ha-card.transparent {
@@ -124,20 +119,11 @@ export class HelmanSimpleCard extends LitElement implements LovelaceCard {
             position: relative;
             isolation: isolate;
         }
-        /* The halo, behind the node and centred on its 50 px illustration. */
+        /* Centred on the node's 50 px illustration. */
         .halo-level {
-            position: absolute;
             top: 2px;
-            left: 50%;
             width: 50px;
             height: 50px;
-            transform: translateX(-50%);
-            z-index: -1;
-            pointer-events: none;
-        }
-        .halo {
-            position: absolute;
-            border-radius: 50%;
         }
         .connector-h,
         .connector-v {
@@ -297,14 +283,14 @@ export class HelmanSimpleCard extends LitElement implements LovelaceCard {
 
                         <!-- ── Row 1: Solar  ─── connector ─── Grid ── -->
                         <div class="node-cell" @click=${() => this._openNode("solar")}>
-                            ${this._halo(halos.solar)}
+                            ${renderHalo(halos.solar)}
                             <simple-card-solar .power=${solarPower}></simple-card-solar>
                         </div>
                         <div class="connector-h">
                             ${edge("solarToGrid").active ? this._flowH("solar-grid", solarFlowColor, false, edge("solarToGrid"), 22.5, 33) : ""}
                         </div>
                         <div class="node-cell" @click=${() => this._openNode("grid")}>
-                            ${this._halo(halos.grid)}
+                            ${renderHalo(halos.grid)}
                             <simple-card-grid .power=${effectiveGridPower} .sourceColor=${gridSourceColor}></simple-card-grid>
                         </div>
 
@@ -327,12 +313,12 @@ export class HelmanSimpleCard extends LitElement implements LovelaceCard {
 
                         <!-- ── Row 3: House ─── connector ─── Battery ── -->
                         <div class="node-cell" @click=${() => this._openNode("house")}>
-                            ${this._halo(halos.house)}
+                            ${renderHalo(halos.house)}
                             <simple-card-house .badge=${houseModeBadge(houseNode, this._hass!, this._localize!)} .power=${housePower} .sourceColor=${houseSourceColor}></simple-card-house>
                         </div>
                         <div class="connector-h"></div>
                         <div class="node-cell" @click=${() => this._openNode("battery")}>
-                            ${this._halo(halos.battery)}
+                            ${renderHalo(halos.battery)}
                             <simple-card-battery
                                 .power=${batteryPower}
                                 .soc=${batterySoc}
@@ -379,18 +365,6 @@ export class HelmanSimpleCard extends LitElement implements LovelaceCard {
         if (w !== undefined) parts.push(`width: ${w}px`);
         if (h !== undefined) parts.push(`height: ${h}px`, `grid-template-rows: 1fr ${CONNECTOR_ROW_H}px 1fr`);
         return parts.join("; ");
-    }
-
-    /** A node's halo: the level and size on a static wrapper, only the opacity animated, at its own rate. */
-    private _halo(halo: Halo | null) {
-        if (!halo) return nothing;
-        const glow = flowGlow(halo.r);
-        const { extent, background } = flowHalo(halo.color, glow.size);
-        return html`
-            <div class="halo-level" style="opacity: ${glow.level}">
-                <div class="halo" data-beat="glow" data-rate=${glow.rate}
-                    style="inset: -${extent}px; background: ${background}"></div>
-            </div>`;
     }
 
     private _renderFlowOverlay(solarToBatt: DrawnEdge, gridToHouse: DrawnEdge, battToHouse: DrawnEdge) {

@@ -2,6 +2,7 @@ import type { Locator, Page } from "@playwright/test";
 
 import type { HelmanCard } from "../../cards/helman/helman-card";
 import type { HelmanSimpleCard } from "../../cards/helman-simple/helman-simple-card";
+import type { HelmanHouseStatus } from "../../cards/entity-detail/helman-house-status";
 import type { HelmanConfigEditorPanel } from "../../config-editor/helman-config-editor";
 import type { HelmanSolarInspector } from "../../cards/helman-solar-inspector/helman-solar-inspector";
 import type { HelmanSolarDayChart } from "../../cards/helman-solar-inspector/helman-solar-day-chart";
@@ -26,6 +27,9 @@ export type Mocked<E> = Omit<E, "hass"> & { hass: MockHass };
 
 /** Either energy card: both expose their data controller as `cardState`. */
 export type EnergyCard = Mocked<HelmanCard> | Mocked<HelmanSimpleCard>;
+
+/** The house's icon or source pills for another card. */
+export type HouseStatus = Mocked<HelmanHouseStatus>;
 
 /** The config editor panel; its draft is `draftConfig`. */
 export type ConfigEditorPanel = Mocked<HelmanConfigEditorPanel>;

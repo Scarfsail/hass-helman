@@ -16,7 +16,9 @@ import type { TreeItem } from "../shared/data/tree-item";
 
 import { INVERTER_CONTROLLABLE_ID, isScheduleApplianceActionEnabled } from "../shared/schedule/schedule-types";
 import { getScheduleLocalTimeParts } from "../shared/schedule/model/schedule-time";
-import { IDLE_W, NodeDetailContentBase } from "./node-detail-base";
+import { NodeDetailContentBase } from "./node-detail-base";
+import { houseSources } from "./live-flows";
+import { mainSourceColor } from "../helman-simple/flow-colors";
 import { readPowerW } from "../shared/power-reading";
 import { dayKey, laneRuns, withinTodayTomorrow } from "./node-detail-schedule";
 import { nodeDetailQuestionStyles, nodeDetailSharedStyles } from "./node-detail-shared-styles";
@@ -201,14 +203,14 @@ export class NodeDetailHouseContent extends NodeDetailContentBase<HouseDetailPay
         const modes = this._houseModes.payload?.modes ?? [];
         const modeOf = (option: string) => modes.find((mode) => mode.option === option)!;
         const power = this._powerNow();
-        const flows = this.params.flows;
+        const sources = houseSources(this.params.flows, power);
         return html`
             <div class="content" data-overview>
                 ${this._renderException(overview)}
                 <helman-detail-headline .value=${power === null ? "—" : formatPower(power).display}
                     .entityId=${overview.entities.power ?? null} .caption=${[this.localize("node_detail.shared.house_used")] }>
                     <simple-card-house slot="icon" .compact=${true} .power=${power ?? 0}
-                        .sourceColor=${this._houseSourceColor()}></simple-card-house>
+                        .sourceColor=${mainSourceColor(sources)}></simple-card-house>
                 </helman-detail-headline>
                 ${modes.length ? html`<helman-mode-tiles .hass=${this.hass} .name=${this.localize("house_mode.switch")}
                     .entityId=${overview.entities.house_mode ?? ""}
@@ -218,25 +220,11 @@ export class NodeDetailHouseContent extends NodeDetailContentBase<HouseDetailPay
                     .optionColor=${(option: string) => houseModeColor(modes, modeOf(option).id)}
                 ></helman-mode-tiles>` : nothing}
                 <helman-house-mode-devices .hass=${this.hass} .localize=${this.localize} .house=${this.params.houseNode}></helman-house-mode-devices>
-                <helman-flow-gauge of="house" direction="from" .localize=${this.localize}
-                    .items=${flows && power !== null && power > IDLE_W ? [
-                        { node: "solar", powerW: flows.solarToHouse },
-                        { node: "battery", powerW: flows.batteryToHouse },
-                        { node: "grid", powerW: flows.gridToHouse },
-                    ] : []}></helman-flow-gauge>
+                <helman-flow-gauge of="house" direction="from" .localize=${this.localize} .items=${sources}></helman-flow-gauge>
                 <helman-subdevice-list .hass=${this.hass} .localize=${this.localize} .parent=${this.params.houseNode} .powerW=${power}></helman-subdevice-list>
             </div>
         `;
     }
-
-    private _houseSourceColor(): string | undefined {
-        const flow = this.params.flows;
-        if (!flow) return undefined;
-        const parts = [["solar", flow.solarToHouse], ["battery", flow.batteryToHouse], ["grid", flow.gridToHouse]] as const;
-        const source = parts.reduce((best, item) => item[1] > best[1] ? item : best, parts[0]);
-        return `var(--helman-${source[0]})`;
-    }
-
 
     // House mode --------------------------------------------------------------
 

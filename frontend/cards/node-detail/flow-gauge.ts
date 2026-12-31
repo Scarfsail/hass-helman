@@ -86,6 +86,8 @@ export class HelmanFlowGauge extends LitElement {
     @property({ reflect: true }) public direction: "from" | "to" | "flow" = "from";
     @property({ attribute: false }) public items: FlowGaugeItem[] = [];
     @property({ type: Boolean }) public estimated = false;
+    /** Only the pills: without the title line and the hover popup, each named for a screen reader instead. */
+    @property({ type: Boolean }) public compact = false;
     @property({ attribute: false }) public localize!: (key: string) => string;
     /**
      * Every part that rounds to a watt: its caller decides what is idle, so
@@ -107,22 +109,24 @@ export class HelmanFlowGauge extends LitElement {
     render() {
         const shown = this._shown;
         const total = shown.reduce((sum, item) => sum + item.powerW, 0);
-        return html`<div class="title gauge-title">${this.localize(`node_detail.shared.gauge.${this.direction}`)} · ${this.localize("node_detail.shared.now")}${this.estimated ? ` · ${this.localize("node_detail.shared.estimated")}` : ""}
-            ${this.estimated ? html`<helman-help-tip .explanation=${this.localize("node_detail.shared.gauge.estimate_help")}></helman-help-tip>` : nothing}</div>
+        return html`${this.compact ? nothing : html`<div class="title gauge-title">${this.localize(`node_detail.shared.gauge.${this.direction}`)} · ${this.localize("node_detail.shared.now")}${this.estimated ? ` · ${this.localize("node_detail.shared.estimated")}` : ""}
+            ${this.estimated ? html`<helman-help-tip .explanation=${this.localize("node_detail.shared.gauge.estimate_help")}></helman-help-tip>` : nothing}</div>`}
             <div class="pills">${this._counterparts().map((node) => {
                 const powerW = shown.find((item) => item.node === node)?.powerW ?? 0;
                 const active = powerW > 0;
                 const pct = active ? Math.max(1, Math.round(powerW / total * 100)) : 0;
                 const figure = html`${formatPower(powerW).display}${active ? html` <span class="percent">${pct} %</span>` : nothing}`;
+                const title = this.localize(`node_detail.title.${node}`);
+                const reading = `${formatPower(powerW).display}${active ? ` · ${pct} %` : ""}`;
                 // The pill's share of the gauge is its ratio: its level and rate.
                 const glow = active ? flowGlow(powerW / total) : null;
-                return html`<button class="pill" type="button" ?data-active=${active}
+                return html`<button class="pill" type="button" ?data-active=${active} aria-label=${this.compact ? `${title} · ${reading}` : nothing}
                     data-beat=${glow ? "glow-after" : nothing} data-rate=${glow?.rate ?? nothing}
                     style=${`--node: var(--helman-${node}); --fill: ${pct}%${glow ? `; --glow: color-mix(in srgb, var(--node) ${+(glow.level * 100).toFixed(1)}%, transparent)` : ""}`}
                     @click=${() => this.dispatchEvent(new CustomEvent(NODE_DETAIL_REQUEST_EVENT, { detail: { target: node }, bubbles: true, composed: true }))}>
                     <ha-icon icon=${nodeIcon(node)}></ha-icon>
                     <span class="figure gauge-figure">${figure}</span>
-                    <span class="popup"><b>${this.localize(`node_detail.title.${node}`)}</b> · ${formatPower(powerW).display}${active ? ` · ${pct} %` : ""}<br><span class="hint">${fillTemplate(this.localize("node_detail.shared.gauge.tap"), { node: this.localize(`node_detail.title.${node}`).toLowerCase() })}</span></span>
+                    ${this.compact ? nothing : html`<span class="popup"><b>${title}</b> · ${reading}<br><span class="hint">${fillTemplate(this.localize("node_detail.shared.gauge.tap"), { node: title.toLowerCase() })}</span></span>`}
                 </button>`;
             })}</div>`;
     }

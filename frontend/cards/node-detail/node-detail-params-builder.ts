@@ -5,8 +5,8 @@ import type { NodeDetailParams, NodeDetailSectionRequest, NodeDetailTarget } fro
 import type { EnergyReadings } from "./node-detail-readings";
 
 export interface NodeDetailContext {
-    /** The card's live power split, W, every flow kept however small. */
-    flows: LiveFlows;
+    /** The live split the details draw, W; `null` without the readings it needs. */
+    flows: LiveFlows | null;
     batteryPower: number;
     /** The battery meter, positive charging; `null` without a reading. */
     batteryPowerReading: number | null;
@@ -14,14 +14,34 @@ export interface NodeDetailContext {
     solarPowerReading: number | null;
     /** Grid power: positive imports, negative exports, W. */
     gridPower: number | null;
+    /** The same as the card's grid node shows it: a reading of ≈ 0 while solar or the battery clearly exports reads as that export. */
+    gridPowerShown: number | null;
     gridPowerEntityId: string | null;
     housePower: number;
-    /** Whether the house meter has a reading; `housePower` is 0 without one. */
-    houseReadable: boolean;
     solarPower: number;
     houseNode: TreeItem | null;
     historyBuckets: number;
     historyBucketDuration: number;
+}
+
+/** The live split, W, every flow kept however small; a missing meter reads as 0. */
+function splitOf(readings: EnergyReadings): LiveFlows {
+    return liveFlows({
+        solarPower: readings.solarPowerReading ?? 0,
+        housePower: readings.housePower,
+        batteryPower: readings.batteryPowerReading ?? 0,
+        gridPower: readings.gridPowerSigned ?? 0,
+    }, { threshold: false });
+}
+
+/**
+ * The live split as every detail draws it. Each edge is a residual of the
+ * others: without the solar, battery or house reading it is not known,
+ * `null`, never a zero.
+ */
+export function detailFlows(readings: EnergyReadings): LiveFlows | null {
+    const known = readings.solarPowerReading !== null && readings.batteryPowerReading !== null && readings.houseReadable;
+    return known ? splitOf(readings) : null;
 }
 
 /** Build node detail context from energy readings (the only input to readings fields) and options. */
@@ -35,19 +55,14 @@ export function buildNodeDetailContext(
     },
 ): NodeDetailContext {
     return {
-        flows: liveFlows({
-            solarPower: readings.solarPowerReading ?? 0,
-            housePower: readings.housePower,
-            batteryPower: readings.batteryPowerReading ?? 0,
-            gridPower: readings.gridPowerSigned ?? 0,
-        }, { threshold: false }),
+        flows: detailFlows(readings),
         batteryPower: readings.batteryPower,
         batteryPowerReading: readings.batteryPowerReading,
         solarPowerReading: readings.solarPowerReading,
         gridPower: readings.gridPowerSigned,
+        gridPowerShown: readings.gridPowerSigned === null ? null : splitOf(readings).gridPower,
         gridPowerEntityId: options.gridPowerEntityId,
         housePower: readings.housePower,
-        houseReadable: readings.houseReadable,
         solarPower: readings.solarPower,
         houseNode: options.houseNode ?? null,
         historyBuckets: options.historyBuckets,
@@ -61,10 +76,7 @@ export function buildNodeDetailParams(
     request: NodeDetailTarget,
     sectionRequest?: NodeDetailSectionRequest,
 ): NodeDetailParams {
-    // The split reads a missing meter as 0 and every edge is a residual of the
-    // others: without the solar, battery or house reading it is not known, never a zero.
-    const known = context.solarPowerReading !== null && context.batteryPowerReading !== null && context.houseReadable;
-    const flow = { flows: known ? context.flows : null, sectionRequest };
+    const flow = { flows: context.flows, sectionRequest };
     if (typeof request !== "string") {
         return { ...flow, nodeType: "device", item: request, ancestors: deviceAncestors(context.houseNode, request) };
     }
@@ -89,9 +101,7 @@ export function buildNodeDetailParams(
             return {
                 ...flow,
                 nodeType: "grid",
-                // As the card's grid node shows it: a reading of ≈ 0 while
-                // solar or the battery clearly exports reads as that export.
-                gridPower: context.gridPower === null ? null : context.flows.gridPower,
+                gridPower: context.gridPowerShown,
                 powerEntityId: context.gridPowerEntityId,
             };
         case "house":

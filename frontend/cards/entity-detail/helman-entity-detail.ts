@@ -9,6 +9,7 @@ import { hydrateDeviceTree } from "../shared/data/tree-item-hydrator";
 import { HistoryEngine } from "../shared/data/history-engine";
 import { deviceEntityIds, findDeviceForEntity } from "../shared/data/device-entities";
 import { getLocalizeFunction } from "../localize/localize";
+import { resolveTarget, type EnergyNodeType } from "../helman-device/device-card-fields";
 import { buildElectricityTree, type ElectricityTree } from "./electricity-tree";
 import "../node-detail/node-detail-dialog";
 import "../shared/schedule/dialogs/scheduling-day-editor-host";
@@ -21,10 +22,11 @@ async function readItems(hass: HomeAssistant): Promise<TreeItem[]> {
 
 /**
  * The public way for another dashboard card to open a Helman device's detail
- * by entity id. Rendered into the consumer's tree, it opens the detail of the
- * device `entityId` belongs to; when the detail closes it fires a non-bubbling
- * `closed` and the consumer removes it. An entity that no longer maps to a
- * device, or a failed load, gets HA's more-info instead, then `closed`.
+ * by entity id, or an energy node's by `node`. Rendered into the consumer's
+ * tree, it opens the detail of the device `entityId` belongs to; when the detail
+ * closes it fires a non-bubbling `closed` and the consumer removes it. An entity
+ * that no longer maps to a device, or a failed load, gets HA's more-info instead,
+ * then `closed`; a node the config does not have gets `closed` alone.
  */
 @customElement("helman-entity-detail")
 export class HelmanEntityDetail extends LitElement {
@@ -62,11 +64,13 @@ export class HelmanEntityDetail extends LitElement {
 
     // 3. Public & private properties & Host controller
     @property({ attribute: false }) public entityId?: string;
+    /** The energy node to open, used instead of `entityId`. */
+    @property() public node?: EnergyNodeType;
 
     private readonly _host = new EnergyCardHost(this, {
         whichNodesToWalk: (tree) => tree,
     });
-    /** The entity whose detail was opened, so a closed detail does not reopen. */
+    /** The entity or node whose detail was opened, so a closed detail does not reopen. */
     private _openedFor?: string;
     /** Whether the detail this element opened is still up, so a refresh that drops it still fires `closed`. */
     private _detailOpen = false;
@@ -91,19 +95,25 @@ export class HelmanEntityDetail extends LitElement {
             this.dispatchEvent(new CustomEvent("closed"));
         }
         const settled = this._host.loaded || this._host.loadFailed;
-        if (!settled || !this.entityId || this.entityId === this._openedFor) return;
-        this._openedFor = this.entityId;
-        const item = findDeviceForEntity(this._host.deviceTree, this.entityId);
-        if (item) {
-            this._host.openNode(item);
+        const requested = this.node ?? this.entityId;
+        if (!settled || !requested || requested === this._openedFor) return;
+        this._openedFor = requested;
+        const { deviceTree, energyNodes } = this._host;
+        // The host opens any node it is asked for, so whether the config has it is checked here.
+        const target = this.node ? resolveTarget({ node: this.node }, deviceTree, energyNodes) && this.node
+            : findDeviceForEntity(deviceTree, requested);
+        if (target) {
+            this._host.openNode(target);
             this._detailOpen = true;
             return;
         }
-        this.dispatchEvent(new CustomEvent("hass-more-info", {
-            bubbles: true,
-            composed: true,
-            detail: { entityId: this.entityId },
-        }));
+        if (!this.node) {
+            this.dispatchEvent(new CustomEvent("hass-more-info", {
+                bubbles: true,
+                composed: true,
+                detail: { entityId: requested },
+            }));
+        }
         this.dispatchEvent(new CustomEvent("closed"));
     }
 
