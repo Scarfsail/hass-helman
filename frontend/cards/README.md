@@ -67,7 +67,7 @@ can count renders per `hass` update and is how the numbers above were obtained.
 
 ---
 
-# Embedding the device detail and the house status
+# Embedding the device detail
 
 Another dashboard's card can open a Helman device's detail for an entity instead of HA's more-info. The card bundle registers [`helman-entity-detail`](entity-detail/helman-entity-detail.ts) on every dashboard, and that element is the whole contract:
 

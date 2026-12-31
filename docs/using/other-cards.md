@@ -22,3 +22,7 @@ hide_when_idle: [power, energy_today]
 ```
 
 All options: [Card options](../reference/cards.md).
+
+## Other dashboard cards
+
+If you use or write other dashboard cards, those can reuse what Helman already draws instead of building their own. A card with support for it can show Helman's house icon and the pills of what supplies the house now, the same as in the [house detail](node-details.md), and open the detail of the house, solar, battery, grid or a device; the contract for its author is [Embedding the device detail](https://github.com/scarfsail/hass-helman/blob/main/frontend/cards/README.md#embedding-the-device-detail).
