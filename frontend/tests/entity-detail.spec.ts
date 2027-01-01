@@ -198,6 +198,7 @@ test("electricityTree nests the devices under their boxes, and each opens its ow
 
     expect(result).toEqual({
         housePower: { entityId: "sensor.house", sign: -1 },
+        houseUnmeasuredPowerEntityId: "sensor.rest",
         houseModeEntityId: "select.house_mode",
         houseModes: [
             { id: "normal", option: "normal", name: "Normal", icon: "mdi:home", color: "var(--helman-house, #a855f7)" },
@@ -212,14 +213,14 @@ test("electricityTree nests the devices under their boxes, and each opens its ow
             {
                 id: "sensor.lights_energy", name: "lights", icon: "mdi:lightbulb",
                 entityIds: ["switch.shared", "sensor.lights_power", "sensor.lights_energy"], detailEntityId: "sensor.lights_power",
-                powerEntityId: "sensor.lights_power", isEstimated: false,
+                powerEntityId: "sensor.lights_power", unmeasuredPowerEntityId: "sensor.lights_rest", isEstimated: false,
                 switchEntityId: "switch.shared", coverEntityId: null, climateEntityId: null,
                 areaIds: ["yard"], countedAreaId: "yard",
                 boxId: "garage", isBreaker: true, roomCircuit: ["lights"], offInModes: ["night"],
                 children: [{
                     id: "sensor.unit_energy", name: "unit", icon: null,
                     entityIds: ["climate.unit", "sensor.unit_energy"], detailEntityId: "climate.unit",
-                    powerEntityId: null, isEstimated: true,
+                    powerEntityId: null, unmeasuredPowerEntityId: null, isEstimated: true,
                     switchEntityId: "climate.unit", coverEntityId: null, climateEntityId: "climate.unit",
                     areaIds: [], countedAreaId: null,
                     // The box of the device it is under.
@@ -242,7 +243,7 @@ test("electricityTree nests the devices under their boxes, and each opens its ow
 test("electricityTree is empty without a house, and rejects while the backend is not ready", async ({ page }) => {
     await setup(page);
     expect(await electricityTree(page, treePayload())).toEqual({
-        housePower: null, houseModeEntityId: null, houseModes: [], boxes: [], devices: [],
+        housePower: null, houseUnmeasuredPowerEntityId: null, houseModeEntityId: null, houseModes: [], boxes: [], devices: [],
     });
     expect(await electricityTree(page, null)).toBe("rejected: not ready");
 });

@@ -11,6 +11,8 @@ import { houseModeColor, houseModeIcon, houseModeName } from "../shared/house-mo
 export interface ElectricityTree {
     /** Raw × sign is consumption; `null` without a house power sensor. */
     housePower: SignedPower | null;
+    /** What the house reads beyond `devices`; `null` when Helman has no such sensor. */
+    houseUnmeasuredPowerEntityId: string | null;
     houseModeEntityId: string | null;
     /** As Helman itself shows them; `color` is any CSS colour, `var()` included. */
     houseModes: (Pick<HouseModeOption, "id" | "option"> & { name: string; icon: string; color: string })[];
@@ -28,6 +30,8 @@ export interface ElectricityDevice {
     /** The one to open this device's detail with. */
     detailEntityId: string;
     powerEntityId: string | null;
+    /** What the device reads beyond `children`; `null` when Helman has no such sensor. */
+    unmeasuredPowerEntityId: string | null;
     /** The power is Helman's estimate, not a reading. */
     isEstimated: boolean;
     switchEntityId: string | null;
@@ -40,9 +44,12 @@ export interface ElectricityDevice {
     isBreaker: boolean;
     roomCircuit: RoomCircuit[];
     offInModes: string[];
-    /** Without what the device reads beyond them. */
+    /** Without the unmeasured rest, which is `unmeasuredPowerEntityId`. */
     children: ElectricityDevice[];
 }
+
+const unmeasuredPowerOf = (item: TreeItem | undefined): string | null =>
+    item?.children.find((child) => child.isUnmeasured)?.powerSensorId ?? null;
 
 export function buildElectricityTree(
     tree: TreeItem[],
@@ -68,6 +75,7 @@ export function buildElectricityTree(
                 entityIds,
                 detailEntityId: entityIds.find((id) => owners.get(id) === 1)!,
                 powerEntityId: item.powerSensorId,
+                unmeasuredPowerEntityId: unmeasuredPowerOf(item),
                 isEstimated: item.isEstimated === true,
                 switchEntityId: item.switchEntityId,
                 coverEntityId: item.coverEntityId,
@@ -84,6 +92,7 @@ export function buildElectricityTree(
 
     return {
         housePower: house?.powerSensorId ? { entityId: house.powerSensorId, sign: house.valueType === "negative" ? -1 : 1 } : null,
+        houseUnmeasuredPowerEntityId: unmeasuredPowerOf(house),
         houseModeEntityId: house?.houseModeEntityId ?? null,
         houseModes: modes.map((mode) => ({
             id: mode.id,
