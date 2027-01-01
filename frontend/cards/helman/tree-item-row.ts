@@ -351,8 +351,11 @@ export class HelmanTreeItem extends LitElement {
         // passed straight through. See `frontend/cards/README.md`, "Card rendering
         // discipline".
         const historyToRender = this.device.powerHistory;
+        // A parent whose history is all zero is no scale (in Areas, a shared parent over an untracked row
+        // Helman still has power for): the row falls back to its own, or its history would not be drawn.
         const maxHistoryPower = this.parentMaxPower
-            ?? (this.parentPowerHistory ? Math.max(...this.parentPowerHistory) : Math.max(...historyToRender));
+            || (this.parentPowerHistory && Math.max(...this.parentPowerHistory))
+            || Math.max(...historyToRender);
         const childrenToRender = device.children;
 
         // Only the typed top-level nodes carry a domain color of their own.
