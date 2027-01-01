@@ -16,12 +16,12 @@ import { resolveLocale } from "../shared/resolve-locale";
 /** The subdevices listed by name while collapsed; the rest is "everything else". */
 const TOP_SUBDEVICES = 3;
 
-/** The node's direct children the list shows: every one but the backend's unmeasured remainder. */
+/** The node's direct children that are devices: every one but the backend's unmeasured remainder. */
 const subdevices = (parent: TreeItem | null): TreeItem[] => parent?.children.filter((child) => !child.isUnmeasured) ?? [];
 
-/** The entities the subdevice list reads: each listed child's power sensor, or those of its children it reads through. */
+/** The entities the subdevice list reads: each child's power sensor, the unmeasured remainder's too, or those of its children it reads through. */
 export const subdeviceEntities = (parent: TreeItem | null): string[] =>
-    subdevices(parent).flatMap((child) => { const id = powerEntity(child); return id ? [id] : subdeviceEntities(child); });
+    (parent?.children ?? []).flatMap((child) => { const id = powerEntity(child); return id ? [id] : subdeviceEntities(child); });
 
 /**
  * A subdevice's power now, at least 0: its power sensor, or without one (an
@@ -108,32 +108,30 @@ export class HelmanSubdeviceList extends LitElement {
         const rows = subdevices(this.parent).map((item): SubdeviceRow => ({ label: item.name, watts: subdeviceW(this.hass, item), item }))
             .sort((a, b) => (b.watts ?? 0) - (a.watts ?? 0) || a.label.localeCompare(b.label, locale));
         if (!rows.length) return html`${title}<p class="note" data-no-subdevices>${this.localize("node_detail.shared.no_subdevices")}</p>`;
-        // A negative meter reading is no share of anything: the headline counts from 0.
-        const power = this.powerW === null ? null : Math.max(0, this.powerW);
-        const measuredW = rows.reduce((sum, row) => sum + (row.watts ?? 0), 0);
-        // A headline lagging its meters is no smaller than their sum.
-        const total = Math.max(power ?? 0, measuredW);
-        // What no meter explains is the headline less the rows, from the same
-        // states: the rows then add up to the node. The backend's remainder
-        // sensor is a median over several seconds and never adds up to it.
-        const hasUnmeasured = power !== null;
-        const unmeasuredW = hasUnmeasured ? Math.max(0, power - measuredW) : 0;
-        const notMeasured = this._row({ label: this.localize("node_detail.shared.not_measured"), watts: unmeasuredW }, total);
+        // What no meter explains is Helman's own value, the same as on the flow
+        // card. Calculated from the rows it would differ: Helman rounds the shares
+        // of devices without a meter to whole watts.
+        const remainder = this.parent.children.find((child) => child.isUnmeasured);
+        const unmeasuredW = this.powerW === null ? null : readPowerW(this.hass, remainder?.powerSensorId);
+        // A headline lagging the rows, or the remainder lagging the headline: no share is over 100 %.
+        const total = Math.max(this.powerW ?? 0, rows.reduce((sum, row) => sum + (row.watts ?? 0), unmeasuredW ?? 0));
+        const notMeasured = unmeasuredW === null ? nothing
+            : this._row({ label: this.localize("node_detail.shared.not_measured"), watts: unmeasuredW }, total);
         // Three or fewer need no folding: all of them, and what no meter explains when there is some.
         if (rows.length <= TOP_SUBDEVICES) return html`
             ${title}
             <div class="user-list">
                 ${rows.map((row) => this._row(row, total))}
-                ${hasUnmeasured && unmeasuredW >= 1 ? notMeasured : nothing}
+                ${(unmeasuredW ?? 0) >= 1 ? notMeasured : nothing}
             </div>
         `;
-        const otherW = rows.slice(TOP_SUBDEVICES).reduce((sum, row) => sum + (row.watts ?? 0), unmeasuredW);
-        const otherCount = rows.length - TOP_SUBDEVICES + (hasUnmeasured ? 1 : 0);
+        const otherW = rows.slice(TOP_SUBDEVICES).reduce((sum, row) => sum + (row.watts ?? 0), unmeasuredW ?? 0);
+        const otherCount = rows.length - TOP_SUBDEVICES + (unmeasuredW === null ? 0 : 1);
         return html`
             ${title}
             <div class="user-list">
                 ${(this._all ? rows : rows.slice(0, TOP_SUBDEVICES)).map((row) => this._row(row, total))}
-                ${this._all && hasUnmeasured ? notMeasured : nothing}
+                ${this._all ? notMeasured : nothing}
                 ${!this._all ? this._row({ label: fillTemplate(this.localize("node_detail.shared.everything_else"), { count: otherCount }), watts: otherW }, total, () => { this._all = true; }) : nothing}
             </div>
             ${this._all ? html`<button type="button" class="link-button show-less" @click=${() => { this._all = false; }}>${this.localize("node_detail.shared.show_less")}</button>` : nothing}

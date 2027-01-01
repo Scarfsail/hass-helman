@@ -30,6 +30,8 @@ Tap any icon on the flow card, or any device in the inspector or a report, and i
 ![Device with its areas](../assets/images/detail-device-areas.png){ .shot }
 </div>
 
+In the **Subdevices** list of the house and of a device, *Not measured* is Helman's own untracked value, the same as on the flow card, so the rows can add up to a little more or less than the headline, mostly for some time after a change (see [When they update](../reference/entities.md#when-they-update)).
+
 ## Forecast corrections
 
 Helman corrects your provider's solar forecast in three layers, each scaling the one before it: the learned **slot profile**, **snow** on the panels and the **live day ratio** (see [Solar forecast](../concepts/forecasts.md#solar-your-providers-forecast-corrected-for-your-roof)). The solar detail's Forecast section shows what each layer did to today's forecast, as rows between the production chart and the summary rows. The [inspector](inspector.md) shows the same rows for any day, slot selection or period. Use them to see which layer moves your forecast, and by how much, when you tune the [correction settings](../learning/index.md#solar-forecast-correction).

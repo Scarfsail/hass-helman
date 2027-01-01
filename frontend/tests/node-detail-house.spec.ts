@@ -13,7 +13,7 @@ import { test, expect, type Page } from "@playwright/test";
  * Now/Today flow around the house filled with its source mix, the three
  * largest subdevices and everything else, the tiles), the shared disclosure
  * contract and the house answers' honesty: no device tree in the dialog, the
- * subdevices adding up to the headline, no diagnosis from the overnight
+ * subdevices counting Helman's own remainder, no diagnosis from the overnight
  * minimum, and no full-day comparison against a partial today.
  */
 
@@ -49,7 +49,7 @@ type Variant = {
     boilerSetByUser?: boolean;
     boilerOffFirst?: boolean;
     noBoiler?: boolean;
-    /** Helman's house remainder sensor, its median lagging the meters. */
+    /** Helman's house remainder sensor's state, W. */
     houseRemainder?: string;
     /** The house forecast is 1.5 kWh in the 12:45 slot and 0.2 kWh in every later one. */
     lateSlot?: boolean;
@@ -333,22 +333,29 @@ test("house expands its subdevices and opens the selected device", async ({ page
     await expect(page.locator("node-detail-device-content")).toBeVisible();
 });
 
-test("house subdevices add up to the headline, whatever the remainder sensor reads", async ({ page }) => {
-    // 7.5 kW of direct children in 7.8 kW of house leave 300 W no meter explains; the sensor's median still reads 90 W.
+test("house subdevices count Helman's remainder, and the headline does not follow it", async ({ page }) => {
+    // 7.5 kW of direct children in 7.8 kW of house would leave 300 W; the remainder reads 90 W, then 500 W.
     await mount(page, { houseRemainder: "90" });
-    await page.locator(".node-cell:has(simple-card-house)").click();
+    await openHouse(page);
     const c = content(page);
-    // The boiler without a reading reads "—" and adds nothing.
-    const rows = () => c.locator(".user-row .user-amount").evaluateAll((amounts) => amounts.flatMap((amount) => {
-        const match = amount.textContent!.replace(/\s+/g, " ").match(/([\d.]+) (k?W) (\d+) %/);
-        return match ? [{ watts: Number(match[1]) * (match[2] === "kW" ? 1000 : 1), pct: Number(match[3]) }] : [];
-    }));
-    const total = (list: Array<{ watts: number; pct: number }>) => list.reduce((sum, row) => ({ watts: sum.watts + row.watts, pct: sum.pct + row.pct }), { watts: 0, pct: 0 });
-    await expect(c.getByRole("button", { name: /Everything else/ })).toContainText("1.3 kW 17 %");
-    expect(total(await rows())).toEqual({ watts: 7800, pct: 100 });
+    const headline = async () => (await liveFigures(page, "node-detail-house-content", "house")).headline;
+    await expect(c.getByRole("button", { name: /Everything else/ })).toContainText("1.1 kW 14 %");
     await c.getByRole("button", { name: /Everything else/ }).click();
-    await expect(c.locator(".user-row", { hasText: "Not measured" })).toContainText("300 W 4 %");
-    expect(total(await rows())).toEqual({ watts: 7800, pct: 100 });
+    const notMeasured = c.locator(".user-row", { hasText: "Not measured" });
+    await expect(notMeasured).toContainText("90 W 1 %");
+    expect(await headline()).toContain("7.8 kW");
+
+    await page.evaluate(() => {
+        const hass = window.__NodeDetailHass;
+        const id = "sensor.helman_unmeasured_power_house";
+        window.__NodeDetailHass = { ...hass, states: { ...hass.states, [id]: { ...hass.states[id], state: "500" } } };
+        (document.querySelector("helman-simple-card") as any).hass = window.__NodeDetailHass;
+    });
+    // With it the rows are 8 kW, over the headline, so the shares are of their sum.
+    await expect(notMeasured).toContainText("500 W 6 %");
+    await c.getByRole("button", { name: "Show less" }).click();
+    await expect(c.getByRole("button", { name: /Everything else/ })).toContainText("1.5 kW 19 %");
+    expect(await headline()).toContain("7.8 kW");
 });
 
 test("house Schedule skips an off transition and finds the later start", async ({ page }) => {

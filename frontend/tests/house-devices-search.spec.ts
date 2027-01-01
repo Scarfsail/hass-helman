@@ -200,7 +200,10 @@ test("the detail of a found parent lists every subdevice, and the search is stil
         sources: [treeNode({ id: "solar", displayName: "Solar", powerSensorId: "sensor.solar", isSource: true, sourceType: "solar" })],
         consumers: [treeNode({
             id: "house", displayName: "House", powerSensorId: "sensor.house",
-            children: [device("sockets", "Sockets", [device("lamp", "Lamp"), device("radio", "Radio")])],
+            children: [device("sockets", "Sockets", [
+                device("lamp", "Lamp"), device("radio", "Radio"),
+                treeNode({ id: "sockets_unmeasured", displayName: "", powerSensorId: "sensor.sockets_rest", isUnmeasured: true }),
+            ])],
         })],
         uiConfig: uiConfig(),
     });
@@ -209,7 +212,7 @@ test("the detail of a found parent lists every subdevice, and the search is stil
         const watts = (value: string) => window.__nodeDetailState(value, "W");
         window.__configureNodeDetail({
             tree,
-            states: { "sensor.solar": watts("0"), "sensor.house": watts("900"), "sensor.sockets": watts("300"), "sensor.lamp": watts("100"), "sensor.radio": watts("50") },
+            states: { "sensor.solar": watts("0"), "sensor.house": watts("900"), "sensor.sockets": watts("300"), "sensor.lamp": watts("100"), "sensor.radio": watts("50"), "sensor.sockets_rest": watts("150") },
             hass: { user: { is_admin: false } },
             replies: { "helman/get_device_stats": null, "recorder/statistic_during_period": { change: 1 } },
         });

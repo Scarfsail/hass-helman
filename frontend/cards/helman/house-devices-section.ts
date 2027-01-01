@@ -412,22 +412,21 @@ export class HelmanHouseDevicesSection extends LitElement {
 
     /**
      * The part of its reading no other device accounts for, by device: a childless
-     * device itself, or a parent's untracked row with the parent's reading less
-     * what its children account for. The published remainder is smoothed and can be
-     * unavailable, so the rows would not add up to the parent with it. A parent
-     * without a power sensor has no such row and no such part.
+     * device itself, or a parent's reading less what its children account for. It
+     * counts in the sums only, so they follow the meters at once; the parent's
+     * untracked row shows what Helman publishes, which is rounded and smoothed. A
+     * parent without a power sensor has no such row and no such part.
      */
-    private _ownParts(devices: TreeItem[]): Map<TreeItem, TreeItem> {
-        const ownParts = new Map<TreeItem, TreeItem>();
+    private _ownParts(devices: TreeItem[]): Map<TreeItem, Readings> {
+        const ownParts = new Map<TreeItem, Readings>();
         const accountFor = (item: TreeItem): Readings => {
             const parts = item.children.filter((child) => !child.isUnmeasured).map(accountFor);
             if (parts.length === 0) {
                 ownParts.set(item, item);
                 return item;
             }
-            const untracked = item.children.find((child) => child.isUnmeasured);
-            if (untracked) {
-                const rest = Object.assign(copyOf(untracked), restOf(item, parts), { powerSensorId: null });
+            if (item.children.some((child) => child.isUnmeasured)) {
+                const rest = restOf(item, parts);
                 ownParts.set(item, rest);
                 parts.push(rest);
             }
@@ -440,19 +439,23 @@ export class HelmanHouseDevicesSection extends LitElement {
     /**
      * Copies of the devices listed in a group: those that serve its area, those
      * whose own part counts in it, and every parent above one. Each has the power
-     * and history of its own part, if that counts here, and of the rows under it.
+     * and history of its own part, if that counts here, and of the devices under
+     * it. A parent's untracked row is listed where its own part counts, as it is in
+     * the tree, so it can differ from that part.
      */
-    private _cutToGroup(devices: TreeItem[], ownParts: Map<TreeItem, TreeItem>, groupId: string, areaId?: string): TreeItem[] {
+    private _cutToGroup(devices: TreeItem[], ownParts: Map<TreeItem, Readings>, groupId: string, areaId?: string): TreeItem[] {
         return devices.flatMap((device) => {
             // A parent serves its children's areas too, so nothing under it does either.
             if (areaId !== undefined && !device.areaIds.includes(areaId)) return [];
             const rows = this._cutToGroup(device.children.filter((child) => !child.isUnmeasured), ownParts, groupId, areaId);
             const ownPart = areaPlace(device) === groupId ? ownParts.get(device) : undefined;
             if (areaId === undefined && !ownPart && rows.length === 0) return [];
-            if (ownPart && ownPart !== device) rows.push(ownPart);
             const copy = copyOf(device);
-            if (ownPart !== device) Object.assign(copy, sumOf(rows));
             copy.children = rows;
+            if (ownPart !== device) {
+                Object.assign(copy, sumOf(ownPart ? [...rows, ownPart] : rows));
+                if (ownPart) copy.children = [...rows, ...device.children.filter((child) => child.isUnmeasured)];
+            }
             copy.sortChildrenByPower = true;
             copy.totalPower = device.powerValue ?? 0;
             copy.isShared = device.areaIds.length > 1;
